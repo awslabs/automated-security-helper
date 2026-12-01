@@ -109,13 +109,22 @@ ways the step reads as a refusal, or one whose probe fails.
    ``--source-dir``, and ``--workspace-config`` with no ``--workspace``. ASH refuses
    each on every spelling of the scan, so the refusal only spares the probe and the
    ``--reinstall`` that would come before it.
-10. A clone or an image named in ash-args (``--source-git``, ``--image``,
+10. One clone or one image named in ash-args (``--source-git``, ``--image``,
     ``--image-archive`` or ``--image-layout``) is scanned by ``ash scan fs`` with no
     directory and ash-args as written, whatever the ASH answers about a subject for it:
     the step asks nothing, and this tree's own CLI accepts the command line and hands
     the engine the clone or the image. ``fs`` refuses them beside a directory, so with
     a ``--source-dir`` as well the directory stays and ASH refuses the pair by name. The
     step says on stderr which it did.
+11. A second image or clone is refused by the step by position, before any probe and
+    whatever the ASH is: ``--image`` named twice or with a comma in its value, and
+    ``--source-git``, ``--image-archive`` or ``--image-layout`` named twice. ASH scans
+    two or more images as a batch and writes each image's reports to a directory of
+    its own under the output directory, which the summary and artifact steps after the
+    scan do not read, so the job fails after the scan even when every image is clean.
+    Click keeps the last value of a repeated ``--source-git``, ``--image-archive`` or
+    ``--image-layout``, so the others would be dropped without a word. A comma in the
+    value of another option names no image: the step routes it as usual.
 
 What it does not cover
 ----------------------
@@ -1798,11 +1807,6 @@ IMAGE_AND_CLONE_FORMS = [
     pytest.param("--image alpine:3.20", {"image": ["alpine:3.20"]}, id="image"),
     pytest.param("--image=alpine:3.20", {"image": ["alpine:3.20"]}, id="image-equals"),
     pytest.param(
-        "--image alpine:3.20 --image debian:12",
-        {"image": ["alpine:3.20", "debian:12"]},
-        id="two-images",
-    ),
-    pytest.param(
         "--image-archive images/app.tar",
         {"image_archive": "images/app.tar"},
         id="image-archive",
@@ -1902,16 +1906,16 @@ OTHER_CLONE_URL = "https://example.invalid/other.git"
         pytest.param("--source-git -x", id="a-clone-that-starts-with-a-dash"),
         pytest.param("--source-git=", id="an-empty-clone"),
         pytest.param(
-            f"--source-git {CLONE_URL} --source-git {OTHER_CLONE_URL}",
-            id="a-clone-named-twice",
+            "--image alpine:3.20 --exclude-scanners grype,trivy",
+            id="a-comma-in-another-options-value",
         ),
     ],
 )
 def test_the_step_reads_no_value_of_an_image_or_a_clone(tmp_path, helps, ash_args):
-    """The step notes that an image or a clone is named and reads nothing of its value:
-    each word goes to `fs` as it was written, where ASH reads it as the option's own
-    and refuses it by name when it is wrong. A value that starts with a dash, an empty
-    one and a second `--source-git` are not the step's to judge."""
+    """The step notes that an image or a clone is named and judges no value of one (a
+    value that starts with a dash, an empty one): each word goes to `fs` as it was
+    written, with no directory. A comma in the value of another option, beside one
+    `--image`, names no second image, and the step routes it the same way."""
     ran = _run(
         tmp_path, helps, RUN_ASH, "3.9", _args(ash_args), subjects=_wave_2_subjects()
     )
@@ -1922,6 +1926,139 @@ def test_the_step_reads_no_value_of_an_image_or_a_clone(tmp_path, helps, ash_arg
     )
     assert ran.probes == [FS_PROBE], ran.probes
     assert NO_DIRECTORY in ran.result.stderr, _output(ran)
+
+
+#: What each refusal of a second image or clone tells the caller to do.
+ONE_IMAGE_PER_JOB = "so scan one image per job"
+ONE_CLONE = "A scan takes one clone, so name it once."
+ONE_IMAGE_ARCHIVE = "A scan takes one image archive, so name it once."
+ONE_IMAGE_LAYOUT = "A scan takes one image layout, so name it once."
+
+#: ash-args that names a second image or clone, the position of the word the step names
+#: in its refusal, what that word is, and what the refusal says to do. A comma in the
+#: value of an `--image` is named at that `--image`, and a repeated option at its
+#: second word; where ash-args has both, the one that comes first is named.
+#: IMAGE_AND_CLONE_FORMS holds the controls: the same options named once.
+SECOND_IMAGES_AND_CLONES = [
+    pytest.param(
+        "--image alpine:3.20 --image debian:12",
+        3,
+        "--image for the second time",
+        ONE_IMAGE_PER_JOB,
+        id="two-images",
+    ),
+    pytest.param(
+        "--image=alpine:3.20 --image=debian:12",
+        2,
+        "--image for the second time",
+        ONE_IMAGE_PER_JOB,
+        id="two-images-with-equals",
+    ),
+    pytest.param(
+        "--verbose --image alpine:3.20 --exclude-scanners grype --image debian:12",
+        6,
+        "--image for the second time",
+        ONE_IMAGE_PER_JOB,
+        id="two-images-among-other-options",
+    ),
+    pytest.param(
+        "--image alpine:3.20,debian:12",
+        1,
+        "--image with a comma in its value",
+        ONE_IMAGE_PER_JOB,
+        id="an-image-list",
+    ),
+    pytest.param(
+        "--image=alpine:3.20,debian:12",
+        1,
+        "--image with a comma in its value",
+        ONE_IMAGE_PER_JOB,
+        id="an-image-list-with-equals",
+    ),
+    pytest.param(
+        "--image alpine:3.20,debian:12 --image redis:7",
+        1,
+        "--image with a comma in its value",
+        ONE_IMAGE_PER_JOB,
+        id="an-image-list-and-another-image",
+    ),
+    pytest.param(
+        "--image alpine:3.20 --image debian:12,redis:7",
+        3,
+        "--image for the second time",
+        ONE_IMAGE_PER_JOB,
+        id="an-image-and-a-second-image-list",
+    ),
+    pytest.param(
+        "--source-dir services/api --image alpine:3.20 --image debian:12",
+        5,
+        "--image for the second time",
+        ONE_IMAGE_PER_JOB,
+        id="a-directory-and-two-images",
+    ),
+    pytest.param(
+        f"--source-git {CLONE_URL} --source-git {OTHER_CLONE_URL}",
+        3,
+        "--source-git for the second time",
+        ONE_CLONE,
+        id="a-clone-named-twice",
+    ),
+    pytest.param(
+        f"--source-git={CLONE_URL} --source-git {OTHER_CLONE_URL}",
+        2,
+        "--source-git for the second time",
+        ONE_CLONE,
+        id="a-clone-named-twice-in-both-spellings",
+    ),
+    pytest.param(
+        f"--git-depth 1 --source-git {CLONE_URL} --git-ref main "
+        f"--source-git {OTHER_CLONE_URL}",
+        7,
+        "--source-git for the second time",
+        ONE_CLONE,
+        id="a-clone-named-twice-among-other-options",
+    ),
+    pytest.param(
+        "--image-archive images/app.tar --image-archive images/other.tar",
+        3,
+        "--image-archive for the second time",
+        ONE_IMAGE_ARCHIVE,
+        id="an-image-archive-named-twice",
+    ),
+    pytest.param(
+        "--image-layout=images/app-layout --image-layout=images/other-layout",
+        2,
+        "--image-layout for the second time",
+        ONE_IMAGE_LAYOUT,
+        id="an-image-layout-named-twice-with-equals",
+    ),
+]
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize("release", ["3.9", "3.8"])
+@pytest.mark.parametrize("ash_args, position, said, why", SECOND_IMAGES_AND_CLONES)
+def test_a_second_image_or_clone_is_refused_by_position_before_any_probe(
+    tmp_path, helps, ash_args, position, said, why, release
+):
+    """ASH scans two or more images as a batch, whether `--image` is repeated or holds
+    a comma list, and writes each image's reports to a directory of its own under the
+    output directory. The summary and artifact steps after the scan read one scan's
+    layout (`reports/` and `ash_aggregated_results.json` in the output directory), so
+    a batch would scan and the job would then fail with no report collected, though
+    every image was clean. `--source-git`, `--image-archive` and `--image-layout` take
+    one value each and the CLI checks no repeat: click keeps the last, so only the last
+    would be scanned and nothing would say the others were dropped. The step refuses
+    each by position, before any probe and whatever the release: it asks the ASH
+    nothing and prints one error that names the word."""
+    ran = _run(tmp_path, helps, RUN_ASH, release, _args(ash_args))
+
+    assert ran.result.returncode == 1, _output(ran)
+    assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
+    (command,) = command_lines(_output(ran))
+    assert command.startswith(f"::error::ash-args word {position} is {said}"), command
+    assert why in command, command
 
 
 @pytest.mark.integration

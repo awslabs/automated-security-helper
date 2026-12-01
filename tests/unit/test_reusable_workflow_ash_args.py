@@ -64,7 +64,13 @@ What is asserted
   `--image-layout`) is what `ash scan fs` scans in place of the checkout: the step gives
   `fs` no directory and ash-args as it was written, which this tree's own CLI accepts,
   where a directory beside them is refused with a usage error. With a --source-dir named
-  as well the directory stays, and `fs` refuses the pair by name.
+  as well the directory stays, and `fs` refuses the pair by name. A second image or
+  clone is refused by the step itself, by the position of its word, before the ASH is
+  asked anything: a second `--image`, an `--image` whose value holds a comma, and a
+  second `--source-git`, `--image-archive` or `--image-layout`. ASH scans two or more
+  images as a batch and writes each image's reports to a directory of its own, which
+  the steps after the scan do not read, and click keeps the last value of a repeated
+  clone, archive or layout, so the others would be dropped without a word.
   tests/unit/test_reusable_workflow_scan_subject.py holds the rest of the routing.
 * The step's list of options that take a value is the `ash` group's and `ash scan fs`'s:
   every option that is not a flag or a count, long and short spellings, each taking one
@@ -855,6 +861,68 @@ def test_a_workspace_no_scan_takes_is_refused_by_position_before_the_ash_is_aske
         command
     )
     assert said in command, command
+    # The stand-in writes where it was started whenever it is asked for a help.
+    assert not (tmp_path / "uvx-help-cwd").exists()
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    ("ash_args", "position", "said", "why"),
+    [
+        pytest.param(
+            "--image alpine:3.20 --image debian:12",
+            3,
+            "--image for the second time",
+            "so scan one image per job",
+            id="two-images",
+        ),
+        pytest.param(
+            "--image alpine:3.20,debian:12",
+            1,
+            "--image with a comma in its value",
+            "so scan one image per job",
+            id="an-image-list",
+        ),
+        pytest.param(
+            f"--source-git {_CLONE} --source-git https://example.invalid/other.git",
+            3,
+            "--source-git for the second time",
+            "A scan takes one clone, so name it once.",
+            id="two-clones",
+        ),
+        pytest.param(
+            "--image-archive images/app.tar --image-archive=images/other.tar",
+            3,
+            "--image-archive for the second time",
+            "A scan takes one image archive, so name it once.",
+            id="two-archives",
+        ),
+        pytest.param(
+            "--image-layout=images/app-layout --image-layout images/other-layout",
+            2,
+            "--image-layout for the second time",
+            "A scan takes one image layout, so name it once.",
+            id="two-layouts",
+        ),
+    ],
+)
+def test_a_second_image_or_clone_is_refused_by_position_before_the_ash_is_asked(
+    tmp_path, ash_args, position, said, why
+):
+    """ASH scans two or more images as a batch, a repeated `--image` and a comma list
+    alike, and writes each image's reports to a directory of its own, which the
+    summary and artifact steps after the scan do not read: the scan would run and the
+    job would then fail with no report collected. `--source-git`, `--image-archive`
+    and `--image-layout` take one value each, and click keeps the last of a repeat, so
+    the others would be dropped without a word. The step refuses each, by the position
+    of the word, before it asks the ASH anything."""
+    result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
+
+    _assert_refused(result, argv)
+    (command,) = command_lines(result.stdout + result.stderr)
+    assert command.startswith(f"::error::ash-args word {position} is {said}"), command
+    assert why in command, command
     # The stand-in writes where it was started whenever it is asked for a help.
     assert not (tmp_path / "uvx-help-cwd").exists()
 
