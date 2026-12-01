@@ -26,7 +26,7 @@
           "symbol": "_run_declared_install_command"
         }
       ],
-      "sha256": "e7d034b686ee99d1bf2eb8178ef703eeacfe8f589d05be46b05878b082f3f2ae"
+      "sha256": "830d46d9b465e1a8c868d574bc672e31ab6ee037e9c56ed46335e10f7e22a818"
     },
     "automated_security_helper/cli/mcp/__init__.py": {
       "created": "2026-11-25T17:03:33Z",
