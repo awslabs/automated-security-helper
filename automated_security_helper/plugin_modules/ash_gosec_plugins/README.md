@@ -31,10 +31,13 @@ online or offline. gosec needs the project's module dependencies in the local mo
 cache already (run `go mod download` in the module before the scan; a `--sandbox`
 run does not use that cache, because by default it is passed no Go environment
 variable and does not see your home directory) or in a `vendor/`
-directory (`go mod vendor`); ASH runs neither. A scan whose packages fail to load
-fails, with a message that names both, instead of passing as clean. `go env -w`
-settings are not read, so a `GOMODCACHE` set only that way has to be set in the
-environment, and a `go` line newer than the installed Go needs that Go installed.
+directory (`go mod vendor`); ASH runs neither. A scan in which any package fails to
+load fails, with a message that names both, instead of passing as clean, even when
+gosec reports findings in the packages that did load. `go env -w` settings are not
+read, so a `GOMODCACHE` or `GOPATH` set only that way has to be set in the
+environment, and a `go` line newer than the installed Go needs that Go installed. A
+`go.work` in a directory above the scanned tree is not used: when the tree has no
+`go.work` of its own, ASH runs the `go` command with `GOWORK=off`.
 
 ## Configuration
 
@@ -48,9 +51,11 @@ scanners:
 
 ## What it runs
 
-`gosec -fmt=sarif -out=<report> -nosec=true -- ./...` from the source directory.
-`-nosec=true` makes gosec ignore `#nosec` comments so every finding reaches ASH, where
-suppressions are reported and counted.
+`gosec -fmt=sarif -out=<report> -nosec=true -stdout=true -verbose=json -- ./...` from
+the source directory. `-nosec=true` makes gosec ignore `#nosec` comments so every
+finding reaches ASH, where suppressions are reported and counted. `-stdout=true` with
+`-verbose=json` makes gosec print a JSON copy of its report on its standard output,
+which ASH reads only for the list of files whose package did not load.
 
 ## Links leaving the tree
 
