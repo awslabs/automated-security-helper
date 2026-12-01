@@ -1232,6 +1232,8 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             ScannerError: The copy could not be written (a full disk, say), or every
                 file that would have been sent was refused. Snyk would otherwise
                 test part of the tree, or nothing, and report a complete scan.
+                Or ``_refuse_upload_of_earlier_output`` refused the run: an
+                earlier run's output directory is among the files to send.
 
         Returns:
             The copy, or None when no file is left to send: every file is under an
@@ -1278,6 +1280,41 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             # Never the scan's own directories, whatever they are named.
             keep=(root, Path(context_output_dir)),
         )
+        # An earlier run's output directory that git cannot speak for (outside a
+        # checkout, say) is in the scan set, so its reports and logs would be copied
+        # and sent. The run is refused before anything is copied, as ggshield's is
+        # (_refuse_upload_of_earlier_output). The list is read once, and the copy
+        # below walks the same list.
+        listed = list(
+            scan_set(
+                source=str(root),
+                output=str(context_output_dir),
+                honor_ignore_files=honors_ignore_files(
+                    getattr(self.context, "config", None)
+                ),
+                run_id=getattr(self.context, "run_id", None),
+                workspace_output_dir=getattr(
+                    self.context, "workspace_output_dir", None
+                ),
+            )
+        )
+        to_send: List[str] = []
+        for listed_name in listed:
+            try:
+                listed_relative = Path(listed_name).relative_to(root)
+            except ValueError:
+                continue
+            if any(
+                ignore_path_matches(
+                    listed_relative.as_posix(), getattr(entry, "path", entry)
+                )
+                for entry in ignore_paths
+            ):
+                continue
+            to_send.append(listed_relative.as_posix())
+        self._refuse_upload_of_earlier_output(
+            root, to_send, tool="snyk-code", service="Snyk"
+        )
         staged = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX))
         # Registered first, so it is released last: the copy is removed while the
         # lock still says it is in use.
@@ -1285,12 +1322,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         if held is not None:
             cleanup.callback(os.close, held)
         cleanup.callback(shutil.rmtree, staged, ignore_errors=True)
-        # ASH's own output is not tested for here: the scan set already leaves it
-        # out, keeping only the files git tracks in ASH's output directories
-        # (utils/scan_output_dirs.py). Those are the repository's own files, and
-        # a repository must not be able to hide one from Snyk by committing it
-        # under the output directory, as a test here that left out every file
-        # under the output directory let it do.
+        # ASH's own output is left out by the scan set where git can speak for it: it
+        # keeps only the files git tracks in ASH's output directories
+        # (utils/scan_output_dirs.py), which are the repository's own, and a
+        # repository must not be able to hide one from Snyk by committing it under the
+        # output directory. Where git cannot (outside a checkout), the run was refused
+        # above, before the copy.
         copied = ignored = refused = 0
         honor_gitignore = honors_ignore_files(getattr(self.context, "config", None))
 
@@ -1316,15 +1353,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         # ignore path or the .gitignore skip left out of the copy is not.
         copied_names: Set[str] = set()
         deferred_links: List[tuple[Path, Path, str]] = []
-        for name in scan_set(
-            source=str(root),
-            output=str(context_output_dir),
-            honor_ignore_files=honors_ignore_files(
-                getattr(self.context, "config", None)
-            ),
-            run_id=getattr(self.context, "run_id", None),
-            workspace_output_dir=getattr(self.context, "workspace_output_dir", None),
-        ):
+        for name in listed:
             # The name exactly as scan_set gives it, with nothing stripped: a walk
             # returns each file's own name, and a recorded list is read back with only
             # its separators removed. "a.js " is its own file, and so is a name that

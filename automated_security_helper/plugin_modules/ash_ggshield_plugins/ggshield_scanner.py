@@ -1101,62 +1101,6 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             "not started)."
         )
 
-    def _refuse_upload_of_earlier_output(
-        self, target: Path, names: Sequence[str]
-    ) -> None:
-        """Refuse a run whose files to send hold a file of an earlier run's output.
-
-        ASH leaves an earlier run's ``.ash/ash_output`` out of its scan set only when git
-        lists the index of a repository above it. Outside a checkout, or where git gives
-        no list, nothing tells a file the repository put there from ASH's own, so the
-        scan set holds it, with a warning, and ggshield would upload an earlier run's
-        reports and logs with the rest. A directory git can speak for is left out of the
-        scan set and so is not among ``names``. Only the directories
-        ``scan_output_dirs.classified_output_dirs`` names as scanned are looked for,
-        which are ``.ash/ash_output`` under the scanned root and under the working
-        directory: a directory with another name is sent like any other.
-
-        Raises:
-            ScannerError: Naming the directory and the remedy. ggshield is not started.
-        """
-        if not names:
-            return
-        from automated_security_helper.utils.scan_output_dirs import (
-            classified_output_dirs,
-            output_name_key,
-        )
-
-        _, scanned = classified_output_dirs(
-            target,
-            getattr(self.context, "output_dir", None),
-            getattr(self.context, "workspace_output_dir", None),
-        )
-        root_parts = Path(os.path.abspath(target)).parts
-        keys = [
-            tuple(output_name_key(part) for part in PurePosixPath(name).parts)
-            for name in names
-        ]
-        for directory in scanned:
-            below = tuple(
-                output_name_key(part) for part in directory.parts[len(root_parts) :]
-            )
-            held = sum(
-                1
-                for key in keys
-                if len(key) > len(below) and key[: len(below)] == below
-            )
-            if not below or not held:
-                continue
-            noun = "file" if held == 1 else "files"
-            raise ScannerError(
-                f"Not running ggshield on {Path(target).as_posix()}: "
-                f"'{directory.as_posix()}' holds an earlier ASH run's output, which ASH "
-                f"could not tell from the repository's own files, so {held} {noun} "
-                "under it would be sent, and ggshield sends every file it reads to "
-                "GitGuardian. Remove that directory to run ggshield on the tree "
-                "(ggshield was not started)."
-            )
-
     def _link_exclusions(self, target: Path) -> List[str]:
         """The ``--exclude`` argument for each link to a file that leaves ``target``.
 
@@ -1499,7 +1443,9 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             exclusions = self._link_exclusions(target)
             scan_path = Path(target)
         else:
-            self._refuse_upload_of_earlier_output(target, names)
+            self._refuse_upload_of_earlier_output(
+                target, names, tool="ggshield", service="GitGuardian"
+            )
             exclusions = []
             copied = self._copy_files(target, names)
             if copied is None:
