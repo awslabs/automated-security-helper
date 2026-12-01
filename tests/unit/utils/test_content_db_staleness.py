@@ -63,6 +63,9 @@ from automated_security_helper.schemas.sarif_schema_model import (
 )
 from automated_security_helper.utils import content_databases as cdb
 from automated_security_helper.utils import content_db_staleness as staleness
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 
 
 @pytest.mark.unit
@@ -1839,7 +1842,10 @@ class TestTheProbeReadsNothingTheRepositoryWrote:
             "_run_subprocess",
             lambda command, **kw: {"returncode": 0, "stdout": "", "stderr": ""},
         )
-        scanner.scan(repo, "source")
+        # That run wrote no results file, so a scan that reached it ends refused for
+        # that; the database the probe then reads is what this test looks at.
+        with ending_where_the_tool_left_no_results_file():
+            scanner.scan(repo, "source")
         record = staleness.measure(
             cdb.get("trivy-db"),
             scanner.content_database_probe_context(),

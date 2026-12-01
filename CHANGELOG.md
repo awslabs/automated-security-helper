@@ -234,6 +234,120 @@
   escapes the orchestrator's write step after the record was appended is discarded by
   the orchestrator itself. A discard that fails leaves a debug-level line saying why
   the stale record stayed, instead of nothing.
+
+- **One value in a scanner's report that SARIF does not allow no longer costs ASH the
+  whole report.** A `.p12` or `.pfx` file used to make gitleaks lose every finding of
+  the scan. gitleaks' `pkcs12-file` rule reports such a file by its path, with no line,
+  and gitleaks writes that finding's region as line 0. SARIF requires a line of 1 or
+  more, so ASH refused the whole report and gitleaks ended in ERROR: a test certificate
+  anywhere in the tree hid every secret gitleaks found, and the scan exited 1. Every
+  scanner whose report ASH reads through a model had the same weakness for any one
+  value the model refuses. ASH now drops or rewrites the smallest part that is out of
+  spec, on a copy, and keeps every finding. A region with no readable line is dropped,
+  so the finding names its file, and a suppression by `rule_id` and `path` matches it.
+  A key the spec does not define, a link that is not a URL, a date that does not parse,
+  a property or related location the model cannot hold, and a number where the spec
+  wants text are dropped or written as text. A byte-order mark, bytes that are not UTF-8
+  and a control character inside a string are read as the tool meant them. The standard
+  `status` field of a suppression is read too, where only ASH's own `state` was.
+
+  This covers every scanner that reads SARIF (bandit, checkov, gitleaks, betterleaks,
+  grype, semgrep, opengrep, trivy, zizmor, cfn-guard, cfn-lint, cfn-nag, ferret-scan,
+  hadolint, snyk-code and trivy-repo) and syft's CycloneDX SBOM. The scanners that turn
+  their tool's JSON into SARIF themselves (npm-audit, GuardDog, detect-secrets,
+  cdk-nag and actionlint, and checkov's JSON side report) keep a finding whose
+  advisory title is not text, whose link is not absolute, whose line is below 1 or
+  whose file name is not valid Unicode. Each repair is counted by kind and by where it
+  was (field names and list positions, never a value, a path or a name), said in a
+  warning in the log each time a scanner runs on a target (zizmor, which can audit a
+  target in several batches, logs one per batch), and carried as a warning
+  notification on the scanner's run in the SARIF ASH writes, which fails no scan. An SBOM has no run, so
+  syft's repairs are in the log and on the scanner's record. A part that would change
+  what a finding says or how severe it is (a level, a kind, a suppression, a message, a
+  component's type or name) is not guessed at: the report is refused as before, and
+  cfn-guard, cfn-lint, cfn-nag and hadolint keep the findings of the templates and
+  chunks they could read.
+
+- **A scanner row says when ASH could not read part of a scanner's report.** This is the
+  step after the repairs above, for what a repair cannot reach. A result that those
+  repairs cannot make readable (a message that is missing, a level or a kind the format
+  does not define, a suppression of a kind it does not define) is no longer refused with
+  its whole report: ASH leaves that one result out, counts it, and reads the rest. For
+  syft's SBOM the part left out is a component. A report that is damaged outside its
+  results, such as a run that names no tool, is still refused whole. A row that would have
+  read `PASSED` or `SKIPPED` without the result now reads `ERROR`, because the result
+  left out may have been the only finding or the only one at or above the threshold. A
+  `FAILED` row stays `FAILED`. The row's `error_reason` is one sentence of counts and
+  kinds, for example `ASH left out 1 of the 12 results its tool reported, which it could
+  not read (a required field missing)`, and its `error_reason_code` is
+  `output_left_out`. A target that a scanner audits in several batches or lockfiles has
+  one record for all of them. The text, Markdown and HTML reports list a line for each
+  such scanner under "Scanner output ASH could not read", whatever its status is, and
+  the line is one total over the scanner's targets that left results out. The scanner's
+  `output_left_out` record in `ash_aggregated_results.json` holds the counts by kind and
+  where the parts were, as field names and list positions, never a value or a path. A
+  scan that fails on a report it refuses whole leaves no such record; cfn-guard,
+  cfn-lint, cfn-nag and hadolint refuse only the one template's or chunk's report they
+  could not read, and keep the record of the others. Repairs that keep every finding
+  change no status and are not listed in the human reports. A claim that results were
+  left out which ASH cannot record (a count that is not a non-negative whole number) is
+  graded the same way, with the general sentence and no record, where it used to be
+  ignored and the row kept its status; a scan that read `PASSED` on such a claim now
+  exits 1 under the default `fail_on_incomplete_scanners`. When the scanner's tool
+  also timed out in the same pass, the timeout's reason replaces `output_left_out` on
+  the row.
+
+- **A results file with nothing usable in it no longer reads as a scan that found
+  nothing.** These scanners graded `PASSED`, or merged a report with nothing in it, on a
+  document that held no result, and now grade `ERROR`. syft does it for a JSON object
+  that names neither `bomFormat` nor `specVersion`, `{}` included. detect-secrets does it
+  for a worker output that is JSON other than a list, such as `{}` or `""`. cfn-lint and
+  cfn-nag do it for a SARIF log with no run, which is no scan. guarddog does it for a
+  document with no results object, and for a `verify` entry whose result has none.
+  semgrep and opengrep do it when the list of the files they scanned cannot be read and
+  the SARIF holds no result, since an empty report beside such a list does not show that
+  anything was scanned. A report that holds a result keeps its findings and its status,
+  with one warning in the log, and a list nested deeper than the decoder reads no longer
+  loses the findings. gitleaks does it when its re-scan report has a non-empty `runs`
+  that is not a list, a run that is not an object, or a run whose `results` is neither a
+  list nor `null`: those were skipped, and the row graded on the first report alone, so a
+  row that was `FAILED` on a finding in that report is now `ERROR`. gitleaks does the
+  same for the first report when the scanned tree's `.gitleaksignore` names a file and
+  the first run's `results` is an empty object, an empty string, zero or `false`: ASH
+  read that value as an empty list, and the row graded as if the report held no result.
+  The reason says which way the file was the problem for syft, detect-secrets, cfn-lint
+  and gitleaks, and is `nothing_scanned` for semgrep and opengrep. cfn-nag counts the
+  template as one no rule was evaluated against (`not_evaluated`), and guarddog counts
+  the target as failed (`targets_failed`). Each of these rows is incomplete, so under the
+  default `fail_on_incomplete_scanners` the scan exits 1.
+
+- **gitleaks no longer reports a result twice when its re-scan repeats a result whose
+  place in the file ASH cannot read.** ASH added the re-scan's copy every time, so one
+  finding read as two in `finding_count` and one result the reading step cannot read as
+  two in `left_out`; it now matches the copies of such a result one to one by their
+  whole text, and a scan of a converted target still adds a copy whose file the re-scan
+  spells with a relative path in a part ASH does not rewrite back.
+
+- **npm-audit no longer ends in `ERROR`, or builds paths from the letters of a string,
+  when an entry's `nodes` is not a list.** A `nodes` that is a number other than zero,
+  or `true`, made the conversion raise, so the row read `ERROR` with no reason and
+  every lockfile's findings were lost. A `nodes` that is a non-empty string or object
+  was read as one installed copy for each character or key, so results sat at paths
+  that do not exist. ASH now reads any `nodes` that is not a list, and not `null`, as
+  an entry that lists no copy: the entry is kept, each advisory gets one result by
+  package name, and the repair is counted once. That includes `false`, zero, an empty
+  string and an empty object, which were read as no copies without being counted. The
+  lists in a pnpm or yarn advisory (the CWE ids, the installed copies and the paths to
+  a copy) are read the same way: a value that is not a list is dropped and counted, and
+  the advisory is kept. A CWE id written as one string is that one id, and an empty
+  string is no id, with nothing dropped or counted.
+
+- **guarddog now fails a target whose document has a `risks` that is neither `null` nor
+  a list, instead of reading the document with no risks.** Read that way, every match
+  GuardDog had correlated into a threat was reported again at the lower level of an
+  uncorrelated one. The target counts as failed (`targets_failed`), and in a `verify`
+  the dependency's entry is a problem and is not converted.
+
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
   set (by name, or with their values when `OCI_RUNNER_WRAPPER` is set; a value that holds
@@ -273,6 +387,32 @@
   budget it cannot work out no longer fails the scan.
 
 ### Features
+
+- **The reports say why a scanner ended in ERROR.** "Scanners that did not run" in the
+  HTML, Markdown and text reports now lists an ERROR scanner with the reason ASH recorded
+  for it, for example `checkov (ERROR): its tool exited with code 2, which this scanner
+  does not accept as a completed run, so its results file is not graded`. The scan
+  records the reason where the failure happens (a timeout, a tool that could not start,
+  output ASH could not read, an exit code the scanner does not accept, a result it could
+  not grade, a content database that is absent, targets no rule was evaluated against, a
+  scanner that could not be built), and bandit, betterleaks, opengrep, semgrep, trivy and
+  zizmor, with the content database update, name the failures of their own checks, such
+  as a config file that does not exist. When a tool's results file is the problem, the
+  reason says which way (`results_too_large`, `results_empty`, `results_no_run`,
+  `results_unreadable` or `results_not_written`), for every scanner that reads one; the
+  results page names the few that give fewer of them. cdk-nag and cfn-lint, which read
+  one report for each template or batch of templates, say it for the first report that is
+  the problem, under a sentence that counts the templates no rule was evaluated against.
+  A timeout in the same pass takes the row's reason over from any per-target reason. Each
+  ERROR row in `ash_aggregated_results.json` and `ash.flat.json` carries it as
+  `error_reason`, one sentence with no path in it, and `error_reason_code`, its kind as
+  a short code. Where none was recorded, the report lists the first sentence of the
+  scanner's recorded failure, as before. The paths, stderr and details that follow that
+  sentence are left out; they stay in `ash.log` and in the `errors` of the scanner's
+  entries in `ash_aggregated_results.json`. A reason or sentence that would show a path
+  or is longer than 200 characters is not listed, and a scanner in ERROR only for a stale
+  content database stays under its own heading. The compact Markdown report lists ERROR
+  scanners too.
 
 - **Symbol suppressions are bound to their file's content hash in `.ash.lock`.**
   A symbol-scoped suppression the lock does not record is refused when the config is

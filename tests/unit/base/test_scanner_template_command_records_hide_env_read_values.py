@@ -96,6 +96,15 @@ def _scan(
     def fake_run(*, command, results_dir, **kwargs):
         argv[:] = [str(a) for a in command]
         Path(results_dir, "results_sarif.sarif").write_text(json.dumps(EMPTY_SARIF))
+        # A tool that scanned a file leaves the list of what it scanned beside its
+        # report; an empty report with no list says nothing about what was scanned.
+        for word in argv:
+            if word.startswith("--json-output="):
+                Path(word.split("=", 1)[1]).write_text(
+                    json.dumps(
+                        {"paths": {"scanned": [str(source / "app.py")], "skipped": []}}
+                    )
+                )
         return {"stdout": "", "stderr": "", "returncode": 0}
 
     with (

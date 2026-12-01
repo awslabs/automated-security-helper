@@ -458,9 +458,10 @@ class TestASignalCauseIsAttributedOnlyWhenTheRunnerRecordedOne:
 def test_each_target_is_judged_by_its_own_run(plugin_context, tmp_path):
     """The converted target's exit 1 is not hidden by the source target's exit 2.
 
-    ``_process_command_response`` keeps the largest code any run returned, and with
-    grype's ``{0, 2}`` a 2 from one target would accept a 1 from the next, so each
-    target's own code is recorded before its results file is read.
+    ``_process_command_response`` folds each run's code into ``exit_code`` by the
+    plugin's ranking (``_folded_exit_code``), and with grype's ``{0, 2}`` a 1 left by
+    one target would stay 1 beside the accepted 2 of the next, so each target's own
+    code is recorded before its results file is read.
     """
     prepared = tmp_path / "prepared"
     prepared.write_text(json.dumps(_sarif([])), encoding="utf-8")

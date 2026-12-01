@@ -24,7 +24,12 @@ import pytest
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.enums import ScannerStatus, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.core.phases.scanner_executor import ScannerExecutor
 from automated_security_helper.plugin_modules.ash_snyk_plugins import snyk_code_scanner
 from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
@@ -564,38 +569,41 @@ def test_scan_starts_each_target_with_exit_code_zero(scanner, snyk_on_path):
 
 
 @pytest.mark.unit
-def test_malformed_results_file_logs_an_error_and_returns_none(
-    scanner, snyk_on_path, populated_source, subprocess_double, caplog
+def test_a_results_file_that_is_json_but_not_sarif_is_refused_with_the_reason(
+    scanner, snyk_on_path, populated_source, subprocess_double
 ):
-    """A results file that is JSON but not SARIF is reported, not raised."""
+    """A results file that is JSON but not SARIF is refused, so the row says why.
+
+    It used to be logged and returned as None, which the executor graded as
+    "returned no result" with the cause only in the scanner's own log.
+    """
     subprocess_double.side_effect = writes_sarif(json.dumps({"not": "sarif"}))
 
-    with caplog.at_level(logging.ERROR):
-        result = scanner.scan(target=populated_source, target_type="source")
+    with pytest.raises(ScannerError) as raised:
+        scanner.scan(target=populated_source, target_type="source")
 
-    assert result is None
-    assert any(
-        "Failed to parse SnykCodeScanner results as SARIF" in record.message
-        for record in caplog.records
-    ), f"expected a parse error; got {[r.message for r in caplog.records]}"
-    assert any("Failed to parse" in err for err in scanner.errors)
+    assert "Snyk Code scan failed" in str(raised.value)
+    assert "not SARIF ASH can read" in str(raised.value)
 
 
 @pytest.mark.unit
-def test_missing_results_file_warns_and_returns_none(
+def test_missing_results_file_warns_and_is_refused_with_the_reason(
     scanner, snyk_on_path, populated_source, subprocess_double, caplog
 ):
-    """When snyk writes no SARIF at all the scan yields None with a warning.
+    """When snyk writes no SARIF at all the scan is refused, with a warning.
 
-    Returning None rather than an empty report keeps "snyk produced nothing"
-    distinguishable from "snyk found nothing".
+    A refusal rather than an empty report keeps "snyk produced nothing"
+    distinguishable from "snyk found nothing", and the reason says the tool wrote no
+    results file. It used to return None, which the executor graded as "returned no
+    result" and which said nothing about the file.
     """
     subprocess_double.return_value = {"stdout": "", "stderr": "", "returncode": 0}
 
     with caplog.at_level(logging.WARNING):
-        result = scanner.scan(target=populated_source, target_type="source")
+        with pytest.raises(ScannerError) as raised:
+            scanner.scan(target=populated_source, target_type="source")
 
-    assert result is None
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
     assert any("No results file found" in record.message for record in caplog.records)
     assert any("No results file found" in err for err in scanner.errors)
 
@@ -606,8 +614,8 @@ def test_exit_code_one_without_a_results_file_is_not_a_clean_scan(
 ):
     """Accepting exit 1 must not make a run that wrote no SARIF look clean.
 
-    scan() returns None, as it does for exit 0 with no file, and the scanner
-    executor records a None result as ERROR ("Scanner returned None").
+    scan() refuses it as it does exit 0 with no file, with the reason that the tool
+    wrote no results file, and the scanner executor records the refusal as ERROR.
     """
 
     def _exits_one_without_sarif(self, command, **kwargs):
@@ -616,30 +624,41 @@ def test_exit_code_one_without_a_results_file_is_not_a_clean_scan(
 
     subprocess_double.side_effect = _exits_one_without_sarif
 
-    result = scanner.scan(target=populated_source, target_type="source")
+    with pytest.raises(ScannerError) as raised:
+        scanner.scan(target=populated_source, target_type="source")
 
-    assert result is None
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
     assert any("No results file found" in err for err in scanner.errors)
 
 
 @pytest.mark.unit
-def test_unreadable_results_file_is_wrapped_in_scanner_error(
+def test_unreadable_results_file_is_refused_with_the_reason(
     scanner, snyk_on_path, populated_source, subprocess_double
 ):
-    """An error outside the SARIF try block surfaces as ScannerError."""
+    """A file that is not JSON is refused as a results file ASH cannot read.
+
+    It used to reach the catch-all as the decoder's own error, so the row said only
+    that the scan failed. The refusal carries the reason and still names what the
+    decoder found, which quotes none of the file.
+    """
 
     def _write_invalid_json(self, command, **kwargs):
         destination = next(
             arg.split("=", 1)[1] for arg in command if arg.startswith(SARIF_OUTPUT_FLAG)
         )
-        # json.load() happens before the try block that catches parse errors.
         Path(destination).write_text("{not valid json at all", encoding="utf-8")
         return {"stdout": "", "stderr": "", "returncode": 0}
 
     subprocess_double.side_effect = _write_invalid_json
 
-    with pytest.raises(ScannerError, match="Snyk Code scan failed"):
+    with pytest.raises(
+        ScannerError,
+        match="Snyk Code scan failed: its results file is not SARIF ASH can read",
+    ) as raised:
         scanner.scan(target=populated_source, target_type="source")
+
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_UNREADABLE)
+    assert "Expecting property name" in str(raised.value)
 
 
 # ---------------------------------------------------------------------------
@@ -1029,9 +1048,11 @@ def test_the_exit_code_of_each_target_is_its_own(
 ):
     """One scanner, two targets: the source run's exit 1 is not the converted run's.
 
-    _process_command_response keeps the largest code any run returned. Without
-    _record_target_exit_code, the converted target's clean run (exit 0, no results)
-    would be read as exit 1 with no results, which is a scanner error.
+    _process_command_response folds each run's code into exit_code by the plugin's
+    ranking (_folded_exit_code), which keeps a 1 beside a 0. So scan() resets the
+    code at the start of each target and _record_target_exit_code records the run's
+    own: the converted target's clean run (exit 0, no results) is read as exit 0, not
+    as exit 1 with no results, which is a scanner error.
     """
     converted = plugin_context.work_dir / "jupyter"
     converted.mkdir(parents=True)

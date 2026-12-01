@@ -30,7 +30,12 @@ from automated_security_helper.base.scanner_plugin import (
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.core.constants import ASH_ASSETS_DIR
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import (
     IgnorePathWithReason,
     ToolArgs,
@@ -44,6 +49,10 @@ from automated_security_helper.schemas.sarif_schema_model import (
     SarifReport,
     Tool,
     ToolComponent,
+)
+from automated_security_helper.schemas.scanner_output_ingest import (
+    ingest_sarif,
+    read_json_text_tolerant,
 )
 from automated_security_helper.utils.cfn_template_model import (
     CloudFormationTemplateModelError,
@@ -1435,6 +1444,8 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                     )
                 finally:
                     _remove_staged_cfn_nag_input(staged_input)
+                # A template that is not read keeps none of its repairs (below).
+                checkpoint = self._ingest_record.checkpoint()
                 try:
                     stdout = proc_resp.get("stdout", "")
                     if not stdout or not stdout.strip():
@@ -1457,7 +1468,19 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                             f"its SARIF document for {cfn_file}; they are not part "
                             "of the report and were left out of the parse."
                         )
-                    file_sarif = SarifReport.model_validate_json(json_data=sarif_text)
+                    # Read as the base class reads a tool's SARIF: the smallest
+                    # out-of-spec part is dropped or rewritten and the template's
+                    # other findings are kept. The pointers name the template by
+                    # its ordinal. A lone-surrogate escape anywhere in the text was
+                    # refused whole by the parse that read it as JSON; it is kept.
+                    with self._ingest_record.scoped(
+                        f"template {self.targets_attempted}"
+                    ):
+                        file_sarif = ingest_sarif(
+                            read_json_text_tolerant(sarif_text, self._ingest_record),
+                            self._ingest_record,
+                            isolate=True,
+                        )
                     parsed_sarif += 1
                     _restore_cfn_nag_uris(
                         file_sarif,
@@ -1504,6 +1527,32 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                         ASH_LOGGER.error(
                             f"CFN Nag did not evaluate {cfn_file}: {reason}"
                         )
+                        self._ingest_record.rollback(checkpoint)
+                        self.targets_failed += 1
+                        self.errors.append(f"{cfn_file}: {reason}")
+                        self.record_unevaluated_target(cfn_file)
+                        continue
+                    # cfn_nag's report holds a run for every template it rendered, a
+                    # clean one included, so a document with no run says nothing
+                    # about the template. Every field of a SARIF log is optional,
+                    # which makes ``{}`` a valid one: with no result counted
+                    # against it and an exit status of 0 it read as a template that
+                    # was evaluated and clean, and the merge below returns on a
+                    # report with no run. The template is refused as cfn-guard
+                    # refuses the same document. It still counts toward
+                    # parsed_sarif (above): its output was a document, so a sibling
+                    # that printed nothing is one template's failure, not the
+                    # tool's.
+                    if not raised and not file_sarif.runs:
+                        reason = (
+                            f"cfn_nag exited {proc_resp.get('returncode', '?')} with "
+                            "SARIF that holds no run, so the template was not "
+                            "evaluated"
+                        )
+                        ASH_LOGGER.error(
+                            f"CFN Nag did not evaluate {cfn_file}: {reason}"
+                        )
+                        self._ingest_record.rollback(checkpoint)
                         self.targets_failed += 1
                         self.errors.append(f"{cfn_file}: {reason}")
                         self.record_unevaluated_target(cfn_file)
@@ -1538,6 +1587,7 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                         f"Failed to parse CFN Nag results as SARIF: {str(e)}"
                     )
                     self.errors.append(f"{cfn_file}: {type(e).__name__}: {e}")
+                    self._ingest_record.rollback(checkpoint)
                     if not failed_counted:
                         self.targets_failed += 1
                         self.record_unevaluated_target(cfn_file)
@@ -1560,6 +1610,7 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                 target=target,
                 target_type=target_type,
             )
+            self._say_what_the_ingest_repaired(target_type)
 
             sarif_invocation: Invocation = Invocation(
                 commandLine="ash-CFN Nag-scanner",
@@ -1580,6 +1631,9 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                     tool=sarif_tool,
                 ),
             )
+            # What was repaired in the templates' SARIF is said in the report as a
+            # warning, which fails no run.
+            self._noting_the_ingest(sarif_invocation)
             if sarif_report.runs:
                 sarif_report.runs[0].invocations = [sarif_invocation]
             with open_for_write(sarif_output_file) as fp:
@@ -1603,7 +1657,12 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                     "cfn_nag_scan produced no output for "
                     f"{len(unrendered)} of {self.targets_attempted} template(s), so "
                     "no rule was evaluated against them and this run is not a clean "
-                    f"scan: {', '.join(unrendered)}"
+                    f"scan: {', '.join(unrendered)}",
+                    reason=FailureReason(
+                        ReasonCode.NOT_EVALUATED,
+                        f"no rule was evaluated against {len(unrendered)} of its "
+                        f"{self.targets_attempted} templates",
+                    ),
                 )
             for cfn_file in unrendered:
                 # Some templates' documents parsed and these produced nothing: a
@@ -1625,4 +1684,6 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
             with contextlib.suppress(Exception):
                 self._post_scan(target=target, target_type=target_type)
             # Check if there are useful error details
-            raise ScannerError(f"{self.__class__.__name__} failed: {str(e)}")
+            raise ScannerError(
+                f"{self.__class__.__name__} failed: {str(e)}", reason=reason_of(e)
+            )

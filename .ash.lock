@@ -76,7 +76,7 @@
           "symbol": "NpmAuditScanner._probe_npm_version"
         }
       ],
-      "sha256": "4e6521849e3ef7cf8a92b4bd8b82031a8bdadd9c66e210354f67df92f8afd92d"
+      "sha256": "aea184eab24c4a47fd34b8e753cddf15dc722ca7bb162cf2fb8d0d80c544b301"
     },
     "automated_security_helper/utils/content_db_refresh.py": {
       "created": "2026-11-25T17:03:23Z",
@@ -86,7 +86,7 @@
           "symbol": "_say_grype_auto_update_once"
         }
       ],
-      "sha256": "46a840f4102ad57aae6fda132ee27fab1c3485a1238ed1a44df8fb71f54c078f"
+      "sha256": "aa8a995f902a1e9d7935714068605b57f29542c65f95be81d6a72076ae44f975"
     },
     "automated_security_helper/utils/detect_secrets_worker.py": {
       "created": "2026-11-25T17:03:29Z",

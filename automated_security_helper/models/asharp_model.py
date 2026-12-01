@@ -383,6 +383,39 @@ class ScannerTargetStatusInfo(StrippedRecordModel):
             ),
         ),
     ] = None
+    # Written by core.unified_metrics when it rebuilds the row (a reason the scan
+    # recorded, one read back from a results file that passes the check, or one
+    # derived from the row's own counts and statuses), by core.phases.scan_phase for
+    # a scanner it did not run (one that could not be constructed or imported, or
+    # whose name was refused), and by models.scanner_validation for a queued scanner
+    # that never completed. Only ever on an ERROR row.
+    error_reason: Annotated[
+        str | None,
+        Field(
+            default=None,
+            description=(
+                "Why the scanner is ERROR, in one short sentence that names no path. "
+                "Recorded by the scan, or derived from the row's counts and statuses "
+                "when the results are rebuilt, for an ERROR row whose cause was "
+                "recorded or can be derived. None on every other row, on an ERROR row "
+                "whose recorded error already gives a sentence the reports list in its "
+                "place, and on an ERROR row whose cause nothing recorded and nothing "
+                "derives. A results file written before reasons were recorded holds "
+                "None on its ERROR rows until the results are rebuilt."
+            ),
+        ),
+    ] = None
+    error_reason_code: Annotated[
+        str | None,
+        Field(
+            default=None,
+            description=(
+                "The kind of failure error_reason says, as a short lower-case code "
+                "such as timed_out, could_not_start, exit_code_rejected or "
+                "no_result. Set and cleared together with error_reason."
+            ),
+        ),
+    ] = None
 
     @property
     def total_duration(self) -> float:

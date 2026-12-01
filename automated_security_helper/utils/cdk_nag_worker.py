@@ -37,6 +37,12 @@ What crosses the process boundary, and why each piece does:
   ``failure`` set, or a response with SARIF results. Results travel as
   ``Result.model_dump(exclude_unset=True)`` and are re-validated, so the report the
   scanner writes with ``exclude_unset=True`` is the one it wrote before.
+- With a response, the reason code of a failure that is the validation report's own
+  (``failure_code``: the code's string, or null for a failure that names none; the
+  failure itself crosses as text), and the record of what reading the report changed
+  (``ingest``, the record's own JSON). A record that changed nothing crosses as its
+  count of results read alone, so a template whose report was read clean still adds
+  to the scan's total; null means the wrapper made no record.
 - An exception the wrapper raised, as its class name and ``str()``, re-raised in the
   parent as an exception with the same name and text and the same base class
   (``YAMLError``, ``UnicodeDecodeError``, or ``Exception``). The scanner classifies a parse
@@ -105,6 +111,7 @@ from typing import (
 )
 
 if TYPE_CHECKING:
+    from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
     from automated_security_helper.utils.cdk_nag_wrapper import CdkNagWrapperResponse
 
 #: Bumped when the request or response shape changes, so a stale child is refused.
@@ -206,15 +213,44 @@ def _raised_answer(exc: BaseException) -> Dict[str, Any]:
     return answer
 
 
+def _ingest_for_answer(record: "Optional[IngestRecord]") -> Optional[Dict[str, Any]]:
+    """The wire form of what reading one template's report changed, or None for no record.
+
+    ``IngestRecord.summary`` answers None for a record that noted nothing, and the
+    parent reads None as no record at all, so a template whose report needed no repair
+    lost the count of results it held: a scan that summed its templates' counts came up
+    short by every clean template's, and a result left out of one read "1 of the 1
+    result" whatever the template held. A record that noted nothing is sent as its
+    count alone, which ``IngestRecord.from_summary`` reads back. ``summary`` itself keeps
+    its None, which the scanner's output record and its notifications rely on.
+    """
+    if record is None:
+        return None
+    summary = record.summary()
+    if summary is not None:
+        return summary
+    return {"results_read": record.results_read}
+
+
 def _answer_for_response(
     response: "Optional[CdkNagWrapperResponse]",
 ) -> Dict[str, Any]:
     """The wire form of one wrapper return value. Inverse of :func:`_response_from`."""
     if response is None:
         return {"status": "not-cloudformation"}
+    # Read with a default: a stand-in for the response need not carry the field.
+    failure_code = getattr(response, "failure_code", None)
     return {
         "status": "response",
         "failure": response.failure,
+        # Why the failure left the template ungraded, as the reason code's own text, for
+        # a failure that is the validation report's. The failure crosses as text only, so
+        # the code could not be recovered from it; None names no code.
+        "failure_code": failure_code if isinstance(failure_code, str) else None,
+        # What reading the report changed and how many results it held, as the record's
+        # own JSON: no value from the report, no path (see
+        # schemas.scanner_output_ingest). Null only when the wrapper made no record.
+        "ingest": _ingest_for_answer(response.ingest),
         "outdir": response.outdir.as_posix() if response.outdir else None,
         "results": None
         if response.results is None
@@ -436,24 +472,65 @@ def _replay_logs(answer: Dict[str, Any]) -> None:
         )
 
 
+def _reason_code_named(value: Any) -> Optional[str]:
+    """The failure code *value* spells, or None for anything else.
+
+    The child's answer is data, so a value that is not a string, or a string that is none
+    of the codes the wrapper gives a failed report (a child of another build), is no
+    code: the template keeps the reason it would have had without one.
+    """
+    from automated_security_helper.utils.cdk_nag_wrapper import REPORT_FAILURE_CODES
+
+    if isinstance(value, str) and value in REPORT_FAILURE_CODES:
+        return value
+    return None
+
+
 def _response_from(answer: Dict[str, Any]) -> "CdkNagWrapperResponse":
     from automated_security_helper.schemas.sarif_schema_model import Result
+    from automated_security_helper.schemas.scanner_output_ingest import (
+        IngestRecord,
+        unreadable_code,
+    )
     from automated_security_helper.utils.cdk_nag_wrapper import CdkNagWrapperResponse
 
+    # Null only when the wrapper made no record for the template (and for an answer
+    # of a child that sends none); any other value is read, with the parts that are
+    # not of the record's own shape left out (IngestRecord.from_summary). A record that
+    # noted nothing arrives as its count of results read.
+    ingest = answer.get("ingest")
+    record = IngestRecord.from_summary(ingest) if ingest is not None else None
     raw_results = answer.get("results")
-    results = (
-        None
-        if raw_results is None
-        else {
-            pack: [Result.model_validate(item) for item in items]
-            for pack, items in raw_results.items()
-        }
-    )
+    results: "Optional[Dict[str, List[Result]]]" = None
+    if raw_results is not None:
+        results = {}
+        for pack, items in raw_results.items():
+            kept = []
+            for index, item in enumerate(items):
+                try:
+                    kept.append(Result.model_validate(item))
+                except Exception as error:
+                    # One finding of the child's answer that the SARIF model
+                    # refuses is left out, counted and named by its place in the
+                    # answer (the pack's name is not kept), and the template's
+                    # other findings are read. The error's text quotes the item,
+                    # so only its kind is noted.
+                    if record is None:
+                        record = IngestRecord()
+                    record.note(
+                        "left_out",
+                        unreadable_code(error),
+                        ("results", "*", index),
+                        rule_id=item.get("ruleId") if isinstance(item, dict) else None,
+                    )
+            results[pack] = kept
     outdir = answer.get("outdir")
     return CdkNagWrapperResponse(
         results=results,
         outdir=Path(outdir) if outdir else None,
         failure=answer.get("failure"),
+        failure_code=_reason_code_named(answer.get("failure_code")),
+        ingest=record,
     )
 
 

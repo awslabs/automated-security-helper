@@ -79,12 +79,21 @@ from automated_security_helper.base.scanner_plugin import (
     redacted_command_record,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactLocation,
     Invocation,
     SarifReport,
+)
+from automated_security_helper.schemas.scanner_output_ingest import (
+    ingest_sarif,
+    read_json_tolerant,
 )
 from automated_security_helper.base.uv_tool_mixin import (
     guarded_values_read,
@@ -100,6 +109,7 @@ from automated_security_helper.utils.subprocess_utils import (
     spawn_run,
 )
 from automated_security_helper.utils.process_env import snapshot_environ
+from automated_security_helper.utils.undecodable_text import text_of_undecodable
 
 # Path to the default ferret-scan config bundled with this plugin
 DEFAULT_FERRET_CONFIG = Path(__file__).parent / "ferret-config.yaml"
@@ -479,7 +489,12 @@ def _link_exclude_patterns(
             raise ScannerError(
                 f"Not running ferret-scan on {Path(target).as_posix()}: {relative!r}: "
                 f"{REASON_LINK_LEAVES_TREE}, and ferret-scan's --exclude cannot carry "
-                "its path, so ferret-scan might read the file it points at."
+                "its path, so ferret-scan might read the file it points at.",
+                reason=FailureReason(
+                    ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                    "its --exclude cannot carry the path of a link that leaves the "
+                    "scanned tree, so it was not run",
+                ),
             )
         pattern = escape_for_pattern(full_path, PatternSyntax.GLOB)
         if substring_match and any(
@@ -488,7 +503,12 @@ def _link_exclude_patterns(
             raise ScannerError(
                 f"Not running ferret-scan on {Path(target).as_posix()}: {relative!r}: "
                 f"{REASON_LINK_LEAVES_TREE}, and ferret-scan's --exclude cannot leave "
-                "out that file alone: another file's path holds its path."
+                "out that file alone: another file's path holds its path.",
+                reason=FailureReason(
+                    ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                    "its --exclude cannot leave out a link that leaves the scanned "
+                    "tree without leaving out another file, so it was not run",
+                ),
             )
         patterns.append(pattern)
         if relative in (directory_links or ()):
@@ -586,6 +606,22 @@ def is_version_compatible(version: str, min_version: str, max_version: str) -> b
     )
 
 
+def _percent_encoded_path(path: str) -> str:
+    """*path* percent-encoded for the join with a base URI, whatever bytes it holds.
+
+    The report is read tolerantly, so a byte that is not UTF-8 reaches this step as
+    the lone surrogate ``surrogateescape`` makes of it, and ``quote`` refuses to
+    encode that. It is encoded as the byte it was, which is how ASH reads a
+    ``file://`` URI back (``unquote(..., errors="surrogateescape")``). A lone
+    surrogate that is no escaped byte is encoded in its record form, the six
+    characters of its escape, so the one file's URI is odd and the report is kept.
+    """
+    try:
+        return quote(path, safe="/", errors="surrogateescape")
+    except UnicodeEncodeError:
+        return quote(text_of_undecodable(path), safe="/")
+
+
 def _resolve_sarif_uri_base_ids(sarif: Any) -> None:
     """Rewrite base-relative artifact URIs in ferret-scan SARIF to absolute ones, in place.
 
@@ -619,7 +655,8 @@ def _resolve_sarif_uri_base_ids(sarif: Any) -> None:
     """
     if not isinstance(sarif, dict):
         return
-    for run in sarif.get("runs") or []:
+    runs = sarif.get("runs")
+    for run in runs if isinstance(runs, list) else []:
         if not isinstance(run, dict):
             continue
         bases = run.get("originalUriBaseIds")
@@ -638,15 +675,31 @@ def _resolve_sarif_uri_base_ids(sarif: Any) -> None:
             base_id = artifact.get("uriBaseId")
             if base_id is None:
                 continue
-            base = bases.get(base_id)
+            # This runs on the tool's raw document, before the reading step that
+            # leaves out what it cannot read: a base id that is not text (a list
+            # or an object cannot even be looked up) or a base whose uri is not
+            # text is left as written, for that step to repair or leave out the
+            # one result it sits in, not raised here with every result lost.
+            base = bases.get(base_id) if isinstance(base_id, str) else None
             base_uri = base.get("uri") if isinstance(base, dict) else None
             uri = artifact.get("uri")
-            if not base_uri or not isinstance(uri, str):
+            if (
+                not isinstance(base_uri, str)
+                or not base_uri
+                or not isinstance(uri, str)
+            ):
                 unresolved = True
                 continue
             if not base_uri.endswith("/"):
                 base_uri += "/"
-            artifact["uri"] = urljoin(base_uri, quote(uri, safe="/"))
+            try:
+                joined = urljoin(base_uri, _percent_encoded_path(uri))
+            except ValueError:
+                # A base that is not a URI at all (an unclosed bracket in the
+                # host, say): the same as a base that cannot be used.
+                unresolved = True
+                continue
+            artifact["uri"] = joined
             del artifact["uriBaseId"]
 
         if not unresolved:
@@ -2030,12 +2083,16 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
         """Execute Ferret scan and return results.
 
         Return convention (matches all built-in ASH scanners):
-            SarifReport — happy path, validated SARIF
+            SarifReport — happy path, validated SARIF that holds a run
             True        — nothing to scan (empty/missing target)
             False       — _pre_scan failed or dependencies not satisfied
-            None        — results file missing or unparseable JSON
-            raise ScannerError — fatal failure, a results file that is not SARIF
-                                 ASH can read included (never the raw document,
+            None        — a link that leads nowhere is all the results path holds
+            raise ScannerError — fatal failure: a run that ended without writing
+                                 its results file (results_not_written), a
+                                 results file that is empty (results_empty) or
+                                 holds no SARIF run (results_no_run), and one
+                                 that is not SARIF ASH can read
+                                 (results_unreadable; never the raw document,
                                  which would reach the reports unmasked)
 
         How ASH records each of these is decided in
@@ -2194,7 +2251,12 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     "ASH's output directories and the links leaving the tree), past "
                     f"the {_EXCLUDE_VALUE_BUDGET} bytes one argument may take, so "
                     "ferret-scan could not be started with them all. Narrow "
-                    "exclude_patterns, or remove or ignore the links."
+                    "exclude_patterns, or remove or ignore the links.",
+                    reason=FailureReason(
+                        ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                        "its --exclude value is past the bytes one argument may "
+                        "take, so it could not be started with them all",
+                    ),
                 )
             ignore_patterns, left_out = _ignore_exclude_patterns(
                 target,
@@ -2280,7 +2342,13 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                         f"pattern are excluded themselves, past the "
                         f"{_EXCLUDE_VALUE_BUDGET} bytes one argument may take, so "
                         "ferret-scan could not be started with them all. Remove "
-                        "the links, or narrow exclude_patterns."
+                        "the links, or narrow exclude_patterns.",
+                        reason=FailureReason(
+                            ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                            f"its --exclude value, with the {link_count} links that "
+                            "leave the scanned tree under ignored paths, is past the "
+                            "bytes one argument may take",
+                        ),
                     )
 
             # Temporarily swap in the extended list for argument resolution, and
@@ -2372,20 +2440,50 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     level=logging.WARNING,
                     append_to_stream="stderr",
                 )
+                # Refused, not returned as no result: the run was accepted above,
+                # so a tool that ended without writing its file is the template's
+                # results_not_written, and the row would otherwise read only
+                # "returned no result". A link left at the path is not that, and
+                # keeps the return.
+                self._refuse_a_results_file_the_tool_never_wrote(results_file)
                 return
 
             scanner_results = None
             try:
-                with open(results_file, "r", encoding="utf-8") as f:
-                    scanner_results = json.load(f)
-            except json.JSONDecodeError as e:
+                # Read as bytes and parsed tolerantly: a byte-order mark, a byte
+                # that is not UTF-8 and a control character inside a string are
+                # read as the tool meant them and noted on the scanner's record.
+                with open(results_file, "rb") as f:
+                    scanner_results = read_json_tolerant(f.read(), self._ingest_record)
+            except (json.JSONDecodeError, RecursionError) as e:
                 self._plugin_log(
                     f"Failed to parse Ferret output as JSON: {e}",
                     target_type=target_type,
                     level=logging.ERROR,
                     append_to_stream="stderr",
                 )
-                return
+                if isinstance(e, RecursionError):
+                    # Valid JSON nested deeper than the decoder reads: the words below
+                    # say the text is not JSON, which it is, so the template's say
+                    # only that ASH cannot read the file.
+                    raise self._results_unreadable_error(e) from e
+                # Refused, not returned as no result: the row would then read only
+                # "returned no result", with the cause left in the log line above.
+                raise ScannerError(
+                    "ferret-scan's results file is not SARIF ASH can read "
+                    "(it is not valid JSON), so its findings could not be graded",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_UNREADABLE,
+                        "its results file is not SARIF ASH can read (it is not "
+                        "valid JSON), so its findings could not be graded",
+                    ),
+                )
+
+            if scanner_results is None:
+                raise ScannerError(
+                    "ferret-scan's results file is empty, so there is nothing to grade",
+                    reason=FailureReason(ReasonCode.RESULTS_EMPTY),
+                )
 
             _resolve_sarif_uri_base_ids(scanner_results)
 
@@ -2394,7 +2492,12 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
             # invocation) is ASH's own and is reported as what it is by the outer
             # handler, not as a results file that is not SARIF.
             try:
-                sarif_report: SarifReport = SarifReport.model_validate(scanner_results)
+                # The smallest out-of-spec part is dropped or rewritten and the
+                # other findings are kept (schemas.scanner_output_ingest); what
+                # cannot be repaired is refused below.
+                sarif_report: SarifReport = ingest_sarif(
+                    scanner_results, self._ingest_record, isolate=True
+                )
             except ValidationError as e:
                 # Not returned as it is: the executor would store the raw document
                 # in additional_reports, outside the masking that keeps matched
@@ -2404,8 +2507,11 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                 raise ScannerError(
                     "ferret-scan's results file is not SARIF ASH can read "
                     f"({e.error_count()} validation error(s)), so its findings "
-                    "could not be graded"
+                    "could not be graded",
+                    reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
                 )
+            self._say_what_the_ingest_repaired(target_type)
+            self._refuse_a_report_with_no_run(sarif_report)
 
             # Attach scanner details
             sarif_report = attach_scanner_details(
@@ -2436,20 +2542,27 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     for notification in invocation.toolExecutionNotifications or []
                 ]
                 sarif_report.runs[0].invocations = [
-                    Invocation(
-                        commandLine=recorded_command_line,
-                        arguments=recorded_arguments,
-                        startTimeUtc=self.start_time,
-                        endTimeUtc=self.end_time,
-                        executionSuccessful=self.exit_code == 0,
-                        exitCode=self.exit_code,
-                        exitCodeDescription="\n".join(self.errors)
-                        if self.errors
-                        else None,
-                        workingDirectory=ArtifactLocation(
-                            uri=get_shortest_name(input=target),
-                        ),
-                        toolExecutionNotifications=notifications or None,
+                    # What reading the file repaired is said in the report as a
+                    # warning, which the not-evaluated gate does not read as a
+                    # failure.
+                    self._noting_the_ingest(
+                        Invocation(
+                            commandLine=recorded_command_line,
+                            arguments=recorded_arguments,
+                            startTimeUtc=self.start_time,
+                            endTimeUtc=self.end_time,
+                            executionSuccessful=(
+                                self.exit_code == 0 and not self._left_a_result_out()
+                            ),
+                            exitCode=self.exit_code,
+                            exitCodeDescription="\n".join(self.errors)
+                            if self.errors
+                            else None,
+                            workingDirectory=ArtifactLocation(
+                                uri=get_shortest_name(input=target),
+                            ),
+                            toolExecutionNotifications=notifications or None,
+                        )
                     )
                 ]
 
@@ -2460,7 +2573,7 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
             # records end_time, and one left from the previous target would give
             # this one an end before its start.
             self.end_time = datetime.now(timezone.utc)
-            raise ScannerError(f"Ferret scan failed: {e}")
+            raise ScannerError(f"Ferret scan failed: {e}", reason=reason_of(e))
 
 
 # ferret-scan owns its scope.engines blocks (validate_suppression_scope and

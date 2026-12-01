@@ -33,15 +33,24 @@ from automated_security_helper.base.scanner_plugin import (
     redacted_command_record,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactLocation,
     Invocation,
     SarifReport,
 )
+from automated_security_helper.schemas.scanner_output_ingest import (
+    ingest_sarif,
+    read_json_tolerant,
+)
 from automated_security_helper.base.uv_tool_mixin import guarded_values_read
-from automated_security_helper.utils.error_text import text_without_values
+from automated_security_helper.utils.error_text import error_text, text_without_values
 from automated_security_helper.utils.log import VERBOSE_LEVEL
 from automated_security_helper.utils.get_shortest_name import get_shortest_name
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
@@ -423,7 +432,11 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     "scanners.trivy-repo.options.module_dir does not name a "
                     "directory: the path it is set to does not exist or is not a "
                     "directory. Fix the path or unset the option; trivy is not run "
-                    "without it."
+                    "without it.",
+                    reason=FailureReason(
+                        ReasonCode.OPTION_REFUSED,
+                        "its module_dir option does not name a directory",
+                    ),
                 )
         if module_dir is None:
             module_dir = empty_tool_directory("trivy-modules", context=self.context)
@@ -476,7 +489,12 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
 
         Returns:
             The SarifReport trivy wrote; True for an empty target; False when trivy
-            cannot run; None when trivy wrote no readable SARIF.
+            cannot run; None when a link that leads nowhere is all the results path
+            holds. A results file that cannot be graded is refused instead, with the
+            reason that says which way: ``results_not_written`` for a run that ended
+            without writing it, ``results_empty``, ``results_no_run`` for SARIF that
+            holds no run, and ``results_unreadable`` for a document that is not valid
+            JSON or not SARIF.
         """
         # Per target; see ScannerPluginBase.scan(). The tool lines too: a failed
         # converted-target run otherwise records the source target's stderr as its
@@ -537,6 +555,10 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         # one guarded read of the values hook, so the handler below re-raises it
         # as it is instead of building a second message from it.
         flagged_refusal: Optional[ScannerError] = None
+        # The reason the error the handler catches carries, read inside the handler:
+        # the error raised after it is built outside the block, and keeps the caught
+        # one as neither its cause nor its context (see the end of this method).
+        caught_reason: Optional[FailureReason] = None
         try:
             target_results_dir = self._require_results_dir().joinpath(target_type)
             results_file = target_results_dir.joinpath("results_sarif.sarif")
@@ -660,64 +682,100 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
 
             # SARIF mode - parse SARIF results
             if Path(results_file).exists():
-                with open(results_file, mode="r", encoding="utf-8") as f:
-                    scanner_results = json.load(f)
+                # Read as bytes and parsed tolerantly: a byte-order mark, a byte
+                # that is not UTF-8 and a control character inside a string are
+                # read as the tool meant them and noted on the scanner's record.
                 try:
-                    sarif_report: SarifReport = SarifReport.model_validate(
-                        scanner_results
+                    with open(results_file, mode="rb") as f:
+                        scanner_results = read_json_tolerant(
+                            f.read(), self._ingest_record
+                        )
+                except (json.JSONDecodeError, RecursionError) as e:
+                    # What the file holds, not whether it is there: a document that
+                    # is not valid JSON, or is nested deeper than the decoder reads,
+                    # is a results file ASH cannot read, and says so as the template
+                    # does. Only these errors: a read that fails for another reason
+                    # keeps going to the handler below.
+                    raise self._results_unreadable_error(e) from e
+                if scanner_results is None:
+                    # An empty file (or a byte-order mark and nothing else) is said
+                    # to be empty, not refused as a document that is not SARIF.
+                    raise ScannerError(
+                        "trivy's results file is empty, so there is nothing to grade",
+                        reason=FailureReason(ReasonCode.RESULTS_EMPTY),
                     )
-                    sarif_report = self._attach_package_identity(sarif_report, target)
-                    sarif_report = self._attach_misconfig_resources(
-                        sarif_report, final_args
+                # Only the validation sits in this try: an error raised after the
+                # SARIF validated (attaching the package identity, building the
+                # invocation) is ASH's own and is reported as what it is by the
+                # handler below, not as a results file that is not SARIF.
+                try:
+                    # The smallest out-of-spec part is dropped or rewritten and
+                    # the other findings are kept (schemas.scanner_output_ingest).
+                    sarif_report: SarifReport = ingest_sarif(
+                        scanner_results, self._ingest_record, isolate=True
                     )
-                    # trivy's own per-result severity, as the builtin trivy scanner
-                    # reports it: without it ASH buckets the CVE rule's last CVSS
-                    # score, which is another package's rating for the same CVE.
-                    sarif_report = self._attach_trivy_severity(sarif_report)
+                except Exception as e:
+                    # Refused, not returned as no result: the row would then read
+                    # only "returned no result". error_text names the field and
+                    # the problem and quotes no input.
+                    raise ScannerError(
+                        "trivy's results file is not SARIF ASH can read, so its "
+                        f"findings could not be graded: {error_text(e)}",
+                        reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
+                    )
+                self._say_what_the_ingest_repaired(target_type)
+                self._refuse_a_report_with_no_run(sarif_report)
+                sarif_report = self._attach_package_identity(sarif_report, target)
+                sarif_report = self._attach_misconfig_resources(
+                    sarif_report, final_args
+                )
+                # trivy's own per-result severity, as the builtin trivy scanner
+                # reports it: without it ASH buckets the CVE rule's last CVSS
+                # score, which is another package's rating for the same CVE.
+                sarif_report = self._attach_trivy_severity(sarif_report)
 
-                    # Attach scanner details for proper identification
-                    sarif_report = attach_scanner_details(
-                        sarif_report=sarif_report,
-                        scanner_name=self._require_config().name,
-                        scanner_version=getattr(self, "tool_version", None),
-                        invocation_details={
-                            "command_line": shown_command,
-                            "arguments": recorded_arguments,
-                            "working_directory": get_shortest_name(input=target),
-                            "start_time": self.start_time.isoformat()
-                            if self.start_time
-                            else None,
-                            "end_time": self.end_time.isoformat()
-                            if self.end_time
-                            else None,
-                            "exit_code": self.exit_code,
-                        },
-                    )
+                # Attach scanner details for proper identification
+                sarif_report = attach_scanner_details(
+                    sarif_report=sarif_report,
+                    scanner_name=self._require_config().name,
+                    scanner_version=getattr(self, "tool_version", None),
+                    invocation_details={
+                        "command_line": shown_command,
+                        "arguments": recorded_arguments,
+                        "working_directory": get_shortest_name(input=target),
+                        "start_time": self.start_time.isoformat()
+                        if self.start_time
+                        else None,
+                        "end_time": self.end_time.isoformat()
+                        if self.end_time
+                        else None,
+                        "exit_code": self.exit_code,
+                    },
+                )
 
-                    if sarif_report.runs:
-                        sarif_report.runs[0].invocations = [
+                if sarif_report.runs:
+                    sarif_report.runs[0].invocations = [
+                        # What reading the file repaired is said in the report as
+                        # a warning, which fails no run.
+                        self._noting_the_ingest(
                             Invocation(
                                 commandLine=recorded_command_line,
                                 arguments=recorded_arguments,
                                 startTimeUtc=self.start_time,
                                 endTimeUtc=self.end_time,
-                                executionSuccessful=self._exit_code_accepted(),
+                                executionSuccessful=(
+                                    self._exit_code_accepted()
+                                    and not self._left_a_result_out()
+                                ),
                                 exitCode=self.exit_code,
                                 exitCodeDescription="\n".join(self.errors),
                                 workingDirectory=ArtifactLocation(
                                     uri=get_shortest_name(input=target),
                                 ),
                             )
-                        ]
-                    return sarif_report
-                except Exception as e:
-                    self._plugin_log(
-                        f"Failed to parse {self.__class__.__name__} results as SARIF: {str(e)}",
-                        target_type=target_type,
-                        level=logging.ERROR,
-                        append_to_stream="stderr",
-                    )
-                    return
+                        )
+                    ]
+                return sarif_report
             else:
                 self._plugin_log(
                     f"No results file found at {results_file}",
@@ -725,6 +783,12 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     level=logging.WARNING,
                     append_to_stream="stderr",
                 )
+                # Refused, not returned as no result: the run was accepted above,
+                # so a tool that ended without writing its file is the template's
+                # results_not_written, and the row would otherwise read only
+                # "returned no result". A link left at the path is not that, and
+                # keeps the return.
+                self._refuse_a_results_file_the_tool_never_wrote(results_file)
                 return None
 
         except Exception as e:
@@ -737,6 +801,7 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
             # generic failed text when the values hook gave no usable answer.
             if e is flagged_refusal:
                 raise
+            caught_reason = reason_of(e)
             # Redacted, as the syft scanner's catch-all is: the text can quote a
             # path the configuration read from the environment (an OSError naming
             # the TRIVY_SECRET_CONFIG or TRIVY_IGNOREFILE file). Through the same
@@ -759,4 +824,6 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         # traceback while leaving it readable on the object. Every other exit of
         # the try body returns, so this line is reached from the except alone; a
         # future exit that falls through gets the generic text, not an unbound name.
-        raise ScannerError(failure or "Trivy scan failed")
+        # Its reason is carried over by hand, since reason_of cannot reach it from
+        # the new error.
+        raise ScannerError(failure or "Trivy scan failed", reason=caught_reason)

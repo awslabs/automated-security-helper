@@ -47,7 +47,11 @@ from automated_security_helper.config.mcp_sandbox import config_is_client_suppli
 from automated_security_helper.config.path_trust import honored_path, resolved_path
 from automated_security_helper.core.constants import ASH_ASSETS_DIR
 from automated_security_helper.core.enums import OfflineStrategy
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+)
 from automated_security_helper.models.core import (
     IgnorePathWithReason,
     ToolExtraArg,
@@ -305,9 +309,48 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
     # (_resolve_configured_rules); the offline and online branches and the refusal
     # read this instead of resolving again, so path trust runs and warns once.
     _configured_rules: Optional[_ConfiguredRules] = PrivateAttr(default=None)
+    # The reason code recorded with ``dependency_unavailable_reason``, as a
+    # ``(reason, code)`` pair: the code only counts while the reason it was recorded
+    # with is still the reason (see ``_unavailable_code``), so a reason another
+    # writer sets later is never filed under this one's code.
+    _unavailable_with: Optional[tuple[str, str]] = PrivateAttr(default=None)
 
     # ---------------------------------------------------------------
     # Hooks subclasses override
+
+    def _record_unavailable(self, reason: str, code: str) -> None:
+        """Record why the scanner declines, and the kind of refusal it is.
+
+        ``dependency_unavailable_reason`` is the text the MISSING row shows; the code
+        is what the scan-time guard files if the scanner is dispatched anyway
+        (``_dependency_refusal``). The guard used to file every reason as an
+        offline rule cache that is not usable, whatever set it.
+        """
+        self.dependency_unavailable_reason = reason
+        self._unavailable_with = (reason, code)
+
+    def _record_tool_unusable(self, reason: str) -> None:
+        """Record that the scanner declines because the copy of its tool ASH found
+        cannot be run (one inside the scanned tree, or one it could not verify), as
+        ``tool_not_usable``. The subclasses call this, so only the base imports the
+        reason codes."""
+        self._record_unavailable(reason, ReasonCode.TOOL_NOT_USABLE)
+
+    def _unavailable_code(self) -> str:
+        """The code recorded with the current reason, or ``run_failed`` for a reason
+        that was set without one."""
+        recorded = self._unavailable_with
+        if recorded is not None and recorded[0] == self.dependency_unavailable_reason:
+            return recorded[1]
+        return ReasonCode.RUN_FAILED
+
+    def _dependency_refusal(self) -> ScannerError:
+        """The error a scan-time guard raises for a reason construction recorded."""
+        return ScannerError(
+            self.dependency_unavailable_reason,
+            reason=FailureReason(self._unavailable_code()),
+        )
+
     # ---------------------------------------------------------------
 
     def cache_dir_env_var(self) -> str:
@@ -723,14 +766,15 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
             # operator how to fix a real misconfiguration: the remediation text
             # travels with the answer rather than being reconstructed by the
             # reader.
-            self.dependency_unavailable_reason = (
+            self._record_unavailable(
                 f"{scanner_label} is running in offline mode but no rule cache was found. "
                 f"Set ${cache_env} to a directory containing .yaml/.yml rule files. "
                 "Run `ash container build --offline` to pre-warm the cache in the image, "
                 "or, while online, download each ruleset from "
                 "https://semgrep.dev/c/<ruleset> into that directory and record the "
                 "time in .ash-rules-fetched-at. See 'Seeding the semgrep and opengrep "
-                "rule cache' in docs/content/docs/advanced-usage.md."
+                "rule cache' in docs/content/docs/advanced-usage.md.",
+                ReasonCode.OFFLINE_RULE_CACHE_UNUSABLE,
             )
             ASH_LOGGER.warning(self.dependency_unavailable_reason)
             # No cache `--config` to append, so nothing further to configure. The
@@ -747,12 +791,13 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
         if not self._cache_dir_is_passable(cache_abs, cache_env):
             # Recorded, not raised, as the missing-cache reason above is: the
             # scanner exists and declines, and the MISSING row says why.
-            self.dependency_unavailable_reason = (
+            self._record_unavailable(
                 f"{scanner_label} is running in offline mode, but ${cache_env} names "
                 "a rule cache inside the scanned tree, or one an MCP client "
                 "delivered, which ASH does not hand to the tool: the scanned "
                 "repository must not choose the rules it is scanned with. Point "
-                f"${cache_env} at a directory outside the scanned tree."
+                f"${cache_env} at a directory outside the scanned tree.",
+                ReasonCode.OFFLINE_RULE_CACHE_UNUSABLE,
             )
             ASH_LOGGER.warning(self.dependency_unavailable_reason)
             return
@@ -784,7 +829,11 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
         rules = self._configured()
         if rules.kind not in ("refused", "missing"):
             return False
-        self.dependency_unavailable_reason = (
+        # A value that resolves to nothing is a file that does not exist; one that
+        # resolves to a place ASH may not pass (inside the scanned tree, a git
+        # checkout) is an option ASH refuses. The refusal runs online and offline,
+        # so neither is about the offline cache.
+        self._record_unavailable(
             f"{self._config_option_key()} names rules ASH cannot pass to the tool: "
             f"{rules.detail}. The scan does not run under other rules in its place. "
             "Name a rules file or directory outside the scanned tree from an operator "
@@ -792,7 +841,10 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
             "and the scanned directory, given with --config or ASH_CONFIG; a rules "
             "repository checked out elsewhere is admitted from such a source), a "
             "registry ruleset (auto, p/<ruleset>, r/<rule>, s/<snippet>), one of the "
-            "tool's own config spellings, or a URL."
+            "tool's own config spellings, or a URL.",
+            ReasonCode.CONFIG_FILE_MISSING
+            if rules.kind == "missing"
+            else ReasonCode.OPTION_REFUSED,
         )
         ASH_LOGGER.warning(self.dependency_unavailable_reason)
         return True
@@ -909,12 +961,13 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
         # should not depend on it, and a second caller (an installer probe, a
         # plugin-inventory path, an out-of-tree orchestrator) would not inherit it.
         if self.dependency_unavailable_reason:
-            raise ScannerError(self.dependency_unavailable_reason)
+            raise self._dependency_refusal()
 
         if self.results_dir is None:
             raise ScannerError(
                 f"{self.__class__.__name__} has no results_dir; it must be set by "
-                "model_post_init before a scan is executed."
+                "model_post_init before a scan is executed.",
+                reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
             )
         target_results_dir = self.results_dir.joinpath(target_type)
         results_file = target_results_dir.joinpath("results_sarif.sarif")
@@ -1234,15 +1287,22 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
         gave none (``NO_SKIP_REASON``). None scanned otherwise means nothing below
         the target is in a language the rules cover, or every such file is one the
         tool's own defaults or ASH's exclusions leave out, which the executor grades
-        SKIPPED (``targets_attempted`` 0). An absent or unreadable paths file leaves
-        the count unset (no claim).
+        SKIPPED (``targets_attempted`` 0). A paths file that cannot be read leaves
+        the count unset (no claim) and is warned about once
+        (``_note_an_unreadable_paths_file``). With no result in the SARIF either,
+        nothing says the tool scanned a file, and the scan is refused: only a
+        readable list reaches the refusals above, so an empty report beside a list
+        that was never written would otherwise be graded PASSED.
 
         Raises:
             ScannerError: When ``--exclude`` patterns left out every file the tool
                 found, when the tool could not parse or did not read a file it
-                found, or when it skipped a file for an unknown reason.
+                found, when it skipped a file for an unknown reason, or when its
+                paths file cannot be read and its SARIF holds no result.
         """
-        paths = _read_paths_output(final_args)
+        paths, unreadable = _read_paths_output(final_args)
+        if unreadable is not None:
+            self._note_an_unreadable_paths_file(unreadable, sarif_report, target)
         if paths is not None:
             scanned = paths.get("scanned")
             skipped = paths.get("skipped")
@@ -1307,7 +1367,12 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
                         raise ScannerError(
                             f"{where}: its --exclude patterns left out all "
                             f"{len(excluded)} files it found, so its result says "
-                            "nothing about them."
+                            "nothing about them.",
+                            reason=FailureReason(
+                                ReasonCode.NOTHING_SCANNED,
+                                f"its --exclude patterns left out all {len(excluded)} "
+                                "files it found",
+                            ),
                         )
                     # No operator pattern on the command, so the match is against an
                     # exclusion ASH added and does not recognize as its own here.
@@ -1318,7 +1383,12 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
                         f"{where}: an --exclude pattern ASH does not recognize as its "
                         f"own left out all {len(excluded)} files it found ({shown}"
                         f"{', ...' if len(not_ignored) > 3 else ''}), so its result "
-                        "says nothing about them."
+                        "says nothing about them.",
+                        reason=FailureReason(
+                            ReasonCode.NOTHING_SCANNED,
+                            "an --exclude pattern ASH does not recognize as its own "
+                            f"left out all {len(excluded)} files it found",
+                        ),
                     )
                 # Grouped by the LOWERCASED reason, once, so every test below
                 # reads the same spelling: three of the tool's own spellings are
@@ -1337,7 +1407,12 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
                         f"{where}: it found {count} file(s) in a language its rules "
                         "cover and could not parse them "
                         f"(skipped: {', '.join(sorted(unparsed))}), so its result "
-                        "says nothing about them."
+                        "says nothing about them.",
+                        reason=FailureReason(
+                            ReasonCode.FILES_NOT_READ,
+                            f"it found {count} file(s) in a language its rules cover "
+                            "and could not parse them",
+                        ),
                     )
                 unread = [r for r in by_reason if r in UNREAD_SKIP_REASONS]
                 if unread:
@@ -1352,7 +1427,11 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
                         "under which a target holding only such files is graded "
                         "SKIPPED. The tool's size limit is not configurable through "
                         "ASH, and an exclude pattern of this scanner is read as the "
-                        "operator's patterns, which keeps the scan refused."
+                        "operator's patterns, which keeps the scan refused.",
+                        reason=FailureReason(
+                            ReasonCode.FILES_NOT_READ,
+                            f"it did not read {count} file(s) it found",
+                        ),
                     )
                 unknown = sorted(r for r in by_reason if r not in KNOWN_SKIP_REASONS)
                 if unknown:
@@ -1361,7 +1440,12 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
                         f"{where}: it skipped {count} file(s) for a reason this "
                         f"version of ASH does not know ({', '.join(unknown)}), so "
                         "whether a rule covers them cannot be told, and its result "
-                        "says nothing about them."
+                        "says nothing about them.",
+                        reason=FailureReason(
+                            ReasonCode.FILES_NOT_READ,
+                            f"it skipped {count} file(s) for a reason this version "
+                            "of ASH does not know",
+                        ),
                     )
                 self.targets_attempted = 0
                 if excluded:
@@ -1389,6 +1473,44 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
                     level=logging.INFO,
                 )
         return super()._post_process_sarif(sarif_report, final_args, target)
+
+    def _note_an_unreadable_paths_file(
+        self, problem: str, sarif_report, target: Path
+    ) -> None:
+        """Warn once that the tool's list of scanned files cannot be read, and refuse
+        the scan when its SARIF holds no result either.
+
+        ``problem`` is the cause ``_read_paths_output`` named, and the warning says
+        it in words: no path of the file and nothing from inside it. A SARIF with a
+        result in it proves the tool scanned something, so its findings and status
+        stand. One with no result, beside a list that cannot be read, is a scan of
+        nothing as far as ASH can tell, and graded as it was it would read as a
+        clean one. It is refused under the code the other refusals of a scan of
+        nothing use (``nothing_scanned``), in a sentence that names what could not
+        be read.
+
+        Raises:
+            ScannerError: When the SARIF holds no result.
+        """
+        phrase = _PATHS_FILE_PROBLEMS.get(problem, "could not be read")
+        self._plugin_log(
+            f"The list of the files {self.command} scanned {phrase}, so ASH cannot "
+            "tell how many it scanned.",
+            level=logging.WARNING,
+            target_type=self._scan_target_type,
+        )
+        if _holds_a_result(sarif_report):
+            return
+        raise ScannerError(
+            f"{self.command}'s list of the files it scanned {phrase} and its SARIF "
+            "report holds no result, so its result says nothing about the files "
+            f"below {Path(target).as_posix()}.",
+            reason=FailureReason(
+                ReasonCode.NOTHING_SCANNED,
+                f"its tool's list of the files it scanned {phrase}, so its result "
+                "with no finding says nothing about the files it was given",
+            ),
+        )
 
 
 #: The ``--config`` spellings that name the tools' rule registry rather than a path:
@@ -1560,6 +1682,26 @@ _PATHS_OUTPUT_FLAG = "--json-output"
 #: The largest scanned-paths JSON read.
 _PATHS_OUTPUT_READ_LIMIT = 64 * 1024 * 1024
 
+#: Why the file named by ``--json-output`` cannot be read, by the cause
+#: ``_read_paths_output`` gives, as the words that finish "the list of the files it
+#: scanned ..." in the log line and in the row's reason. They hold no path and
+#: nothing from the file.
+_PATHS_FILE_PROBLEMS: Dict[str, str] = {
+    "missing": "is missing",
+    "unreadable": "could not be read",
+    "not_a_file": "is not a regular file",
+    "too_large": "is too large to read",
+    "empty": "is empty",
+    "too_deep": "is nested too deeply to read",
+    "not_json": "is not JSON",
+    "no_paths": "holds no paths object",
+}
+
+
+def _holds_a_result(sarif_report: Any) -> bool:
+    """Whether any run of ``sarif_report`` lists a result."""
+    return any(run.results for run in sarif_report.runs)
+
 
 def _skip_reason(entry: dict) -> str:
     """The lowercased ``reason`` of one ``paths.skipped`` entry, or
@@ -1573,12 +1715,19 @@ def _skip_reason(entry: dict) -> str:
     return str(reason).lower()
 
 
-def _read_paths_output(final_args: List[str]) -> Optional[dict]:
-    """The ``paths`` object of the ``--json-output`` file named in ``final_args``.
+def _read_paths_output(
+    final_args: List[str],
+) -> Tuple[Optional[dict], Optional[str]]:
+    """The ``paths`` object of the ``--json-output`` file named in ``final_args``,
+    and why there is none.
 
-    None when no such flag was passed, or the file is missing, not a regular file,
-    larger than _PATHS_OUTPUT_READ_LIMIT, or not the JSON the tools write. Opened
-    without following a link at its name.
+    ``(paths, None)`` when the file holds one. ``(None, None)`` when no such flag
+    was passed: nothing was asked of the tool, so nothing is missing. ``(None,
+    cause)`` when the flag was passed and the file cannot be read, with ``cause`` a
+    key of ``_PATHS_FILE_PROBLEMS``: the file is missing, cannot be opened or read,
+    is not a regular file, is larger than _PATHS_OUTPUT_READ_LIMIT, is empty, is
+    nested deeper than the decoder reads, is not JSON, or is JSON with no ``paths``
+    object. Opened without following a link at its name.
     """
     import json
     import stat
@@ -1586,22 +1735,39 @@ def _read_paths_output(final_args: List[str]) -> Optional[dict]:
     prefix = f"{_PATHS_OUTPUT_FLAG}="
     named = [arg[len(prefix) :] for arg in final_args if str(arg).startswith(prefix)]
     if not named:
-        return None
+        return None, None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(named[-1], flags)
+    except FileNotFoundError:
+        return None, "missing"
     except OSError:
-        return None
+        return None, "unreadable"
     try:
         with os.fdopen(fd, "rb") as handle:
             status = os.fstat(handle.fileno())
-            if (
-                not stat.S_ISREG(status.st_mode)
-                or status.st_size > _PATHS_OUTPUT_READ_LIMIT
-            ):
-                return None
-            data = json.loads(handle.read().decode("utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return None
+            if not stat.S_ISREG(status.st_mode):
+                return None, "not_a_file"
+            if status.st_size > _PATHS_OUTPUT_READ_LIMIT:
+                return None, "too_large"
+            raw = handle.read()
+    except IsADirectoryError:
+        # A directory opens for reading on POSIX hosts; wrapping it as a file object
+        # is what refuses it.
+        return None, "not_a_file"
+    except OSError:
+        return None, "unreadable"
+    if not raw.strip():
+        return None, "empty"
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except RecursionError:
+        # Nested past what the decoder reads: a read that could not be made, as a
+        # syntax error is, and not a crash of the scan.
+        return None, "too_deep"
+    except ValueError:
+        return None, "not_json"
     paths = data.get("paths") if isinstance(data, dict) else None
-    return paths if isinstance(paths, dict) else None
+    if not isinstance(paths, dict):
+        return None, "no_paths"
+    return paths, None

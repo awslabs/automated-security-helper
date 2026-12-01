@@ -37,6 +37,7 @@ from automated_security_helper.utils.cfn_template_model import (
 )
 from automated_security_helper.utils.get_shortest_name import get_shortest_name
 from automated_security_helper.schemas.sarif_schema_model import Location
+from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from cfn_tools import dump_yaml
 from automated_security_helper.utils.log import ASH_LOGGER, MARKUP, escape_markup
 from automated_security_helper.utils.process_env import (
@@ -47,6 +48,19 @@ from automated_security_helper.utils.subprocess_utils import (
     lookup_for_scan,
     names_a_location,
     started_from_working_directory,
+)
+
+#: Why a validation report could not be graded, as the strings of the ``ReasonCode``
+#: values the scanner files for it. ``ReasonCode`` lives in ``core``, which ``utils`` may
+#: not import, so this module spells the four it gives and a test holds each equal to
+#: its code.
+REPORT_NOT_WRITTEN = "results_not_written"
+REPORT_EMPTY = "results_empty"
+REPORT_UNREADABLE = "results_unreadable"
+REPORT_NO_RUN = "results_no_run"
+#: Every code this module gives a failure, for a reader that takes one from outside it.
+REPORT_FAILURE_CODES = frozenset(
+    {REPORT_NOT_WRITTEN, REPORT_EMPTY, REPORT_UNREADABLE, REPORT_NO_RUN}
 )
 
 
@@ -84,6 +98,22 @@ class CdkNagWrapperResponse:
     entry at all, so the ``{pack: []}`` shape for a clean evaluation is re-materialized from
     the wrapper's own record of the pack's completed ``validate()`` -- see
     :func:`_build_nag_pack` and :func:`_violations_from_validation_report`.
+
+    ``failure_code`` is the reason code (one of ``REPORT_FAILURE_CODES``, each a
+    ``ReasonCode`` value) that says why the validation report could not be graded, for
+    a failure that is the report's own: no file was written, it holds nothing, it
+    cannot be read, or it names no pack that ran.
+    It is None for every other failure (the template could not be modeled, no pack was
+    registered, a pack reported failure while others evaluated the template, cdk-nag
+    could not be imported), and for a response with no failure. It is kept beside
+    ``failure``, not inside it, because it has to cross the worker's process boundary
+    and the failure text crosses as text.
+
+    ``ingest`` is what reading the validation report repaired (a rule name or
+    description that is not text), and how many results it held, when it was read: the
+    record the scanner adds to its own, since the report is read here, in the worker's
+    process, and not where the scanner's record is kept. The count is there even when
+    nothing was repaired.
     """
 
     def __init__(
@@ -92,11 +122,15 @@ class CdkNagWrapperResponse:
         outdir: Path | None = None,
         template: CloudFormationTemplateModel | None = None,
         failure: str | None = None,
+        ingest: IngestRecord | None = None,
+        failure_code: str | None = None,
     ):
         self.results = results
         self.outdir = outdir
         self.template = template
         self.failure = failure
+        self.failure_code = failure_code
+        self.ingest = ingest
 
 
 _env_lock = threading.Lock()
@@ -562,6 +596,13 @@ NOT_EVALUATED = "Not-Evaluated"
 # prefix means that stops being load-bearing -- if it ever flips, detection keeps working
 # instead of silently reverting to reporting these as critical findings.
 _UNEVALUATED_DESCRIPTION_PREFIX = "Rule threw an error during validation."
+
+# What a violation's description reads as when the report holds one that is not text
+# (a list, an object, a fraction): the one sentence, the same for every rule, since
+# nothing of the rule's own can be read from it. The finding stays, as a violation.
+_UNREADABLE_DESCRIPTION = (
+    "cdk-nag reported this violation without a description ASH can read."
+)
 
 
 def _compliance_for_violation(description: str) -> str:
@@ -1093,6 +1134,55 @@ def _plugin_error_text(plugin_report: Mapping) -> str:
 #: and the scanner does not count it as a pack that evaluated a template.
 CDK_OWN_PLUGIN_NAME = "CloudFormation Validate"
 
+#: A byte-order mark as the text a UTF-8 read gives it (U+FEFF), made from its bytes so
+#: the character itself is not in this file.
+_BOM_TEXT = b"\xef\xbb\xbf".decode("utf-8")
+
+
+class _ReportFailure(str):
+    """Why a validation report could not be read, as text, with the reason code.
+
+    A ``str`` equal to the sentence the caller logs and records, so each caller that
+    prints, compares or joins it is unchanged. ``code`` is the ``ReasonCode`` value for
+    a failure that is the report file's own (see
+    :func:`_violations_from_validation_report`) and None for the others. A caller that
+    has to tell a report that was never written from one that holds nothing reads it;
+    before it, the text was all there was.
+
+    Made by :meth:`of`, which sets ``code`` on an instance ``str`` has built from the
+    text: the class defines no ``__new__``. A copy or a pickle carries the code in its
+    slot, with the text from ``str``'s own reduction.
+    """
+
+    __slots__ = ("code",)
+
+    code: str | None
+
+    @classmethod
+    def of(cls, text: str, code: str | None = None) -> "_ReportFailure":
+        """The failure reading *text*, for the reason *code* (None when it has none)."""
+        failure = cls(text)
+        failure.code = code
+        return failure
+
+
+def _unparsable_report_code(error: BaseException, text: str | None) -> str | None:
+    """The reason code for a validation report the read or the parse refused, or None.
+
+    *text* is what the file held, or None when it could not be read as text. A file that
+    could not be opened or read (a directory at the path, a refused permission) says
+    nothing about what it holds, so it has no code, as the scanner template gives a
+    link, a FIFO or a directory at its results path none. Text that is empty, only
+    white space, or only a byte-order mark holds nothing: ``results_empty``. Any other
+    text that is not JSON, bytes that are not UTF-8, and a document nested deeper than
+    the decoder reads are a report ASH cannot read: ``results_unreadable``.
+    """
+    if isinstance(error, OSError):
+        return None
+    if text is not None and not text.removeprefix(_BOM_TEXT).strip():
+        return REPORT_EMPTY
+    return REPORT_UNREADABLE
+
 
 def _violations_from_validation_report(
     report_path: Path,
@@ -1100,7 +1190,8 @@ def _violations_from_validation_report(
     every_requested_named: bool = True,
     unnamed_requested: int = 0,
     validate_outcomes: Mapping[str, Mapping] | None = None,
-) -> tuple[Dict[str, List["_NagFinding"]], str | None]:
+    record: IngestRecord | None = None,
+) -> tuple[Dict[str, List["_NagFinding"]], _ReportFailure | None]:
     """Read CDK's policy validation report into per-pack normalized finding dicts.
 
     Returns ``(per_pack, failure)``. ``failure`` is None when the report was read, and a short
@@ -1108,6 +1199,25 @@ def _violations_from_validation_report(
     because the caller has to be able to tell "no violations" from "no report", and those two
     are indistinguishable in ``per_pack`` -- both are falsy. Logging alone left the scanner
     reading an empty dict and reporting a clean scan; see :class:`CdkNagWrapperResponse`.
+
+    ``failure`` is a ``str`` that also carries ``code``, the ``ReasonCode`` value that
+    says which way the report's own file failed, so the scanner's row can say it:
+
+    - nothing at the path: ``results_not_written`` (a dangling link there is something
+      to look at, so it has no code; a link to a regular file is followed and read like
+      the file);
+    - text that is empty, only white space or only a byte-order mark, and JSON ``null``:
+      ``results_empty``;
+    - text that is not JSON, bytes that are not UTF-8, a document nested deeper than
+      the decoder reads, a JSON value that is not an object, and a truthy list of plugin
+      reports that is not a list: ``results_unreadable`` (a file that could not be read
+      at all, as a directory at the path cannot, has no code);
+    - a report that lists no plugin, with no requested pack's own run showing that it
+      evaluated the template: ``results_no_run``. A falsy value in the list's place
+      (an empty object, empty text, zero, ``false``) is no plugin listed, so it is
+      this case and not the one above;
+    - a pack that failed, or a requested pack with no entry: no code. The rest of the
+      report was read, so the template's reason stays that no rule was evaluated.
 
     Two more readings of the report set ``failure``, and both used to read as a clean
     evaluation. A plugin entry whose conclusion is not ``success`` and that lists no
@@ -1148,6 +1258,13 @@ def _violations_from_validation_report(
     ``IPolicyValidationPlugin`` implementations rather than aspects, and their output lands in
     a single ``validation-report.json`` written by CDK, keyed by plugin.
 
+    A violation whose ``ruleName`` or ``description`` is not text used to fail the
+    template (an ``AttributeError`` out of the description check, or a rule id the
+    SARIF model refused). An integer is written as its text, and a description of any
+    other kind is the fixed sentence ``_UNREADABLE_DESCRIPTION`` (a rule name of any
+    other kind is empty, as a missing one is); each is noted on *record*, when one is
+    given, with its path in the validation report, and the finding is kept.
+
     The returned shape deliberately matches the fields the downstream mapping already
     consumes, so the resource lookup and template line-number search are reused rather than
     rewritten. That mapping depends on the last path segment of the construct path being the
@@ -1164,14 +1281,23 @@ def _violations_from_validation_report(
             "evaluated, so this template was NOT scanned."
         )
         ASH_LOGGER.error(reason)
-        return {}, reason
+        # A link left at the path is not a report the run never wrote: one that points
+        # nowhere reads as absent above, and is something to look at, so it has no code.
+        return {}, _ReportFailure.of(
+            reason,
+            None if os.path.lexists(report_path) else REPORT_NOT_WRITTEN,
+        )
 
+    # What the file held, kept for the code a failed parse is given: an empty file and a
+    # file that is not JSON both fail the parse, and only the text tells them apart.
+    text: str | None = None
     try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        text = report_path.read_text(encoding="utf-8")
+        report = json.loads(text)
     except Exception as exc:
         reason = f"Could not parse cdk-nag validation report {report_path}: {exc}"
         ASH_LOGGER.error(reason)
-        return {}, reason
+        return {}, _ReportFailure.of(reason, _unparsable_report_code(exc, text))
 
     # A file holding literal ``null`` is valid JSON that decodes to None, and a bare
     # ``report.get(...)`` on it raises AttributeError out of the scanner rather than reporting
@@ -1183,9 +1309,15 @@ def _violations_from_validation_report(
             f"(got {type(report).__name__}). No violations could be read from it."
         )
         ASH_LOGGER.error(reason)
-        return {}, reason
+        # ``null`` is what a file with nothing to say decodes to, as the scanner
+        # template reads it; any other value is a document of the wrong kind.
+        return {}, _ReportFailure.of(
+            reason, REPORT_EMPTY if report is None else REPORT_UNREADABLE
+        )
 
     per_pack: Dict[str, List[_NagFinding]] = {}
+    # A caller that wants no record gets one that is thrown away.
+    ingest = record if record is not None else IngestRecord()
     failed_packs: List[str] = []
     # The same packs without their recorded error text, for the logged reason.
     failed_labels: List[str] = []
@@ -1204,8 +1336,8 @@ def _violations_from_validation_report(
             "from it."
         )
         ASH_LOGGER.error(reason)
-        return {}, reason
-    for plugin_report in plugin_reports:
+        return {}, _ReportFailure.of(reason, REPORT_UNREADABLE)
+    for plugin_index, plugin_report in enumerate(plugin_reports):
         if not isinstance(plugin_report, Mapping):
             # Said out loud, as every other unreadable piece of the report is: an
             # entry no reader can take apart is one pack's rules unaccounted for.
@@ -1294,19 +1426,44 @@ def _violations_from_validation_report(
         # indistinguishable from one that ran and found nothing. The failed pack is
         # carried by ``failure`` instead.
         entry_rows: List[_NagFinding] = []
-        for violation in violations:
+        for violation_index, violation in enumerate(violations):
+            violation_place = (
+                "pluginReports",
+                plugin_index,
+                "violations",
+                violation_index,
+            )
+            ingest.results_read += 1
             if not isinstance(violation, Mapping):
                 # The top level and the plugin entries were type-checked; a violation
                 # that is not an object raised AttributeError out of the wrapper, which
                 # the scanner recorded as a failed template with a Python error for a
-                # reason. Skipped and said, as a construct with no path is.
+                # reason. Skipped and said, as a construct with no path is, and left
+                # out on the record, so the template does not read as one that
+                # reported everything.
                 ASH_LOGGER.warning(
                     f"cdk-nag pack '{pack_label}' lists a violation that is "
                     f"{type(violation).__name__}, not an object, so it is not reported"
                 )
+                ingest.note("left_out", "result_unreadable:model_type", violation_place)
                 continue
-            rule_id = violation.get("ruleName") or ""
-            rule_info = violation.get("description") or ""
+            # A rule name or a description that is not text raised out of the
+            # description check below or was refused by the SARIF model, and the
+            # template failed with it: each is read as text where it can be, and
+            # the finding is kept.
+            rule_id = ingest.text_or(
+                violation.get("ruleName") or "",
+                "",
+                (*violation_place, "ruleName"),
+                integers=True,
+            )
+            rule_info = ingest.text_or(
+                violation.get("description") or "",
+                _UNREADABLE_DESCRIPTION,
+                (*violation_place, "description"),
+                rule_id=rule_id,
+                integers=True,
+            )
             rule_level = _normalize_rule_level(violation.get("severity", ""))
             # Decided once per violation rather than per construct: every construct under one
             # violation shares the description, so the state cannot differ between them.
@@ -1333,14 +1490,31 @@ def _violations_from_validation_report(
                     f"constructs as {type(constructs).__name__}, not a list, so its "
                     "violation cannot be placed on a resource and is not reported"
                 )
+                ingest.note(
+                    "left_out",
+                    "result_unreadable:list_type",
+                    (*violation_place, "violatingConstructs"),
+                    rule_id=rule_id,
+                )
                 continue
-            for construct in constructs:
+            for construct_index, construct in enumerate(constructs):
+                construct_place = (
+                    *violation_place,
+                    "violatingConstructs",
+                    construct_index,
+                )
                 if not isinstance(construct, Mapping):
                     ASH_LOGGER.warning(
                         f"cdk-nag rule '{rule_id}' from pack '{pack_label}' cites a "
                         f"construct that is {type(construct).__name__}, not an object, "
                         "so that violation cannot be placed on a resource and is not "
                         "reported"
+                    )
+                    ingest.note(
+                        "left_out",
+                        "result_unreadable:model_type",
+                        construct_place,
+                        rule_id=rule_id,
                     )
                     continue
                 construct_path = construct.get("constructPath") or ""
@@ -1352,6 +1526,12 @@ def _violations_from_validation_report(
                         f"cdk-nag rule '{rule_id}' from pack '{pack_label}' cites a "
                         "construct with no constructPath, so that violation cannot be "
                         "placed on a resource and is not reported"
+                    )
+                    ingest.note(
+                        "left_out",
+                        "result_unreadable:missing",
+                        construct_place,
+                        rule_id=rule_id,
                     )
                     continue
                 entry_rows.append(
@@ -1466,7 +1646,8 @@ def _violations_from_validation_report(
             "evaluated this template."
         )
         ASH_LOGGER.error(reason)
-        return per_pack, reason
+        # A report with no pack that ran is this format's report with no run.
+        return per_pack, _ReportFailure.of(reason, REPORT_NO_RUN)
     missing = [
         name
         for name in (expected_plugins or ())
@@ -1524,7 +1705,9 @@ def _violations_from_validation_report(
         # The returned reason carries each failed pack's recorded error; the logged
         # one names the packs only (see the failed-pack branch above).
         ASH_LOGGER.error(_reason(failed_labels))
-        return per_pack, _reason(failed_packs)
+        # No code: the report was read, and what is wrong is some of its packs, so the
+        # template's reason stays that no rule was evaluated against it.
+        return per_pack, _ReportFailure.of(_reason(failed_packs))
     return per_pack, None
 
 
@@ -2172,12 +2355,16 @@ def run_cdk_nag_against_cfn_template(
             # 2.x produced. Globbing for those files against a v3 install finds nothing and
             # yields an empty result set -- a scan that looks clean because it read the wrong
             # place.
+            # What reading the report repairs is recorded here and handed back on the
+            # response: this runs in the worker's process, not the scanner's.
+            ingest = IngestRecord()
             cdk_nag_report_lines, report_failure = _violations_from_validation_report(
                 Path(app_outdir) / "validation-report.json",
                 expected_plugins=registered_plugin_names,
                 every_requested_named=every_requested_named,
                 unnamed_requested=unnamed_requested,
                 validate_outcomes=validate_outcomes,
+                record=ingest,
             )
 
             if not cdk_nag_report_lines:
@@ -2197,6 +2384,10 @@ def run_cdk_nag_against_cfn_template(
                 outdir=outdir,
                 template=model,
                 failure=report_failure,
+                # Beside the text, which crosses the worker as text only; None for a
+                # report that was read.
+                failure_code=getattr(report_failure, "code", None),
+                ingest=ingest,
             )
         finally:
             sys.stderr = original_stderr

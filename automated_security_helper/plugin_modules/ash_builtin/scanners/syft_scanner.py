@@ -31,8 +31,14 @@ from automated_security_helper.base.scanner_plugin import (
 )
 from automated_security_helper.base.uv_tool_mixin import guarded_values_read
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
+from automated_security_helper.schemas.scanner_output_ingest import ingest_cyclonedx
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
@@ -58,6 +64,19 @@ from automated_security_helper.utils.suppression_matcher import active_ignore_pa
 #: a syft that moved on would have every SBOM refused whole. See
 #: ``schemas/cyclonedx_bom_1_6_schema``.
 CYCLONEDX_SPEC_VERSION = "1.6"
+
+#: The sentence of the ``results_unreadable`` reason for the file syft writes, which
+#: is CycloneDX: the code's own sentence says SARIF.
+SBOM_UNREADABLE_SENTENCE = (
+    "its results file is not CycloneDX ASH can read, so its SBOM could not be recorded"
+)
+
+#: The mark a text file may start with. Spelled by name: the character is invisible.
+_BYTE_ORDER_MARK = "\N{ZERO WIDTH NO-BREAK SPACE}"
+
+#: The keys CycloneDX requires of every BOM. A JSON object that names neither is not
+#: one, whatever else it holds.
+_BOM_KEYS = ("bomFormat", "specVersion")
 
 
 class SdistHarvestOptions(RedactedSection):
@@ -640,6 +659,105 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             f"{self.__class__.__name__} overrides scan() directly."
         )
 
+    def _read_sbom(self, results_file: Path) -> Any:
+        """The document syft wrote, parsed, or the refusal that says why it is not one.
+
+        Called once the run's flagged response and exit code were refused or
+        passed, so the tool ran and its code was accepted. The read is strict UTF-8
+        and strict JSON, has no size bound, and follows a link at the name. A name
+        with nothing at it is a file the tool never wrote, ``results_not_written``,
+        found by the open that failed; a link that goes nowhere stays the error the
+        open raised. A file that holds nothing is ``results_empty``, as the template
+        reads it: no bytes, a byte-order mark, white space, or JSON ``null``. Text
+        that is not valid UTF-8 or JSON, a document nested deeper than the decoder
+        reads, and a valid document after a byte-order mark (json does not read the
+        mark, the template's read does) are ``results_unreadable``, in the words the
+        refusal of a document that is not CycloneDX uses. Where the decoder's own
+        error is the message, its text names a position and, for bytes that are not
+        UTF-8, one byte, and quotes no other part of the file.
+
+        A JSON object that names neither ``bomFormat`` nor ``specVersion`` is not a
+        BOM, and is ``results_unreadable`` as well. Every field of the model has a
+        default, so the ingest would read ``{}``, or an object of nothing but model
+        keys such as ``{"components": []}``, as an SBOM with whatever it lists (none,
+        for those two), and the row would pass. The check is on those two keys and
+        not on ``components``: an object that names either is the tool's own
+        statement, and a BOM with no components is a valid result for a tree with no
+        packages.
+        """
+        text = None
+        try:
+            with open(results_file, mode="r", encoding="utf-8") as f:
+                text = f.read()
+            document = json.loads(text)
+        except FileNotFoundError:
+            self._refuse_a_results_file_the_tool_never_wrote(results_file)
+            raise
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as error:
+            if text is not None and not text.removeprefix(_BYTE_ORDER_MARK).strip():
+                raise ScannerError(
+                    str(error), reason=FailureReason(ReasonCode.RESULTS_EMPTY)
+                ) from error
+            raise ScannerError(
+                str(error),
+                reason=FailureReason(
+                    ReasonCode.RESULTS_UNREADABLE, SBOM_UNREADABLE_SENTENCE
+                ),
+            ) from error
+        if document is None:
+            raise ScannerError(
+                f"{self.__class__.__name__} wrote a results file that holds only "
+                "JSON null, so there is nothing to grade",
+                reason=FailureReason(ReasonCode.RESULTS_EMPTY),
+            )
+        if isinstance(document, dict) and not any(key in document for key in _BOM_KEYS):
+            raise self._sbom_unreadable_error(
+                "a JSON object that names neither bomFormat nor specVersion"
+            )
+        return document
+
+    def _sbom_unreadable_error(self, detail: str) -> ScannerError:
+        """The refusal for a results file that is not CycloneDX ASH can read.
+
+        *detail* says how, in words that quote nothing from the file. The reason is
+        ``results_unreadable`` with the sentence for the file syft writes, which is
+        CycloneDX: the code's own sentence says SARIF.
+        """
+        return ScannerError(
+            f"{self.__class__.__name__} wrote a results file that is not CycloneDX "
+            f"ASH can read ({detail}), so its SBOM could not be recorded",
+            reason=FailureReason(
+                ReasonCode.RESULTS_UNREADABLE, SBOM_UNREADABLE_SENTENCE
+            ),
+        )
+
+    def _ingest_sbom(self, document: Any) -> CycloneDXReport:
+        """*document* as a CycloneDXReport, or the refusal that says it is not one.
+
+        A part the 1.6 model does not define (a key a newer syft writes, an
+        external-reference type added after 1.6, a number where it wants text) is
+        repaired and counted on the scanner's record; a component whose type or
+        name is unreadable is left out, counted and named, and the rest of the SBOM
+        is recorded.
+
+        A document that cannot be read is refused, not returned as it is: the
+        declared result is a CycloneDXReport or a bool, and a raw dict reaches the
+        executor as a result it cannot grade, reported as "not SARIF and carries no
+        status", which names neither syft nor the cause. The refusal gives the
+        error's count, never its text, because the text quotes the document's
+        values. Any other error the ingest raises, one in ASH's own code included,
+        is refused the same way, and its text is not quoted either: the template
+        does quote it around its own ingest, so this is stricter than the template.
+        """
+        try:
+            return ingest_cyclonedx(document, self._ingest_record, isolate=True)
+        except ValidationError as error:
+            raise self._sbom_unreadable_error(
+                f"{error.error_count()} validation error(s)"
+            ) from error
+        except Exception as error:
+            raise self._sbom_unreadable_error("reading it raised an error") from error
+
     def scan(
         self,
         target: Path,
@@ -710,6 +828,10 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
         # one guarded read of the values hook, so the handler below re-raises it
         # as it is instead of building a second message from it.
         flagged_refusal: ScannerError | None = None
+        # The reason the error the handler catches carries, read inside the handler:
+        # the error raised after it is built outside the block, and keeps the caught
+        # one as neither its cause nor its context (see the end of this method).
+        caught_reason: FailureReason | None = None
         try:
             # Absolute, because syft runs from outside the source directory
             # (_working_directory), where a relative path names something else.
@@ -805,22 +927,8 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self._record_target_exit_code(response)
             self._refuse_rejected_exit_code(results_file)
 
-            syft_results = {}
-            with open(results_file, mode="r", encoding="utf-8") as f:
-                syft_results = json.load(f)
-            try:
-                sbom_report = CycloneDXReport.model_validate(syft_results)
-            except ValidationError as e:
-                # Not returned as it is: the declared result is a CycloneDXReport
-                # or a bool, and a raw dict reaches the executor as a result it
-                # cannot grade, reported as "not SARIF and carries no status",
-                # which names neither syft nor the cause. The error's count, not
-                # its text: the text quotes the document's values.
-                raise ScannerError(
-                    f"{self.__class__.__name__} wrote a results file that is not "
-                    f"CycloneDX ASH can read ({e.error_count()} validation "
-                    "error(s)), so its SBOM could not be recorded"
-                )
+            sbom_report = self._ingest_sbom(self._read_sbom(results_file))
+            self._say_what_the_ingest_repaired(target_type)
 
             if target_type == TargetType.CONVERTED:
                 # Components the sdist-lock-harvester materialized carry their
@@ -857,6 +965,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             # hook that raises would replace "timed out" with its own failure.
             if e is flagged_refusal:
                 raise
+            caught_reason = reason_of(e)
             # Redacted, as the module's other error paths are: the text can quote
             # a path the configuration read from the environment. Through the one
             # guarded read of the values hook, so a hook that raises does not
@@ -889,8 +998,9 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
         # Raised outside the except block, so the original exception, whose text
         # is not redacted, is attached to the new one neither as __context__ nor
         # as __cause__: `raise ... from None` would only hide it from the default
-        # traceback while leaving it readable on the object.
-        raise ScannerError(failure)
+        # traceback while leaving it readable on the object. Its reason is carried
+        # over by hand, since reason_of cannot reach it from the new error.
+        raise ScannerError(failure, reason=caught_reason)
 
     def scan_image(
         self,
@@ -952,6 +1062,8 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             return False
 
         flagged_refusal: ScannerError | None = None
+        # Read inside the handler, as scan() does: see the end of this method.
+        caught_reason: FailureReason | None = None
         try:
             from automated_security_helper.utils.image_tool_targets import (
                 stereoscope_sources,
@@ -1063,16 +1175,8 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self._record_target_exit_code(response)
             self._refuse_rejected_exit_code(results_file)
 
-            with open(results_file, mode="r", encoding="utf-8") as f:
-                syft_results = json.load(f)
-            try:
-                sbom_report = CycloneDXReport.model_validate(syft_results)
-            except ValidationError as e:
-                raise ScannerError(
-                    f"{self.__class__.__name__} wrote a results file that is not "
-                    f"CycloneDX ASH can read ({e.error_count()} validation "
-                    "error(s)), so its SBOM could not be recorded"
-                )
+            sbom_report = self._ingest_sbom(self._read_sbom(results_file))
+            self._say_what_the_ingest_repaired(image_target_type)
 
             return sbom_report
 
@@ -1083,6 +1187,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self.end_time = datetime.now(timezone.utc)
             if e is flagged_refusal:
                 raise
+            caught_reason = reason_of(e)
             read = guarded_values_read(self)
             if read.values is None:
                 failure = (
@@ -1105,7 +1210,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
                     "traceback:\n" + traceback_text(e, values=read.values),
                     extra=NO_MARKUP,
                 )
-        raise ScannerError(failure)
+        raise ScannerError(failure, reason=caught_reason)
 
 
 def _demo_main(source_dir: Path, output_dir: Path) -> Path:

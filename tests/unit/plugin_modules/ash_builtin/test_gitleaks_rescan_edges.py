@@ -24,7 +24,12 @@ Each test pins one behavior the scanner lacked:
 * the size pre-filter was stricter than gitleaks' whole-megabyte test;
 * a backslash in a URI was read as a separator on POSIX, and only this run's
   output directory was dropped, not an earlier run's ``.ash/ash_output``;
-* an empty re-scan report, or one without a run, was read as no findings.
+* a re-scan report whose ``runs`` is not a list, a run that is not an object, and a run
+  whose results are not a list were skipped by the merge, so the findings the ignore
+  file hides went unreported and the row graded on the first report alone. An empty
+  report, one without a run, one that is not JSON or not UTF-8, and one nested deeper
+  than the decoder reads were already refused, and each now says which way the report
+  is the problem.
 """
 
 from __future__ import annotations
@@ -52,6 +57,10 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.gitleaks_scan
     gitleaksignore_files,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    ingest_sarif,
+)
 from automated_security_helper.utils.config_trust import record_provenance
 from tests.unit.plugin_modules.ash_builtin.test_gitleaks_scanner import (
     _add_back,
@@ -794,3 +803,156 @@ def test_a_re_scan_report_without_a_run_fails_the_scan(tmp_path, monkeypatch):
     scanner, source = _rescan_writing(tmp_path, monkeypatch, '{"version": "2.1.0"}')
     with pytest.raises(ScannerError, match="no SARIF run"):
         _add_back(scanner, source, _report(), tmp_path)
+
+
+def test_a_re_scan_report_that_is_not_json_fails_the_scan(tmp_path, monkeypatch):
+    """The decoder's error left the re-scan, and the template worded it as a fault of
+    the first run's results file."""
+    scanner, source = _rescan_writing(
+        tmp_path, monkeypatch, '{"version": "2.1.0", "runs": ['
+    )
+    with pytest.raises(ScannerError, match="is not valid JSON"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+def test_a_re_scan_report_nested_deeper_than_the_decoder_reads_fails_the_scan(
+    tmp_path, monkeypatch
+):
+    scanner, source = _rescan_writing(
+        tmp_path, monkeypatch, "[" * 100_000 + "]" * 100_000
+    )
+    with pytest.raises(ScannerError, match="nested deeper than ASH reads"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"runs": "x"}', '{"runs": 1}', '{"runs": {"a": 1}}'],
+    ids=["runs_a_string", "runs_a_number", "runs_an_object"],
+)
+def test_a_re_scan_report_whose_runs_is_not_a_list_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """The merge read it as a report with no run to take a finding from."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="no SARIF run"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": [1]}',
+        '{"runs": [{"results": []}, "x"]}',
+        '{"runs": [{"results": 5}]}',
+        '{"runs": [{"results": {}}]}',
+    ],
+    ids=[
+        "a_run_that_is_a_number",
+        "a_run_that_is_text_after_a_run",
+        "results_a_number",
+        "results_an_empty_object",
+    ],
+)
+def test_a_re_scan_report_with_a_run_the_merge_cannot_read_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """The merge skipped such a run with nothing said, so the findings the ignore file
+    hides went unreported."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="holds a run"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": [{"tool": {}}]}',
+        '{"runs": [{"results": null}]}',
+        '{"runs": [{"results": []}]}',
+    ],
+    ids=["no_results", "results_null", "results_an_empty_list"],
+)
+def test_a_re_scan_report_with_a_run_that_found_nothing_adds_nothing(
+    tmp_path, monkeypatch, text
+):
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    assert _add_back(scanner, source, _report(), tmp_path) == []
+
+
+# --------------------------------------------------------------------------- #
+# What the re-scan cannot key is compared by its text or left to the reading step
+# --------------------------------------------------------------------------- #
+
+
+def _a_result_with_a_uri_that_is_a_list() -> dict:
+    result = _result("app/x.py", "github-pat", 9)
+    result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = ["app/x.py"]
+    return result
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        pytest.param("not an object", id="a_string"),
+        pytest.param(["not", "an", "object"], id="a_list"),
+        pytest.param(_a_result_with_a_uri_that_is_a_list(), id="a_uri_that_is_a_list"),
+        pytest.param(
+            {"ruleId": ["github-pat"], "locations": "app/x.py"}, id="locations_a_string"
+        ),
+    ],
+)
+def test_one_malformed_result_does_not_stop_the_re_scan_or_lose_the_others(
+    tmp_path, monkeypatch, malformed
+):
+    """The re-scan reads every result of the first run's raw document, before the
+    reading step leaves out the result it cannot read. A result it could not read a
+    key from raised there (an AttributeError for one that is not an object, a
+    TypeError for an unhashable value), and the whole report was lost. It now has no
+    key, and is passed on: the re-scan still adds what the ignore file hid, the
+    readable results are kept, and the reading step leaves the one result out and
+    counts it."""
+    hidden = _result("app/x.py", "github-pat", 4)
+    kept = _result("app/x.py", "aws-access-token", 5)
+    scanner, calls = _rescan_harness(tmp_path, monkeypatch, {"app/x.py": [hidden]})
+    source = Path(scanner.context.source_dir)
+    _write(source, "app/x.py")
+    (source / ".gitleaksignore").write_text("app/x.py:github-pat:4\n")
+    raw = _report(kept, malformed)
+
+    results_file = tmp_path / "res" / "gitleaks.sarif"
+    results_file.parent.mkdir()
+    scanner._add_back_gitleaksignore_drops(
+        raw, source, scanner._build_arguments(source, results_file), results_file
+    )
+
+    assert len(calls) == 1
+    rules = [r.get("ruleId") for r in raw["runs"][0]["results"] if isinstance(r, dict)]
+    assert "github-pat" in rules and "aws-access-token" in rules
+    record = IngestRecord()
+    report = ingest_sarif(raw, record, isolate=True)
+    assert sorted(r.ruleId for r in report.runs[0].results) == [
+        "aws-access-token",
+        "github-pat",
+    ]
+    assert record.left_out == 1
+    assert record.results_read == 3
+
+
+def test_a_report_that_is_not_an_object_with_runs_is_left_to_the_reading_step(
+    tmp_path, monkeypatch
+):
+    """A document of another shape has nothing to add the re-scan's results to:
+    the add-back returns, and the reading step that follows refuses it."""
+    scanner, calls = _rescan_harness(tmp_path, monkeypatch, {})
+    source = Path(scanner.context.source_dir)
+    _write(source, "app/x.py")
+    (source / ".gitleaksignore").write_text("app/x.py:github-pat:4\n")
+    results_file = tmp_path / "res" / "gitleaks.sarif"
+    results_file.parent.mkdir()
+    args = scanner._build_arguments(source, results_file)
+
+    for raw in (["a list"], {"runs": "x"}, {"runs": ["x"]}, {"runs": [{"results": 5}]}):
+        scanner._add_back_gitleaksignore_drops(raw, source, args, results_file)
+
+    assert calls == []

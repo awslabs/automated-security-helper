@@ -31,7 +31,12 @@ import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugin_modules.ash_snyk_plugins import snyk_code_scanner
 from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
     SnykCodeScanner,
@@ -315,12 +320,14 @@ def test_a_results_file_left_by_an_earlier_run_is_not_read_as_this_runs(context)
     with patch.object(
         SnykCodeScanner, "_run_subprocess", autospec=True, side_effect=writes_nothing
     ):
-        result = scanner.scan(target=context.source_dir, target_type="source")
+        with pytest.raises(ScannerError) as raised:
+            scanner.scan(target=context.source_dir, target_type="source")
 
     # The path cleared is the one snyk is given, read from the argv rather than
     # assumed from another scanner's layout.
     assert [Path(p) for p in given] == [stale]
-    assert result is None
+    # Refused as a run that wrote no results file, not graded on the stale one.
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
     assert not stale.exists()
 
 

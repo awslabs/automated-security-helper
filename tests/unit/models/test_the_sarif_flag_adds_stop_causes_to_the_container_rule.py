@@ -27,6 +27,7 @@ def _sarif_flag(attempted, failed, kept_flag=None, post_run_error=None) -> bool:
         scan_post_run_error=post_run_error,
         exit_code=None,
         _sarif_exit_code_accepted=lambda: True,
+        _left_a_result_out=lambda: False,
     )
     return ScannerPluginBase._sarif_execution_successful(scanner)
 

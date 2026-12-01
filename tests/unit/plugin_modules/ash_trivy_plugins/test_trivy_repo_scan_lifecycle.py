@@ -40,7 +40,12 @@ import pytest
 from automated_security_helper.base import scanner_plugin
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     _trivy_scanner_base as trivy_base,
 )
@@ -278,9 +283,11 @@ def test_a_results_file_left_by_an_earlier_run_is_not_read_as_this_runs(tmp_path
     stale.parent.mkdir(parents=True, exist_ok=True)
     stale.write_text(json.dumps(ONE_FINDING_SARIF), encoding="utf-8")
 
-    report = _scan(scanner, _run_double({"returncode": 0}, None))
+    with pytest.raises(ScannerError) as raised:
+        _scan(scanner, _run_double({"returncode": 0}, None))
 
-    assert report is None
+    # Refused as a run that wrote no results file, not graded on the stale one.
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
     assert not stale.exists()
 
 
@@ -515,14 +522,38 @@ def test_a_values_hook_that_raises_leaves_the_error_text_out(tmp_path):
     assert "values hook" in message
 
 
-def test_a_run_that_wrote_no_results_file_returns_none_and_does_not_raise(tmp_path):
-    """The catch-all raise after the try block is reached from the except alone,
-    because every other way out of the try body returns. A run that wrote no
-    results file is one of those: it returns None, and does not fall through to
-    the raise."""
+def test_a_run_that_wrote_no_results_file_is_refused_with_the_reason(tmp_path):
+    """A run that wrote no results file raises from inside the try body, so the
+    catch-all raise after the block is reached from the except, carrying the reason
+    the refusal recorded. It used to return None, which the executor graded as
+    "returned no result"."""
     scanner = _scanner(tmp_path)
 
-    result = _scan(scanner, _run_double({"returncode": 0}, None))
+    with pytest.raises(ScannerError) as raised:
+        _scan(scanner, _run_double({"returncode": 0}, None))
+
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
+    assert "Trivy scan failed" in str(raised.value)
+
+
+def test_a_run_that_left_a_dangling_link_where_the_file_belongs_returns_none(tmp_path):
+    """The catch-all raise after the try block is reached from the except alone,
+    because every other way out of the try body returns. A link left at the results
+    path that leads nowhere is one of those: it is not an absent file (something is
+    there to look at, as the template reads it), so the run returns None and does
+    not fall through to the raise."""
+    scanner = _scanner(tmp_path)
+
+    def leaves_a_dangling_link(command, results_dir=None, **kwargs):
+        link = Path(command[command.index("--output") + 1])
+        link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            link.symlink_to(tmp_path / "nowhere")
+        except (OSError, NotImplementedError) as error:
+            pytest.skip(f"the platform cannot make a link: {error}")
+        return {"returncode": 0}
+
+    result = _scan(scanner, leaves_a_dangling_link)
 
     assert result is None
 

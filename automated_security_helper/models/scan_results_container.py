@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Dict, Iterable, Literal, List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.models.vocab import TargetType
@@ -20,8 +20,83 @@ from automated_security_helper.models.asharp_model import (
 )
 from automated_security_helper.models.vocab import Severity, SeverityThresholdText
 from automated_security_helper.utils.get_shortest_name import home_as_tilde
+from automated_security_helper.utils.undecodable_text import RecordModel
 
-__all__ = ["InputNotScanned", "ScanResultsContainer"]
+__all__ = [
+    "InputNotScanned",
+    "OutputChangeCount",
+    "OutputElement",
+    "OutputLeftOut",
+    "ScanResultsContainer",
+]
+
+
+class OutputChangeCount(RecordModel):
+    """How many parts of a scanner's report ASH changed in one way."""
+
+    # Read from a scanner's report or a results file, whose values an error does
+    # not quote.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    action: str
+    code: str
+    count: int = Field(strict=True, ge=1)
+
+
+class OutputElement(RecordModel):
+    """One part of a scanner's report that ASH changed, named by where it was.
+
+    ``pointer`` holds list positions and the field names the report format
+    defines, and ``*`` for any other key, so it carries no value, path, host or
+    user name from the report.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    action: str
+    code: str
+    pointer: str
+    rule_id: str | None = None
+
+
+class OutputLeftOut(RecordModel):
+    """What ASH changed or left out when it read one scanner's report.
+
+    ``repaired`` counts parts dropped or rewritten with their finding kept;
+    ``left_out`` counts whole results ASH could not read, which the report does
+    not hold. A scanner can count ``results_read`` and ``left_out`` in different
+    units (a converter that counts violations and leaves out the constructs of
+    one), so ``left_out`` can be above ``results_read``. ``sentence`` is the one
+    line the reports show when ``left_out`` is above zero, with no value or path
+    in it; it gives the larger of the two counts as the total its tool reported.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    # Strict: a count that is a string or a float is not a count, and a record
+    # with one does not validate (the executor's coercing reader says what its
+    # row is graded as then).
+    results_read: int = Field(default=0, strict=True, ge=0)
+    repaired: int = Field(default=0, strict=True, ge=0)
+    left_out: int = Field(default=0, strict=True, ge=0)
+    changes: List[OutputChangeCount] = Field(default_factory=list)
+    elements: List[OutputElement] = Field(default_factory=list)
+    elements_not_listed: int = Field(default=0, strict=True, ge=0)
+    # What the tool's document was, when it was not SARIF: the sentence counts
+    # components of a bill of materials where it counts results of a report.
+    format_name: Literal["SARIF", "CycloneDX"] = "SARIF"
+    sentence: str | None = None
+
+
+def _is_text(value: object) -> bool:
+    """Whether *value* is a string with something in it besides white space.
+
+    The test the readers of a reason apply before they show it
+    (``utils.short_reason.is_short_reason`` needs ``text.strip()``), so a part of
+    a reason that fails it is a part the readers treat as absent. The container
+    holds and records a reason by the same test.
+    """
+    return isinstance(value, str) and bool(value.strip())
 
 
 class ScanResultsContainer(BaseModel):
@@ -88,6 +163,15 @@ class ScanResultsContainer(BaseModel):
     # and it fails the run whatever ``fail_on_incomplete_scanners`` says: the
     # tool may still write into the output directory after the gate reads it.
     could_not_stop: str | None = None
+    # Why this container ended in ERROR, as one short sentence with no path in it
+    # and the code of its kind (``core.exceptions.ReasonCode``), or None for both.
+    # Two plain strings, assigned together by ``record_error_reason`` and never
+    # appended to, for the reason the fields above give: the ``exclude_unset``
+    # per-target dump is the report ``core.unified_metrics`` reads them from. Not a
+    # ``core.exceptions.FailureReason``: this package does not import
+    # ``core.exceptions``.
+    error_reason: str | None = None
+    error_reason_code: str | None = None
     # The content databases whose staleness turned a clean result into ERROR, under
     # ``content_db_staleness: fail``. Set only then, and assigned for the same reason
     # as the two above. It is what lets the exit-1 message, the MCP payload and
@@ -148,6 +232,28 @@ class ScanResultsContainer(BaseModel):
         """
         return [home_as_tilde(error) for error in errors]
 
+    @model_validator(mode="after")
+    def _a_half_reason_is_no_reason(self) -> "ScanResultsContainer":
+        """Clear ``error_reason`` and ``error_reason_code`` when only one is set.
+
+        ``record_error_reason`` assigns the two together, but a container built with
+        ``model_validate`` from a one-key dict (a per-target report read back, or a
+        hand-built one) holds half a pair, and the readers treat half a pair as no
+        reason. Clearing it here keeps the promise that the two are never apart for
+        every way a container is built. A part is set when it is a string with text
+        in it, as the readers read it, so a blank string beside a code is half a pair
+        too. A plain assignment runs no validator, which is why
+        ``record_error_reason`` also takes a full pair over a half one. The cleared
+        fields leave the set of fields set, so an ``exclude_unset`` dump does not
+        carry them.
+        """
+        if _is_text(self.error_reason) != _is_text(self.error_reason_code):
+            self.error_reason = None
+            self.error_reason_code = None
+            self.model_fields_set.discard("error_reason")
+            self.model_fields_set.discard("error_reason_code")
+        return self
+
     @field_validator("exception", "stack_trace", mode="after")
     @classmethod
     def _text_without_the_home_directory(cls, text: str | None) -> str | None:
@@ -164,6 +270,19 @@ class ScanResultsContainer(BaseModel):
     # (unified_metrics.inputs_not_scanned), because no status value says which input
     # went unexamined. Empty for a scanner that scanned everything it found.
     inputs_not_scanned: List[InputNotScanned] = Field(default_factory=list)
+
+    # What ASH changed or left out when it read this scanner's report: parts
+    # repaired with their finding kept, and whole results it could not read and
+    # so left out. Assigned, never appended to, and only when the scanner's tool
+    # report needed either, so every other scanner's serialized report keeps its
+    # exact shape (the per-target dump excludes unset fields). Rendered by the
+    # reports as "Scanner output ASH could not read" when ``left_out`` is above
+    # zero (unified_metrics.output_left_out). Unset for a scanner whose claim of
+    # results left out is no record the model can hold (a count that is not a
+    # count): the row is graded as one that left results out, with the code's
+    # default sentence, and keeps no record
+    # (``core.phases.scanner_executor._output_ingest_record``).
+    output_left_out: OutputLeftOut | None = None
 
     def add_metadata(self, key: str, value: Any) -> None:
         """Add metadata to the container.
@@ -202,6 +321,30 @@ class ScanResultsContainer(BaseModel):
         error = home_as_tilde(error)
         if error not in self.errors:
             self.errors = [*self.errors, error]
+
+    def record_error_reason(self, code: str, sentence: str) -> None:
+        """Record why this scanner ended in ERROR, unless a reason is recorded already.
+
+        The first reason is the one kept: the first error is the row's cause (it is
+        the one ``core.unified_metrics.recorded_error`` reads), and a later one is
+        what followed from it. The code and the sentence are assigned together, so
+        a report never holds the one without the other. Half a pair (one field set
+        by a direct assignment, which runs no validator) is no reason, and neither
+        is a pair with a blank part, so a later full pair replaces it; only a full
+        pair keeps the first reason. A code or a sentence that is not a string with
+        text in it (the test the readers apply, ``_is_text``) records nothing.
+
+        The caller says what is fit to show: the executor passes the two parts of
+        a ``core.exceptions.FailureReason``, which holds no path. The reports
+        check the sentence again when they show it, since a results file read back
+        is not trusted.
+        """
+        if _is_text(self.error_reason_code) and _is_text(self.error_reason):
+            return
+        if not (_is_text(code) and _is_text(sentence)):
+            return
+        self.error_reason_code = code
+        self.error_reason = sentence
 
     def record_target_attempt(self, count: int = 1) -> None:
         """Record that the scanner is about to process ``count`` more targets.

@@ -37,6 +37,9 @@ from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scann
     TrivyRepoScannerConfigOptions,
 )
 from automated_security_helper.utils.content_db_shared import EMPTY_TOOL_CONFIG
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -120,6 +123,9 @@ def _argv(
     with (
         patch.object(repo, "_pre_scan", return_value=True),
         patch.object(repo, "_run_subprocess", return_value={"returncode": 0}) as run,
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the argv it was started with is what is read here.
+        ending_where_the_tool_left_no_results_file(),
     ):
         repo.scan(target=source, target_type="source")
     return [str(a) for a in run.call_args.kwargs["command"]]

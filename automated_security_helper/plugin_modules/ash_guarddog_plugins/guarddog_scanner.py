@@ -133,9 +133,18 @@ from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
     ScannerPluginConfigBase,
 )
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    unreadable_code,
+)
 from automated_security_helper.core.constants import KNOWN_IGNORE_PATHS
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -349,9 +358,45 @@ def _split_location(location: Any) -> Tuple[str | None, int | None]:
 
 
 def _fingerprint(*parts: Any) -> str:
+    # ``surrogatepass``: a file name GuardDog could not decode is written by its
+    # Python as the escape of a lone surrogate, which ``json.loads`` reads back as
+    # one, and the strict encoding raised on it. The fingerprint is a hash of the
+    # text, so any fixed encoding of it will do, and every other name still
+    # encodes exactly as it did.
     return hashlib.sha256(
-        "\x1f".join(str(p) for p in parts).encode("utf-8")
+        "\x1f".join(str(p) for p in parts).encode("utf-8", errors="surrogatepass")
     ).hexdigest()
+
+
+#: A lone surrogate, which strict UTF-8 cannot encode. Built from code points, so
+#: the source holds no escape that an editor or a tool could turn into the character.
+_LONE_SURROGATE = re.compile(f"[{chr(0xD800)}-{chr(0xDFFF)}]")
+
+
+def _holds_a_surrogate(*parts: Any) -> bool:
+    """Whether any of *parts*, read as text, holds a lone surrogate."""
+    return any(_LONE_SURROGATE.search(str(part)) for part in parts)
+
+
+def _text_field(
+    record: IngestRecord,
+    value: Any,
+    fallback: str | None,
+    pointer: Tuple[str | int, ...],
+    rule_id: str | None = None,
+    *,
+    integers: bool = True,
+) -> str | None:
+    """GuardDog's *value* as the text SARIF wants, or *fallback*.
+
+    Text is itself. With *integers* an integer is its decimal text; anything else
+    (a list, an object, a fraction, a boolean) is *fallback*. Each repair is noted
+    on *record* at *pointer*. An absent or empty value is *fallback* and is no
+    repair.
+    """
+    if not value:
+        return fallback
+    return record.text_or(value, fallback, pointer, rule_id=rule_id, integers=integers)
 
 
 class GuardDogScannerConfigOptions(ScannerOptionsBase):
@@ -558,8 +603,18 @@ def _make_result(
     snippet: str | None,
     extra_properties: Dict[str, Any],
     fingerprint_parts: Iterable[Any],
+    record: IngestRecord | None = None,
+    pointer: Tuple[str | int, ...] = (),
 ) -> Tuple[Result, Tuple[Any, ...], str]:
-    """A SARIF result, its de-duplication key and its ASH severity."""
+    """A SARIF result, its de-duplication key and its ASH severity.
+
+    A finding whose text holds a lone surrogate (a file name GuardDog could not
+    decode) is kept, its fingerprint taken over the text as it is, and noted on
+    *record* at *pointer*, the finding's place in GuardDog's JSON.
+    """
+    parts = tuple(fingerprint_parts)
+    if record is not None and _holds_a_surrogate(*parts):
+        record.note("rewritten", "text_not_unicode", pointer, rule_id=rule_id)
     physical: Dict[str, Any] = {"artifactLocation": {"uri": uri}}
     if line is not None and line > 0:
         region: Dict[str, Any] = {"startLine": line}
@@ -572,7 +627,7 @@ def _make_result(
             "level": _SEVERITY_LEVELS[severity],
             "message": {"text": message},
             "locations": [{"physicalLocation": physical}],
-            "partialFingerprints": {"guarddog/v1": _fingerprint(*fingerprint_parts)},
+            "partialFingerprints": {"guarddog/v1": _fingerprint(*parts)},
             "properties": {"issue_severity": severity, **extra_properties},
         }
     )
@@ -596,6 +651,7 @@ def convert_guarddog_scan_result(
     dependency: Tuple[str, str | None] | None = None,
     manifest_uri: str | None = None,
     manifest_line: int | None = None,
+    record: IngestRecord | None = None,
 ) -> _Converted:
     """Convert one GuardDog ``scan`` JSON document into SARIF results.
 
@@ -621,11 +677,43 @@ def convert_guarddog_scan_result(
     4. Every ``capability-*`` match is INFO, and only reported when
        ``include_capabilities`` is set, including one a risk also used: GuardDog's
        JSON names the capability rule a risk used, not which match.
+
+    One field of a finding that SARIF cannot hold does not cost the finding, or
+    the package's other findings: a message, description or code that is not text
+    is written as text (an integer) or replaced (the rule id for a message, nothing
+    for a code), a ``file_path`` that is not text is left out and the finding keeps
+    the place ``threat_location`` gives, and a file name that is not valid Unicode
+    is fingerprinted as it is. Each is noted on *record*, when one is given, with
+    the path of the field in GuardDog's JSON.
+
+    A document whose ``risks`` is neither null nor a list raises ``ValueError``. The
+    reading step refuses such a document before it gets here: ``_scan_package``
+    fails the target in a scan, and in a verify ``_verify_manifest`` names the
+    problem and the scan loop skips the entry. A caller that skips the step gets
+    the refusal and not a report whose correlated matches are graded lower.
     """
+    if _risks_are_not_a_list(document):
+        raise ValueError(
+            "risks is not a list; the reading step refuses such a document"
+        )
     out = _Converted()
+    # A caller that wants no record gets one that is thrown away.
+    ingest = record if record is not None else IngestRecord()
     results_by_rule = document.get("results") or {}
     if not isinstance(results_by_rule, dict):
         results_by_rule = {}
+    risks = document.get("risks") or []
+
+    def consumed_key(rule_id: str, location: Any, code: Any) -> Tuple[Any, ...]:
+        """What says a risk used a match: the rule and where and what it matched,
+        each as text when it is not a plain value, so a list does not stop the
+        set holding it."""
+        return tuple(
+            part
+            if part is None or isinstance(part, (str, int, float, bool))
+            else repr(part)
+            for part in (rule_id, location, code)
+        )
 
     def place(rel: str | None) -> str:
         rel = (rel or "").replace("\\", "/").lstrip("/")
@@ -650,54 +738,111 @@ def convert_guarddog_scan_result(
             return ""
         return f" (in the package's {file_rel}{f':{line}' if line else ''})"
 
-    consumed: set[tuple[Any, Any, Any]] = set()
+    consumed: set[Tuple[Any, ...]] = set()
+
+    def finding(**fields: Any) -> None:
+        """Add one finding, or leave it out when SARIF cannot hold it.
+
+        A finding the model refuses is left out, counted and named on the record
+        by the place it came from (``pointer``) and the kind of error; the
+        package's other findings are kept. Without a record nothing could say so
+        and the model's error is raised, as it was.
+        """
+        try:
+            made = _make_result(**fields)
+        except Exception as error:
+            if record is None:
+                raise
+            ingest.note(
+                "left_out",
+                unreadable_code(error),
+                fields.get("pointer", ()),
+                rule_id=fields.get("rule_id"),
+            )
+            return
+        out.take(made)
 
     # 1. Risks: correlated threat (+ capability) pairs, with GuardDog's severity.
-    for risk in document.get("risks") or []:
+    for risk_index, risk in enumerate(risks):
         if not isinstance(risk, dict):
             continue
         rule_id = str(risk.get("threat_rule") or risk.get("name") or "guarddog-risk")
+        risk_place: Tuple[str | int, ...] = ("risks", risk_index)
         file_rel, line = _split_location(risk.get("threat_location"))
         if file_rel is None:
-            file_rel = risk.get("file_path")
+            # A number is no file name: left out, not written as text.
+            file_rel = _text_field(
+                ingest,
+                risk.get("file_path"),
+                None,
+                (*risk_place, "file_path"),
+                rule_id,
+                integers=False,
+            )
         severity = _risk_severity(risk.get("severity"))
-        description = risk.get("threat_description") or None
+        description = _text_field(
+            ingest,
+            risk.get("threat_description"),
+            None,
+            (*risk_place, "threat_description"),
+            rule_id,
+        )
         out.rules.setdefault(rule_id, _rule_descriptor(rule_id, description))
         capability = risk.get("capability_rule")
-        tactics = [t for t in risk.get("mitre_tactics") or [] if isinstance(t, str)]
+        raw_tactics = risk.get("mitre_tactics")
+        if raw_tactics and not isinstance(raw_tactics, list):
+            ingest.note(
+                "dropped",
+                "mitre_tactics_unreadable",
+                (*risk_place, "mitre_tactics"),
+                rule_id=rule_id,
+            )
+        tactics = [
+            t
+            for t in (raw_tactics if isinstance(raw_tactics, list) else [])
+            if isinstance(t, str)
+        ]
         text = f"{dep_text}{description or rule_id}{where(file_rel, line)}"
         if capability:
             text += f"; correlated with capability {capability}"
         if tactics:
             text += f". MITRE ATT&CK tactics: {', '.join(tactics)}"
         uri, out_line = location_for(file_rel, line)
-        out.take(
-            _make_result(
-                rule_id=rule_id,
-                severity=severity,
-                message=text,
-                uri=uri,
-                line=out_line,
-                snippet=risk.get("threat_code") or None,
-                extra_properties={
-                    **dep_props,
-                    "guarddog_risk": risk.get("name"),
-                    "guarddog_risk_severity": risk.get("severity"),
-                    "guarddog_capability_rule": capability,
-                    "guarddog_match": risk.get("threat_match"),
-                    "mitre_tactics": tactics,
-                },
-                fingerprint_parts=(
-                    rule_id,
-                    uri,
-                    out_line,
-                    file_rel,
-                    line,
-                    risk.get("threat_match"),
-                ),
-            )
+        finding(
+            rule_id=rule_id,
+            severity=severity,
+            message=text,
+            uri=uri,
+            line=out_line,
+            snippet=_text_field(
+                ingest,
+                risk.get("threat_code"),
+                None,
+                (*risk_place, "threat_code"),
+                rule_id,
+            ),
+            extra_properties={
+                **dep_props,
+                "guarddog_risk": risk.get("name"),
+                "guarddog_risk_severity": risk.get("severity"),
+                "guarddog_capability_rule": capability,
+                "guarddog_match": risk.get("threat_match"),
+                "mitre_tactics": tactics,
+            },
+            fingerprint_parts=(
+                rule_id,
+                uri,
+                out_line,
+                file_rel,
+                line,
+                risk.get("threat_match"),
+            ),
+            record=ingest,
+            pointer=risk_place,
         )
-        consumed.add((rule_id, risk.get("threat_location"), risk.get("threat_code")))
+        consumed.add(
+            consumed_key(rule_id, risk.get("threat_location"), risk.get("threat_code"))
+        )
 
     # 2-4. Matches GuardDog's risk engine did not use, and metadata rules.
     for rule_id, hits in sorted(results_by_rule.items()):
@@ -709,17 +854,17 @@ def convert_guarddog_scan_result(
             uri, out_line = location_for(None, None)
             if dependency is None:
                 uri, out_line = manifest_uri or place(None), manifest_line
-            out.take(
-                _make_result(
-                    rule_id=rule_id,
-                    severity=Severity.MEDIUM.value,
-                    message=f"{dep_text}{hits}",
-                    uri=uri,
-                    line=out_line,
-                    snippet=None,
-                    extra_properties=dep_props,
-                    fingerprint_parts=(rule_id, uri, out_line, hits),
-                )
+            finding(
+                rule_id=rule_id,
+                severity=Severity.MEDIUM.value,
+                message=f"{dep_text}{hits}",
+                uri=uri,
+                line=out_line,
+                snippet=None,
+                extra_properties=dep_props,
+                fingerprint_parts=(rule_id, uri, out_line, hits),
+                record=ingest,
+                pointer=("results", "*"),
             )
             continue
         if isinstance(hits, dict):
@@ -729,19 +874,32 @@ def convert_guarddog_scan_result(
         if not isinstance(hits, list):
             continue
         is_capability = rule_id.startswith("capability-")
-        for hit in hits:
+        for hit_index, hit in enumerate(hits):
             if not isinstance(hit, dict):
                 continue
+            hit_place: Tuple[str | int, ...] = ("results", "*", hit_index)
             file_rel, line = _split_location(hit.get("location"))
             if is_capability:
                 if not include_capabilities:
                     continue
                 severity = Severity.INFO.value
             else:
-                if (rule_id, hit.get("location"), hit.get("code")) in consumed:
+                if (
+                    consumed_key(rule_id, hit.get("location"), hit.get("code"))
+                    in consumed
+                ):
                     continue
                 severity = Severity.LOW.value
-            message = hit.get("message") or rule_id
+            message = (
+                _text_field(
+                    ingest,
+                    hit.get("message"),
+                    rule_id,
+                    (*hit_place, "message"),
+                    rule_id,
+                )
+                or rule_id
+            )
             out.rules.setdefault(rule_id, _rule_descriptor(rule_id, message))
             qualifier = (
                 " (capability)"
@@ -749,24 +907,30 @@ def convert_guarddog_scan_result(
                 else " (not correlated into a risk by GuardDog)"
             )
             uri, out_line = location_for(file_rel, line)
-            out.take(
-                _make_result(
-                    rule_id=rule_id,
-                    severity=severity,
-                    message=f"{dep_text}{message}{where(file_rel, line)}{qualifier}",
-                    uri=uri,
-                    line=out_line,
-                    snippet=hit.get("code") or None,
-                    extra_properties={**dep_props, "guarddog_match": hit.get("match")},
-                    fingerprint_parts=(
-                        rule_id,
-                        uri,
-                        out_line,
-                        file_rel,
-                        line,
-                        hit.get("match"),
-                    ),
-                )
+            finding(
+                rule_id=rule_id,
+                severity=severity,
+                message=f"{dep_text}{message}{where(file_rel, line)}{qualifier}",
+                uri=uri,
+                line=out_line,
+                snippet=_text_field(
+                    ingest,
+                    hit.get("code"),
+                    None,
+                    (*hit_place, "code"),
+                    rule_id,
+                ),
+                extra_properties={**dep_props, "guarddog_match": hit.get("match")},
+                fingerprint_parts=(
+                    rule_id,
+                    uri,
+                    out_line,
+                    file_rel,
+                    line,
+                    hit.get("match"),
+                ),
+                record=ingest,
+                pointer=hit_place,
             )
     return out
 
@@ -777,6 +941,27 @@ def guarddog_errors(document: Dict[str, Any]) -> Dict[str, str]:
     if not isinstance(errors, dict):
         return {"guarddog": str(errors)}
     return {str(k): str(v) for k, v in errors.items() if v}
+
+
+#: Why a document whose ``risks`` is not a list is refused.
+_RISKS_NOT_A_LIST = (
+    "printed JSON whose risks is not a list, so its matches cannot be graded"
+)
+
+
+def _risks_are_not_a_list(document: Dict[str, Any]) -> bool:
+    """True when a result document's ``risks`` is neither null nor a list.
+
+    GuardDog's ``risks`` are the matches it correlated into a threat, each with the
+    severity it graded. A value of another kind (an object, a string, a number,
+    ``false``, zero, an empty string) is not that list. Read as an empty one, it
+    would report the same matches again at the lower level an uncorrelated match
+    gets, so the reading step refuses the document (``_scan_package`` fails the
+    target; ``_verify_manifest`` names the problem and the scan loop skips the
+    entry) and the converter never sees one.
+    """
+    risks = document.get("risks")
+    return risks is not None and not isinstance(risks, list)
 
 
 def manifest_line_for(manifest_text: str, dependency: str) -> int | None:
@@ -1739,10 +1924,20 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
             return None, f"printed output that is not JSON ({exc})"
         if not isinstance(document, dict):
             return None, "printed JSON that is not a scan result object"
+        # Before the errors check below: a document that reports errors is kept and
+        # converted, and the converter must never be handed this one.
+        if _risks_are_not_a_list(document):
+            return None, _RISKS_NOT_A_LIST
         errors = guarddog_errors(document)
         if errors:
             joined = "; ".join(f"{k}: {v}" for k, v in sorted(errors.items()))
             return document, f"reported errors, so some rules did not run: {joined}"
+        # A package nothing matched still has a results object (an empty one, or one
+        # with an empty entry for each rule). Without one the document is not a
+        # result: the converter reads a missing or misshapen one as no matches, and
+        # the package read as clean.
+        if not isinstance(document.get("results"), dict):
+            return None, "printed JSON that holds no results object"
         return document, None
 
     def _verify_manifest(
@@ -1782,11 +1977,27 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            result: Dict[str, Any] = (
-                entry["result"] if isinstance(entry.get("result"), dict) else {}
-            )
-            for key, value in guarddog_errors(result).items():
+            has_result = isinstance(entry.get("result"), dict)
+            result: Dict[str, Any] = entry["result"] if has_result else {}
+            # As for a package's document in _scan_package: the dependency's matches
+            # cannot be graded, so it is a problem, and _scan_target does not convert
+            # the entry.
+            if _risks_are_not_a_list(result):
+                problems.append(f"{entry.get('dependency')}: {_RISKS_NOT_A_LIST}")
+            reported = guarddog_errors(result)
+            for key, value in reported.items():
                 problems.append(f"{entry.get('dependency')}: {key}: {value}")
+            # As for a package's document in _scan_package: a result with no
+            # results object is not a result, and the dependency was not checked.
+            # One that reports errors is already a problem, with better words.
+            if (
+                has_result
+                and not reported
+                and not isinstance(result.get("results"), dict)
+            ):
+                problems.append(
+                    f"{entry.get('dependency')}: printed JSON that holds no results object"
+                )
         if problems:
             # Kept as a failure even with entries present: a dependency GuardDog
             # could not fetch or analyze is one it did not check.
@@ -1847,7 +2058,9 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         except ScannerError:
             raise
         except Exception as exc:
-            raise ScannerError(f"{self.__class__.__name__} failed: {exc}") from exc
+            raise ScannerError(
+                f"{self.__class__.__name__} failed: {exc}", reason=reason_of(exc)
+            ) from exc
 
     def _scan_target(
         self,
@@ -1957,14 +2170,18 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                     results_dir / "invocations" / f"scan-{index:04d}",
                 )
                 if document is not None:
-                    add(
-                        convert_guarddog_scan_result(
-                            document,
-                            uri_prefix=label,
-                            ecosystem=ecosystem,
-                            include_capabilities=self._opts.include_capabilities,
+                    # A place in a package's document is named by the package's
+                    # number, never its name: "package 2: risks/0/threat_code".
+                    with self._ingest_record.scoped(f"package {index + 1}"):
+                        add(
+                            convert_guarddog_scan_result(
+                                document,
+                                uri_prefix=label,
+                                ecosystem=ecosystem,
+                                include_capabilities=self._opts.include_capabilities,
+                                record=self._ingest_record,
+                            )
                         )
-                    )
                 if reason is not None:
                     self.targets_failed += 1
                     failures.append(f"{ecosystem} scan of {label or '.'}: {reason}")
@@ -1993,24 +2210,32 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                     )
                 except OSError:
                     manifest_text = ""
-                for entry in entries:
+                for entry_index, entry in enumerate(entries):
                     if not isinstance(entry, dict) or not isinstance(
                         entry.get("result"), dict
                     ):
                         continue
+                    if _risks_are_not_a_list(entry["result"]):
+                        # _verify_manifest named it a problem; it is not converted.
+                        continue
                     name = str(entry.get("dependency") or "")
                     version = entry.get("version")
-                    add(
-                        convert_guarddog_scan_result(
-                            entry["result"],
-                            uri_prefix="",
-                            ecosystem=vtarget.ecosystem,
-                            include_capabilities=self._opts.include_capabilities,
-                            dependency=(name, str(version) if version else None),
-                            manifest_uri=vtarget.label,
-                            manifest_line=manifest_line_for(manifest_text, name),
+                    # "manifest 2.3": the third dependency of the second manifest.
+                    with self._ingest_record.scoped(
+                        f"manifest {index + 1}.{entry_index + 1}"
+                    ):
+                        add(
+                            convert_guarddog_scan_result(
+                                entry["result"],
+                                uri_prefix="",
+                                ecosystem=vtarget.ecosystem,
+                                include_capabilities=self._opts.include_capabilities,
+                                dependency=(name, str(version) if version else None),
+                                manifest_uri=vtarget.label,
+                                manifest_line=manifest_line_for(manifest_text, name),
+                                record=self._ingest_record,
+                            )
                         )
-                    )
             if reason is not None:
                 self.targets_failed += 1
                 failures.append(
@@ -2021,6 +2246,9 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         for failure in failures:
             self.errors.append(failure)
             self._plugin_log(failure, target_type=target_type, level=logging.ERROR)
+        # The findings converted and the ones left out: all that GuardDog reported.
+        self._ingest_record.results_read = len(results) + self._ingest_record.left_out
+        self._say_what_the_ingest_repaired(target_type)
 
         report = SarifReport(
             version="2.1.0",
@@ -2038,16 +2266,20 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                     ),
                     results=results,
                     invocations=[
-                        Invocation(
-                            commandLine=f"guarddog <ecosystem> scan|verify ({self.targets_attempted} invocation(s))",
-                            startTimeUtc=self.start_time,
-                            endTimeUtc=self.end_time,
-                            executionSuccessful=not failures,
-                            exitCode=self.exit_code,
-                            exitCodeDescription="\n".join(failures),
-                            workingDirectory=ArtifactLocation(
-                                uri=get_shortest_name(input=target)
-                            ),
+                        self._noting_the_ingest(
+                            Invocation(
+                                commandLine=f"guarddog <ecosystem> scan|verify ({self.targets_attempted} invocation(s))",
+                                startTimeUtc=self.start_time,
+                                endTimeUtc=self.end_time,
+                                executionSuccessful=(
+                                    not failures and not self._left_a_result_out()
+                                ),
+                                exitCode=self.exit_code,
+                                exitCodeDescription="\n".join(failures),
+                                workingDirectory=ArtifactLocation(
+                                    uri=get_shortest_name(input=target)
+                                ),
+                            )
                         )
                     ],
                 )
@@ -2066,7 +2298,18 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                     f"GuardDog did not complete {self.targets_failed} of "
                     f"{self.targets_attempted} target(s), so this run is not a clean scan"
                 )
+                failure_reason = FailureReason(
+                    ReasonCode.TARGETS_FAILED,
+                    f"it failed on {self.targets_failed} of its "
+                    f"{self.targets_attempted} targets",
+                )
             else:
                 summary = "GuardDog's configuration is not usable, so this run is not a clean scan"
-            raise ScannerError(f"{summary}: {' | '.join(failures)}")
+                failure_reason = FailureReason(
+                    ReasonCode.OPTION_REFUSED,
+                    "its configuration is not usable, so its run is not a clean scan",
+                )
+            raise ScannerError(
+                f"{summary}: {' | '.join(failures)}", reason=failure_reason
+            )
         return report

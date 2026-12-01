@@ -36,6 +36,9 @@ from automated_security_helper.utils.sandbox.scope import (
     active_scope,
     sandbox_scope,
 )
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 from tests.utils.content_db_opt_out_env import TOOL_UPDATE_OPT_OUT_ENV
 from tests.utils.helpers import importing_this_checkout
 
@@ -858,7 +861,11 @@ class TestScannersUseThePreparedDatabase:
         target.mkdir()
         (target / "requirements.txt").write_text("requests==2.19.0\n")
         with sandbox_scope(_scope(tmp_path)):
-            scanner.scan(target, "source")
+            # The stand-in tool writes no results file, so a scan that reached it
+            # ends refused for that; the command it was started with is what is
+            # read here.
+            with ending_where_the_tool_left_no_results_file():
+                scanner.scan(target, "source")
         (call,) = prepared
         assert call.tool == "trivy" and call.offline is False
         assert call.checks == ("misconfig" in scanner.config.options.scanners)
@@ -891,11 +898,15 @@ class TestTrivyScanCacheUnderASandbox:
         target = tmp_path / "repo"
         target.mkdir(exist_ok=True)
         (target / "requirements.txt").write_text("requests==2.19.0\n")
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the command it was started with is what is read here.
         if sandboxed:
             with sandbox_scope(_scope(tmp_path)):
-                scanner.scan(target, "source")
+                with ending_where_the_tool_left_no_results_file():
+                    scanner.scan(target, "source")
         else:
-            scanner.scan(target, "source")
+            with ending_where_the_tool_left_no_results_file():
+                scanner.scan(target, "source")
         (command,) = commands
         return command
 
@@ -1054,7 +1065,11 @@ class TestOneCacheForTheScanTheRefreshAndTheCheck:
         )
         (target / "requirements.txt").write_text("requests==2.19.0\n")
         with sandbox_scope(_scope(tmp_path)):
-            scanner.scan(target, "source")
+            # The stand-in tool writes no results file, so a scan that reached it
+            # ends refused for that; the command it was started with is what is
+            # read here.
+            with ending_where_the_tool_left_no_results_file():
+                scanner.scan(target, "source")
             probe = scanner.content_database_probe_context()
         refreshed = recorder.calls[0]
         assert Path(_flag(refreshed.argv, "--cache-dir")) == expected, "the refresh"

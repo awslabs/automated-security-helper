@@ -53,6 +53,7 @@ from pathlib import Path
 
 import pytest
 
+from automated_security_helper.core.exceptions import ReasonCode
 from automated_security_helper.schemas.sarif_schema_model import Kind, Kind1, Level
 from automated_security_helper.utils import cdk_nag_wrapper
 from automated_security_helper.utils.cdk_nag_wrapper import (
@@ -1247,6 +1248,86 @@ def test_failure_is_set_exactly_when_no_rule_was_evaluated(
         assert response.failure is None, (
             f"{label}: cdk-nag did evaluate this template; got failure={response.failure!r}"
         )
+
+
+@pytest.mark.parametrize(
+    "label, report_text, expected_code",
+    [
+        ("no report written", None, ReasonCode.RESULTS_NOT_WRITTEN),
+        ("an empty file", "", ReasonCode.RESULTS_EMPTY),
+        ("only white space", " \n\t\n", ReasonCode.RESULTS_EMPTY),
+        ("literal null", "null", ReasonCode.RESULTS_EMPTY),
+        ("malformed json", "{not valid json", ReasonCode.RESULTS_UNREADABLE),
+        ("a JSON array", "[]", ReasonCode.RESULTS_UNREADABLE),
+        (
+            "parsed but no plugin reported",
+            json.dumps(
+                {"version": "54.0.0", "title": "Validation Report", "pluginReports": []}
+            ),
+            ReasonCode.RESULTS_NO_RUN,
+        ),
+    ],
+)
+def test_the_response_carries_the_code_of_a_report_that_is_the_problem(
+    cdk_doubles, template_file, outdir, label, report_text, expected_code
+):
+    """The code the reader gives the failure is on the response the worker sends.
+
+    ``failure`` is text and the worker sends text only, so the scanner could not tell a
+    report that was never written from one that held nothing. ``failure_code`` is the
+    field that crosses beside it, set where the response is built from the reader's
+    answer. Each row here is a way the report file is the problem; the code for each is
+    pinned against the reader itself in
+    ``test_a_cdk_nag_validation_report_that_is_the_problem_names_its_reason.py``.
+    """
+    cdk_doubles.report_text = report_text
+
+    response = _run(template_file, outdir, nag_packs=["AwsSolutionsChecks"])
+
+    assert response is not None and response.failure is not None, label
+    assert getattr(response, "failure_code", None) == expected_code, label
+
+
+@pytest.mark.parametrize(
+    "label, report_text, nag_packs, expect_failure",
+    [
+        (
+            "a report that was read",
+            _one_violation_report(),
+            ["AwsSolutionsChecks"],
+            False,
+        ),
+        (
+            "a pack that ran and found nothing",
+            _report(_plugin_report(violations=[], conclusion="success")),
+            ["AwsSolutionsChecks"],
+            False,
+        ),
+        (
+            "a requested pack that reported failure",
+            _report(_plugin_report(violations=[], conclusion="failure")),
+            ["AwsSolutionsChecks"],
+            True,
+        ),
+        ("no pack registered", None, [], True),
+    ],
+)
+def test_control_a_failure_that_is_not_the_reports_carries_no_code(
+    cdk_doubles, template_file, outdir, label, report_text, nag_packs, expect_failure
+):
+    """The code names a report that is the problem, and nothing else.
+
+    A report that was read, a pack that failed beside others, and a scan with no pack
+    registered each leave the template with the reason it had before: the response has
+    no code, so the row keeps the count of targets no rule was evaluated against.
+    """
+    cdk_doubles.report_text = report_text
+
+    response = _run(template_file, outdir, nag_packs=nag_packs)
+
+    assert response is not None
+    assert (response.failure is not None) is expect_failure, (label, response.failure)
+    assert getattr(response, "failure_code", None) is None, label
 
 
 def test_findings_survive_the_synth_raise_that_violations_cause(

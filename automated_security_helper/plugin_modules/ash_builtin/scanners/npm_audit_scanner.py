@@ -48,7 +48,13 @@ from automated_security_helper.base.uv_tool_mixin import (
     tool_name,
 )
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
+from automated_security_helper.schemas.scanner_output_ingest import unreadable_code
 from automated_security_helper.schemas.sarif_schema_model import (
     Level,
     MultiformatMessageString,
@@ -1665,14 +1671,32 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         package = advisory.get("module_name")
         if not package:
             return None
-        cwe = advisory.get("cwe") or []
+        # A part that npm writes as a list (the CWE ids, the installed copies, the
+        # paths to a copy) and that is not one is not read as one (_listed_part).
+        # It is dropped and the advisory kept: none of the three gives the advisory
+        # its level, rule, location or message. The record names each drop, so the
+        # conversion counts it as a repair. The CWE ids may also be one string,
+        # which is one id, and an empty string is no id.
+        repairs: List[str] = []
+        cwe = advisory.get("cwe")
+        cwes: List[Any]
+        if isinstance(cwe, str):
+            cwes = [cwe] if cwe else []
+        else:
+            cwes = _listed_part(cwe, "cwe_unreadable", repairs)
+        found = _listed_part(
+            advisory.get("findings"), "installed_versions_unreadable", repairs
+        )
         versions: Dict[str, List[str]] = {}
-        for finding in advisory.get("findings") or []:
+        for finding in found:
             if not isinstance(finding, dict) or not finding.get("version"):
                 continue
+            listed = _listed_part(
+                finding.get("paths"), "dependency_paths_unreadable", repairs
+            )
             paths = versions.setdefault(str(finding["version"]), [])
-            paths.extend(str(p) for p in finding.get("paths") or [] if p not in paths)
-        return {
+            paths.extend(str(p) for p in listed if p not in paths)
+        record: Dict[str, Any] = {
             "package": str(package),
             "id": advisory.get("id"),
             "title": advisory.get("title"),
@@ -1681,12 +1705,15 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             "cvss": advisory.get("cvss")
             if isinstance(advisory.get("cvss"), dict)
             else {},
-            "cwe": [cwe] if isinstance(cwe, str) else list(cwe),
+            "cwe": cwes,
             "vulnerable_versions": advisory.get("vulnerable_versions") or "*",
             "patched_versions": advisory.get("patched_versions"),
             "versions": versions,
             "paths_key": "dependency_paths",
         }
+        if repairs:
+            record["repairs"] = repairs
+        return record
 
     @classmethod
     def _berry_advisory_record(cls, line: Dict[str, Any]) -> Dict[str, Any] | None:
@@ -1704,7 +1731,19 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         if _berry_deprecation_line(line):
             return None
         advisory_id = children.get("ID")
-        return {
+        # The two parts yarn 4 writes as lists are read as the v1 builder reads its
+        # lists (_listed_part): a value that is not a list is dropped and the
+        # advisory kept. The dependents are read only when a version uses them.
+        repairs: List[str] = []
+        installed = _listed_part(
+            children.get("Tree Versions"), "installed_versions_unreadable", repairs
+        )
+        dependents: List[Any] = []
+        if installed:
+            dependents = _listed_part(
+                children.get("Dependents"), "dependency_paths_unreadable", repairs
+            )
+        record: Dict[str, Any] = {
             "package": str(package),
             "id": advisory_id,
             "title": children.get("Issue"),
@@ -1714,12 +1753,12 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             "cwe": [],
             "vulnerable_versions": children.get("Vulnerable Versions") or "*",
             "patched_versions": None,
-            "versions": {
-                str(v): [str(d) for d in children.get("Dependents") or []]
-                for v in children.get("Tree Versions") or []
-            },
+            "versions": {str(v): [str(d) for d in dependents] for v in installed},
             "paths_key": "dependents",
         }
+        if repairs:
+            record["repairs"] = repairs
+        return record
 
     @classmethod
     def _parse_yarn_audit(
@@ -1966,6 +2005,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             if key not in merged:
                 merged[key] = record
                 continue
+            if record.get("repairs"):
+                merged[key].setdefault("repairs", []).extend(record["repairs"])
             for version, paths in record["versions"].items():
                 known = merged[key]["versions"].setdefault(version, [])
                 known.extend(p for p in paths if p not in known)
@@ -2027,11 +2068,24 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         rule_ids = self._advisory_ids(
             [self._record_entry(record) for record in records], titles
         )
-        for record, vuln_id in zip(records, rule_ids):
+        # What the tool's report held: one entry for each advisory record, the
+        # count the left-out ones are told against.
+        self._ingest_record.results_read += len(records)
+
+        def convert(record: Dict[str, Any], vuln_id: str) -> None:
+            """The rule and results of one advisory record."""
             pkg_name = record["package"]
             severity = str(record["severity"])
             level = _SEVERITY_LEVEL.get(severity, Level.warning.value)
-            title = record["title"] or f"Vulnerability in {pkg_name}"
+            # A truthy title that is not text (a number, a list) is the advisory's
+            # id, as the npm path reads it, and noted.
+            title = self._ingest_record.text_or(
+                record["title"] or f"Vulnerability in {pkg_name}",
+                vuln_id,
+                ("advisories", "*", "title"),
+                code="title_not_text",
+                rule_id=vuln_id,
+            )
             score = _usable_cvss_score(record["cvss"])
             grade = {} if score is not None else _grade_properties(severity)
             if vuln_id not in rules_dict:
@@ -2054,7 +2108,11 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                     fullDescription=MultiformatMessageString(
                         text=f"Vulnerability in {pkg_name}: {title}"
                     ),
-                    helpUri=record["url"] or None,
+                    helpUri=self._ingest_record.url_or_none(
+                        record["url"] or None,
+                        ("advisories", "*", "url"),
+                        rule_id=vuln_id,
+                    ),
                     properties=PropertyBag(**rule_props),
                 )
             patched = record["patched_versions"]
@@ -2123,6 +2181,29 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 emitted[(vuln_id, uri, version)] = result
                 results.append(result)
 
+        place = ("advisories", "*")
+        for record, vuln_id in zip(records, rule_ids):
+            results_before = len(results)
+            emitted_before = set(emitted)
+            rule_was_there = vuln_id in rules_dict
+            try:
+                convert(record, vuln_id)
+            except Exception as error:
+                # What this advisory had added is taken back, so a left-out
+                # advisory leaves no rule without a result and no partial copy.
+                del results[results_before:]
+                for key in set(emitted) - emitted_before:
+                    del emitted[key]
+                if not rule_was_there:
+                    rules_dict.pop(vuln_id, None)
+                self._leave_out_an_advisory(error, place, vuln_id)
+            else:
+                # A part that was not a list was dropped when the record was built
+                # (_listed_part). It is counted once the advisory is kept: an
+                # advisory left out above takes its drops with it.
+                for code in record.get("repairs") or ():
+                    self._ingest_record.note("dropped", code, place, rule_id=vuln_id)
+
     def _copies_outside_every_range(
         self,
         pkg_name: str,
@@ -2139,7 +2220,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         Empty when the entry lists no copy or no advisory with a range. An item
         of ``nodes`` that is not a path is not a copy (``_entry_nodes``).
         """
-        nodes = [node for node in vuln_info.get("nodes") or [] if isinstance(node, str)]
+        nodes = [node for node in _entry_node_items(vuln_info) if isinstance(node, str)]
         advisories = [
             via for via in via_items if isinstance(via, dict) and via.get("range")
         ]
@@ -2192,7 +2273,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         """
         if any(isinstance(via, str) for via in via_items):
             return set()
-        nodes = vuln_info.get("nodes") or []
+        nodes = _entry_node_items(vuln_info)
         advisories = [
             via for via in via_items if isinstance(via, dict) and via.get("range")
         ]
@@ -2247,10 +2328,12 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         Every reader of an entry's copies goes through here (the entry's own
         advisories, its transitive result, and the root references other
         entries carry to it), so an item that is not a path is never turned
-        into a result URI or a lockfile key. ``warn`` is off for the readers
-        that visit an entry the conversion loop has already named.
+        into a result URI or a lockfile key. A ``nodes`` that is not a list
+        lists no copy (``_entry_node_items``), whatever it holds. ``warn`` is
+        off for the readers that visit an entry the conversion loop has
+        already named.
         """
-        nodes = vuln_info.get("nodes") or []
+        nodes = _entry_node_items(vuln_info)
         usable = [node for node in nodes if isinstance(node, str)]
         if warn and len(usable) != len(nodes):
             ASH_LOGGER.warning(
@@ -2287,7 +2370,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         )
         return [
             node
-            for node in vuln_info.get("nodes") or []
+            for node in _entry_node_items(vuln_info)
             if isinstance(node, str) and node in outside
         ]
 
@@ -2658,10 +2741,16 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 for entry in self._report_advisory_entries(audit_results)
             ]
         )
-        for lock_file, audit_results in per_lock_results:
-            part = self._convert_npm_audit_to_sarif(
-                audit_results, target_path, lock_file=lock_file, advisory_titles=titles
-            )
+        for number, (lock_file, audit_results) in enumerate(per_lock_results, 1):
+            # A place in an audit is named by its lockfile's number, never its
+            # name: "lockfile 2: vulnerabilities/*/via/0/title".
+            with self._ingest_record.scoped(f"lockfile {number}"):
+                part = self._convert_npm_audit_to_sarif(
+                    audit_results,
+                    target_path,
+                    lock_file=lock_file,
+                    advisory_titles=titles,
+                )
             if report is None:
                 report = part
                 continue
@@ -2684,7 +2773,9 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         kept.properties = PropertyBag()
                     setattr(kept.properties, "security_severity", score)  # noqa: B010
         if report is None:
-            return self._convert_npm_audit_to_sarif(merged_results, target_path)
+            return self._noting_the_ingest_in(
+                self._convert_npm_audit_to_sarif(merged_results, target_path)
+            )
         # A v1 report can carry the metadata KEY with a null value, so the
         # value's type decides, not the key's presence: .get's default fires
         # only when the key is absent, and a null here crashed the conversion
@@ -2695,6 +2786,23 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             if isinstance(metadata, dict)
             else {}
         )
+        # Each lockfile's invocation said whether the run was successful when only
+        # the lockfiles before it had been converted, and the merged report keeps
+        # the first one: a result left out of a later lockfile was never in it.
+        # The flag is read again from the record of every lockfile.
+        successful = self._sarif_execution_successful()
+        for run in report.runs:
+            for invocation in run.invocations or []:
+                invocation.executionSuccessful = successful
+        return self._noting_the_ingest_in(report)
+
+    def _noting_the_ingest_in(self, report: SarifReport) -> SarifReport:
+        """*report* with the warning for what converting the audits repaired added
+        to its run's invocation, once, when the whole report is made: the record
+        of a report built from several lockfiles is complete only then."""
+        for run in report.runs:
+            for invocation in run.invocations or []:
+                self._noting_the_ingest(invocation)
         return report
 
     @staticmethod
@@ -2762,9 +2870,103 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             config=NpmAuditScannerConfig(),
         )
         scanner.exit_code = 0
-        return scanner._convert_npm_audit_to_sarif(
-            npm_audit_results, target_path, lock_file
+        return scanner._noting_the_ingest_in(
+            scanner._convert_npm_audit_to_sarif(
+                npm_audit_results, target_path, lock_file
+            )
         )
+
+    def _copies_a_rule_takes_with_it(
+        self,
+        pkg_name: str,
+        via: Dict[str, Any],
+        entry_nodes: List[Any],
+        disagreeing: Set[Any],
+        lock_rel: str | None,
+        lock_index: NpmLockIndex | None,
+    ) -> int:
+        """How many installed copies the advisory *via* would have had a result
+        for, and at least one: the copies of the entry its own range does not
+        exclude (``_advisory_skips_copy``), or the advisory itself when that
+        leaves none, since the advisory is what was lost."""
+        covered = 0
+        for node_path in entry_nodes:
+            _, identity = self._node_place(pkg_name, node_path, lock_rel, lock_index)
+            if not self._advisory_skips_copy(
+                via, node_path, identity.get(PACKAGE_VERSION_KEY), disagreeing
+            ):
+                covered += 1
+        return max(covered, 1)
+
+    def _leave_out_an_advisory(
+        self,
+        error: Exception,
+        pointer: Sequence[str | int],
+        rule_id: object,
+    ) -> None:
+        """Note that the advisory at *pointer* could not be converted, and why.
+
+        The code is the model's name for the first error when the SARIF model
+        refused it (``result_unreadable:string_type``), else the kind of the
+        exception; neither the error's text nor any value from the report is
+        kept. A ``ScannerError`` is the scanner's own refusal and goes on.
+        """
+        if isinstance(error, ScannerError):
+            raise error
+        self._ingest_record.note(
+            "left_out", unreadable_code(error), pointer, rule_id=rule_id
+        )
+
+    def _without_unreadable_entries(self, report: Dict[str, Any]) -> Dict[str, Any]:
+        """*report* without the ``vulnerabilities`` entries that cannot be read: an
+        entry that is not an object.
+
+        npm writes one object for each package, so an entry that is a string, a
+        number or null is not an entry npm wrote and has no advisory to read. It
+        is left out and counted on the record, with the place of the map it was in
+        and not its name, and the other entries are converted: reading it as an
+        object crashed the conversion, and the scan ended in ERROR over one
+        entry. Such an entry is one result read and one left out.
+
+        An entry's ``nodes`` lists its installed copies and is read through
+        ``_entry_node_items``. A ``nodes`` that is not a list, and not null, is not
+        read as one path for each character or key, which put results at paths
+        that do not exist, and is not iterated: the entry is kept and read as one
+        that lists no copy, so each advisory gets its one result by package name,
+        and the drop is noted once. That holds for a string, an object, a number,
+        ``true`` and ``false``, an empty string and an empty object alike.
+
+        The results of the other entries are counted where they are converted:
+        one for each installed copy an advisory covers and one for each copy of a
+        transitive result, so the two numbers the record tells are both results.
+        The report is not changed: a map without the left-out entries is a new
+        one.
+        """
+        entries = report.get("vulnerabilities")
+        if not isinstance(entries, dict):
+            return report
+        objects = {
+            name: entry for name, entry in entries.items() if isinstance(entry, dict)
+        }
+        self._ingest_record.results_read += len(entries) - len(objects)
+        for _ in range(len(entries) - len(objects)):
+            self._ingest_record.note(
+                "left_out",
+                "result_unreadable:model_type",
+                ("vulnerabilities", "*"),
+            )
+        # A ``nodes`` that is not a list is dropped by this read. The entry is
+        # kept, and every reader of its copies reads none (_entry_node_items), so
+        # it gets one result by package name, as an entry with no nodes does.
+        place = ("vulnerabilities", "*", "nodes")
+        for entry in objects.values():
+            repairs: List[str] = []
+            _listed_part(entry.get("nodes"), "nodes_unreadable", repairs)
+            for code in repairs:
+                self._ingest_record.note("dropped", code, place)
+        if len(objects) == len(entries):
+            return report
+        return {**report, "vulnerabilities": objects}
 
     def _convert_npm_audit_to_sarif(
         self,
@@ -2788,6 +2990,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         Returns:
             SarifReport: SARIF report containing the scan findings
         """
+        npm_audit_results = self._without_unreadable_entries(npm_audit_results)
         lock_rel, lock_index = self._lock_context(lock_file, target_path)
         # The rule ids are worked out over the whole report (``_advisory_ids``),
         # not entry by entry: the rules are kept by id, so advisories of two
@@ -2833,18 +3036,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         # Process vulnerabilities
         if "vulnerabilities" in npm_audit_results:
             for pkg_name, vuln_info in npm_audit_results["vulnerabilities"].items():
-                if not isinstance(vuln_info, dict):
-                    # The evidence rule reads the map, not its entries; an
-                    # entry that is not an object is a report npm did not
-                    # write, and reading it as one crashed the conversion
-                    # with an attribute error the scan reported as its own
-                    # failure. Named instead, so the message says what the
-                    # report held.
-                    raise ScannerError(
-                        f"npm audit report entry for {pkg_name!r} is not an "
-                        f"object ({type(vuln_info).__name__}), so the report "
-                        "cannot be read"
-                    )
+                # Every entry is an object here: one that is not was left out
+                # above (_without_unreadable_entries), counted and noted.
                 # Get severity
                 severity = vuln_info.get("severity", "moderate")
 
@@ -2876,7 +3069,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 )
                 entry_nodes = self._entry_nodes(pkg_name, vuln_info)
                 advisory_ids = self._entry_advisory_ids(pkg_name, via_items, titles)
-                for via in via_items:
+                for via_index, via in enumerate(via_items):
                     # Skip if it's just a string reference to another package
                     if isinstance(via, str):
                         continue
@@ -2897,7 +3090,21 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
 
                     # Extract vulnerability details
                     vuln_id = advisory_ids[id(via)]
-                    title = via.get("title", f"Vulnerability in {pkg_name}")
+                    # A title that is not text (null, a number, a list) was refused
+                    # by the rule below and lost every lockfile's findings: the
+                    # advisory is named by its id instead, and the repair is noted.
+                    via_place = ("vulnerabilities", "*", "via", via_index)
+                    title = (
+                        self._ingest_record.text_or(
+                            via["title"],
+                            vuln_id,
+                            (*via_place, "title"),
+                            code="title_not_text",
+                            rule_id=vuln_id,
+                        )
+                        if "title" in via
+                        else f"Vulnerability in {pkg_name}"
+                    )
                     description = f"Vulnerability in {pkg_name}: {title}"
                     # The advisory's own severity and range where it gives
                     # them. The package entry carries the highest severity of
@@ -2935,22 +3142,55 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         # result declares its grade from the severity word.
                         if score is not None:
                             rule_props["security_severity"] = score
-                        rule = ReportingDescriptor(
-                            id=vuln_id,
-                            name=f"npm-audit-{vuln_id}",
-                            shortDescription=MultiformatMessageString(text=title),
-                            fullDescription=MultiformatMessageString(text=description),
-                            # Unset for an advisory without a URL: the model
-                            # types helpUri as a URL and refused "".
-                            helpUri=via.get("url") or None,
-                            properties=PropertyBag(**rule_props),
-                        )
+                        try:
+                            rule = ReportingDescriptor(
+                                id=vuln_id,
+                                name=f"npm-audit-{vuln_id}",
+                                shortDescription=MultiformatMessageString(text=title),
+                                fullDescription=MultiformatMessageString(
+                                    text=description
+                                ),
+                                # Unset for an advisory without a URL: the model
+                                # types helpUri as a URL and refused "". And for
+                                # one whose URL is not a link ("N/A", a relative
+                                # path), which refused the whole report, noted.
+                                helpUri=self._ingest_record.url_or_none(
+                                    via.get("url") or None,
+                                    (*via_place, "url"),
+                                    rule_id=vuln_id,
+                                ),
+                                properties=PropertyBag(**rule_props),
+                            )
+                        except Exception as error:
+                            # An advisory whose rule cannot be built is left
+                            # out, counted and named, and the rest is read. Each
+                            # installed copy its results would have covered goes
+                            # with it, so each is counted: one note for an
+                            # advisory on several copies read as one result lost.
+                            # The copies are read in the same unit, so the line
+                            # that tells how many were left out tells it against
+                            # as many results as the tool reported.
+                            covered = self._copies_a_rule_takes_with_it(
+                                pkg_name,
+                                via,
+                                entry_nodes,
+                                disagreeing,
+                                lock_rel,
+                                lock_index,
+                            )
+                            self._ingest_record.results_read += covered
+                            for _ in range(covered):
+                                self._leave_out_an_advisory(error, via_place, vuln_id)
+                            continue
                         rules_dict[vuln_id] = rule
 
                     # Create a result for each installed copy (node), or one
                     # for the package by name when npm lists no node: the
                     # advisory is counted in the report's metadata, so a rule
-                    # with no result silently dropped a finding.
+                    # with no result silently dropped a finding. Each copy the
+                    # advisory covers is one result read, and an advisory that
+                    # covers none is itself one (_copies_a_rule_takes_with_it).
+                    covered = 0
                     for node_path in entry_nodes:
                         # package_path holds the real install path; the result
                         # is located at the lockfile (below).
@@ -2972,6 +3212,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             disagreeing,
                         ):
                             continue
+                        covered += 1
                         # The place the dedupe keys on (one result per rule and
                         # package copy); the reported location is the lockfile.
                         uri = _synthetic_uri(pkg_location)
@@ -2993,43 +3234,53 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             if identity.get(PACKAGE_VERSION_KEY)
                             else {}
                         )
-                        result = Result(
-                            ruleId=vuln_id,
-                            level=via_level,
-                            message=Message(
-                                root=Message1(
-                                    text=f"{title} in {pkg_name} {via_range}. {via.get('url', '')}"
-                                )
-                            ),
-                            locations=[
-                                _advisory_location(
+                        try:
+                            result = Result(
+                                ruleId=vuln_id,
+                                level=via_level,
+                                message=Message(
+                                    root=Message1(
+                                        text=f"{title} in {pkg_name} {via_range}. {via.get('url', '')}"
+                                    )
+                                ),
+                                locations=[
+                                    _advisory_location(
+                                        lock_shown,
+                                        pkg_location,
+                                        self._node_line(
+                                            node_path, lock_rel, lock_index
+                                        ),
+                                    )
+                                ],
+                                partialFingerprints=_identity_fingerprints(
                                     lock_shown,
-                                    pkg_location,
-                                    self._node_line(node_path, lock_rel, lock_index),
+                                    vuln_id,
+                                    pkg_name,
+                                    identity.get(PACKAGE_VERSION_KEY),
+                                    identity.get(PACKAGE_PATH_KEY) or node_path,
                                 )
-                            ],
-                            partialFingerprints=_identity_fingerprints(
-                                lock_shown,
-                                vuln_id,
-                                pkg_name,
-                                identity.get(PACKAGE_VERSION_KEY),
-                                identity.get(PACKAGE_PATH_KEY) or node_path,
+                                or None,
+                                properties=PropertyBag(
+                                    **identity,
+                                    **known_version,
+                                    vulnerable_versions=via_range,
+                                    recommendation=f"Update {pkg_name} to a non-vulnerable version",
+                                    severity=via_severity,
+                                    cwe=via.get("cwe", []),
+                                    cvss=cvss,
+                                    fix_available=vuln_info.get("fixAvailable", False),
+                                    **grade,
+                                ),
                             )
-                            or None,
-                            properties=PropertyBag(
-                                **identity,
-                                **known_version,
-                                vulnerable_versions=via_range,
-                                recommendation=f"Update {pkg_name} to a non-vulnerable version",
-                                severity=via_severity,
-                                cwe=via.get("cwe", []),
-                                cvss=cvss,
-                                fix_available=vuln_info.get("fixAvailable", False),
-                                **grade,
-                            ),
-                        )
+                        except Exception as error:
+                            # A result that cannot be built is left out, with
+                            # the advisory's other copies and every other
+                            # advisory read.
+                            self._leave_out_an_advisory(error, via_place, vuln_id)
+                            continue
                         emitted[(vuln_id, uri)] = result
                         results.append(result)
+                    self._ingest_record.results_read += max(covered, 1)
 
                 # Handle transitive-only vulnerabilities: all via entries
                 # are strings referencing other packages, so no Result was
@@ -3088,6 +3339,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         lockfile=lock_shown,
                     )
                     transitive_copies = dependency_only if has_dict_via else entry_nodes
+                    self._ingest_record.results_read += len(transitive_copies)
                     for node_path in transitive_copies:
                         pkg_location, identity = self._node_place(
                             pkg_name, node_path, lock_rel, lock_index
@@ -3557,7 +3809,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             nothing_there = not target.exists() or not any(target.iterdir())
         except OSError as exc:
             raise ScannerError(
-                f"Target directory {target} cannot be read: {type(exc).__name__}"
+                f"Target directory {target} cannot be read: {type(exc).__name__}",
+                reason=FailureReason(ReasonCode.TARGET_UNREADABLE),
             ) from exc
         if nothing_there:
             message = (
@@ -4001,13 +4254,21 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 # Online and offline alike. Offline never reaches here in a scan,
                 # because validate_plugin_dependencies refuses it first; a caller
                 # that skips that check still gets a failure, not a clean report.
-                raise ScannerError(summary)
+                raise ScannerError(
+                    summary,
+                    reason=FailureReason(
+                        ReasonCode.NOT_EVALUATED,
+                        f"{len(audit_failures)} of its lockfiles could not be "
+                        "audited, so their dependencies were not checked",
+                    ),
+                )
 
             # Convert npm audit results to SARIF
             if all_results:
                 sarif_report = self._convert_per_lockfile(
                     per_lock_results, all_results, target
                 )
+                self._say_what_the_ingest_repaired(target_type)
 
                 # Save SARIF report
                 sarif_file = target_results_dir.joinpath("results_sarif.sarif")
@@ -4051,7 +4312,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
 
         except Exception as e:
             # Check if there are useful error details
-            raise ScannerError(f"NpmAudit scan failed: {str(e)}")
+            raise ScannerError(f"NpmAudit scan failed: {str(e)}", reason=reason_of(e))
 
 
 def _cwe_tags(cwe: Any) -> List[str]:
@@ -4071,6 +4332,41 @@ def _cwe_tags(cwe: Any) -> List[str]:
     if isinstance(cwe, str):
         cwe = [cwe]
     return cwes_of_tags(cwe) if isinstance(cwe, (list, tuple)) else []
+
+
+def _listed_part(value: Any, code: str, repairs: List[str]) -> List[Any]:
+    """The items of a part of an audit advisory that npm or yarn writes as a
+    list: the CWE ids, the installed copies, the paths to a copy.
+
+    A list is its own items, and null or a missing part is no items. Anything
+    else is not a list and is not read as one item for each key or character:
+    it is dropped and *code* is added to *repairs*, because the advisory keeps
+    its level, rule, location and message without the part. That holds for a
+    string, an object, a number, ``true`` and ``false``, an empty string and an
+    empty object alike. Defined last in the module, for the reason ``_cwe_tags``
+    is.
+    """
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if value is not None:
+        repairs.append(code)
+    return []
+
+
+def _entry_node_items(vuln_info: Dict[str, Any]) -> List[Any]:
+    """The installed-copy paths an npm 7 entry lists in ``nodes``: its items when
+    it is a list, and no items when it is not.
+
+    ``nodes`` is read as ``_listed_part`` reads a list part. A list is its own
+    items, and an absent or null part is no items. Any other value is not read
+    as one item for each character or key and is not iterated: it is no items
+    here, so no reader raises on the container or builds a path from a character
+    or a key. The items are not checked for being paths; each reader keeps its
+    own test. The note of such a value is made once where the report is filtered
+    (``NpmAuditScanner._without_unreadable_entries``), so no repair is noted
+    here. Defined last in the module, for the reason ``_cwe_tags`` is.
+    """
+    return _listed_part(vuln_info.get("nodes"), "nodes_unreadable", [])
 
 
 if __name__ == "__main__":

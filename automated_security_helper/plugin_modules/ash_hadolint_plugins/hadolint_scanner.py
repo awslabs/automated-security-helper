@@ -157,7 +157,12 @@ from automated_security_helper.base.scanner_plugin import (
 )
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -168,10 +173,16 @@ from automated_security_helper.schemas.sarif_schema_model import (
     Tool,
     ToolComponent,
 )
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    ingest_sarif,
+    read_json_text_tolerant,
+)
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
 from automated_security_helper.utils.config_trust import operator_path
+from automated_security_helper.utils.error_text import error_text
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.output_excerpt import tool_output_excerpt
 from automated_security_helper.utils.sandbox.fs_guard import open_for_write
@@ -506,7 +517,10 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
     def _ctx(self) -> PluginContext:
         """The plugin context; the base class refuses to construct without one."""
         if self.context is None:  # pragma: no cover - model_post_init raises first
-            raise ScannerError("HadolintScanner has no plugin context")
+            raise ScannerError(
+                "HadolintScanner has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return self.context
 
     @property
@@ -544,7 +558,11 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
                     raise ScannerError(
                         f"scanners.hadolint.options.config_file is {configured!s}, "
                         f"which does not exist (looked for {chosen.path.as_posix()}). "
-                        "Fix the path, or unset it to use hadolint's defaults."
+                        "Fix the path, or unset it to use hadolint's defaults.",
+                        reason=FailureReason(
+                            ReasonCode.CONFIG_FILE_MISSING,
+                            "its config_file option names a file that does not exist",
+                        ),
                     )
                 return chosen.path
             self._plugin_log(
@@ -722,9 +740,11 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             global_ignore_paths = []
 
         # Reset at the top, above every early return, so a second target never
-        # inherits the first target's counts.
+        # inherits the first target's counts. The record of what reading hadolint's
+        # reports repairs, and the targets it never evaluated, are per target too.
         self.targets_attempted = 0
         self.targets_failed = 0
+        self.clear_unevaluated_targets()
 
         if not target.exists() or not any(target.iterdir()):
             self._plugin_log(
@@ -791,10 +811,64 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             self._post_scan(target=target, target_type=target_type)
 
             reports: List[SarifReport] = []
-            for response, exit_code in zip(responses, exit_codes):
+            # The chunks whose report could not be read, with why. A chunk's
+            # inputs are not recorded as unevaluated until one other chunk has
+            # been read: with none read the scan fails, as it did when any one
+            # chunk's report was refused.
+            unreadable: List[Tuple[int, Exception]] = []
+            for index, (response, exit_code) in enumerate(zip(responses, exit_codes)):
                 self.exit_code = exit_code
                 self._check_sarif_response(response, timeout, config_file)
-                reports.append(self._parse_sarif(response))
+                # What reading this chunk's report repairs is counted under the
+                # chunk's ordinal, never its file names, and is forgotten when the
+                # chunk is then refused: it changed nothing the report keeps.
+                checkpoint = self._ingest_record.checkpoint()
+                try:
+                    with self._ingest_record.scoped(f"chunk {index + 1}"):
+                        reports.append(self._parse_sarif(response, self._ingest_record))
+                except (ScannerError, ValueError, RecursionError) as refusal:
+                    # RecursionError: a report nested deeper than the decoder
+                    # reads. Like the others it refuses this one chunk's report,
+                    # so the other chunks' findings are kept.
+                    self._ingest_record.rollback(checkpoint)
+                    unreadable.append((index, refusal))
+
+            if unreadable and not reports:
+                first_refusal = unreadable[0][1]
+                if isinstance(first_refusal, ScannerError):
+                    # An empty report (nothing, white space, or only a byte-order
+                    # mark) or one with no run: it names its own reason.
+                    raise first_refusal
+                # Output that is not JSON, JSON that is not an object, JSON nested
+                # deeper than the decoder reads, or a document the SARIF model
+                # refuses. The decoder's or the model's error carries no reason, so
+                # left as it was the row said only that the scan failed.
+                raise ScannerError(
+                    "hadolint wrote a report that could not be read as SARIF: "
+                    f"{error_text(first_refusal)}",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_UNREADABLE,
+                        "its report is not SARIF ASH can read, so there is nothing "
+                        "to grade",
+                    ),
+                ) from first_refusal
+            for index, cause in unreadable:
+                # The other chunks' findings are kept; this chunk's Dockerfiles
+                # were not evaluated, and are named so the run is not a clean one.
+                inputs = chunks[index]
+                self.targets_failed += len(inputs)
+                for path in inputs:
+                    self.record_unevaluated_target(path)
+                self._plugin_log(
+                    f"hadolint did not evaluate {len(inputs)} "
+                    f"{'Dockerfile' if len(inputs) == 1 else 'Dockerfiles'} (chunk "
+                    f"{index + 1} of {len(chunks)}): its report could not be read "
+                    f"({error_text(cause)}).",
+                    target_type=target_type,
+                    level=logging.ERROR,
+                    append_to_stream="stderr",
+                )
+            self._say_what_the_ingest_repaired(target_type)
 
             sarif_report = reports[0]
             for extra in reports[1:]:
@@ -838,7 +912,9 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             self._inject_invocation(sarif_report, final_args, target)
             return sarif_report
         except Exception as e:
-            raise ScannerError(self._describe_scan_failure(e, results_file))
+            raise ScannerError(
+                self._describe_scan_failure(e, results_file), reason=reason_of(e)
+            )
 
     @staticmethod
     def _format_args(base_args: List[str], fmt: str, chunk: List[str]) -> List[str]:
@@ -882,7 +958,12 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             raise ScannerError(
                 f"hadolint timed out after {timeout}s and was killed, so it "
                 "produced no report. Raise scanners.hadolint.options.scan_timeout "
-                "if these Dockerfiles legitimately need longer."
+                "if these Dockerfiles legitimately need longer.",
+                reason=FailureReason(
+                    ReasonCode.COULD_NOT_STOP
+                    if self.scan_could_not_stop is not None
+                    else ReasonCode.TIMED_OUT
+                ),
             )
         stderr = response.get("stderr") or ""
         if _CONFIG_PARSE_ERROR_MARKER in stderr:
@@ -890,22 +971,58 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
                 "hadolint could not parse its configuration file "
                 f"({config_file.as_posix()}) and would have run with its defaults "
                 "instead, ignoring any rules and severity overrides it sets. "
-                f"hadolint said: {tool_output_excerpt(stderr.strip(), 500)}"
+                f"hadolint said: {tool_output_excerpt(stderr.strip(), 500)}",
+                reason=FailureReason(
+                    ReasonCode.CONFIG_FILE_REFUSED,
+                    "its config file could not be parsed, so its tool would have "
+                    "run with its defaults",
+                ),
             )
         if self.exit_code not in self.success_exit_codes:
             raise ScannerError(
                 f"hadolint exited {self.exit_code}, which with --no-fail means "
-                "it did not complete"
+                "it did not complete",
+                reason=self._exit_code_refusal_reason(),
             )
 
     @staticmethod
-    def _parse_sarif(response: Dict[str, Any]) -> SarifReport:
+    def _parse_sarif(
+        response: Dict[str, Any], record: Optional[IngestRecord] = None
+    ) -> SarifReport:
+        """One run's report, read from its stdout.
+
+        ``record`` takes what reading it repaired (see
+        ``schemas.scanner_output_ingest``): the smallest out-of-spec part is
+        dropped or rewritten and the other findings are kept. Without one the
+        repairs are made and not kept. A report that cannot be read raises.
+        """
+        if record is None:
+            record = IngestRecord()
         stdout = response.get("stdout") or ""
-        if not stdout.strip():
-            raise ScannerError("hadolint exited 0 but wrote no report")
-        report = SarifReport.model_validate(json.loads(stdout))
+        # A byte-order mark is not white space to ``str.strip``, so a report that is
+        # only a mark would get past this check and be refused below as not SARIF.
+        # It holds no report, as an empty file does (the bytes reader answers the
+        # same). A mark in front of a document is the reader's to repair.
+        if not stdout.lstrip(chr(0xFEFF)).strip():
+            raise ScannerError(
+                "hadolint exited 0 but wrote no report",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_EMPTY,
+                    "its tool exited 0 but wrote no report, so there is nothing "
+                    "to grade",
+                ),
+            )
+        report = ingest_sarif(
+            read_json_text_tolerant(stdout, record), record, isolate=True
+        )
         if not report.runs:
-            raise ScannerError("hadolint wrote a SARIF report with no runs")
+            raise ScannerError(
+                "hadolint wrote a SARIF report with no runs",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_NO_RUN,
+                    "its report holds no SARIF run, so there is nothing to grade",
+                ),
+            )
         return report
 
     def _hadolint_levels(

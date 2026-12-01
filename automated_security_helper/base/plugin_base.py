@@ -38,8 +38,11 @@ from automated_security_helper.base.uv_tool_mixin import (
 from automated_security_helper.core.enums import PackageManager
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
     ScannerError,
     ToolNotProvisionableError,
+    is_reason_code,
 )
 from automated_security_helper.utils.error_text import ESCAPE_CODES as _ESCAPE_CODES
 from automated_security_helper.utils.error_text import (
@@ -1052,6 +1055,11 @@ class PluginBase(UVToolMixin, BaseModel):
     # no rule ran against them, whatever the failure type. See unevaluated_targets.
     _unevaluated_targets: List[str] = PrivateAttr(default_factory=list)
 
+    # Why the result for the first of those targets that came with a reason could
+    # not be graded, as a ReasonCode value (a plain string), or None when no target
+    # came with one. See unevaluated_target_reason.
+    _unevaluated_target_reason: str | None = PrivateAttr(default=None)
+
     # Why ASH could not record the output of this plugin's most recent tool run,
     # or None. See scan_post_run_error.
     _scan_post_run_error: str | None = PrivateAttr(default=None)
@@ -1134,7 +1142,10 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         context = self.context
         if context is None:
-            raise ScannerError(f"No context provided for {self.__class__.__name__}!")
+            raise ScannerError(
+                f"No context provided for {self.__class__.__name__}!",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return context
 
     def _require_work_dir(self) -> Path:
@@ -1147,7 +1158,13 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         work_dir = self._require_context().work_dir
         if work_dir is None:
-            raise ScannerError(f"{self.__class__.__name__} has no work directory")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no work directory",
+                reason=FailureReason(
+                    ReasonCode.NO_PLUGIN_CONTEXT,
+                    "its plugin context has no work directory",
+                ),
+            )
         return work_dir
 
     def _require_results_dir(self) -> Path:
@@ -1161,7 +1178,10 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         results_dir = self.results_dir
         if results_dir is None:
-            raise ScannerError(f"{self.__class__.__name__} has no results directory")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no results directory",
+                reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+            )
         return Path(results_dir)
 
     def __init__(self, **data: Any) -> None:
@@ -1473,7 +1493,10 @@ class PluginBase(UVToolMixin, BaseModel):
         """Set up default paths and initialize plugin configuration."""
         # Use context if provided, otherwise fall back to instance attributes
         if self.context is None:
-            raise ScannerError(f"No context provided for {self.__class__.__name__}!")
+            raise ScannerError(
+                f"No context provided for {self.__class__.__name__}!",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         ASH_LOGGER.trace(f"Using provided context for {self.__class__.__name__}")
         return self
 
@@ -1758,6 +1781,20 @@ class PluginBase(UVToolMixin, BaseModel):
         next. ``ScannerExecutor`` calls this before each ``scan()``."""
         self._scan_timed_out_after = None
 
+    def clear_scan_exit_code(self) -> None:
+        """Put ``exit_code`` back to the value a plugin starts with, so the code of
+        the previous target's tool is not read as this target's.
+
+        The ``scan()`` the base classes provide sets ``exit_code`` at the start of
+        every run, but a scanner that overrides ``scan()`` may not, and its code
+        then outlives the target it belongs to: a later target that fails before
+        its tool starts would be read as having exited with it, and the code is
+        folded into this target's runs by the plugin's ranking
+        (``_folded_exit_code``). ``ScannerExecutor`` calls this before each
+        ``scan()``, beside the other ``clear_*`` methods.
+        """
+        self.exit_code = 0
+
     @property
     def unevaluated_targets(self) -> List[str]:
         """The targets of this plugin's most recent run that its tool never
@@ -1770,15 +1807,42 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         return list(self._unevaluated_targets)
 
-    def clear_unevaluated_targets(self) -> None:
-        """Forget the previous run's unevaluated targets, so one target's failures
-        are not charged to the next. ``ScannerExecutor`` calls this before each
-        ``scan()``."""
-        self._unevaluated_targets = []
+    @property
+    def unevaluated_target_reason(self) -> str | None:
+        """The reason code kept for this run's unevaluated targets, or None.
 
-    def record_unevaluated_target(self, name: str | Path) -> None:
-        """Name one target of the current run that the tool never evaluated."""
+        The code is a ``ReasonCode`` value and says why the result for a target
+        could not be graded. ``record_unevaluated_target`` keeps the first one a
+        run gives, as a row keeps the first reason filed on it. ``ScannerExecutor``
+        files it as the row's code, in place of ``not_evaluated``, under the
+        sentence that counts the targets; the row's error lines still name each
+        target. None when no target was recorded with a code.
+        """
+        return self._unevaluated_target_reason
+
+    def clear_unevaluated_targets(self) -> None:
+        """Forget the previous run's unevaluated targets and the reason kept for
+        them, so one target's failures are not charged to the next.
+        ``ScannerExecutor`` calls this before each ``scan()``."""
+        self._unevaluated_targets = []
+        self._unevaluated_target_reason = None
+
+    def record_unevaluated_target(
+        self, name: str | Path, reason: str | None = None
+    ) -> None:
+        """Name one target of the current run that the tool never evaluated.
+
+        ``reason`` is the ``ReasonCode`` that says why this target's result could
+        not be graded, for a caller that knows it. The first one a run records is
+        the one kept, whatever a later target gives. A ``reason`` that is None, or
+        is not written as a reason code (``is_reason_code``), keeps nothing, and a
+        run that keeps none is reported with the code ``not_evaluated`` when the
+        row is ERROR for these targets and has no earlier reason; the row's
+        sentence is then the one that counts the targets.
+        """
         self._unevaluated_targets.append(str(name))
+        if self._unevaluated_target_reason is None and is_reason_code(reason):
+            self._unevaluated_target_reason = reason
 
     @property
     def scan_spawn_failure(self) -> str | None:
@@ -2222,8 +2286,9 @@ class PluginBase(UVToolMixin, BaseModel):
     #: What a run leaves on the plugin that a side run puts back: the output and
     #: error lines, ASH's own notes among them (``_plugin_log_lines``, which
     #: ``_plugin_log`` writes beside ``errors`` and ``_reset_errors`` clears with
-    #: it), the exit code and the per-run flags the recorders set
-    #: (``_record_response``).
+    #: it), the exit code, the per-run flags the recorders set
+    #: (``_record_response``), and the targets the tool never evaluated, with the
+    #: reason kept for them (``record_unevaluated_target``).
     #:
     #: Left out on purpose: the could-not-stop record (``_scan_could_not_stop``
     #: and its two per-run forms). It says a tool ASH could not kill may still be
@@ -2242,6 +2307,7 @@ class PluginBase(UVToolMixin, BaseModel):
         "_scan_post_run_error",
         "_scan_kept_flag",
         "_unevaluated_targets",
+        "_unevaluated_target_reason",
     )
 
     def _run_unrecorded(

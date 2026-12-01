@@ -2411,6 +2411,83 @@ def test_a_multi_batch_scan_keeps_every_batchs_record(repo, monkeypatch):
     assert [marker for marker in markers if marker in recorded] == markers
 
 
+def _fake_runs_per_batch_with_one_flawed_result(scanner) -> int:
+    """Like ``_fake_runs_per_batch``, with two flaws in the answer for the
+    workflow ``vulnerable.yml``: one result has a key SARIF does not define (a
+    part ASH repairs, keeping the finding) and one has a level SARIF does not
+    allow (a result ASH leaves out). Every other batch answers cleanly. Returns
+    how many results the tool reported in all."""
+    whole = json.loads(CAPTURED_SARIF.read_text())
+    flawed_file = ".github/workflows/vulnerable.yml"
+
+    def run(command, results_dir=None, env=None, timeout=None, **_):
+        inputs = set(command[command.index("--") + 1 :])
+        part = copy.deepcopy(whole)
+        part["runs"][0]["results"] = [
+            result
+            for result in whole["runs"][0]["results"]
+            if result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            in inputs
+        ]
+        if flawed_file in inputs:
+            results = part["runs"][0]["results"]
+            results[0]["aKeySarifDoesNotDefine"] = 1
+            results[1]["level"] = "info"
+        name = scanner.__class__.__name__
+        Path(results_dir, f"{name}.stdout.log").write_text(json.dumps(part))
+        response = {"returncode": 0}
+        scanner._process_command_response(response)
+        return response
+
+    object.__setattr__(scanner, "_run_subprocess", run)
+    object.__setattr__(scanner, "validate_plugin_dependencies", lambda: True)
+    return len(whole["runs"][0]["results"])
+
+
+def test_a_result_left_out_in_an_earlier_batch_stays_on_the_record(repo, monkeypatch):
+    """Each batch is one run of the template, and each run starts a record for
+    its target. The target's record is what the executor grades, so a result left
+    out in a batch that is not the last must be on it: otherwise the row reads
+    PASSED where the tool reported a finding ASH could not read."""
+    monkeypatch.setattr(zizmor_module, "_INPUT_ARGV_BUDGET", _ONE_INPUT_PER_BATCH)
+    scanner = _scanner(repo)
+    reported = _fake_runs_per_batch_with_one_flawed_result(scanner)
+
+    report = scanner.scan(repo, "source", [])
+
+    assert isinstance(report, SarifReport)
+    assert len(report.runs[0].results) == reported - 1
+    record = scanner.output_ingest_record
+    assert record is not None, "the later, clean batches reset the target's record"
+    assert record["left_out"] == 1
+    assert record["repaired"] == 1
+    assert record["results_read"] == reported
+    assert scanner._ingest_record.left_out == 1
+
+
+def test_the_record_of_a_declined_later_batch_keeps_the_earlier_ones(repo, monkeypatch):
+    """The template declines a later batch (its dependency check says no): the
+    answer is the scan's, and the batches that ran still own their record."""
+    monkeypatch.setattr(zizmor_module, "_INPUT_ARGV_BUDGET", _ONE_INPUT_PER_BATCH)
+    scanner = _scanner(repo)
+    _fake_runs_per_batch_with_one_flawed_result(scanner)
+    seen: list = []
+
+    def dependencies_until_the_last_batch() -> bool:
+        seen.append(None)
+        return len(seen) < len(EXPECTED_INPUTS)
+
+    object.__setattr__(
+        scanner, "validate_plugin_dependencies", dependencies_until_the_last_batch
+    )
+
+    scanner.scan(repo, "source", [])
+
+    record = scanner.output_ingest_record
+    assert record is not None
+    assert record["left_out"] == 1
+
+
 def test_a_declined_single_batch_target_leaves_no_exit_code(repo):
     """The template declined the one batch (its dependency check said no), so
     zizmor never ran: the exit code is None, as it is when a multi-batch target

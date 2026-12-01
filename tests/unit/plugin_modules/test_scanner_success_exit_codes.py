@@ -38,8 +38,9 @@ results file where the scanner reads it and returns a chosen exit code. A reject
 code is an ERROR row; an accepted code with the same file is PASSED (the controls).
 
 The last part runs two targets, source then converted, through one plugin instance,
-as a scan does. ``_process_command_response`` keeps the largest code any run of the
-instance returned, so each target's row is checked against the code of its own run.
+as a scan does. ``_process_command_response`` folds each run's code into the
+instance's by the plugin's ranking (``_folded_exit_code``), so each target's row is
+checked against the code of its own run.
 """
 
 from __future__ import annotations
@@ -318,6 +319,18 @@ def _rows(
         for path in paths:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
+        if name in ("semgrep", "opengrep"):
+            # A tool that scanned a file leaves the list of what it scanned beside
+            # its report; an empty report with no list says nothing about what was
+            # scanned, and the scanner refuses it.
+            for part in (str(word) for word in command):
+                if part.startswith("--json-output="):
+                    listed = Path(part.split("=", 1)[1])
+                    listed.parent.mkdir(parents=True, exist_ok=True)
+                    listed.write_text(
+                        json.dumps({"paths": {"scanned": ["app.py"], "skipped": []}}),
+                        encoding="utf-8",
+                    )
         response = {
             "returncode": exit_code,
             "stdout": "",
@@ -631,8 +644,9 @@ def test_the_tools_own_exit_code_decides_over_an_earlier_run_in_the_target(
 ):
     """An earlier run of the plugin's in this target exits 2; the tool exits 0.
 
-    The plugin keeps the largest code of all its runs, so the row is graded on the
-    tool's run only because the scanner records that run's code.
+    The plugin's ranking (``_folded_exit_code``) keeps a 2 beside a 0, so the row is
+    graded on the tool's run only because the scanner resets the code before the tool
+    starts or records that run's code.
     """
     row = _rows(
         plugin_context,

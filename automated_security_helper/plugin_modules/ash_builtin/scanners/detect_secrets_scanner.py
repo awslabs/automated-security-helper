@@ -24,6 +24,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -70,7 +71,16 @@ from automated_security_helper.core.constants import (
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    unreadable_code,
+)
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactContent,
     ArtifactLocation,
@@ -175,6 +185,11 @@ def _detect_secrets_api():
 #: mounts a fresh tmpfs over /tmp; Landlock refuses the read).
 WORKER_REQUEST_FILE_NAME = "detect-secrets-worker-request.json"
 WORKER_OUTPUT_FILE_NAME = "detect-secrets-worker-output.json"
+#: The sentence of the ``results_unreadable`` reason for the worker's output, which
+#: is not SARIF: the code's own sentence says it is.
+WORKER_OUTPUT_UNREADABLE_SENTENCE = (
+    "its worker's output could not be read, so its findings could not be graded"
+)
 #: The default of the scanner's ``max_worker_output_mib``, the most of the
 #: worker's output file read back. A finding is about 300 bytes of output
 #: (measured: 215,903 findings made 66,203,080 bytes), so 256 MiB holds about
@@ -2252,6 +2267,101 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             return DEFAULT_WORKER_OUTPUT_MIB
         return value
 
+    @staticmethod
+    def _worker_results(data: bytes) -> List[Tuple[Any, List[Any]]]:
+        """The worker's output as ``(file key, secrets)`` pairs, or the refusal that
+        says why it is not that.
+
+        The worker writes a JSON list of ``[file key, [secret, ...]]`` pairs
+        (``utils/detect_secrets_worker``), and ``[]`` is what a scan that found
+        nothing writes. Bytes that hold nothing, and JSON ``null``, are an empty
+        results file (``results_empty``). Text that is not valid JSON, a document
+        that is neither ``null`` nor a list, and a list with an item that cannot be
+        unpacked into a file key and a list of secrets, are a results file ASH
+        cannot read (``results_unreadable``). Without these refusals the decoder's
+        and the unpacking's own errors reached the catch-all with no reason on them.
+
+        A document that is neither ``null`` nor a list is refused whatever it holds:
+        an object, a string, a number, ``true`` or ``false``. That includes ``{}``
+        and ``""``, which unpack into no pair, so they would read as a scan that
+        found nothing, and the worker never writes either: it writes ``[]`` for
+        that. The refusal narrows a clean result to the worker's own shapes. It does
+        not make a clean file unforgeable, since an empty list, or a pair with empty
+        secrets, still reads as a scan that found nothing.
+
+        Inside a list, only what the unpacking refuses is refused, and the rows of
+        what it accepts are as they were. The unpacking takes any item of two
+        parts, a two-character string or an object with two keys among them. A
+        pair whose secrets are empty text or an empty object, like a list that
+        holds no pair, holds no secret, so its file reads as a scan that found
+        nothing. A pair whose secrets are non-empty text or a non-empty object
+        gives entries that ASH leaves out afterwards (``output_left_out``).
+
+        No refusal quotes the file, which holds the findings' hashes. The decoder's
+        own text names a position and, for bytes that are not UTF-8, one byte.
+        """
+        try:
+            scanned = json.loads(data)
+        except (ValueError, RecursionError) as error:
+            # json's own error and the one it raises for bytes that are not UTF-8
+            # are both ValueErrors, and a document nested deeper than the decoder
+            # reads raises RecursionError. Bytes that hold only a byte-order mark
+            # and white space are an empty file, not text that is not JSON.
+            if not data.removeprefix(b"\xef\xbb\xbf").strip():
+                raise ScannerError(
+                    "The detect-secrets worker's output is empty, so there is "
+                    "nothing to grade.",
+                    reason=FailureReason(ReasonCode.RESULTS_EMPTY),
+                ) from error
+            what = (
+                "is nested deeper than ASH reads"
+                if isinstance(error, RecursionError)
+                else "is not valid JSON"
+            )
+            raise ScannerError(
+                f"The detect-secrets worker's output {what}, so none of its "
+                f"findings were read: {error_text(error)}",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_UNREADABLE, WORKER_OUTPUT_UNREADABLE_SENTENCE
+                ),
+            ) from error
+        if scanned is None:
+            raise ScannerError(
+                "The detect-secrets worker's output is JSON null, so there is "
+                "nothing to grade.",
+                reason=FailureReason(ReasonCode.RESULTS_EMPTY),
+            )
+        try:
+            if not isinstance(scanned, list):
+                # The worker writes a list, and ``[]`` when it found nothing. An
+                # empty object or string has nothing to unpack and would read as a
+                # clean scan, but the worker writes neither, so no document that
+                # is not the list is read. It is raised here so that it leaves by
+                # the same arm, with the same reason, as an item that does not
+                # unpack.
+                if isinstance(scanned, dict):
+                    kind = "an object"
+                elif isinstance(scanned, str):
+                    kind = "a string"
+                elif isinstance(scanned, bool):
+                    kind = "a boolean"
+                else:
+                    kind = "a number"
+                raise TypeError(f"the document is {kind}, not a list")
+            # Each pair's secrets are made a list here, where a pair that is not
+            # one fails with the unpacking: the loop that reads them would iterate
+            # the same items, and fail on a pair it cannot unpack in the same way.
+            return [(key, list(secrets)) for key, secrets in scanned]
+        except (TypeError, ValueError) as error:
+            raise ScannerError(
+                "The detect-secrets worker's output is not the list of files and "
+                f"secrets this scanner reads, so none of its findings were read: "
+                f"{error_text(error)}",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_UNREADABLE, WORKER_OUTPUT_UNREADABLE_SENTENCE
+                ),
+            ) from error
+
     def _scan_in_worker(
         self,
         *,
@@ -2303,7 +2413,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
 
         Raises:
             ScannerError: the worker was killed at ``scan_timeout``, failed, or
-                exited 0 without writing results.
+                exited 0 without writing results (``results_not_written``); or its
+                output is larger than ``max_worker_output_mib`` allows
+                (``results_too_large``), is empty (``results_empty``), or is not
+                valid JSON, is not a list, or has items that do not unpack into a
+                file key and a list of secrets (``results_unreadable``; see
+                ``_worker_results`` for the shapes that unpack and are not
+                refused).
         """
         from detect_secrets.core.potential_secret import PotentialSecret
 
@@ -2319,7 +2435,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         if self._secrets_collection is None:
             raise ScannerError(
                 "detect-secrets has no secrets collection to scan into; "
-                "the scanner was not set up before the scan."
+                "the scanner was not set up before the scan.",
+                reason=FailureReason(
+                    ReasonCode.SCAN_NOT_SET_UP,
+                    "its scan was started before the scanner was set up",
+                ),
             )
         root = self._secrets_collection.root
         # Absolute, because the worker runs in a different working directory and
@@ -2383,7 +2503,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         "through it. Replace it with a directory to scan."
                         f"{link_refusal}",
                         self._environment_values(),
-                    )
+                    ),
+                    reason=FailureReason(
+                        ReasonCode.WORK_DIRECTORY_REFUSED,
+                        "its worker's directory is a link or not a directory, so "
+                        "nothing was written through it",
+                    ),
                 )
         # The request is written inside the try whose finally removes both
         # exchange files: a json.dump that raises part way (a settings value
@@ -2504,7 +2629,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     f"{timed_out_text}, so the worker was killed and produced no "
                     "results file. Raise scanners.detect-secrets.options.scan_timeout "
                     "if this target legitimately needs longer, or set it to null to "
-                    "leave this scanner unbounded."
+                    "leave this scanner unbounded.",
+                    reason=FailureReason(
+                        ReasonCode.COULD_NOT_STOP
+                        if self.scan_could_not_stop is not None
+                        else ReasonCode.TIMED_OUT
+                    ),
                 )
             if response.get("post_run_error"):
                 # The worker ran, and ASH then failed to record the run (the
@@ -2517,13 +2647,29 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         "the detect-secrets worker ran, but ASH could not record "
                         f"the run: {response.get('error')}",
                         self._environment_values(),
-                    )
+                    ),
+                    reason=FailureReason(ReasonCode.OUTPUT_NOT_RECORDED),
                 )
             if response.get("returncode") != 0 or not output_file.exists():
                 detail = (response.get("stderr") or response.get("error") or "").strip()
+                # A worker that ended with 0 and left nothing at the path wrote no
+                # results file, which the template calls results_not_written under
+                # the same test: the tool ran, its code is accepted, and nothing is
+                # there (a link left at the name is something to look at, so it is
+                # not called a file the tool never wrote). A worker that exited
+                # with another code failed, whatever it left.
+                wrote_none = response.get("returncode") == 0 and not os.path.lexists(
+                    output_file
+                )
                 raise ScannerError(
                     f"detect-secrets worker exited {response.get('returncode')}"
-                    + (f": {detail}" if detail else " without writing results")
+                    + (f": {detail}" if detail else " without writing results"),
+                    reason=FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
+                    if wrote_none
+                    else FailureReason(
+                        ReasonCode.WORKER_FAILED,
+                        "its worker process failed or wrote no results",
+                    ),
                 )
             # Read back without following a link at any component below the
             # writable root (read_bytes_at_most), and bounded: a process the
@@ -2540,7 +2686,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         f"{limit_mib} MiB, the most max_worker_output_mib "
                         "allows, so none of its findings were read. Leave the "
                         "files that produce most of the findings out of the "
-                        "scan with ignore_paths."
+                        "scan with ignore_paths.",
+                        reason=FailureReason(
+                            ReasonCode.RESULTS_TOO_LARGE,
+                            "its worker's output is larger than its "
+                            "max_worker_output_mib option allows",
+                        ),
                     )
                 raise ScannerError(
                     "The detect-secrets worker's output is larger than "
@@ -2550,9 +2701,14 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     f"most {MAX_WORKER_OUTPUT_MIB}) with --config-overrides or a "
                     "config file outside the scanned tree, or leave the files "
                     "that produce most of the findings out of the scan with "
-                    "ignore_paths."
+                    "ignore_paths.",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_TOO_LARGE,
+                        "its worker's output is larger than its "
+                        "max_worker_output_mib option allows",
+                    ),
                 )
-            scanned = json.loads(data)
+            scanned = self._worker_results(data)
         finally:
             # Each name on its own, as the start-of-scan cleanup removes them:
             # a refusal at one (a directory a process the worker left behind
@@ -2582,8 +2738,18 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         # at, for the SARIF region.
         self._secret_columns: Dict[tuple[str, str, str], int] = {}
         for key, secrets in scanned:
-            for secret in secrets:
-                loaded = PotentialSecret.load_secret_from_dict(secret)
+            for index, secret in enumerate(secrets):
+                try:
+                    loaded = PotentialSecret.load_secret_from_dict(secret)
+                except Exception as error:
+                    # An entry the library cannot load (no type, no hash, not an
+                    # object) is left out, counted and named by its place in the
+                    # file's list, and the file's other secrets are loaded.
+                    # Nothing from the entry is kept: it holds the secret's hash.
+                    self._ingest_record.note(
+                        "left_out", unreadable_code(error), ("*", index)
+                    )
+                    continue
                 collection.data[key].add(loaded)
                 column = secret.get(START_COLUMN_KEY)
                 if isinstance(column, int) and column > 0:
@@ -2602,6 +2768,8 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         suppressions: Optional[List[Any]] = None,
         config_name: str = "detect-secrets",
         tool_type: str = ScannerToolType.SECRETS.value,
+        record: Optional[IngestRecord] = None,
+        pointer: Sequence[str | int] = (),
     ) -> Result:
         """One SARIF result for one detect-secrets finding, value-free.
 
@@ -2612,8 +2780,33 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         Pure: no library scan runs and nothing outside the arguments is read.
         The message and snippet are synthesized from the finding's type and
         place; the secret value never enters the report.
+
+        A line that is not a line (``PotentialSecret`` defaults it to 0, and SARIF
+        starts at 1) is no place to point at: the finding is kept on its file with
+        no region and no line in its message, and the repair is noted on *record*
+        at *pointer*, the path of the line in the worker's output, when given.
         """
         rule_id = re.sub(pattern=r"\W+", repl="-", string=finding_type).upper()
+        has_line = type(line_number) is int and line_number >= 1
+        if not has_line and record is not None:
+            record.note(
+                "dropped",
+                "region_line_unreadable",
+                pointer,
+                rule_id=f"SECRET-{rule_id}",
+            )
+        place = f"'{uri}' at line {line_number}" if has_line else f"'{uri}'"
+        physical_fields: Dict[str, Any] = {
+            "artifactLocation": ArtifactLocation(uri=uri)
+        }
+        if has_line:
+            physical_fields["region"] = Region(
+                startLine=line_number,
+                endLine=line_number,
+                startColumn=start_column,
+                snippet=ArtifactContent(text=f"Secret of type {finding_type} detected"),
+            )
+        physical = PhysicalLocation2(**physical_fields)
         return Result(
             ruleId=f"SECRET-{rule_id}",
             suppressions=suppressions,
@@ -2630,28 +2823,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             kind=Kind.fail,
             message=Message(
                 root=Message1(
-                    text=f"Secret of type '{finding_type}' detected in file "
-                    f"'{uri}' at line {line_number}"
+                    text=f"Secret of type '{finding_type}' detected in file {place}"
                 )
             ),
             locations=[
                 Location(
                     id=1,
-                    physicalLocation=PhysicalLocation(
-                        root=PhysicalLocation2(
-                            artifactLocation=ArtifactLocation(
-                                uri=uri,
-                            ),
-                            region=Region(
-                                startLine=line_number,
-                                endLine=line_number,
-                                startColumn=start_column,
-                                snippet=ArtifactContent(
-                                    text=f"Secret of type {finding_type} detected"
-                                ),
-                            ),
-                        )
-                    ),
+                    physicalLocation=PhysicalLocation(root=physical),
                 )
             ],
         )
@@ -3412,7 +3590,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "so the scan could only report clean. Set "
                     "scanners.detect-secrets.options.scan_settings.plugins_used to "
                     "the detectors you want, or leave it unset to get the full "
-                    "default plugin set."
+                    "default plugin set.",
+                    reason=FailureReason(
+                        ReasonCode.OPTION_REFUSED,
+                        "it was configured with no detection plugins, so its scan "
+                        "could only report clean",
+                    ),
                 )
 
             # scan_files() reads each name as os.path.join(self.root, name),
@@ -3532,6 +3715,8 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                             finding_type=finding.type,
                             uri=uri,
                             line_number=finding.line_number,
+                            record=self._ingest_record,
+                            pointer=("line_number",),
                             # Where the secret starts, so two of one type on one
                             # line are two findings; see _scan_in_worker.
                             start_column=self._secret_columns.get(
@@ -3553,6 +3738,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                             ),
                         )
                     )
+            # The secrets reported and the entries left out: all the worker found.
+            self._ingest_record.results_read = (
+                len(results) + self._ingest_record.left_out
+            )
+            self._say_what_the_ingest_repaired(target_type)
             if kept_known:
                 self._plugin_log(
                     f"{kept_known} candidate(s) listed in the scanned repository's "
@@ -3598,7 +3788,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 ],
                 startTimeUtc=self.start_time,
                 endTimeUtc=self.end_time,
-                executionSuccessful=True,
+                executionSuccessful=not self._left_a_result_out(),
                 exitCode=self.exit_code,
                 exitCodeDescription="\n".join(self.errors[errors_before:]),
                 workingDirectory=ArtifactLocation(
@@ -3613,7 +3803,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 runs=[
                     Run(
                         tool=sarif_tool,
-                        invocations=[sarif_invocation],
+                        invocations=[self._noting_the_ingest(sarif_invocation)],
                         results=results,
                     )
                 ],
@@ -3643,7 +3833,8 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             raise ScannerError(
                 text_without_values(
                     f"{self.__class__.__name__} failed: {str(e)}", values
-                )
+                ),
+                reason=reason_of(e),
             )
 
 

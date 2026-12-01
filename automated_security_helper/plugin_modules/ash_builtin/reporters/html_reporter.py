@@ -292,7 +292,8 @@ class HtmlReporter(ReporterPluginBase[HTMLReporterConfig]):
             ),
             "scanners_not_run": self._format_scanners_not_run(
                 emitter.get_scanners_not_run()
-            ),
+            )
+            + self._format_output_left_out(emitter.get_scanner_output_left_out()),
             "hotspots_section": self._format_hotspots_section(
                 emitter.get_top_hotspots(10)
             ),
@@ -556,7 +557,7 @@ class HtmlReporter(ReporterPluginBase[HTMLReporterConfig]):
 
     @staticmethod
     def _format_scanners_not_run(not_run: List[Dict[str, Any]]) -> str:
-        """Why each SKIPPED or MISSING scanner did not run, under the table.
+        """Why each SKIPPED or MISSING scanner did not run, or ERROR scanner failed.
 
         Empty when no such scanner records a reason, so a report without one is
         the page it always was. The name and the reason come from the results
@@ -572,6 +573,22 @@ class HtmlReporter(ReporterPluginBase[HTMLReporterConfig]):
             for entry in not_run
         )
         return f"<h3>Scanners that did not run</h3><ul>{rows}</ul>"
+
+    @staticmethod
+    def _format_output_left_out(entries: List[Dict[str, str]]) -> str:
+        """The scanners whose report held a result ASH could not read, or empty.
+
+        One row per scanner, whatever its status is. The name and the sentence
+        come from the results file: each is shown on one line and escaped.
+        """
+        if not entries:
+            return ""
+        rows = "".join(
+            f"<li><strong>{html.escape(str(shown_on_one_line(entry['scanner'])))}"
+            f"</strong>: {html.escape(str(shown_on_one_line(entry['sentence'])))}</li>"
+            for entry in entries
+        )
+        return f"<h3>Scanner output ASH could not read</h3><ul>{rows}</ul>"
 
     def _format_scanner_results_table(
         self, scanner_results: List[Dict[str, Any]]

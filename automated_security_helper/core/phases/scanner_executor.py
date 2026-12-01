@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import (
@@ -36,14 +37,30 @@ from automated_security_helper.base.scanner_plugin import (
     plugin_missing_dependency_reason,
 )
 from automated_security_helper.core.enums import ExecutionPhase, ScannerStatus
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    is_reason_code,
+    reason_of,
+)
 from automated_security_helper.models.asharp_model import (
     AshAggregatedResults,
     ScannerSeverityCount,
 )
 from automated_security_helper.models.scan_results_container import (
     InputNotScanned,
+    OutputLeftOut,
     ScanResultsContainer,
+)
+from automated_security_helper.schemas.scanner_output_ingest import (
+    _ACTIONS,
+    _CODE,
+    _MAX_POINTER,
+    _RULE_ID,
+    IngestRecord,
+    _known_names,
+    _scope_label,
 )
 from automated_security_helper.utils.scan_output_dirs import (
     drop_results_in_ash_output_dirs,
@@ -148,11 +165,82 @@ _TERMINAL_SCANNER_STATUSES = frozenset(
 _COMPLETED_RESULT_STATUSES = frozenset({"passed", "completed", "success", "ok"})
 
 
-def _refuse_to_grade(container: ScanResultsContainer, reason: str) -> None:
-    """Make the row ERROR with ``reason``, in its errors and in the log."""
+#: The codes of a refusal to grade the result a scan returned. A run whose tool was
+#: killed (a recorded timeout) can return such a result, and the timeout, not the
+#: result, is then why the row is ERROR.
+_RESULT_REFUSAL_CODES = frozenset({ReasonCode.RESULT_UNGRADABLE, ReasonCode.RUN_FAILED})
+
+
+def _file_reason(container: ScanResultsContainer, reason: FailureReason) -> None:
+    """File *reason* on *container* as why its row is ERROR; the first one filed stays.
+
+    The row's first error is its cause and the first reason filed is that cause's
+    short form, so a later one, which only follows from it, does not replace it
+    (``ScanResultsContainer.record_error_reason``).
+    """
+    container.record_error_reason(reason.code, reason.sentence)
+
+
+#: A row's reason as ``(code, sentence)``; a field the row has not set is None.
+_ReasonPair = Tuple[Optional[str], Optional[str]]
+
+
+def _reason_on(container: ScanResultsContainer) -> _ReasonPair:
+    """The reason on *container* as its ``(code, sentence)`` pair."""
+    return container.error_reason_code, container.error_reason
+
+
+def _code_filed_since(
+    container: ScanResultsContainer, before: _ReasonPair
+) -> Optional[str]:
+    """The code of the reason *container* took after its reason read *before*, or None.
+
+    The first reason filed on a row stays, so a filing that finds one already there
+    changes nothing and this answers None. Only a code the row did not have and has
+    because of what ran since comes back, never another cause's.
+    """
+    after = _reason_on(container)
+    return after[0] if after != before else None
+
+
+def _clear_the_accounting_reason(
+    container: ScanResultsContainer, accounting_code: Optional[str]
+) -> None:
+    """Clear the reason the per-target accounting put on *container*, so a timeout's
+    can be filed in its place.
+
+    The accounting (the targets no rule was evaluated against, a result ASH left out
+    of the report) runs before a timeout is graded, and the first reason filed stays,
+    so its code would sit in front of the timeout's. A tool that was killed has no
+    result that can be graded and leaves targets unevaluated, so the timeout is taken
+    as the cause and the accounting as what follows from it. A target that failed for
+    a reason of its own (a results file that could not be read) is replaced too: its
+    error line stays on the row, and the row's one reason is the timeout's.
+
+    *accounting_code* is the code the accounting put on the row in this pass, or None
+    when it put none. The row is cleared only while it still carries that code, so a
+    row that is ERROR for another cause (a stale content database) keeps that cause's
+    reason. The error lines the accounting added are not touched.
+    """
+    if accounting_code is not None and container.error_reason_code == accounting_code:
+        container.error_reason_code = None
+        container.error_reason = None
+
+
+def _refuse_to_grade(
+    container: ScanResultsContainer, text: str, *, reason: FailureReason
+) -> None:
+    """Make the row ERROR with ``text`` in its errors and in the log, and say why.
+
+    ``text`` is for the log and for the row's errors, and may name what it has to.
+    ``reason`` is what the reports show for the scanner, a sentence with no path in
+    it. Every caller gives one: a refusal with no reason is a row that says ERROR
+    and nothing else.
+    """
     container.status = ScannerStatus.ERROR
-    ASH_LOGGER.error(reason)
-    container.add_error(reason)
+    ASH_LOGGER.error(text)
+    container.add_error(text)
+    _file_reason(container, reason)
 
 
 def _completed_result_status(status: Any) -> bool:
@@ -628,6 +716,205 @@ def _unfinished_run_reason(
     return f"{scanner_name} did not finish on {target_type}: {reason}"
 
 
+def _timeout_reason(
+    scanner_plugin: Any, timed_out_after: float | None, values: Iterable[str]
+) -> FailureReason:
+    """Why a run that timed out ended, as a reason the reports show.
+
+    The limit, written through the token every timeout message prints it with
+    (``timeout_limit_token``: a quoted whole number, or the option's name where an
+    environment value typed to the limit), then how the stop went
+    (``_timeout_ending``: the tool was killed, ASH could not stop it, or a later
+    run's tool could not be stopped). No line of the tool's own output and no
+    path: the sentence has no room for either. The code says whether ASH could
+    not stop the tool, which is the one fact of a timeout an operator has to act
+    on.
+    """
+    values = tuple(values)
+    ending = _timeout_ending(scanner_plugin)
+    limit = (
+        f" after {timeout_limit_token(timed_out_after, values)}"
+        if timed_out_after is not None
+        else ""
+    )
+    # Every ending but the was-killed one says a tool may still be running: the
+    # timeout's own could not be stopped, or a later run's could not. Both are
+    # could_not_stop, whose default sentence does not say "killed" either; the
+    # default is what a report falls back to when the sentence below is not fit.
+    code = (
+        ReasonCode.TIMED_OUT
+        if ending == WAS_KILLED_ENDING
+        else ReasonCode.COULD_NOT_STOP
+    )
+    return FailureReason(
+        code, text_without_values(f"it timed out{limit}{ending}", values)
+    )
+
+
+def _kept_flag_reason(
+    kept: Tuple[str, str],
+    scanner_plugin: Any,
+    timed_out_after: float | None,
+    values: Iterable[str],
+) -> FailureReason:
+    """Why a run that kept ``kept``'s flag did not finish, as a reason the reports show.
+
+    The flag names the kind of ending; the reason the run recorded with it is the
+    plugin's own text, which can name a path or a value, so it is not repeated
+    here (``_unfinished_run_reason`` keeps it in the error line).
+    """
+    flag = kept[0]
+    if flag == "timed_out":
+        return _timeout_reason(scanner_plugin, timed_out_after, values)
+    if flag == "cancelled":
+        return FailureReason(ReasonCode.CANCELLED)
+    if flag == "result_rejected":
+        return FailureReason(ReasonCode.RESULT_REJECTED)
+    if flag == "signaled":
+        return FailureReason(
+            ReasonCode.DID_NOT_FINISH,
+            "its tool was ended by a signal ASH did not send",
+        )
+    return FailureReason(ReasonCode.DID_NOT_FINISH)
+
+
+def _rejected_exit_code(scanner_plugin: Any) -> int | None:
+    """The exit code the plugin's tool returned, when its scanner does not accept it.
+
+    For a scan that failed with an error no raise site gave a reason: a scanner
+    that overrides ``scan()`` and reads the results file of a tool that failed
+    raises that file's absence, and the cause is the tool's exit code. It is read
+    as the scanner itself judges whether the code says the tool ran to completion
+    (``_sarif_exit_code_accepted``: the accepted set, widened by a scanner whose
+    tool counts its findings in the exit status, and never the spawn-failure
+    code), so a scanner whose accepted codes are a band is not told its tool
+    failed. Only a real int counts, as for the other plugin attributes read here
+    (a plugin is an arbitrary object and a test double answers every attribute),
+    and 0 never does: it is the value the plugin starts with, and a scan that
+    failed before its tool started reads the same.
+    """
+    code = getattr(scanner_plugin, "exit_code", None)
+    if isinstance(code, bool) or not isinstance(code, int) or code == 0:
+        return None
+    judged = getattr(scanner_plugin, "_sarif_exit_code_accepted", None)
+    if not callable(judged):
+        return None
+    try:
+        completed = judged()
+    except Exception:  # noqa: BLE001 -- a judgment that raises is no judgment
+        return None
+    return code if completed is False else None
+
+
+def _recorded_reason(
+    error: BaseException, values: Iterable[str]
+) -> FailureReason | None:
+    """The reason a raise site recorded on *error*, redacted with *values*, or None.
+
+    Found as ``reason_of`` finds it: on the error, else on what it was raised from.
+    The sentence is redacted as every plugin-sourced text is, because it can name
+    an option the run's configuration read from the environment. Every handler
+    that files a reason for an error it caught reads it here first, so the raising
+    code's own cause is what the row says and a fixed one stands in only for an
+    error that recorded none.
+    """
+    recorded = reason_of(error)
+    if recorded is None:
+        return None
+    return FailureReason(
+        recorded.code, text_without_values(recorded.sentence, tuple(values))
+    )
+
+
+def _failure_reason(
+    error: BaseException, scanner_plugin: Any, values: Iterable[str]
+) -> FailureReason | None:
+    """Why the scan that raised *error* failed, as a reason the reports show, or None.
+
+    The failure handler's headline leads with the run's recorded cause (a
+    timeout, a tool that never started, a record step that failed) and not with
+    the exception, which is usually what that cause left behind: the results file
+    the killed tool did not write. The reason is read in the same order, so the
+    headline and the reason name one cause:
+
+    1. a recorded timeout;
+    2. a recorded spawn failure;
+    3. an output ASH could not record, when no flag says the run did not finish;
+    4. the reason a raise site recorded on the error or on what it was raised
+       from (``reason_of``), redacted with the run's environment values as every
+       plugin-sourced text is;
+    5. the flag of a run that did not finish;
+    6. an exit code the scanner does not accept;
+    7. a plugin that called ``sys.exit``.
+
+    None when nothing says: the reports then read the failure's first sentence,
+    as they do for an error recorded before reasons existed.
+    """
+    values = tuple(values)
+    timed_out_after = _timed_out_after(scanner_plugin)
+    if timed_out_after is not None:
+        return _timeout_reason(scanner_plugin, timed_out_after, values)
+    if _spawn_failure(scanner_plugin) is not None:
+        return FailureReason(ReasonCode.COULD_NOT_START)
+    kept = _kept_flag(scanner_plugin)
+    if kept is None and _post_run_error(scanner_plugin) is not None:
+        return FailureReason(ReasonCode.OUTPUT_NOT_RECORDED)
+    recorded = _recorded_reason(error, values)
+    if recorded is not None:
+        return recorded
+    if kept is not None:
+        return _kept_flag_reason(kept, scanner_plugin, None, values)
+    exit_code = _rejected_exit_code(scanner_plugin)
+    if exit_code is not None:
+        return FailureReason(
+            ReasonCode.EXIT_CODE_REJECTED,
+            f"its tool exited with code {exit_code}, which this scanner does not "
+            "accept as a completed run, so its results file is not graded",
+        )
+    if isinstance(error, SystemExit):
+        return _scanner_exited()
+    return None
+
+
+def _scanner_exited() -> FailureReason:
+    """The reason of a plugin that called ``sys.exit`` where it should have returned."""
+    return FailureReason(
+        ReasonCode.SCANNER_EXITED, "it called sys.exit instead of returning a result"
+    )
+
+
+def _scanner_failure_reason(
+    error: BaseException, values: Iterable[str]
+) -> FailureReason | None:
+    """Why a scanner failed as a whole, for the container filed in place of its targets'.
+
+    The reason a raise site recorded (``reason_of``), redacted with the run's
+    environment values as :func:`_failure_reason` redacts it. A scan whose
+    targets ran and whose results could not be merged is the scanner's results
+    not merged (``ResultsProcessingFailed``), and a plugin that called
+    ``sys.exit`` has exited. Nothing else is a reason the reports can show, and
+    None leaves them the failure's first sentence.
+    """
+    recorded = _recorded_reason(error, values)
+    if recorded is not None:
+        return recorded
+    if isinstance(error, ResultsProcessingFailed):
+        return FailureReason(ReasonCode.RESULTS_NOT_MERGED)
+    if isinstance(error, SystemExit):
+        return _scanner_exited()
+    return None
+
+
+def _absent_database_reason(count: int) -> FailureReason:
+    """Why a scan whose tool reports *count* absent content databases is ERROR."""
+    if count == 1:
+        return FailureReason(ReasonCode.CONTENT_DATABASE_ABSENT)
+    return FailureReason(
+        ReasonCode.CONTENT_DATABASE_ABSENT,
+        f"{count} of its content databases are absent",
+    )
+
+
 def _dependencies_recorded_unavailable(scanner_plugin: Any) -> bool:
     """True when the plugin says its dependencies are unavailable, and something said so.
 
@@ -661,6 +948,34 @@ def _unevaluated_targets(scanner_plugin: Any) -> List[str]:
     if isinstance(value, (list, tuple)):
         return [name for name in value if isinstance(name, str) and name]
     return []
+
+
+def _unevaluated_target_reason(scanner_plugin: Any) -> str | None:
+    """The reason code the plugin kept for its unevaluated targets, or None.
+
+    Coerced like ``_unevaluated_targets``: a plugin is an arbitrary object, and a
+    MagicMock answers any attribute with another mock. A reason code is a plain
+    string (``ReasonCode`` is a set of constants, not a type), so only a string
+    written as one counts (``is_reason_code``); anything else is no claim.
+    """
+    value = getattr(scanner_plugin, "unevaluated_target_reason", None)
+    return value if is_reason_code(value) else None
+
+
+def _unevaluated_reason(scanner_plugin: Any, count: int) -> FailureReason:
+    """Why a row whose tool never evaluated *count* of its targets is ERROR.
+
+    The sentence counts the targets and never names them: they are the plugin's own
+    text and can be paths, and the row's error lines name them, redacted. The code is
+    the one the plugin kept for them, when it kept one, so the row says what went
+    wrong with a target's result; otherwise ``not_evaluated``. The kept code's own
+    sentence is not used. It speaks for the whole run ("so there is nothing to
+    grade"), which is false when the run graded other targets.
+    """
+    code = _unevaluated_target_reason(scanner_plugin) or ReasonCode.NOT_EVALUATED
+    return FailureReason(
+        code, f"no rule was evaluated against {count} of its target(s)"
+    )
 
 
 def _missing_reason_after_scan(
@@ -791,6 +1106,240 @@ def _inputs_not_scanned(obj: Any) -> List[InputNotScanned]:
         if isinstance(path, str) and path and isinstance(reason, str) and reason:
             entries.append(InputNotScanned(path=path, reason=reason))
     return entries
+
+
+#: The most elements a scanner's output record names (the record's own bound).
+_OUTPUT_ELEMENTS_NAMED = 50
+
+#: The most kinds of change it keeps, cut at the same bound: a record ASH writes
+#: holds a few kinds, each one ASH defines.
+_OUTPUT_CHANGES_KEPT = _OUTPUT_ELEMENTS_NAMED
+
+#: The keys of an output record this reader takes from the plugin. ``sentence`` is
+#: not one: the executor writes it, from the record's counts.
+_OUTPUT_RECORD_KEYS = (
+    "results_read",
+    "repaired",
+    "left_out",
+    "changes",
+    "elements",
+    "elements_not_listed",
+    "format_name",
+)
+
+
+@dataclass(frozen=True)
+class _OutputClaim:
+    """What a scanner plugin's output record says, as the executor reads it.
+
+    ``record`` is the record the row keeps, or None. ``unusable`` is True when the
+    plugin claimed that results were left out and no record can hold the claim (the
+    count is not a count): the row is graded like one whose record left results
+    out, with the code's default sentence, and keeps no record. A claim that left
+    nothing out, or none, has neither.
+    """
+
+    record: OutputLeftOut | None = None
+    unusable: bool = False
+
+
+def _is_a_record_count(value: object) -> bool:
+    """Whether *value* is a count a record may hold: an int that is not a bool and
+    is not negative."""
+    return type(value) is int and value >= 0
+
+
+def _is_a_written_pointer(pointer: object) -> bool:
+    """Whether *pointer* is one ``IngestRecord`` writes.
+
+    That is any scope labels (``template 3: ``), then ``(document)`` or the places
+    of a path through the report's own structure joined by ``/``: list positions,
+    the field names the format defines, and ``*`` for any other key. A path, a host
+    or a name from the report is none of these, so an element that carries one is
+    not one ASH wrote.
+    """
+    if not (
+        isinstance(pointer, str)
+        and pointer.isprintable()
+        and len(pointer) <= _MAX_POINTER
+    ):
+        return False
+    *scopes, place = pointer.split(": ")
+    if any(_scope_label(scope) != scope for scope in scopes):
+        return False
+    if place == "(document)":
+        return True
+    known = _known_names()
+    return all(
+        token == "*" or token in known or (token.isascii() and token.isdigit())
+        for token in place.split("/")
+    )
+
+
+def _kept_changes(value: object) -> List[Dict[str, Any]]:
+    """The changes of a plugin's record that ``IngestRecord.from_summary`` would read.
+
+    A change is kept when its action is one a record writes, its code is written as
+    a record's codes are, and its count is one or more; anything else is not, so a
+    string the plugin chose cannot reach the row as a code. At most
+    ``_OUTPUT_CHANGES_KEPT`` are kept.
+    """
+    kept: List[Dict[str, Any]] = []
+    for change in value if isinstance(value, list) else []:
+        if not isinstance(change, dict):
+            continue
+        action, code = change.get("action"), change.get("code")
+        count = change.get("count")
+        if (
+            isinstance(action, str)
+            and action in _ACTIONS
+            and isinstance(code, str)
+            and _CODE.fullmatch(code)
+            and type(count) is int
+            and count >= 1
+        ):
+            kept.append({"action": action, "code": code, "count": count})
+    return kept[:_OUTPUT_CHANGES_KEPT]
+
+
+def _kept_elements(value: object) -> Tuple[List[Dict[str, Any]], int]:
+    """The elements of a plugin's record that ``IngestRecord.from_summary`` would
+    read, and how many it holds that are not kept.
+
+    An element is kept when its action and code are written as a change's are, its
+    pointer is one ``IngestRecord`` writes (``_is_a_written_pointer``) and its rule
+    id is none or a plain identifier. The pointer, the code and the rule id are
+    shown as they are, so each is one ASH built and never text the plugin chose.
+    """
+    kept: List[Dict[str, Any]] = []
+    unlisted = 0
+    for element in value if isinstance(value, list) else []:
+        if not isinstance(element, dict):
+            unlisted += 1
+            continue
+        action, code = element.get("action"), element.get("code")
+        pointer, rule = element.get("pointer"), element.get("rule_id")
+        if (
+            isinstance(action, str)
+            and action in _ACTIONS
+            and isinstance(code, str)
+            and _CODE.fullmatch(code)
+            and _is_a_written_pointer(pointer)
+            and (rule is None or (isinstance(rule, str) and _RULE_ID.fullmatch(rule)))
+        ):
+            kept.append(
+                {"action": action, "code": code, "pointer": pointer, "rule_id": rule}
+            )
+        else:
+            unlisted += 1
+    return kept, unlisted
+
+
+def _record_of_the_count(value: Dict[str, Any], left_out: int) -> OutputLeftOut:
+    """The record kept for a claim of *left_out* results whose record does not validate.
+
+    The count, and the count of results read when the plugin gave one, with nothing
+    else. *left_out* is a count (the caller checked it) and so is the count read
+    when it is used (``_is_a_record_count``). A count is all the model asks of
+    either, and every other field takes its default, so this does not raise. A
+    count left out above the count read is a record like any other: a scanner may
+    count the two in different units.
+    """
+    parts: Dict[str, Any] = {"left_out": left_out}
+    read = value.get("results_read")
+    if _is_a_record_count(read):
+        parts["results_read"] = read
+    return OutputLeftOut.model_validate(parts)
+
+
+def _output_ingest_record(obj: Any) -> _OutputClaim:
+    """What the plugin says ASH changed or left out reading its report.
+
+    Coerced at the boundary like ``_inputs_not_scanned``: the plugin is an
+    arbitrary object (a MagicMock answers any attribute with another mock), so
+    only a dict counts, and a value of any other shape is no claim. Of a dict, the
+    count of results left out is read first, before the rest is validated, so that
+    a claim that results were lost is never read as no claim for what sits beside
+    it. A count that is present and is not a count (a string, a float, a bool, a
+    negative number) is a claim no record can hold: the claim is ``unusable`` and
+    there is no record. A positive count whose record does not validate is kept as
+    a record of that count, with the count of results read when that is a count, and
+    without changes or elements. A count left out above the count read is no reason
+    to refuse a record: a scanner may count the two in different units, and the
+    sentence totals the larger. A record that leaves nothing out and does not
+    validate is no claim.
+
+    A record keeps only what ``IngestRecord.from_summary`` would read from it, and
+    only the pointers it writes (``_kept_changes``, ``_kept_elements``), so no
+    string the plugin chose reaches the row. The sentence the reports show is
+    written here, for a record that left a result out, from its counts: the kinds
+    of what was left out and how many, never a value, a path or a name from the
+    report.
+    """
+    value = getattr(obj, "output_ingest_record", None)
+    if not isinstance(value, dict):
+        return _OutputClaim()
+    left_out = value.get("left_out", 0)
+    if not _is_a_record_count(left_out):
+        ASH_LOGGER.warning(
+            f"Scanner plugin {type(obj).__name__} reported an output record whose "
+            "left_out is not a count, so its row is graded as one that left results "
+            "out."
+        )
+        return _OutputClaim(unusable=True)
+    parts = {key: value[key] for key in _OUTPUT_RECORD_KEYS if key in value}
+    parts["changes"] = _kept_changes(value.get("changes"))
+    parts["elements"], unlisted = _kept_elements(value.get("elements"))
+    record: OutputLeftOut | None
+    try:
+        record = OutputLeftOut.model_validate(parts)
+    except Exception:
+        record = None
+        unlisted = 0
+    if record is None:
+        if left_out == 0:
+            return _OutputClaim()
+        record = _record_of_the_count(value, left_out)
+    record.elements_not_listed += unlisted
+    if len(record.elements) > _OUTPUT_ELEMENTS_NAMED:
+        record.elements_not_listed += len(record.elements) - _OUTPUT_ELEMENTS_NAMED
+        record.elements = record.elements[:_OUTPUT_ELEMENTS_NAMED]
+    if record.left_out > 0:
+        # Only the left-out changes: a repair, with its finding kept, is not
+        # part of what this line says.
+        left_out_only = IngestRecord.from_summary(
+            {
+                "format_name": record.format_name,
+                "results_read": record.results_read,
+                "changes": [
+                    {"action": c.action, "code": c.code, "count": c.count}
+                    for c in record.changes
+                    if c.action == "left_out"
+                ],
+            }
+        )
+        reason = FailureReason(
+            ReasonCode.OUTPUT_LEFT_OUT, left_out_only.sentence() or ""
+        )
+        record.sentence = reason.sentence
+    return _OutputClaim(record)
+
+
+def _left_out_reason(
+    record: OutputLeftOut | None, unusable: bool
+) -> Optional[FailureReason]:
+    """Why a row whose scanner says it left results out is not a clean one, or None.
+
+    The record's own sentence when it left some out, and the code's default
+    sentence for a claim no record could hold (``_OutputClaim.unusable``): a claim
+    that results were lost is not read as the absence of one because it cannot be
+    stored.
+    """
+    if record is not None and record.left_out > 0:
+        return FailureReason(ReasonCode.OUTPUT_LEFT_OUT, record.sentence or "")
+    if unusable:
+        return FailureReason(ReasonCode.OUTPUT_LEFT_OUT)
+    return None
 
 
 def _non_negative_int_attr(obj: Any, name: str) -> int:
@@ -1259,6 +1808,11 @@ class ScannerExecutor:
         fresh.could_not_stop = failure_container.could_not_stop
         fresh.status = ScannerStatus.ERROR
         fresh.raw_results = failure_container.raw_results
+        # The why the refiled row was given, so the fresh row's report says it too.
+        fresh.record_error_reason(
+            failure_container.error_reason_code or "",
+            failure_container.error_reason or "",
+        )
         try:
             return self._process_results_fn(fresh, aggregated_results)
         except Exception as process_error:
@@ -1305,6 +1859,10 @@ class ScannerExecutor:
             container.add_error(f"{row_head}: {described}")
             container.set_exception(later, environment_values)
             container.status = ScannerStatus.ERROR
+            # Its own target's row, so a reason it already holds stays.
+            failure_reason = _scanner_failure_reason(later, environment_values)
+            if failure_reason is not None:
+                _file_reason(container, failure_reason)
             container.raw_results = {
                 "errors": [home_as_tilde(f"{row_head}: {described}")],
                 "status": "failed",
@@ -1430,6 +1988,10 @@ class ScannerExecutor:
                 # (a timeout) and the unevaluated targets on the row, so the blocks
                 # after grading do not name them twice.
                 cause_recorded = False
+                # Whether the scanner's output record claimed that results were
+                # left out in a way no record can hold (_output_ingest_record):
+                # the row is graded as one that left results out and keeps none.
+                output_claim_unusable = False
                 # The timeout flag a per-target scanner kept while recording the
                 # timed-out target itself (_recorded_the_timed_out_target): the
                 # raise is skipped for it, and the grading below makes the row
@@ -1466,6 +2028,22 @@ class ScannerExecutor:
                             scanner_plugin.clear_scan_kept_flag()
                             scanner_plugin.clear_scan_could_not_stop()
                             scanner_plugin.clear_unevaluated_targets()
+                            # The code of the last target's tool is not this
+                            # target's: a scanner whose own scan() does not reset
+                            # it would otherwise have it read, by the failure
+                            # reason and by the row, for a target whose tool
+                            # never started.
+                            scanner_plugin.clear_scan_exit_code()
+                        # The same for what reading the last target's report
+                        # repaired or left out. Every scan a scanner class
+                        # defines starts its own record for the target
+                        # (_with_a_record_for_the_target). This covers a scan
+                        # bound on the instance, which that class wrapper never
+                        # saw: when it returns early (nothing to audit), the
+                        # record read after it would be the previous target's,
+                        # filed on a target whose report was never read.
+                        if isinstance(scanner_plugin, ScannerPluginBase):
+                            scanner_plugin._start_ingest_record()
                         # Resolved before the scan, so a scanner that cannot be
                         # sandboxed as requested never starts and never runs
                         # unsandboxed. The grade follows what was asked: a
@@ -1519,6 +2097,9 @@ class ScannerExecutor:
                                 # scan() is never called, so the carry-over below
                                 # does not reach this row: it takes the code here.
                                 container.exit_code = SPAWN_FAILURE_RETURNCODE
+                                refusal_reason = FailureReason(
+                                    ReasonCode.SANDBOX_UNAVAILABLE
+                                )
                             else:
                                 # Refused for a reason that is not availability:
                                 # nothing is missing, and no tool started, so the
@@ -1528,8 +2109,15 @@ class ScannerExecutor:
                                     f"was refused: {reason}"
                                 )
                                 scanner_plugin.exit_code = None
+                                refusal_reason = FailureReason(
+                                    ReasonCode.SANDBOX_REFUSED
+                                )
                             ASH_LOGGER.error(text, extra=NO_MARKUP)
                             container.add_error(text)
+                            # The refusal's own text names what it must and can
+                            # hold a path or a value: the row's reason is the
+                            # kind of refusal.
+                            _file_reason(container, refusal_reason)
                             # A failed dict, not the False of the MISSING branch:
                             # the finally below grades it ERROR, with no
                             # missing_reason, and the scanner never runs.
@@ -1630,7 +2218,10 @@ class ScannerExecutor:
                                                 raise ScannerError(
                                                     "an image task was queued "
                                                     "with no image asset on the "
-                                                    "plugin context"
+                                                    "plugin context",
+                                                    reason=FailureReason(
+                                                        ReasonCode.NO_IMAGE_ASSET
+                                                    ),
                                                 )
                                             raw_results = scanner_plugin.scan_image(
                                                 image=image_locator,
@@ -1655,7 +2246,10 @@ class ScannerExecutor:
                                     if spawn_failure is not None:
                                         raise ScannerError(
                                             f"{scanner_config_name} could not start its "
-                                            f"tool on {target_type}: {spawn_failure}"
+                                            f"tool on {target_type}: {spawn_failure}",
+                                            reason=FailureReason(
+                                                ReasonCode.COULD_NOT_START
+                                            ),
                                         )
                                     # Next, a run whose response kept a flag that says
                                     # it did not finish: a timeout (or a stop that did
@@ -1691,16 +2285,24 @@ class ScannerExecutor:
                                         )
                                         kept_timeout = kept
                                     elif kept is not None:
+                                        kept_values = self._plugin_environment_values(
+                                            scanner_plugin
+                                        )
+                                        kept_limit = _timed_out_after(scanner_plugin)
                                         raise ScannerError(
                                             _unfinished_run_reason(
                                                 scanner_config_name,
                                                 target_type,
                                                 kept,
-                                                _timed_out_after(scanner_plugin),
-                                                self._plugin_environment_values(
-                                                    scanner_plugin
-                                                ),
-                                            )
+                                                kept_limit,
+                                                kept_values,
+                                            ),
+                                            reason=_kept_flag_reason(
+                                                kept,
+                                                scanner_plugin,
+                                                kept_limit,
+                                                kept_values,
+                                            ),
                                         )
                                     # And for a tool that ran to completion when ASH
                                     # could not record its output: the exit code is
@@ -1724,7 +2326,10 @@ class ScannerExecutor:
                                         raise ScannerError(
                                             f"{scanner_config_name} ran on {target_type}, "
                                             "but ASH could not record the scanner's "
-                                            f"output: {post_run_error}"
+                                            f"output: {post_run_error}",
+                                            reason=FailureReason(
+                                                ReasonCode.OUTPUT_NOT_RECORDED
+                                            ),
                                         )
                                     # Inside the scope: this runs the scanner's own
                                     # binary (`grype db status`), which is that
@@ -1884,6 +2489,15 @@ class ScannerExecutor:
                     # On the row as well as in raw_results: the row is what says why
                     # it is ERROR (a rejected exit code, a timeout, a missing file).
                     container.add_error(err_str)
+                    # And the short why the reports show, read in the order the
+                    # headline above reads the same facts (_failure_reason). None
+                    # when nothing says, and the reports then read the first
+                    # sentence of the error as they always did.
+                    failure_reason = _failure_reason(
+                        e, scanner_plugin, environment_values
+                    )
+                    if failure_reason is not None:
+                        _file_reason(container, failure_reason)
                     # Persisted failure text: ASH's own message first, then the
                     # tool's recorded lines. Every text line is redacted and
                     # then writes the home directory as a tilde, one decision
@@ -1987,6 +2601,7 @@ class ScannerExecutor:
                         ASH_LOGGER.error(no_result, extra=NO_MARKUP)
                         # On the row too, so the row says why it is ERROR.
                         container.add_error(no_result)
+                        _file_reason(container, FailureReason(ReasonCode.NO_RESULT))
                         raw_results = {
                             "errors": [
                                 (
@@ -2103,6 +2718,11 @@ class ScannerExecutor:
                                     f"{scanner_config_name} returned a result on "
                                     f"{target_type} that holds no SARIF run, so there is "
                                     "nothing to grade",
+                                    reason=FailureReason(
+                                        ReasonCode.RESULT_UNGRADABLE,
+                                        "its SARIF result holds no run, so there is "
+                                        "nothing to grade",
+                                    ),
                                 )
                             # A result that states no level is read at the level
                             # SARIF gives it (the rule's default, else warning)
@@ -2202,6 +2822,8 @@ class ScannerExecutor:
                                     environment_values = (
                                         self._plugin_environment_values(scanner_plugin)
                                     )
+                                    # The reason does not repeat the status: it is
+                                    # the plugin's own text.
                                     _refuse_to_grade(
                                         container,
                                         text_without_values(
@@ -2210,6 +2832,11 @@ class ScannerExecutor:
                                             f"{status!r}, which does not say "
                                             "its tool completed, so it was not graded",
                                             environment_values,
+                                        ),
+                                        reason=FailureReason(
+                                            ReasonCode.RESULT_UNGRADABLE,
+                                            "its result's status does not say its tool "
+                                            "completed, so it was not graded",
                                         ),
                                     )
                                 elif not container.errors and not any(
@@ -2222,6 +2849,11 @@ class ScannerExecutor:
                                         container,
                                         f"{scanner_config_name} reported that its run "
                                         f"on {target_type} failed without saying why",
+                                        reason=FailureReason(
+                                            ReasonCode.RUN_FAILED,
+                                            "it reported that its run failed without "
+                                            "saying why",
+                                        ),
                                     )
                             elif not (
                                 "status" in raw_results
@@ -2237,6 +2869,11 @@ class ScannerExecutor:
                                     f"{target_type} that could not be graded: it is not "
                                     "SARIF and carries no status, severity_counts or "
                                     "findings",
+                                    reason=FailureReason(
+                                        ReasonCode.RESULT_UNGRADABLE,
+                                        "its result is not SARIF and carries no "
+                                        "status, severity_counts or findings",
+                                    ),
                                 )
                             else:
                                 if "severity_counts" in raw_results:
@@ -2303,6 +2940,10 @@ class ScannerExecutor:
                                 f"{target_type} that could not be graded: a "
                                 f"{type(raw_results).__name__}, not SARIF, CycloneDX or "
                                 "a dict",
+                                reason=FailureReason(
+                                    ReasonCode.RESULT_UNGRADABLE,
+                                    "its result is not SARIF, CycloneDX or a dict",
+                                ),
                             )
                     except Exception as grading_error:
                         # Redacted as the per-target handler redacts: the text
@@ -2311,12 +2952,24 @@ class ScannerExecutor:
                             scanner_plugin
                         )
                         described = error_text(grading_error, environment_values)
-                        reason = text_without_values(
+                        refused_text = text_without_values(
                             f"{scanner_config_name} returned a result on "
                             f"{target_type} that could not be graded: {described}",
                             environment_values,
                         )
-                        _refuse_to_grade(container, reason)
+                        # A step of grading can fail for a cause it knows, as the
+                        # suppression pass does when a pattern a client delivered
+                        # runs past its time limit: the reason it recorded is the
+                        # row's, as the failure handlers file it, and "could not
+                        # be graded" stands only for a step that recorded none. The
+                        # exception's text is in neither: it quotes what the
+                        # result held.
+                        _refuse_to_grade(
+                            container,
+                            refused_text,
+                            reason=_recorded_reason(grading_error, environment_values)
+                            or FailureReason(ReasonCode.RESULT_UNGRADABLE),
+                        )
                         if isinstance(
                             container.raw_results, (SarifReport, CycloneDXReport)
                         ):
@@ -2332,7 +2985,7 @@ class ScannerExecutor:
                             # results. Written as the failure handlers write
                             # theirs, so the processor files it the same way.
                             container.raw_results = {
-                                "errors": [home_as_tilde(reason)],
+                                "errors": [home_as_tilde(refused_text)],
                                 "status": "failed",
                                 "exception": home_as_tilde(described),
                             }
@@ -2463,6 +3116,15 @@ class ScannerExecutor:
                         not_scanned = _inputs_not_scanned(scanner_plugin)
                         if not_scanned:
                             container.inputs_not_scanned = not_scanned
+                        # What reading the tool's report repaired or left out,
+                        # read after scan() returns like the inputs above and
+                        # assigned only when the plugin reports it, so a scanner
+                        # that changed nothing keeps its serialized report as it
+                        # was. The grading below acts on a result left out.
+                        output_claim = _output_ingest_record(scanner_plugin)
+                        if output_claim.record is not None:
+                            container.output_left_out = output_claim.record
+                        output_claim_unusable = output_claim.unusable
 
                     # A scan with no database had nothing to match against, so its
                     # zero findings are not a result. ERROR whatever the staleness
@@ -2473,6 +3135,10 @@ class ScannerExecutor:
                         container.status = ScannerStatus.ERROR
                         for message in databases_absent:
                             container.add_error(message)
+                        # The messages name the databases; the reason counts them.
+                        _file_reason(
+                            container, _absent_database_reason(len(databases_absent))
+                        )
 
                     # A disabled scanner's row was graded SKIPPED above and is not
                     # re-graded: determine_status knows nothing of the config.
@@ -2523,6 +3189,15 @@ class ScannerExecutor:
                                 ]
                                 for record in enforced:
                                     container.add_error(record.message())
+                                _file_reason(
+                                    container,
+                                    FailureReason(ReasonCode.CONTENT_DATABASE_STALE),
+                                )
+                    # The row's reason before the per-target accounting below
+                    # (the unevaluated targets and the results left out), so the
+                    # timeout branches after it know which code, if any, the
+                    # accounting put there and can replace that one alone.
+                    reason_before_accounting = _reason_on(container)
                     # A target the scanner's tool never evaluated is not a clean
                     # result either, whatever the failure type: a scanner that
                     # names unevaluated targets keeps the evaluated targets'
@@ -2568,6 +3243,46 @@ class ScannerExecutor:
                             ScannerStatus.SKIPPED,
                         ):
                             container.status = ScannerStatus.ERROR
+                    if unevaluated and container.status == ScannerStatus.ERROR:
+                        # A count and never the names: they are the plugin's own
+                        # text and can be paths, and the error lines above name
+                        # them. The code is the one the scanner kept for these
+                        # targets, when it kept one: it says what went wrong with
+                        # a target's result, and the sentence stays the count, which
+                        # is true when other targets were graded. A row already
+                        # ERROR for another cause keeps that cause's reason (the
+                        # first one filed).
+                        _file_reason(
+                            container,
+                            _unevaluated_reason(scanner_plugin, len(unevaluated)),
+                        )
+                    # A result ASH could not read and left out of the report is
+                    # not a clean result either: a scanner whose only (or only
+                    # gating) finding was that result would read PASSED where its
+                    # tool reported a finding. Graded like an unevaluated target:
+                    # PASSED and SKIPPED become ERROR, FAILED stays FAILED (its
+                    # findings are real and the line says what else was lost), and
+                    # repairs that kept every finding change no status. The reason
+                    # is the record's sentence, which holds counts and kinds only,
+                    # or the code's default sentence for a claim that results were
+                    # left out which no record could hold: it is graded the same
+                    # way, and keeps no record.
+                    left_out_reason = (
+                        _left_out_reason(
+                            container.output_left_out, output_claim_unusable
+                        )
+                        if scan_called and not cause_recorded
+                        else None
+                    )
+                    if left_out_reason is not None:
+                        container.add_error(left_out_reason.sentence)
+                        if container.status in (
+                            ScannerStatus.PASSED,
+                            ScannerStatus.SKIPPED,
+                        ):
+                            container.status = ScannerStatus.ERROR
+                        if container.status == ScannerStatus.ERROR:
+                            _file_reason(container, left_out_reason)
                     # A tool-level cause recorded for the run is never dropped by
                     # the per-target accounting. A timeout that killed one
                     # target's run among others that rendered used to surface
@@ -2577,6 +3292,16 @@ class ScannerExecutor:
                     # status: a row already ERROR for another cause keeps the
                     # timeout among its reasons, and a MISSING row keeps MISSING
                     # (its tool did not run as a tool) with the line beside it.
+                    #
+                    # The accounting above may have filed its own reason first,
+                    # and the first reason filed stays. Both branches clear the
+                    # code it put on this row, and only that code, before they
+                    # file theirs: a killed tool leaves its targets without a
+                    # result, so the timeout is why, and the error lines the
+                    # accounting wrote stay in the row's errors.
+                    accounting_reason_code = _code_filed_since(
+                        container, reason_before_accounting
+                    )
                     timed_out_after = (
                         _timed_out_after(scanner_plugin)
                         if scan_called and not cause_recorded
@@ -2609,6 +3334,22 @@ class ScannerExecutor:
                         )
                         if container.status != ScannerStatus.MISSING:
                             container.status = ScannerStatus.ERROR
+                            if container.error_reason_code in _RESULT_REFUSAL_CODES:
+                                # The refusal to grade was filed first, but it is
+                                # what the kill left behind: a tool that was
+                                # killed has no result that can be graded. The
+                                # timeout is the cause, so it takes the place.
+                                container.error_reason_code = None
+                                container.error_reason = None
+                            _clear_the_accounting_reason(
+                                container, accounting_reason_code
+                            )
+                            _file_reason(
+                                container,
+                                _timeout_reason(
+                                    scanner_plugin, timed_out_after, environment_values
+                                ),
+                            )
                     elif kept_timeout is not None and not cause_recorded:
                         # The run kept its timeout flag and recorded no limit:
                         # the recorder sets the flag before the limit and can
@@ -2635,6 +3376,18 @@ class ScannerExecutor:
                         )
                         if container.status != ScannerStatus.MISSING:
                             container.status = ScannerStatus.ERROR
+                            _clear_the_accounting_reason(
+                                container, accounting_reason_code
+                            )
+                            _file_reason(
+                                container,
+                                _kept_flag_reason(
+                                    kept_timeout,
+                                    scanner_plugin,
+                                    None,
+                                    environment_values,
+                                ),
+                            )
                     if kept_post_run_error is not None:
                         # The run that timed out could not record its output
                         # either; the report stayed, and this is the detail.
@@ -2838,6 +3591,9 @@ class ScannerExecutor:
                 exception=e,
                 values=environment_values,
             )
+            failure_reason = _scanner_failure_reason(e, environment_values)
+            if failure_reason is not None:
+                _file_reason(failure_container, failure_reason)
             failure_container.raw_results = {
                 "errors": [home_as_tilde(error_msg)],
                 "status": "failed",
@@ -2903,6 +3659,7 @@ class ScannerExecutor:
                         scanner_name,
                         errors=[f"Scanner {scanner_name} failed with no results"],
                     )
+                    _file_reason(failure_container, FailureReason(ReasonCode.NO_RESULT))
                     failure_container.raw_results = {
                         "errors": [f"Scanner {scanner_name} failed with no results"],
                         "status": "failed",
@@ -3028,6 +3785,10 @@ class ScannerExecutor:
                         exception=e,
                         values=environment_values,
                     )
+                # A refiled row that holds a reason keeps it (the first one filed).
+                failure_reason = _scanner_failure_reason(e, environment_values)
+                if failure_reason is not None:
+                    _file_reason(failure_container, failure_reason)
                 failure_container.raw_results = {
                     "errors": [
                         home_as_tilde(f"Scanner {scanner_name} failed: {described}")
@@ -3249,6 +4010,9 @@ class ScannerExecutor:
                             scanner_name,
                             errors=[f"Scanner {scanner_name} failed with no results"],
                         )
+                        _file_reason(
+                            failure_container, FailureReason(ReasonCode.NO_RESULT)
+                        )
                         failure_container.raw_results = {
                             "errors": [
                                 f"Scanner {scanner_name} failed with no results"
@@ -3401,6 +4165,10 @@ class ScannerExecutor:
                             exception=e,
                             values=environment_values,
                         )
+                    # As in run_sequential.
+                    failure_reason = _scanner_failure_reason(e, environment_values)
+                    if failure_reason is not None:
+                        _file_reason(failure_container, failure_reason)
                     failure_container.raw_results = {
                         "errors": [
                             home_as_tilde(

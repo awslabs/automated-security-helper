@@ -209,14 +209,133 @@ where ASH looked, what the scanner's own check reported (semgrep offline with no
 cache, for example), or that the tool was found only inside the scanned directory.
 `skipped_reason` on a `SKIPPED` row names the option
 that left the scanner out, or what it had nothing to scan, as in
-`no CloudFormation template in the scanned files`. The row's `exit_code` is the tool's
+`no CloudFormation template in the scanned files`. `error_reason` on an `ERROR` row gives
+the cause in one short sentence that names no path, and `error_reason_code` gives its
+kind as a short code, such as `timed_out`, `could_not_start`, `exit_code_rejected`,
+`results_not_written`, `no_result` or `config_file_missing`. The row's `exit_code` is the tool's
 exit code, the highest over its targets, the start-failure code 127 for a tool that
 could not start as asked, or `null` when no tool ran.
 
 The HTML, Markdown and text reports list the same reasons under their scanner table, as
 "Scanners that did not run", with the scanners that share a reason on one line. The
-compact Markdown report lists them for `MISSING`
+compact Markdown report lists them for `MISSING` and `ERROR`
 scanners only, since it leaves `SKIPPED` rows out of the table.
+
+An `ERROR` scanner is listed there with its `error_reason`, for example
+`checkov (ERROR): its tool exited with code 2, which this scanner does not accept
+as a completed run, so its results file is not graded`. The full text, with the tool's
+command, its exit code and where its stderr was saved, stays in the `errors` of the
+scanner's entries under `additional_reports` in `ash_aggregated_results.json`, and in
+`ash.log`.
+
+ASH records the reason where the failure happens: a timeout, a tool that could not be
+started or stopped, output ASH could not record or read, an exit code the scanner does
+not accept, a result it could not grade, a content database that is absent or older than
+the configured policy allows, targets no rule was evaluated against, and a scanner that
+could not be built. When a tool's results file is the problem, the reason says which
+way: the file is larger than ASH reads (`results_too_large`), is empty
+(`results_empty`), holds no SARIF run (`results_no_run`), is not SARIF ASH can read
+(`results_unreadable`), or the tool ended without writing it (`results_not_written`).
+A directory left where the file should be gets none of these. Some scanners that read
+their own file give fewer of them:
+
+- ferret-scan, snyk-code and trivy-repo read a file of any size, so they never give
+  `results_too_large`. When snyk-code's tool exits 1, which it uses for issues found, a
+  file with no result is named `exit_code_contradicts_output`, not `results_no_run`.
+- syft writes CycloneDX, so its `results_unreadable` says the file is not CycloneDX ASH
+  can read. It gives neither `results_too_large` nor `results_no_run`. A file that holds
+  only `null` is empty (`results_empty`), as it is for the scanners that read a SARIF
+  file. A JSON object that names neither `bomFormat` nor `specVersion`, such as `{}`, is
+  no bill of materials: it is `results_unreadable` and the row is `ERROR`, where it used
+  to read as a scan that found nothing. A bill of materials that names either one and
+  lists no components still passes.
+- detect-secrets reads the output of its worker, which is not SARIF, so its
+  `results_unreadable` says the worker's output could not be read, and it has no
+  `results_no_run`. The worker writes a list, and an empty list is a scan that found
+  nothing. JSON that is not a list, such as `{}` or `""`, is `results_unreadable` and the
+  row is `ERROR`, where it used to read as a scan that found nothing. Output with
+  nothing in it, or only `null`, is `results_empty`, as it is for the other scanners.
+- gitleaks reads a second report when the scanned tree's `.gitleaksignore` names files
+  that it scans again. That report is read at any size, and a missing one is
+  `rescan_failed`, not `results_not_written`; a re-scan that ran out of time is
+  `timed_out`. A report that is not a JSON object, or has no `runs`, or has `runs` that
+  is empty or not a list, is `results_no_run`. A run that is not an object, or whose
+  `results` is neither a list nor `null`, is `results_unreadable`, and so is a report
+  that is not JSON, not UTF-8 or nested deeper than ASH reads; its sentence says it is
+  the re-scan report that cannot be read. The row is `ERROR` for each of these, whatever
+  the first report found, because the findings that the ignore file hides would
+  otherwise go unreported.
+- cdk-nag and cfn-lint read one report for each template or batch of templates, and
+  neither gives `results_too_large`. A report that was never written, is empty, cannot be
+  read, or holds no run gives the matching code, and the row's sentence counts the
+  templates no rule was evaluated against (see below). A cfn-lint file that holds no
+  SARIF run used to read as a scan that found nothing, and is now `ERROR` with
+  `results_no_run`. cdk-nag's report is not SARIF, so for it `results_unreadable` means
+  the validation report could not be read, and `results_no_run` means it lists no
+  plugin. A pack that failed gives no code, and neither do the other failures that come
+  before any report is written, except a cdk-nag wrapper that could not be imported,
+  which gives `module_import_failed`. A link that points nowhere, or a directory, where
+  the report should be gives none either; the row says `not_evaluated`.
+- semgrep and opengrep also write a list of the files they scanned, which is not the
+  results file. When that list is missing, empty, not JSON, nested deeper than ASH
+  reads, larger than 64 MiB, not a regular file, without a `paths` object, or cannot be
+  read, and the SARIF holds no result, the row is `ERROR` with `nothing_scanned`: an
+  empty report beside a list that cannot be read does not show that anything was
+  scanned. A report that holds a result keeps its findings and its status, and ASH logs
+  one warning.
+- actionlint, cfn-guard, cfn-nag, guarddog and npm-audit read their tool's standard
+  output, so these reasons do not describe them. A cfn-nag report that holds no SARIF
+  run is a template no rule was evaluated against (`not_evaluated`), and a guarddog
+  document with no results object, or with a `risks` that is neither a list nor null,
+  is a failed target (`targets_failed`); neither reads as a scan that found nothing.
+- hadolint reads standard output too, one chunk of Dockerfiles at a time. When no chunk
+  can be used it gives `results_empty` if the output is only white space or a
+  byte-order mark, `results_no_run` if it holds no run, and `results_unreadable` for
+  anything else it cannot read as SARIF: text that is not JSON, a document cut off,
+  `null`, a list, or a document nested deeper than ASH reads. When only some
+  chunks cannot be read, their Dockerfiles are targets no rule was evaluated against,
+  and the findings of the other chunks are kept.
+
+For cdk-nag and cfn-lint, which read one report for each template or batch of templates,
+one report can be the problem while the others are fine. The row then carries the first
+code such a report gave, under a sentence that counts the templates no rule was
+evaluated against, as in `no rule was evaluated against 1 of its target(s)`, and the
+row's `errors` name each of them. The sentence is the count because the code speaks for
+one report and the scan may have graded the rest. A row that is `FAILED` on a finding
+keeps no reason. A timeout in the same pass takes the row's reason over from these: it is
+`timed_out`, or `could_not_stop` when ASH could not stop the tool, and the lines about
+the unevaluated templates and any left-out results stay in the row's `errors`. A row
+that is `ERROR` for another cause, such as a stale content database, keeps that cause's
+reason.
+
+Some scanners also name the failures of their own checks, such as a
+config file that does not exist or that ASH will not run the tool with, an ignore file
+in the scanned tree, an exclusion the tool cannot express, a directory the tool cannot
+safely work in, files the tool would upload that the configuration leaves out, output
+that is not the shape the tool writes, or a scan that read none of the files it was
+given. A sentence built
+from a value says the count or the option name and never the path. When the counts
+decide the status and no recorded error has a sentence to show, the sentence says so, as
+in `it failed on 2 of its 3 target(s)`. A scan that crashed is not one of those: the
+counts it kept before it stopped say nothing of why, so with no sentence to show its
+reason is `its run failed`.
+
+An `ERROR` row has a `null` `error_reason` when nothing recorded a reason, as in a
+results file written before ASH recorded them, or when a scanner's error gave none. The
+reports then build one, from the first of these that applies. The first sentence of the
+scanner's recorded failure comes first, and it is listed over one made from the scanner's
+counts: how many targets failed does not say what failed them. When the scanner has no
+recorded failure to quote, the reports use what its record shows: `its run failed` for a
+crash, `its recorded target counts cannot be read`, `no result was recorded for it`, or
+the counts sentence above. `ash report` lists the result in the text, Markdown and HTML
+reports and in `scanner_metrics` of the flat JSON report, and leaves the results file it
+read as it was. A scan and `ash merge` write the reason made from the record onto the
+row, so the file they write holds it. A row whose reports list the scanner's own
+recorded sentence keeps `null`. A scanner whose record shows a status, no crash, usable
+counts and no failed target, and whose recorded failure gives no sentence, is not
+listed. A reason or sentence that would show a path, or is longer than 200 characters,
+is not listed. A scanner in `ERROR` only because its content database is stale is
+reported under its own heading.
 
 To read the results from a script:
 
@@ -236,6 +355,88 @@ for name, row in sorted(results["scanner_results"].items()):
 ```text
 detect-secrets FAILED 1
 ```
+
+### Scanner output ASH could not read {#output-left-out}
+
+A scanner's tool sometimes writes a report with a part its format does not allow: a
+region with a line below 1, a key the format does not define, a number where it wants
+text. ASH reads that report on a copy and handles each such part one of two ways,
+depending on whether the finding survives it.
+
+A repair keeps the finding. When removing or rewriting the part changes nothing the
+finding says (its severity, its kind, whether a suppression covers it, its rule, its
+locations, its message), ASH drops the part or writes the number as text, and the
+finding stays in the results. A repair changes no scanner's status, and the human reports
+do not list it. It shows in three places:
+
+- The results JSON. A scanner whose report needed a repair has an `output_left_out`
+  record in its entries under `additional_reports` in `ash_aggregated_results.json`,
+  with the number of results read, the number of parts repaired, and each kind of repair
+  with its count.
+- The SARIF ASH writes. The repair is a warning notification on the scanner's run, and a
+  warning fails no scan. A bill of materials has no run, so syft's repairs are in the
+  other two places only.
+- `ash.log`. One warning each time a scanner runs on a target, so one per scanner and
+  target. zizmor can audit a target in several batches and logs one warning per batch,
+  each counting only that batch. The record in the results JSON is the target's total
+  over its batches.
+
+Each repair is named by kind and by where it was, as field names and list positions. The
+record never holds a value from the report, a path, a host or a user name.
+
+A left-out result does not keep the finding. When a result is unreadable in a way ASH
+cannot repair without guessing, such as a missing message or a severity level the format
+does not allow, ASH leaves that one result out and keeps the rest of the report. For
+syft's bill of materials the part left out is a component, and the line says so. A
+report that is damaged outside its results, such as a run that names no tool, is still
+refused whole: the scanner is `ERROR`. When the scan itself fails on such a report, the
+row carries no `output_left_out` record, since nothing of the report was kept.
+cfn-guard, cfn-lint, cfn-nag and hadolint read a report for each template or chunk of
+templates, and refuse only that one report: its templates are recorded as not
+evaluated, and the record of the other reports they read stays. A report that ASH's own
+grading refuses after the scan returned keeps its record as well. The
+`output_left_out` record counts a result left
+out under `left_out`; a scanner that audits one target in several batches or lockfiles
+has one record for the target. The text, Markdown and HTML reports list one line for
+each such scanner, under "Scanner output ASH could not read", whatever its status is and
+whether or not the report includes its summary. The line is one total for the scanner,
+over its targets that left results out. In the text report:
+
+```text
+Scanner output ASH could not read:
+- scanner-name: ASH left out 1 of the 12 results its tool reported, which it could not read (a required field missing).
+```
+
+A result that is left out may have been the only finding, or the only one at or above the
+threshold, so the rest of the report cannot show the scan was clean. ASH grades the row
+the way it grades a target no rule was evaluated against. A `PASSED` or `SKIPPED` row
+becomes `ERROR`, with `error_reason_code` set to `output_left_out`. Its `error_reason` is
+the sentence of the first target that left results out, the source target's before the
+converted target's, so it is the line's sentence when only one target did. When both
+did, the line gives the total over both and the `error_reason` gives that one target's
+own counts. A `FAILED` row stays `FAILED`: its findings are real, and the line says what
+else was lost. A scanner whose report only needed repairs keeps the status its findings
+give.
+
+A claim that results were left out which ASH cannot record is graded the same way. That
+is a count that is not a non-negative whole number. A `PASSED` or `SKIPPED` row becomes
+`ERROR` with `output_left_out`, its `error_reason` is the general form of that sentence,
+"ASH left out some results its tool reported, which it could not read", and it keeps no
+`output_left_out` record, so the scanner is not listed under "Scanner output ASH could
+not read". A `FAILED` row stays `FAILED`.
+
+The reason code for this is `output_left_out`: ASH left out some results its tool
+reported, which it could not read. An `ERROR` row with this code is also listed under
+"Scanners that did not run", with its `error_reason`. When the scanner's tool also timed
+out in the same pass, the row's reason is the timeout's (`timed_out`, or
+`could_not_stop`), and the line about the left-out results stays in the row's `errors`.
+A row that is `ERROR` for another cause keeps that cause's reason.
+
+An `ERROR` row makes the scan exit 1 by default: `fail_on_incomplete_scanners` is on, and
+a scanner that is `ERROR` or `MISSING` makes the scan incomplete (see
+[Set the gate](set-the-gate.md#incomplete)). So a result left out of a report that would
+otherwise have passed fails the scan. A result left out of a `FAILED` row does not change
+the exit code its findings give.
 
 ## The `ash results` command group {#results-group}
 

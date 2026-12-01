@@ -67,7 +67,6 @@ with the same results.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -104,7 +103,12 @@ from automated_security_helper.base.scanner_plugin import (
 from automated_security_helper.base.uv_tool_mixin import guarded_values
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -120,6 +124,11 @@ from automated_security_helper.schemas.sarif_schema_model import (
     SarifReport,
     Tool,
     ToolComponent,
+)
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    ingest_sarif,
+    read_json_text_tolerant,
 )
 from automated_security_helper.utils.cfn_template_discovery import (
     cloudformation_templates_nothing_to_scan_reason,
@@ -656,13 +665,20 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
         if not isinstance(options, CfnGuardScannerConfigOptions):
             raise ScannerError(
                 f"cfn-guard was configured with {type(options).__name__}, not "
-                "CfnGuardScannerConfigOptions"
+                "CfnGuardScannerConfigOptions",
+                reason=FailureReason(
+                    ReasonCode.OPTION_REFUSED,
+                    "its options are not the kind of options it reads",
+                ),
             )
         return options
 
     def _source_dir(self) -> Path:
         if self.context is None:
-            raise ScannerError("cfn-guard has no plugin context")
+            raise ScannerError(
+                "cfn-guard has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return Path(self.context.source_dir)
 
     def _operator_rules(self, source_dir: Path) -> Tuple[List[_RuleFile], bool]:
@@ -1182,9 +1198,15 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
             selected = self._selected_rules()
             rules = [rule.path for rule in selected]
             if self.context is None:
-                raise ScannerError("cfn-guard has no plugin context")
+                raise ScannerError(
+                    "cfn-guard has no plugin context",
+                    reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+                )
             if self.results_dir is None:
-                raise ScannerError("cfn-guard has no results directory")
+                raise ScannerError(
+                    "cfn-guard has no results directory",
+                    reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+                )
             results_dir = self.results_dir.joinpath(target_type)
             results_dir.mkdir(parents=True, exist_ok=True)
             rule_args = self._rules_arguments(selected)
@@ -1254,7 +1276,7 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
             # only the last template's text.
             stderr_sections: List[str] = []
             timed_out = False
-            for template in discovery.templates:
+            for template_number, template in enumerate(discovery.templates, start=1):
                 self.targets_attempted += 1
                 shown = display_path(template, source_dir)
                 if timed_out:
@@ -1318,10 +1340,19 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
                     stderr_text = response.get("stderr") or ""
                     if str(stderr_text).strip():
                         stderr_sections.append(f"--- {shown}\n{stderr_text}")
-                failure, template_report = self._parse_response(
-                    response, values=guarded_values(self)
-                )
+                # The pointers of what is repaired in this template's SARIF name
+                # the template by its ordinal, never by its path.
+                checkpoint = self._ingest_record.checkpoint()
+                with self._ingest_record.scoped(f"template {template_number}"):
+                    failure, template_report = self._parse_response(
+                        response,
+                        values=guarded_values(self),
+                        record=self._ingest_record,
+                    )
                 if failure is not None or template_report is None:
+                    # A template that is not read keeps none of its repairs: they
+                    # changed nothing the report holds.
+                    self._ingest_record.rollback(checkpoint)
                     failure = failure or "cfn-guard output could not be read"
                     self.targets_failed += 1
                     # Recorded as a target the tool never evaluated; the ERROR
@@ -1347,22 +1378,29 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
 
             report.runs[0].results = merged
             self._post_scan(target=target, target_type=target_type)
+            self._say_what_the_ingest_repaired(target_type)
             report.runs[0].invocations = [
-                Invocation(
-                    commandLine="cfn-guard",
-                    arguments=[
-                        "validate",
-                        *self._recorded_rule_args(rules, source_dir),
-                        "--output-format=sarif",
-                    ],
-                    startTimeUtc=self.start_time,
-                    endTimeUtc=self.end_time,
-                    executionSuccessful=self.targets_failed == 0,
-                    exitCode=self.exit_code,
-                    exitCodeDescription="\n".join(self.errors),
-                    workingDirectory=ArtifactLocation(
-                        uri=get_shortest_name(input=target)
-                    ),
+                # What was repaired in the templates' SARIF is said in the report
+                # as a warning, which fails no run.
+                self._noting_the_ingest(
+                    Invocation(
+                        commandLine="cfn-guard",
+                        arguments=[
+                            "validate",
+                            *self._recorded_rule_args(rules, source_dir),
+                            "--output-format=sarif",
+                        ],
+                        startTimeUtc=self.start_time,
+                        endTimeUtc=self.end_time,
+                        executionSuccessful=(
+                            self.targets_failed == 0 and not self._left_a_result_out()
+                        ),
+                        exitCode=self.exit_code,
+                        exitCodeDescription="\n".join(self.errors),
+                        workingDirectory=ArtifactLocation(
+                            uri=get_shortest_name(input=target)
+                        ),
+                    )
                 )
             ]
             with open_for_write(results_dir.joinpath("cfn-guard.sarif")) as handle:
@@ -1371,11 +1409,16 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
                 )
             return report
         except RulesBundleUnavailable as exc:
-            raise ScannerError(str(exc)) from exc
+            raise ScannerError(
+                str(exc),
+                reason=FailureReason(ReasonCode.RULES_BUNDLE_UNAVAILABLE),
+            ) from exc
         except ScannerError:
             raise
         except Exception as exc:
-            raise ScannerError(f"{self.__class__.__name__} failed: {exc}") from exc
+            raise ScannerError(
+                f"{self.__class__.__name__} failed: {exc}", reason=reason_of(exc)
+            ) from exc
 
     @staticmethod
     def _recorded_rule_args(rules: List[Path], source_dir: Path) -> List[str]:
@@ -1404,6 +1447,7 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
         response: object,
         *,
         values: Optional[Iterable[str]],
+        record: Optional[IngestRecord] = None,
     ) -> Tuple[Optional[str], Optional[SarifReport]]:
         """(failure reason or None, parsed report or None) for one invocation.
 
@@ -1413,7 +1457,14 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
         place of the stderr rather than the text unredacted. Required, with no
         default: a default of "redact nothing" let a caller that forgot it print
         the stderr unredacted, the gap the parameter closes.
+
+        ``record`` takes what reading the template's SARIF repaired (see
+        ``schemas.scanner_output_ingest``): the smallest out-of-spec part is
+        dropped or rewritten and the template's other findings are kept. Without
+        one the repairs are made and not kept.
         """
+        if record is None:
+            record = IngestRecord()
         if not isinstance(response, dict):
             return "cfn-guard did not run", None
         failure = _run_failure(response)
@@ -1430,7 +1481,9 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
         if not stdout.strip():
             return f"cfn-guard exited {code} without writing SARIF", None
         try:
-            parsed = SarifReport.model_validate(json.loads(stdout))
+            parsed = ingest_sarif(
+                read_json_text_tolerant(stdout, record), record, isolate=True
+            )
         except Exception as exc:
             return f"cfn-guard output was not valid SARIF ({exc})", None
         if not parsed.runs:

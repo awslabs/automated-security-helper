@@ -1055,6 +1055,60 @@ class TestTheNpmConversion:
             "advisories-8": "low",
         }
 
+    def _two_lockfiles_of_which_the_second_loses_an_advisory(
+        self, scanner, monkeypatch, refuse: bool
+    ):
+        _unknown_versions(monkeypatch)
+        second_url = "https://github.com/advisories/GHSA-aaaa-bbbb-cccc"
+        if refuse:
+            real = npm_audit_scanner.ReportingDescriptor
+
+            def build(**fields):
+                if fields.get("id") == "GHSA-aaaa-bbbb-cccc":
+                    raise ValueError("a rule the model refuses")
+                return real(**fields)
+
+            monkeypatch.setattr(npm_audit_scanner, "ReportingDescriptor", build)
+        locks = scanner.context.output_dir / "elsewhere"
+        return scanner._convert_per_lockfile(
+            [
+                (locks / "a" / "package-lock.json", _npm_report([_via("<2.0.0")])),
+                (
+                    locks / "b" / "package-lock.json",
+                    _npm_report([_via("<2.0.0", url=second_url, source=2)]),
+                ),
+            ],
+            {"metadata": {"vulnerabilities": {}}},
+            scanner.context.source_dir,
+        )
+
+    def test_control_two_lockfiles_that_convert_say_the_run_was_successful(
+        self, scanner, monkeypatch
+    ):
+        sarif = self._two_lockfiles_of_which_the_second_loses_an_advisory(
+            scanner, monkeypatch, refuse=False
+        )
+
+        assert len(sarif.runs[0].results) == 2
+        assert scanner._ingest_record.summary() is None
+        assert [i.executionSuccessful for i in sarif.runs[0].invocations] == [True]
+
+    def test_an_advisory_left_out_of_a_later_lockfile_makes_the_merged_flag_false(
+        self, scanner, monkeypatch
+    ):
+        """Each lockfile's invocation is built when only the lockfiles before it
+        have been converted, and the merged report keeps the first one's: the flag
+        said the run was successful beside a warning that ASH left an advisory
+        out. It is read again from the record of every lockfile."""
+        sarif = self._two_lockfiles_of_which_the_second_loses_an_advisory(
+            scanner, monkeypatch, refuse=True
+        )
+
+        assert [r.ruleId for r in sarif.runs[0].results] == ["GHSA-xvch-5gv4-984h"]
+        summary = scanner._ingest_record.summary()
+        assert summary is not None and summary["left_out"] == 1
+        assert [i.executionSuccessful for i in sarif.runs[0].invocations] == [False]
+
     def test_two_yarn_lockfiles_behind_one_collection_url_keep_their_own_rules(
         self, scanner
     ):
@@ -1215,11 +1269,19 @@ class TestTheNpmConversion:
         assert rule.helpUri is None
         assert rule.id == "npm-lodash-1065", "the record's own id tells it apart"
 
-    def test_an_entry_that_is_not_an_object_is_named(self, scanner):
+    def test_an_entry_that_is_not_an_object_is_left_out_and_counted(self, scanner):
+        """npm writes one object for each package. An entry that is not one has no
+        advisory to read: it is left out and counted by place, not by the package's
+        name, and the report's other entries are converted."""
         report = {"vulnerabilities": {"left-pad": "not an object"}, "metadata": {}}
 
-        with pytest.raises(ScannerError, match=r"left-pad.*not an object"):
-            scanner._convert_npm_audit_to_sarif(report, "/fake")
+        sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
+
+        assert not sarif.runs[0].results
+        summary = scanner._ingest_record.summary()
+        assert summary["left_out"] == 1, summary
+        assert "left-pad" not in str(summary)
+        assert "not an object" not in str(summary)
 
     def test_a_via_of_another_type_is_skipped(self, scanner, monkeypatch):
         _unknown_versions(monkeypatch)

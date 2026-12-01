@@ -22,7 +22,12 @@ from yaml import YAMLError
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.core.constants import ASH_DOCS_URL, ASH_REPO_URL
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.scanner_facets import (
     FacetDecl,
@@ -34,6 +39,7 @@ from automated_security_helper.base.scanner_plugin import ScannerPluginConfigBas
 from automated_security_helper.base.options import ScannerOptionsBase
 from automated_security_helper.base.plugin_base import CustomCommand
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
+from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactLocation,
     Invocation,
@@ -1955,7 +1961,11 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                     if run_cdk_nag_against_cfn_template is None:
                         raise ScannerError(
                             "The cdk-nag wrapper could not be imported: "
-                            f"{_CDK_WRAPPER_IMPORT_ERROR or 'unknown error'}"
+                            f"{_CDK_WRAPPER_IMPORT_ERROR or 'unknown error'}",
+                            reason=FailureReason(
+                                ReasonCode.MODULE_IMPORT_FAILED,
+                                "its cdk-nag wrapper could not be imported",
+                            ),
                         )
                     nag_result_dict = run_cdk_nag_against_cfn_template(
                         template_path=Path(cfn_file),
@@ -2006,6 +2016,19 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                         ASH_LOGGER.debug(f"Not a CloudFormation file: {cfn_file}")
                         continue
 
+                    # What reading this template's validation report repaired, and how
+                    # many results it held: the wrapper made the record in its own
+                    # process, and each template is named by its number, never its
+                    # name. A template whose report needed no repair still brings its
+                    # count, so the scan's total is every template's. A response
+                    # without a record (a stand-in, or a worker of another build)
+                    # adds nothing.
+                    repaired = getattr(nag_result_dict, "ingest", None)
+                    if isinstance(repaired, IngestRecord):
+                        self._ingest_record.absorb(
+                            repaired, scope=f"template {self.targets_attempted}"
+                        )
+
                     if nag_result_dict.failure is not None:
                         # The wrapper ran but this template was not evaluated as requested: no
                         # validation report, an unreadable one, a requested pack with no entry,
@@ -2038,7 +2061,16 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                         ):
                             continue
                         self.targets_failed += 1
-                        self.record_unevaluated_target(cfn_file)
+                        # With the reason code the wrapper gave when the failure is the
+                        # validation report's own (it was never written, holds nothing,
+                        # or cannot be read): the row carries that code, under the
+                        # sentence that counts the targets no rule was evaluated
+                        # against. Read with a default, as ``ingest`` is above: a
+                        # stand-in need not carry the field.
+                        self.record_unevaluated_target(
+                            cfn_file,
+                            reason=getattr(nag_result_dict, "failure_code", None),
+                        )
                         # Redacted with the config's environment values: the
                         # wrapper's failure is the worker's own reason text,
                         # which can name a configured value (its timeout reason
@@ -2137,6 +2169,8 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                     reason = unevaluable_template_reason(cfn_file, scan_root)
                     if reason is not None:
                         self.targets_failed += 1
+                        # No code: it is the template that could not be evaluated,
+                        # and the codes that name a results file do not describe it.
                         self.record_unevaluated_target(cfn_file)
                         ASH_LOGGER.error(
                             f"cdk-nag did not evaluate {cfn_file}: {reason}"
@@ -2165,6 +2199,8 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                         ):
                             continue
                         self.targets_failed += 1
+                        # No code, for the reason given at the first of these sites:
+                        # the worker raised, and no results file is the problem.
                         self.record_unevaluated_target(cfn_file)
                         described = error_text(e, self._environment_values())
                         ASH_LOGGER.error(
@@ -2293,7 +2329,17 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                     # --debug: a scanner failing on every template produced no operator-visible
                     # signal anywhere.
                     self.targets_failed += 1
-                    self.record_unevaluated_target(cfn_file)
+                    # A raise site of this scanner's own that gave its error a reason
+                    # (the wrapper that did not import, above) keeps its code: the
+                    # error is caught here per template, so the code would otherwise
+                    # end as ``not_evaluated``. Only the code crosses. The row's
+                    # sentence is the one that counts the unevaluated targets. An
+                    # error with no reason passes none.
+                    own_reason = reason_of(e)
+                    self.record_unevaluated_target(
+                        cfn_file,
+                        reason=own_reason.code if own_reason is not None else None,
+                    )
                     # error_text with the config's environment values: the
                     # exception can name a configured value, and this text goes
                     # to ash.log and the SARIF exitCodeDescription.
@@ -2460,7 +2506,9 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                             # closed the defect; it does not, and a reader who believed it would
                             # be looking in the wrong place. That the fields are unread inside
                             # ASH is a real gap and is not addressed here.
-                            executionSuccessful=scan_succeeded,
+                            executionSuccessful=(
+                                scan_succeeded and not self._left_a_result_out()
+                            ),
                             exitCode=0 if scan_succeeded else 1,
                             exitCodeDescription="\n".join(self.errors),
                             # Rules cdk-nag could not evaluate, reported as conditions of the
@@ -2483,6 +2531,12 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                 )
             ],
         )
+        # What reading the templates' reports repaired, said once for the target and
+        # carried on the invocation like the unevaluated rules above.
+        self._say_what_the_ingest_repaired(target_type)
+        for run in report.runs:
+            for invocation in run.invocations or []:
+                self._noting_the_ingest(invocation)
         out_path = outdir.joinpath("ash-cdk-nag.sarif")
         outdir.mkdir(parents=True, exist_ok=True)
         # UTF-8, as ASH reads every scanner's SARIF back. The locale's encoding, which
