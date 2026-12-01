@@ -4370,6 +4370,16 @@ it needs.</p>
   because the sandbox would drop it from every scanner and the entry would do
   nothing. A variable the list passes by name is held to the same rule when ASH is
   started with such a value: it is dropped without a message.</li>
+<li>Every child ASH starts, a scanner's included, whether it is sandboxed or not, is
+  given git's safety settings as a <code>GIT_CONFIG_COUNT</code> block: <code>core.fsmonitor=false</code>
+  and <code>core.hooksPath=/dev/null</code>, which ASH's own git commands carry too, so a <code>git</code>
+  the scanner runs starts no fsmonitor command and no hook, and
+  <code>safe.bareRepository=explicit</code>, so it uses a bare repository only when one is named
+  (<code>git --git-dir</code>, <code>GIT_DIR</code>), never one it finds by walking up from its working
+  directory. A block ASH was started with is kept for a scanner outside the sandbox,
+  and the entries follow it, so they take precedence. A sandboxed scanner is passed
+  none of your <code>GIT_CONFIG_*</code> variables; for opengrep, the <code>safe.directory</code> entry for
+  the directory it scans comes before these.</li>
 <li>A certificate setting you made is readable inside the sandbox, on every backend,
   where bwrap, firejail and Landlock hide the home directory, for a scanner that has
   a network (a scanner with none never verifies a peer, so it is granted no read,
