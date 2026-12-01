@@ -112,6 +112,19 @@ def a_decision_row(row_id: str = DECIDED) -> sr.Evaluation:
     )
 
 
+def a_notice_the_results_refuse(row_id: str) -> sr.Evaluation:
+    """A decision row whose matched facts name a path on this machine, which the
+    results model refuses whatever text the row found."""
+    decided = a_decision_row(row_id)
+    return sr.Evaluation(
+        row=decided.row,
+        facts=decided.facts,
+        paths=decided.paths,
+        polyfill=None,
+        matched={"arch": "/home/planted-user/arch"},
+    )
+
+
 def raise_decision() -> None:
     """What a scanner or the scan phase does where it decides something."""
     notices().current_sink().raise_notices([a_decision_row()], raised="decision")
@@ -466,9 +479,12 @@ class TestTheSavedFile:
 
 
 class TestANoticeTheResultsRefuse:
-    def test_it_does_not_stop_the_run(self, tmp_path, monkeypatch):
-        """A record the results model refuses (its text names a path on this machine)
-        is not written, and the scan is never failed over its own notice."""
+    def test_it_does_not_stop_the_run_and_costs_only_the_text(
+        self, tmp_path, monkeypatch
+    ):
+        """A found text the results model refuses (it names a path on this machine) is
+        left out of the record, which is written without it, and the scan is never
+        failed over its own notice."""
         results, sink = run(
             tmp_path,
             monkeypatch,
@@ -477,5 +493,30 @@ class TestANoticeTheResultsRefuse:
             found={CPU_ID: f"read {tmp_path / 'a-file'}"},
         )
 
-        assert getattr(results.metadata, "support_notices", None) is None
+        (notice,) = results.metadata.support_notices
+        assert notice.id == CPU_ID
+        assert notice.found is None
         assert CPU_ID in sink.shown
+
+    def test_one_refused_notice_leaves_the_others_of_the_run_in_the_results(
+        self, tmp_path, monkeypatch
+    ):
+        """The model refuses this notice whatever text it found, so it is left out, and
+        the rows raised before and after it are in the results."""
+
+        def raised_in_the_scan():
+            notices().current_sink().raise_notices(
+                [a_notice_the_results_refuse("host.test.unrecordable")],
+                raised="decision",
+            )
+            raise_decision()
+
+        results, _ = run(
+            tmp_path,
+            monkeypatch,
+            ["scan"],
+            start=[cpu()],
+            on_scan=raised_in_the_scan,
+        )
+
+        assert recorded(results) == [CPU_ID, DECIDED]

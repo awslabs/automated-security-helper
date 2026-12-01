@@ -592,15 +592,64 @@ class TestTheRecordsForTheResults:
             for path in record.paths:
                 assert path.summary == sr.REGISTER.path(path.id).summary
 
-    def test_a_found_text_that_holds_a_local_path_is_refused(self, tmp_path):
+    def test_a_found_text_that_holds_a_local_path_is_dropped_and_the_notice_kept(
+        self, tmp_path
+    ):
         n = notices()
-        sink = n.SupportNoticeSink(emitter=Recorder())
+        recorder = Recorder()
+        sink = n.SupportNoticeSink(emitter=recorder)
         sink.raise_notices(
             [cpu_evaluation()], raised="start", found={CPU: f"read {tmp_path}"}
         )
 
-        with pytest.raises(ValueError):
+        (record,) = sink.records()
+
+        assert record.id == CPU
+        assert record.found is None
+        (warning,) = recorder.texts("log")
+        assert CPU in warning and "without its Found text" in warning
+        assert str(tmp_path) not in warning
+
+    def test_a_notice_the_model_refuses_is_left_out_and_the_others_are_kept(self):
+        n = notices()
+        recorder = Recorder()
+        sink = n.SupportNoticeSink(emitter=recorder)
+        healthy = planted_evaluation(a_degraded_row_without_cli("host.test.healthy"))
+        unrecordable = sr.Evaluation(
+            row=a_degraded_row_without_cli("host.test.unrecordable"),
+            facts=facts(),
+            paths=(),
+            polyfill=None,
+            matched={"arch": "/home/planted-user/arch"},
+        )
+        sink.raise_notices([cpu_evaluation()], raised="start")
+        sink.raise_notices([unrecordable], raised="decision")
+        sink.raise_notices(
+            [healthy], raised="decision", found={"host.test.healthy": "a tool said no."}
+        )
+
+        records = sink.records()
+
+        assert [record.id for record in records] == [CPU, "host.test.healthy"]
+        assert records[1].found == "a tool said no."
+        (warning,) = [
+            text for text in recorder.texts("log") if "left out of the results" in text
+        ]
+        assert "host.test.unrecordable" in warning
+        assert "/home/planted-user" not in warning
+
+    def test_a_refusal_is_said_once_however_often_the_records_are_read(self, tmp_path):
+        n = notices()
+        recorder = Recorder()
+        sink = n.SupportNoticeSink(emitter=recorder)
+        sink.raise_notices(
+            [cpu_evaluation()], raised="start", found={CPU: f"read {tmp_path}"}
+        )
+
+        for _ in range(3):
             sink.records()
+
+        assert len(recorder.texts("log")) == 1
 
     def test_it_says_when_an_unsupported_notice_was_raised(self):
         n = notices()

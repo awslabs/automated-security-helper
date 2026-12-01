@@ -684,52 +684,94 @@ class SupportNoticeSink:
         """The notices for the results, in the order raised, as the model holds them.
 
         A row that says ``results=False`` is left out. The model refuses a record whose
-        text names a path on this machine, and that refusal is raised here.
+        text names a path on this machine, and one refused notice never costs the
+        others: a refused ``found`` text is dropped and the rest of the notice is kept,
+        and a notice the model refuses for any other reason is left out. Each is said
+        once in a WARNING that names the row, never the text, which can be the path.
         """
-        from automated_security_helper.models.asharp_model import (
-            SupportFactNameText,
-            SupportLevelText,
-            SupportNotice,
-            SupportRaisedText,
-            UpgradePathNotice,
-        )
-
         with self._lock:
             entries = [entry for entry in self._entries if entry.evaluation.row.results]
         notices = []
         for entry in entries:
-            row = entry.evaluation.row
-            # The model types these as closed lists of words. The register's own enums
-            # and fact names hold the same words (a test holds the two equal), and the
-            # model checks each one again when it builds the record.
-            notices.append(
-                SupportNotice(
-                    id=row.id,
-                    scope=row.scope,
-                    dimension=row.dimension,
-                    level=cast(SupportLevelText, row.level.value),
-                    behavior=row.behavior.value,
-                    message=row.message,
-                    polyfill=row.polyfill,
-                    found=entry.found,
-                    facts=cast(
-                        dict[SupportFactNameText, str], dict(entry.evaluation.matched)
-                    ),
-                    raised=cast(SupportRaisedText, entry.raised),
-                    docs=row.docs,
-                    paths=[
-                        UpgradePathNotice(
-                            id=path.id,
-                            group="this-machine" if path.kind.here else "elsewhere",
-                            kind=path.kind.value,
-                            summary=path.summary,
-                            docs=path.docs,
-                        )
-                        for path in entry.evaluation.paths
-                    ],
-                )
-            )
+            notice = self._record_or_none(entry)
+            if notice is not None:
+                notices.append(notice)
         return notices
+
+    def _record_or_none(self, entry: _Entry) -> SupportNotice | None:
+        """The record of one entry, with its found text if the model takes it, without
+        it if only the text is refused, and None if the model refuses the notice."""
+        try:
+            return _record_of(entry)
+        except Exception as refusal:
+            refused = type(refusal).__name__
+        row_id = entry.evaluation.row.id
+        if entry.found is not None:
+            try:
+                notice = _record_of(replace(entry, found=None))
+            except Exception:
+                pass
+            else:
+                self._say_refusal_once(
+                    row_id,
+                    f"Support notice {row_id} is recorded in the results without its "
+                    f"Found text: the results model refused the text ({refused}).",
+                )
+                return notice
+        self._say_refusal_once(
+            row_id,
+            f"Support notice {row_id} is left out of the results: the results model "
+            f"refused it ({refused}).",
+        )
+        return None
+
+    def _say_refusal_once(self, row_id: str, text: str) -> None:
+        """Log *text* as a WARNING the first time this sink says it for *row_id*, since
+        the engine asks for the records more than once in a run."""
+        with self._lock:
+            if row_id in self._refusals_said:
+                return
+            self._refusals_said.add(row_id)
+        self._say(self._emitter.log, logging.WARNING, text)
+
+
+def _record_of(entry: _Entry) -> SupportNotice:
+    """The record of *entry* as the results model holds it, or the model's refusal."""
+    from automated_security_helper.models.asharp_model import (
+        SupportFactNameText,
+        SupportLevelText,
+        SupportNotice,
+        SupportRaisedText,
+        UpgradePathNotice,
+    )
+
+    row = entry.evaluation.row
+    # The model types these as closed lists of words. The register's own enums and
+    # fact names hold the same words (a test holds the two equal), and the model checks
+    # each one again when it builds the record.
+    return SupportNotice(
+        id=row.id,
+        scope=row.scope,
+        dimension=row.dimension,
+        level=cast(SupportLevelText, row.level.value),
+        behavior=row.behavior.value,
+        message=row.message,
+        polyfill=row.polyfill,
+        found=entry.found,
+        facts=cast(dict[SupportFactNameText, str], dict(entry.evaluation.matched)),
+        raised=cast(SupportRaisedText, entry.raised),
+        docs=row.docs,
+        paths=[
+            UpgradePathNotice(
+                id=path.id,
+                group="this-machine" if path.kind.here else "elsewhere",
+                kind=path.kind.value,
+                summary=path.summary,
+                docs=path.docs,
+            )
+            for path in entry.evaluation.paths
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------

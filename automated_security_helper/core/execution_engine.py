@@ -1068,8 +1068,10 @@ class ScanExecutionEngine:
         where a decision was made while this engine ran. A row that another engine of
         the process raised, such as another project of a workspace, is not among them.
         Each call writes all of them over what the last call wrote. The results model
-        refuses a notice whose text names a path on this machine; the scan is never
-        failed over its own notice, so the refusal leaves the field as it was.
+        refuses a notice whose text names a path on this machine; the sink then keeps
+        the other notices and says which one it dropped, or which one lost its found
+        text, in a WARNING (``SupportNoticeSink.records``), and the scan is never failed
+        over its own notice.
         """
         if ExecutionPhase.SCAN not in ordered_phases:
             return
