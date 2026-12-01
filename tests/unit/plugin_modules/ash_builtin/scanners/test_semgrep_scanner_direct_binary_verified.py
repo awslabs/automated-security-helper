@@ -34,7 +34,7 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.semgrep_scann
     SemgrepScannerConfig,
     SemgrepScannerConfigOptions,
 )
-from automated_security_helper.utils import pre_installed_tool
+from automated_security_helper.utils import pre_installed_tool, uv_tool_runner
 from automated_security_helper.utils.pre_installed_tool import PreInstalledToolVerdict
 
 pytestmark = pytest.mark.unit
@@ -414,3 +414,113 @@ def test_the_probe_runs_under_the_scanners_own_offline_mode(
     assert scanner._validate_tool_dependencies() is True
     assert len(asked) == 1
     assert asked[0].get("offline") is own_offline
+
+
+def _last_resort(test_plugin_context, monkeypatch) -> SemgrepScanner:
+    """The scanner on the route taken after uv's own install of semgrep failed: a
+    uv is there, and the binary on PATH is the last resort."""
+    scanner = _scanner(test_plugin_context, monkeypatch)
+    monkeypatch.setattr(semgrep_scanner, "find_executable", lambda name: BINARY)
+    monkeypatch.setattr(
+        SemgrepScanner, "_validate_uv_tool_availability", lambda self: True
+    )
+    monkeypatch.setattr(
+        SemgrepScanner,
+        "_get_tool_installation_info",
+        lambda self: {"available": False},
+    )
+    monkeypatch.setattr(
+        SemgrepScanner, "_install_uv_tool", lambda self, timeout=300: False
+    )
+    monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: "/fake/bin/uv")
+    monkeypatch.setattr(SemgrepScanner, "_is_offline_mode", lambda self: False)
+    scanner.use_uv_tool = True
+    return scanner
+
+
+def test_after_a_failed_install_the_remedy_names_the_install_command(
+    test_plugin_context, monkeypatch, caplog
+):
+    """uv is there and its own install of semgrep failed, so "install uv" is no
+    advice: the remedy gives the command that installs a copy, in the reason and
+    in the ERROR line.
+
+    Fails at the base, whose remedy ended "or install uv so ASH can run one."
+    """
+    scanner = _last_resort(test_plugin_context, monkeypatch)
+    _answer(
+        monkeypatch,
+        _verdict(
+            "unsatisfied",
+            "semgrep 0.9.0 is too old",
+            summary="the installed semgrep is older than required",
+        ),
+        [],
+    )
+
+    with caplog.at_level(logging.ERROR):
+        assert scanner._validate_tool_dependencies() is False
+    reason = scanner.dependency_unavailable_reason or ""
+    assert "uv tool install" in reason, reason
+    assert "install uv" not in reason, reason
+    logged = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert logged, "the refusal logged nothing at ERROR"
+    assert not any("install uv" in line for line in logged), logged
+
+
+def test_a_uv_whose_probe_failed_gets_the_install_command_too(
+    test_plugin_context, monkeypatch
+):
+    """The availability check answers False for a uv whose probe failed as well as
+    for an absent one, so the binary route is reached with a uv on PATH; the remedy
+    gives the install command there too, not "install uv".
+
+    Fails at the base, whose remedy ended "or install uv so ASH can run one."
+    """
+    scanner = _scanner(test_plugin_context, monkeypatch)
+    monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: "/fake/bin/uv")
+    monkeypatch.setattr(SemgrepScanner, "_is_offline_mode", lambda self: False)
+    _answer(monkeypatch, _verdict("unsatisfied", "semgrep 1.100.0 is too old"), [])
+
+    assert scanner._validate_tool_dependencies() is False
+    reason = scanner.dependency_unavailable_reason or ""
+    assert "uv tool install" in reason, reason
+    assert "install uv" not in reason, reason
+
+
+@pytest.mark.parametrize("uv", ["/fake/bin/uv", None], ids=["uv", "no-uv"])
+def test_offline_the_remedy_says_ash_installs_nothing(
+    test_plugin_context, monkeypatch, uv
+):
+    """Offline ASH installs nothing, with a uv or without one: the remedy says so,
+    gives the command to run before going offline, and never says "install uv".
+
+    Fails at the base on both rows, whose remedy ended "or install uv so ASH can
+    run one."
+    """
+    scanner = _scanner(test_plugin_context, monkeypatch)
+    monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: uv)
+    monkeypatch.setattr(SemgrepScanner, "_is_offline_mode", lambda self: True)
+    seen: list = []
+    _answer(monkeypatch, _verdict("unsatisfied", "semgrep 1.100.0 is too old"), seen)
+
+    assert scanner._validate_tool_dependencies() is False
+    assert seen and seen[0][0] == BINARY, seen
+    reason = scanner.dependency_unavailable_reason or ""
+    assert "offline mode" in reason, reason
+    assert "before going offline" in reason, reason
+    assert "uv tool install" in reason, reason
+    assert "install uv" not in reason, reason
+
+
+def test_with_no_uv_online_the_remedy_still_offers_uv(test_plugin_context, monkeypatch):
+    """The control: online with no uv, a copy or uv is what ASH needs, so the remedy
+    keeps both. Passes at the base and at the fix."""
+    scanner = _scanner(test_plugin_context, monkeypatch)
+    monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: None)
+    monkeypatch.setattr(SemgrepScanner, "_is_offline_mode", lambda self: False)
+    _answer(monkeypatch, _verdict("unsatisfied", "semgrep 1.100.0 is too old"), [])
+
+    assert scanner._validate_tool_dependencies() is False
+    reason = scanner.dependency_unavailable_reason or ""
+    assert "or install uv so ASH can run one" in reason, reason
