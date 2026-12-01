@@ -3,13 +3,20 @@
 
 """What the gosec community scanner gets from the scanner sandbox.
 
-It declares the strict default: no network, the baseline read-only paths, the
-results directory as the only writable place, and the baseline environment
-allowlist. Grants for ``GOPATH``, ``GOMODCACHE`` and the Go toolchain wait for the
-sandbox's grant gates, so a sandboxed run sees none of the Go environment variables.
+It declares the strict default (no network, the baseline read-only paths, the results
+directory as the only writable place, the baseline environment allowlist) and one name
+beside it, ``GOWORK``, which needs no grant. ``gosec_go_work`` leaves ``GOWORK`` unset
+or ``off`` in the environment ASH builds for gosec, so the name lets ``GOWORK=off``
+through when the scanned tree has no ``go.work`` of its own and a directory above it
+holds one, and nothing otherwise. Some backends show the go command the directories
+above the tree, so a sandboxed run is told to leave such a ``go.work`` unused, as a
+run without ``--sandbox`` is. Grants for ``GOPATH``, ``GOMODCACHE`` and the Go
+toolchain wait for the sandbox's grant gates, so the sandbox passes no other Go
+environment variable.
 
 The policy is built with ``build_scanner_policy``, the function every sandboxed
-spawn goes through, so a declaration the policy ignores fails here.
+spawn goes through, so a declaration the policy ignores fails here. The tests read the
+environment the policy passes on and start no go command.
 """
 
 from __future__ import annotations
@@ -21,6 +28,8 @@ import pytest
 
 from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
     GosecScanner,
+    gosec_environment,
+    gosec_go_work,
 )
 from automated_security_helper.utils.sandbox.policy import (
     SandboxRequirements,
@@ -62,9 +71,36 @@ def _real(paths):
     return {p.resolve() for p in paths}
 
 
-def test_gosec_declares_the_strict_default(layout):
+def _layout_with_go_works(layout, own):
+    """Write the go.work files of one layout and return the operator's environment.
+
+    One go.work sits above the scanned tree (the tree is ``layout.source``, under
+    ``layout.tmp``), and ``own`` adds one in the tree itself. The operator's ``GOWORK``
+    names a file and its ``GOPATH`` a directory: neither may reach the sandboxed child.
+    """
+    (layout.tmp / "go.work").write_text("go 1.22\n\nuse ./src\n", encoding="utf-8")
+    if own:
+        (layout.source / "go.work").write_text("go 1.22\n\nuse .\n", encoding="utf-8")
+    operators = layout.tmp / "operators.work"
+    operators.write_text("go 1.22\n", encoding="utf-8")
+    return {
+        "GOWORK": operators.as_posix(),
+        "GOPATH": (layout.home / "go").as_posix(),
+    }
+
+
+def _sandboxed_child(layout, parent):
+    """What the sandbox passes on from the environment ASH builds for gosec."""
+    environment = gosec_go_work(gosec_environment(parent), layout.source)
+    return _policy(layout, GosecScanner.sandbox_requirements).filter_env(environment)
+
+
+def test_gosec_declares_the_strict_default_and_the_gowork_name(layout):
     declared = GosecScanner.sandbox_requirements
-    assert declared == SandboxRequirements()
+    # The name is spelled out, so this test does not follow the module's constant.
+    assert declared == SandboxRequirements(env_names=("GOWORK",))
+    assert declared.env_requires_grant is False
+    assert declared.network is False
     policy = _policy(layout, declared)
     default = _policy(layout, SandboxRequirements())
     assert policy.network is False
@@ -83,3 +119,26 @@ def test_the_go_environment_is_not_passed_into_the_sandbox(layout):
         }
     )
     assert passed.keys() == {"HOME"} | set(policy.extra_env)
+
+
+def test_a_go_work_above_the_tree_reaches_the_sandboxed_child_as_gowork_off(layout):
+    parent = _layout_with_go_works(layout, own=False)
+
+    child = _sandboxed_child(layout, parent)
+
+    assert child.get("GOWORK") == "off", "not the operator's file, and not missing"
+    # The operator's GOPATH and the values gosec_environment sets are not passed.
+    assert [name for name in child if name.upper().startswith("GO")] == ["GOWORK"]
+
+
+def test_a_go_work_in_the_tree_itself_leaves_the_sandboxed_child_no_gowork(layout):
+    """Control: the layout of the test above, with a go.work in the tree itself.
+
+    ``gosec_go_work`` removes the operator's ``GOWORK``, which names a file, and sets
+    none, so the declared name has nothing to pass.
+    """
+    parent = _layout_with_go_works(layout, own=True)
+
+    child = _sandboxed_child(layout, parent)
+
+    assert not [name for name in child if name.upper() == "GOWORK"]

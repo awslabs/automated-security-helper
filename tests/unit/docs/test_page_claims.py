@@ -23841,24 +23841,25 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     GOTOOLCHAIN local, and GOPRIVATE and GONOPROXY set to ``none``, a pattern no module
     path matches, because the go command reads ``$GOROOT/go.env`` whatever GOENV says
     and takes a variable that is unset or empty from that file. A sandboxed run is by
-    default passed no Go environment variable and has no network, so either way a scan
-    downloads nothing. The module dependencies have to be in the module cache or a
-    vendor directory already. A sandboxed run also has the home directory hidden, so the
-    module cache a ``go mod download`` filled is not the one it reads, and the page
-    scopes that remedy to a run without ``--sandbox``. The offline section says the
-    same of ``GOPROXY`` and ``GOTOOLCHAIN``, and the sentence about a go.work above the
-    scanned tree says which run it is true of: ASH sets ``GOWORK=off`` in a run without
-    ``--sandbox``, and the sandbox's environment allowlist drops it. The page says so,
-    says how it reads the packages that did not load from gosec's JSON report, and says
-    that a go.work or a local replace makes every link to a directory leaving the tree
-    a refusal. The page and the README name the directives that make the go command read
-    outside the tree with no link at all, which ASH does not cover: a ``use`` line or a
-    ``replace`` in a go.work, and a ``replace`` in a go.mod, whose path is relative or
-    absolute. What the scan does when the packages do not load (it fails, naming both
-    remedies) and the refusal of the links are held by the scanner's own tests
-    (test_gosec_scanner_behavior.py), which run the scan, and what a sandboxed run is
-    given (no Go environment variable, no network) by
-    test_gosec_sandbox_requirements.py.
+    default passed no network and no Go environment variable except ``GOWORK=off``, so
+    either way a scan downloads nothing. The module dependencies have to be in the
+    module cache or a vendor directory already. A sandboxed run also has the home
+    directory hidden and is passed neither ``GOMODCACHE`` nor ``GOPATH``, so the module
+    cache a ``go mod download`` filled is not the one it reads, and the page scopes
+    that remedy to a run without ``--sandbox``. The offline section says the same of
+    ``GOPROXY`` and ``GOTOOLCHAIN``, and the sentence about a go.work above the scanned
+    tree says it holds with ``--sandbox`` or without: ASH sets ``GOWORK=off`` for the
+    go command in either, and gosec names ``GOWORK`` among the variables the sandbox
+    passes. The page says so, says how it reads the packages that did not load from
+    gosec's JSON report, and says that a go.work or a local replace makes every link to
+    a directory leaving the tree a refusal. The page and the README name the directives
+    that make the go command read outside the tree with no link at all, which ASH does
+    not cover: a ``use`` line or a ``replace`` in a go.work, and a ``replace`` in a
+    go.mod, whose path is relative or absolute. What the scan does when the packages do
+    not load (it fails, naming both remedies) and the refusal of the links are held by
+    the scanner's own tests (test_gosec_scanner_behavior.py), which run the scan, and
+    what a sandboxed run is given (no network, no Go environment variable but
+    ``GOWORK=off``) by test_gosec_sandbox_requirements.py.
     """
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23868,8 +23869,9 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
         "matches. The `go` command reads `$GOROOT/go.env` whatever `GOENV` says, and "
         "takes a variable that is unset or empty in its environment from that file. "
         "ASH sets both lists, so neither is taken from that file. By default, a "
-        "`--sandbox` run gets no Go environment variable and no network. Either way a "
-        "gosec scan downloads nothing, online or offline.",
+        "`--sandbox` run gets no network and no Go environment variable except the "
+        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use. "
+        "Either way a gosec scan downloads nothing, online or offline.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23881,8 +23883,8 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
         GOSEC_PLUGIN,
         "The module dependencies must already be in the local module cache (run "
         "`go mod download` in the module before the scan; a `--sandbox` run does not "
-        "use that cache, because by default it is passed no Go environment variable "
-        "and does not see your home directory) or in a `vendor/` directory "
+        "use that cache, because by default it is passed neither `GOMODCACHE` nor "
+        "`GOPATH` and does not see your home directory) or in a `vendor/` directory "
         "(`go mod vendor`)",
     )
     assert_on_page(
@@ -23912,10 +23914,10 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     )
     assert_on_page(
         GOSEC_PLUGIN,
-        "In a run without `--sandbox`, a `go.work` in a directory above the scanned "
-        "tree is not used: when the tree has no `go.work` of its own, ASH runs the "
-        "`go` command with `GOWORK=off`, and an operator's `GOWORK` other than `off` "
-        "is removed.",
+        "A `go.work` in a directory above the scanned tree is not used, with "
+        "`--sandbox` or without: when the tree has no `go.work` of its own and a "
+        "directory above it holds one, ASH runs the `go` command with `GOWORK=off`, "
+        "and an operator's `GOWORK` other than `off` is removed.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23927,14 +23929,15 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
         GOSEC_PLUGIN,
         "gosec itself needs no network. In a run without `--sandbox`, ASH runs the "
         "`go` command with `GOPROXY=off` and `GOTOOLCHAIN=local`. By default, a "
-        "`--sandbox` run gets no Go environment variable and no network. Either way "
-        "nothing is fetched, online or offline.",
+        "`--sandbox` run gets no network and no Go environment variable except the "
+        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use. "
+        "Either way nothing is fetched, online or offline.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
         "Populate the module cache (`go mod download`; a `--sandbox` run does not use "
-        "that cache, because by default it is passed no Go environment variable and "
-        "does not see your home directory) or a `vendor/` directory "
+        "that cache, because by default it is passed neither `GOMODCACHE` nor "
+        "`GOPATH` and does not see your home directory) or a `vendor/` directory "
         "(`go mod vendor`) before the scan, online or offline.",
     )
     assert_on_page(
@@ -23975,9 +23978,10 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
             "pattern no module path matches. The `go` command reads `$GOROOT/go.env` "
             "whatever `GOENV` says, and takes a variable that is unset or empty in "
             "its environment from that file. ASH sets both lists, so neither is "
-            "taken from that file. By default, a `--sandbox` run gets no Go "
-            "environment variable and no network. Either way a scan downloads "
-            "nothing, online or offline."
+            "taken from that file. By default, a `--sandbox` run gets no network "
+            "and no Go environment variable except the `GOWORK=off` that keeps a "
+            "`go.work` above the scanned tree out of use. Either way a scan "
+            "downloads nothing, online or offline."
         ),
         (
             "The `go` command reads `$GOROOT/go.env` whatever `GOENV` says, and "
@@ -23992,9 +23996,10 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
             "outside the tree, and no link rule can see it)"
         ),
         (
-            "In a run without `--sandbox`, a `go.work` in a directory above the "
-            "scanned tree is not used: when the tree has no `go.work` of its own, ASH "
-            "runs the `go` command with `GOWORK=off`."
+            "A `go.work` in a directory above the scanned tree is not used, with "
+            "`--sandbox` or without: when the tree has no `go.work` of its own and a "
+            "directory above it holds one, ASH runs the `go` command with "
+            "`GOWORK=off`."
         ),
         (
             "A `go` line newer than the installed Go needs that Go installed. In a "

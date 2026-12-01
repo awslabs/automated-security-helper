@@ -343,7 +343,9 @@ class TestCommunityPlugin:
     def test_declared_class_variables(self):
         assert GosecScanner.python_only is False
         assert GosecScanner.success_exit_codes == {0, 1}
-        assert GosecScanner.sandbox_requirements == SandboxRequirements()
+        assert GosecScanner.sandbox_requirements == SandboxRequirements(
+            env_names=("GOWORK",)
+        )
 
 
 class TestInvocation:
@@ -544,8 +546,9 @@ class TestWhatTheGoCommandIsTold:
         """Packages that did not load: the run is no clean scan, and the error says what
         to do about it, since the go command has nothing to fetch with. The error says
         which kind of run each statement holds for: ASH sets the go command's
-        environment in a run without ``--sandbox``, and a sandboxed run is by default
-        passed no Go environment variable and has no network."""
+        environment in a run without ``--sandbox``, a sandboxed run is by default
+        passed no network and no Go environment variable except ``GOWORK=off``, and a
+        go.work above the scanned tree is not used in either."""
         with pytest.raises(ScannerError) as raised:
             _run(
                 _scanner(tree, tmp_path),
@@ -564,28 +567,34 @@ class TestWhatTheGoCommandIsTold:
         )
         assert without_sandbox in text, text
         with_sandbox = (
-            "by default, a --sandbox run gets no Go environment variable and no network"
+            "by default, a --sandbox run gets no network and no Go environment "
+            "variable except the GOWORK=off that keeps a go.work above the scanned "
+            "tree out of use"
         )
         assert with_sandbox in text, text
-        # A module cache set only with `go env -w` GOPATH is not read either, and a
-        # go.work above the tree is turned off in a run without --sandbox, so the
-        # remedies name both and say which kind of run they hold for.
+        # A module cache set only with `go env -w` GOPATH is not read in a run without
+        # --sandbox, and a go.work above the tree is not used with --sandbox or
+        # without, so the remedies name both and say which kind of run each holds for.
         assert "GOPATH" in text, text
-        go_work = (
+        go_env_w = (
             "In a run without --sandbox, a GOMODCACHE or GOPATH set only with "
-            "`go env -w` must be set in the environment instead, and a go.work above "
-            "the scanned tree is not used (GOWORK=off)"
+            "`go env -w` must be set in the environment instead."
+        )
+        assert go_env_w in text, text
+        go_work = (
+            "With --sandbox or without, a go.work above the scanned tree is not "
+            "used (GOWORK=off)"
         )
         assert go_work in text, text
         assert "not treated as clean" in text
-        # A sandboxed run is passed no Go environment variable by default
+        # A sandboxed run is passed neither GOMODCACHE nor GOPATH by default
         # (tests/unit/plugin_modules/test_gosec_sandbox_requirements.py) and has the
         # home directory hidden (``_policy_home`` in utils/sandbox/policy.py names the
         # home directory the policy hides), so the module cache a `go mod download`
         # filled is not the one it reads: the remedy says so.
         scoped = (
             "a --sandbox run does not use that cache, because by default it is "
-            "passed no Go environment variable and does not see your home directory"
+            "passed neither GOMODCACHE nor GOPATH and does not see your home directory"
         )
         assert scoped in text, text
 
