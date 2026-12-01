@@ -24,7 +24,11 @@ from automated_security_helper.base.uv_tool_mixin import (
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import ScannerError
-from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
+from automated_security_helper.models.core import (
+    IgnorePathWithReason,
+    ToolArgs,
+    ignore_paths_that_skip_scanning,
+)
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -2445,6 +2449,41 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             self._operator_refusals_logged.add(key)
             self._plugin_log(refusal, level=logging.WARNING)
         return default
+
+    def _upload_ignore_paths(self, global_ignore_paths: Any) -> List[Any]:
+        """The ignore paths that keep a file from being uploaded by a scanner's tool.
+
+        For a scanner whose tool sends the files it reads off the host, which has to
+        be told which files to leave out because ASH can only drop their findings
+        after the scan. ``global_ignore_paths`` as ``scan()`` was given them, and under
+        ``--ignore-suppressions`` also the operator's entries of the config.
+        ``--ignore-suppressions`` lifts suppressions, ignore paths included, from the
+        findings, and the executor then hands ``scan()`` no ignore path at all
+        (``ignore_paths_that_skip_scanning``). That flag says which findings are
+        reported, not which files leave the host: such a tool uploads what it is given,
+        so a file the operator told ASH to leave out is kept from it whatever the flag
+        says. An entry a delivered tree's own config supplied skips nothing here, as
+        without the flag: its findings are kept and marked suppressed, and its files
+        are tested.
+        """
+        from automated_security_helper.utils.suppression_matcher import (
+            active_ignore_paths,
+        )
+
+        given = list(global_ignore_paths or [])
+        if getattr(self.context, "ignore_suppressions", False) is not True:
+            return given
+        settings = getattr(
+            getattr(self.context, "config", None), "global_settings", None
+        )
+        known = {getattr(entry, "path", entry) for entry in given}
+        for entry in ignore_paths_that_skip_scanning(
+            active_ignore_paths(getattr(settings, "ignore_paths", None)),
+            ignore_suppressions=False,
+        ):
+            if getattr(entry, "path", entry) not in known:
+                given.append(entry)
+        return given
 
     def _process_command_response(self, response: Dict[str, Any]) -> None:
         """Fold the response, without its stderr when ``quote_tool_stderr`` is False."""

@@ -25,40 +25,67 @@ statement, not something ASH checks). Because of that:
   user's configuration are not read, so the opt-in is always explicit.
 * It is skipped under ``ASH_OFFLINE`` (``OfflineStrategy.SKIP_OFFLINE``).
 * It refuses a target that holds this run's output directory, and a run
-  that has ``global_settings.ignore_paths`` set. The files ggshield is given are
-  those of ASH's scan set (see "What ggshield is given"), which the ignore paths do
-  not narrow: ASH applies them to the findings after the scan, so a file under one
-  would be uploaded all the same.
+  that has ``global_settings.ignore_paths`` set, also under ``--ignore-suppressions``,
+  which hands a scan no ignore path but does not change which files leave the host
+  (``_upload_ignore_paths``). The files ggshield is given are those of ASH's scan
+  set (see "What ggshield is given"), which the ignore paths do not narrow: ASH
+  applies them to the findings after the scan, so a file under one would be
+  uploaded all the same.
 * The refusal for the output directory exists because ggshield would upload it with
-  the rest of the tree. It compares the target with this run's output directory
-  only: an earlier run's ``.ash/ash_output`` left in the tree, with this run's output
-  directory elsewhere, does not refuse the run.
+  the rest of the tree. It compares the target with this run's output directory.
+  An earlier run's output directory is another case. ASH leaves it out of its scan
+  set, and so out of what ggshield is given, only when git lists the index of a
+  repository above it (``utils/scan_output_dirs.py``, ``classified_output_dirs``).
+  Outside a checkout, or where git gives no list, ASH scans it with a warning, so a
+  run whose files to send hold a file under it is refused, naming the directory,
+  and ggshield is not started. Only ``.ash/ash_output`` under the scanned root and
+  under the working directory is recognized as an earlier run's output: a directory
+  with another name is sent like any other. Remove the directory, or name it in an
+  ignore file the scan set honors, to run ggshield on the tree.
 
 What ggshield is given
 ----------------------
-ggshield is given the scanned tree itself when the tree holds nothing ASH leaves
-out. Otherwise it is given a copy of the files ASH may send, in a new directory
-outside the tree, and the paths in its report are mapped back to the tree's
-(``_files_to_send``, ``_copy_files``). ``.git`` is not counted as a file left out:
-ggshield skips it by its own defaults, as "What is scanned" in the page says.
+For a source target ggshield is always given a copy of the files ASH may send, in a
+new directory outside the tree, so it holds no link and no ``.git`` entry, and the
+paths in its report are mapped back to the tree's (``_files_to_send``,
+``_copy_files``). It is never given the tree itself, even when every file in the
+tree is in the scan set: what leaves the host then rests on ASH's scan set, not on
+ggshield skipping ``.git`` or a link by its own defaults.
 
 * Whole run: the files of the run's scan set, so a file that a ``.gitignore`` or
-  ``.ignore`` file leaves out is not copied. The tree is handed over as it is when
-  every file in it is in that set.
+  ``.ignore`` file leaves out is not copied. An entry of the recorded list that is
+  not a file below the source, once it is resolved, is dropped (``_scan_set_names``).
 * ``--mode precommit --staged``: the staged files the scan set keeps, and no
-  other. An unstaged edit and an untracked file are not copied, and nor is a
-  staged file the scan set leaves out (an ignored file added by force). When none
-  is left, ggshield is not started.
+  other. The copy holds the working-tree copy of each staged file the scan set
+  keeps. Under the pre-commit framework, which stashes unstaged changes around the
+  hooks, that is the staged content. An untracked file is not copied, and nor is a
+  staged file the scan set leaves out (an ignored file added by force).
 * The converted target is not copied: ASH wrote it, and no ignore file applies to
-  it.
+  it. ggshield is given the directory itself, with the link rules below.
 * A copy holds regular files. A link is never copied: the file it leads to is
   copied under its own name when the scan set keeps it. A file that cannot be read
   (``open_in_scanned_tree`` refuses a file that is not regular, or that it cannot
   open) is not copied and is recorded as not evaluated, which makes the row
   ``ERROR`` naming it. If the copy cannot be written the run is refused, so
   ggshield never scans part of the tree and reports it complete.
+* When no file is left to send (the scan set leaves every file out or holds none,
+  or under ``--staged`` none of the staged files is kept, or every file left is a
+  link), ggshield is not started and the row is graded SKIPPED, as snyk-code's is.
+  A file that was refused or could not be copied is another case: when none could
+  be copied the run is refused, naming the cause, since a partial scan must not
+  read as a complete one.
 * The copy is made in the scanner run's own directory (``utils/tool_config_dir``),
-  which the sandbox lets ggshield read and which is removed when the run ends.
+  which the sandbox lets ggshield read and which is removed when the run ends. The
+  run is refused when that directory is inside the scanned tree or the output
+  directory, because a copy there would be read and sent with the tree or uploaded
+  with ASH's output: set ``TMPDIR`` to a directory outside both that only this
+  account can write. The run holds a lock on the copy while it lasts (``_hold``),
+  and a run that is killed leaves its copy behind: each later run removes the
+  copies in the temporary directory that no process holds and that were last
+  modified longer ago than the scan timeout (``_sweep_abandoned_copies``). On
+  Windows, which has no ``flock``, nothing is swept.
+* The invocation the result records names the scanned directory, in place of the
+  copy that is removed when the run ends (``_inject_invocation``).
 
 What ASH runs
 -------------
@@ -69,6 +96,9 @@ What ASH runs
         --format=sarif --output=<results>/<target_type>/ggshield.sarif
         [--exclude=//<link path>]...
         -- <absolute scan path>
+
+``<absolute scan path>`` is the copy of the files ASH may send for a source target,
+and the target itself for another (see "What ggshield is given").
 
 The flags were read from ggshield's sources on its main branch
 (``ggshield/cmd/secret/scan/path.py``, ``secret_scan_common_options.py``,
@@ -92,8 +122,8 @@ was written (no API key), see "Not measured" below.
   masked), ``--use-gitignore`` (would hide files),
   ``--banlist-detector``, ``--source-uuid`` and ``--with-incident-details``
   (create or read dashboard incidents), ``--insecure``, ``--allow-self-signed``.
-* ``--exclude=//<path>``: one for each link to a file that leaves the target, and
-  for nothing else (see "Links leaving the tree").
+* ``--exclude=//<path>``: for a non-source target only, one for each link to a file
+  that leaves the target, and for nothing else (see "Links leaving the tree").
 
 Working directory
 -----------------
@@ -144,13 +174,15 @@ So ASH takes the address and the key from the operator's environment alone:
 
 Links leaving the tree
 ----------------------
-Off Windows, ggshield reads a link to a file and sends what it leads to, and enters no
-link to a directory. ``--exclude`` names a link exactly, so ASH passes one for each
-link to a file, and refuses a target only when a pattern cannot be written. On Windows
-neither holds, and ASH refuses a target that holds any link leaving it (see below).
-This is a reading of ggshield 1.56.1 (commit 4cccd600fd3890a7aba07fd0a45e483f3099fe70)
-and of CPython, not a run of the tool, and nothing here was run on Windows. Paths are
-in ggshield unless named.
+A source target is given a copy that holds no link (see "What ggshield is given"), so
+what follows applies to a non-source target only, the converted one, which ggshield
+walks itself. Off Windows, ggshield reads a link to a file and sends what it leads to,
+and enters no link to a directory. ``--exclude`` names a link exactly, so ASH passes
+one for each link to a file, and refuses a target only when a pattern cannot be
+written. On Windows neither holds, and ASH refuses a target that holds any link
+leaving it (see below). This is a reading of ggshield 1.56.1 (commit
+4cccd600fd3890a7aba07fd0a45e483f3099fe70) and of CPython, not a run of the tool, and
+nothing here was run on Windows. Paths are in ggshield unless named.
 
 * The walk for a directory is ``list_files`` in mode ALL, which is what ASH gets by
   not passing ``--use-gitignore`` (``cmd/secret/scan/path.py`` L83-88). It takes
@@ -256,12 +288,17 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import stat
+import tempfile
+import time
 from pathlib import Path, PurePosixPath
 from typing import (
     Annotated,
     Any,
     ClassVar,
     Dict,
+    Iterable,
     List,
     Literal,
     Mapping,
@@ -306,7 +343,6 @@ from automated_security_helper.utils import link_exclusions
 from automated_security_helper.utils.link_exclusions import (
     link_refusal_text,
     links_leaving_target,
-    walked_files,
 )
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import open_for_write_bytes
@@ -317,6 +353,7 @@ from automated_security_helper.utils.scanned_tree import (
     open_in_scanned_tree,
     resolves_inside,
 )
+from automated_security_helper.utils.tool_config_dir import TOOL_CONFIG_DIR_PREFIX
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
 
 #: The environment variable that opts the scanner in. ggshield reads it itself.
@@ -363,18 +400,16 @@ EMPTY_CONFIG_NAME = "ggshield-empty.yaml"
 #: The name of the new empty directory ggshield runs in.
 WORKING_DIR_NAME = "ash-ggshield-cwd"
 
-#: The name of the new directory that holds the copy of the files ggshield is given,
-#: when it is not given the scanned tree itself. See "What ggshield is given" in the
-#: module docstring.
+#: The name of the new directory that holds the copy of the files ggshield is given
+#: for a source target. See "What ggshield is given" in the module docstring.
 COPY_DIR_NAME = "ash-ggshield-scan"
 
 #: How many bytes one read of a file being copied asks for.
 _COPY_CHUNK_BYTES = 1024 * 1024
 
-#: The directory ggshield skips by its own defaults, in every tree, so a tree that
-#: holds one is not read as holding files ASH left out. See "What is scanned" in the
-#: ggshield page.
-_SKIPPED_BY_GGSHIELD = ".git"
+#: How old an unheld copy has to be before a sweep removes it, when the scan has no
+#: timeout to go by.
+_UNBOUNDED_SWEEP_AGE_SECONDS = 3600
 
 #: Why a link that leaves the tree stops ggshield on Windows, finishing the sentence
 #: after ``and`` in the refusal. See "Links leaving the tree" in the module docstring.
@@ -423,19 +458,137 @@ def link_exclusion_pattern(root: Path, link_path: str) -> str:
 
 
 def _copy_stream(source: Any, destination: Any) -> bool:
-    """Copy ``source`` to ``destination``; False when reading the source failed.
+    """Copy ``source`` to ``destination``; True when reading the source failed.
 
-    A failed read leaves the file out of the copy; a failed write is raised to the
-    caller, which refuses the run.
+    A failed read is the source's problem and leaves the file out of the copy; a
+    failed write is raised to the caller, which refuses the run.
     """
     while True:
         try:
             chunk = source.read(_COPY_CHUNK_BYTES)
         except OSError:
-            return False
-        if not chunk:
             return True
+        if not chunk:
+            return False
         destination.write(chunk)
+
+
+def _hold(directory: Path) -> int | None:
+    """Lock ``directory`` for as long as this process keeps the returned descriptor.
+
+    The kernel drops the lock when the process ends, however it ends, which is what
+    tells a later run's sweep that the copy is abandoned. None where flock is not
+    available (Windows) or the filesystem refuses it; such a copy is never swept.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        # The directory cannot be opened for the lock (a filesystem that refuses the
+        # open, a directory gone already): unlocked, like one flock refuses, rather
+        # than raised before the copy's removal is registered.
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _own_directory(path: str | os.PathLike[str], uid: int) -> bool:
+    """Whether ``path`` is a directory, not a link to one, that ``uid`` owns."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == uid
+
+
+def _copy_places(run_dir: str, uid: int) -> List[str]:
+    """The places ``run_dir`` can hold a run's copy of the files it was given.
+
+    The copy is made with ``empty_tool_directory``, which names it ``COPY_DIR_NAME``
+    directly in the run's directory, or one directory lower (``tmpXXXXXXXX``) when the
+    run made another directory of that name first. The directories on the way are
+    this user's own and are not links.
+    """
+    places = [os.path.join(run_dir, COPY_DIR_NAME)]
+    try:
+        with os.scandir(run_dir) as entries:
+            places.extend(
+                os.path.join(entry.path, COPY_DIR_NAME)
+                for entry in entries
+                if entry.name.startswith("tmp") and _own_directory(entry.path, uid)
+            )
+    except OSError:
+        pass
+    return places
+
+
+def _sweep_abandoned_copies(
+    temp_root: Path, older_than: float, *, keep: Iterable[Path] = ()
+) -> None:
+    """Remove the copies a killed run left in the run directories of ``temp_root``.
+
+    The removal in ``_release_copy`` does not happen when the process is killed
+    (SIGKILL, or a SIGTERM with Python's default handling), and a full copy of the
+    files ggshield was given stays behind. A copy is removed here only when it is
+    in a run directory of this user's (``TOOL_CONFIG_DIR_PREFIX``), is a real
+    directory this user owns, was last modified more than ``older_than`` seconds
+    ago, and no process holds its lock (``_hold``). Age alone would not do: a run
+    copying a large tree, then waiting for ggshield up to the scan timeout, keeps a
+    copy longer than either.
+
+    A directory in ``keep``, one inside it and one that holds it are never removed,
+    whatever their names: the scan's own source and output directories can sit
+    under the temporary directory and hold a directory named like a copy, and the
+    name alone does not make it one.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return
+    kept = [Path(os.path.realpath(path)) for path in keep]
+    now = time.time()
+    uid = os.getuid()
+    try:
+        with os.scandir(temp_root) as entries:
+            run_dirs = [
+                entry.path
+                for entry in entries
+                if entry.name.startswith(TOOL_CONFIG_DIR_PREFIX)
+                and _own_directory(entry.path, uid)
+            ]
+    except OSError:
+        return
+    for run_dir in run_dirs:
+        for place in _copy_places(run_dir, uid):
+            real = Path(os.path.realpath(place))
+            if any(
+                real == held or real in held.parents or held in real.parents
+                for held in kept
+            ):
+                continue
+            try:
+                fd = os.open(place, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except OSError:
+                # Not there, not a directory, a link, or not readable by us.
+                continue
+            try:
+                info = os.fstat(fd)
+                if info.st_uid != uid or now - info.st_mtime < older_than:
+                    continue
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+                shutil.rmtree(place, ignore_errors=True)
+            finally:
+                os.close(fd)
 
 
 class GgshieldScannerConfigOptions(ScannerOptionsBase):
@@ -714,6 +867,18 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
     #: target itself. The report's locations are made relative to it.
     _sent_root: Optional[Path] = PrivateAttr(default=None)
 
+    #: The copy this run made (``_copy_files``) and the descriptor that holds the lock
+    #: on it (``_hold``), both released by ``_release_copy`` when ``scan`` ends. Kept
+    #: apart from ``_sent_root``, which is set only when ggshield is ready to start:
+    #: a copy made before a refusal has to be removed as well.
+    _copy_root: Optional[Path] = PrivateAttr(default=None)
+    _copy_lock: Optional[int] = PrivateAttr(default=None)
+
+    #: Whether ``_execute_scan`` found no file to send. It stops the template by
+    #: raising, and the template wraps what it is given, so ``scan`` reads this to
+    #: tell that stop from a failure.
+    _nothing_to_send: bool = PrivateAttr(default=False)
+
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
             self.config = GgshieldScannerConfig()
@@ -764,7 +929,12 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         return values
 
     def nothing_to_scan_reason(self) -> Optional[str]:
-        """None: ggshield walks the target itself and ASH cannot tell what it reads."""
+        """None: for a non-source target ASH cannot tell what ggshield reads.
+
+        ggshield walks the converted target itself. A source target is given a copy
+        of the files ASH may send, and a run with none of them is graded SKIPPED by
+        ``scan``, which records its own reason for it.
+        """
         return None
 
     # ------------------------------------------------------------------
@@ -931,6 +1101,62 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             "not started)."
         )
 
+    def _refuse_upload_of_earlier_output(
+        self, target: Path, names: Sequence[str]
+    ) -> None:
+        """Refuse a run whose files to send hold a file of an earlier run's output.
+
+        ASH leaves an earlier run's ``.ash/ash_output`` out of its scan set only when git
+        lists the index of a repository above it. Outside a checkout, or where git gives
+        no list, nothing tells a file the repository put there from ASH's own, so the
+        scan set holds it, with a warning, and ggshield would upload an earlier run's
+        reports and logs with the rest. A directory git can speak for is left out of the
+        scan set and so is not among ``names``. Only the directories
+        ``scan_output_dirs.classified_output_dirs`` names as scanned are looked for,
+        which are ``.ash/ash_output`` under the scanned root and under the working
+        directory: a directory with another name is sent like any other.
+
+        Raises:
+            ScannerError: Naming the directory and the remedy. ggshield is not started.
+        """
+        if not names:
+            return
+        from automated_security_helper.utils.scan_output_dirs import (
+            classified_output_dirs,
+            output_name_key,
+        )
+
+        _, scanned = classified_output_dirs(
+            target,
+            getattr(self.context, "output_dir", None),
+            getattr(self.context, "workspace_output_dir", None),
+        )
+        root_parts = Path(os.path.abspath(target)).parts
+        keys = [
+            tuple(output_name_key(part) for part in PurePosixPath(name).parts)
+            for name in names
+        ]
+        for directory in scanned:
+            below = tuple(
+                output_name_key(part) for part in directory.parts[len(root_parts) :]
+            )
+            held = sum(
+                1
+                for key in keys
+                if len(key) > len(below) and key[: len(below)] == below
+            )
+            if not below or not held:
+                continue
+            noun = "file" if held == 1 else "files"
+            raise ScannerError(
+                f"Not running ggshield on {Path(target).as_posix()}: "
+                f"'{directory.as_posix()}' holds an earlier ASH run's output, which ASH "
+                f"could not tell from the repository's own files, so {held} {noun} "
+                "under it would be sent, and ggshield sends every file it reads to "
+                "GitGuardian. Remove that directory to run ggshield on the tree "
+                "(ggshield was not started)."
+            )
+
     def _link_exclusions(self, target: Path) -> List[str]:
         """The ``--exclude`` argument for each link to a file that leaves ``target``.
 
@@ -999,8 +1225,13 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         The list is read as the template reads it for a staged scope
         (``_staged_targets_in_scan_set``): the run's recorded one, or one built from the
         tree when the run recorded none. Each entry is rebased onto the resolved source
-        directory and compared with the resolved ``root``, so a checkout reached through
-        a link is read as the same tree.
+        directory and resolved, and kept only when it is below the resolved ``root``, so
+        a checkout reached through a link is read as the same tree. An entry that is
+        not a file of the tree is dropped, and so is not copied: one outside it (the
+        recorded list is read back as it was written, and a lexical comparison read
+        ``../outside`` as below the root), one that ``os.path.relpath`` cannot make
+        relative (another drive on Windows, an empty name) and one that cannot be
+        resolved.
 
         Raises:
             ScanSetUnreadableError: The list could not be read or built. ggshield is not
@@ -1012,50 +1243,44 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         resolved_source = Path(source_text).resolve()
         resolved_root = Path(root).resolve()
         names: Set[str] = set()
+        dropped = 0
         for entry in scan_set_of(self.context):
-            candidate = resolved_source / os.path.relpath(entry, source_text)
             try:
-                names.add(candidate.relative_to(resolved_root).as_posix())
-            except ValueError:
-                continue
+                resolved = (
+                    resolved_source / os.path.relpath(entry, source_text)
+                ).resolve()
+                names.add(resolved.relative_to(resolved_root).as_posix())
+            except (ValueError, OSError, RuntimeError):
+                # RuntimeError: a link loop, on the Pythons that raise it from
+                # ``resolve``. No file of the tree sits at such a name.
+                dropped += 1
+        if dropped:
+            self._plugin_log(
+                "Not copied: scan set entries that are not files below the scanned "
+                f"directory ({dropped}).",
+                level=logging.DEBUG,
+            )
         return names
-
-    @staticmethod
-    def _holds_files_outside(root: Path, allowed: Set[str]) -> bool:
-        """Whether ``root`` holds a file that is not in ``allowed``, which ggshield would read.
-
-        The walk is the one the tree-walking tools make (``walked_files``), which
-        enters no link to a directory and reads no ignore file. ``.git`` is not counted,
-        wherever it is (``_SKIPPED_BY_GGSHIELD``), and neither is a link: ggshield reaches
-        a link only by a path ``--exclude`` can name (``_link_exclusions``), and what a
-        link leads to is judged under its own name.
-        """
-        files, _ = walked_files(root)
-        for name in files:
-            if name in allowed:
-                continue
-            if _SKIPPED_BY_GGSHIELD in PurePosixPath(name).parts:
-                continue
-            if os.path.islink(os.path.join(root, *PurePosixPath(name).parts)):
-                continue
-            return True
-        return False
 
     def _files_to_send(
         self, target: Path, target_type: TargetType
     ) -> Optional[List[str]]:
         """The files ggshield may be given, as sorted names below ``target``, or None.
 
-        None means ggshield is given ``target`` itself: it is the converted target, which
-        ASH wrote and no ignore file applies to, or a source tree in which every file is
-        in the run's scan set. Otherwise it is given a copy of the names returned
-        (``_copy_files``), so a file the scan set leaves out is not on disk where it
-        reads:
+        None means ggshield is given ``target`` itself: it is not a source target, so
+        it is the converted one, which ASH wrote and no ignore file applies to. A
+        source target is always given a copy of the names returned (``_copy_files``),
+        so a file the scan set leaves out, a link and ``.git`` are not on disk where
+        ggshield reads, whatever the tree holds:
 
         * under ``--mode precommit --staged``, the staged files the scan set keeps
-          (``_staged_scope_paths``), and no other: not an unstaged edit, not an
-          untracked file;
-        * otherwise the files of the scan set, when the tree holds a file outside it.
+          (``_staged_scope_paths``), and no other. Each is read from the working
+          tree, which under the pre-commit framework holds the staged content, and
+          an untracked file is not among them;
+        * otherwise the files of the scan set.
+
+        The list can be empty: nothing is left to send, and the run is graded SKIPPED
+        (``scan``).
 
         Raises:
             ScanSetUnreadableError: The scan set could not be read.
@@ -1075,29 +1300,94 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
                 for name in (path.relative_to(root).as_posix() for path in staged)
                 if name in allowed
             )
-        if not self._holds_files_outside(root, allowed):
-            return None
         return sorted(allowed)
 
-    def _copy_files(self, target: Path, names: Sequence[str]) -> Path:
-        """Copy the files ``names`` of ``target`` into a new directory and return it.
+    def _make_copy_root(self, target: Path) -> Path:
+        """A new empty directory for the copy, held for this run, outside the tree.
 
-        The directory is made in the scanner run's own directory
-        (``empty_tool_directory``), outside the scanned tree, and is removed when the
-        run ends. Each file is read through ``open_in_scanned_tree``, which refuses a
-        link and a file that is not regular, and the copy holds the same names below its
-        root, so a report's locations map back to the tree's. A link is left out without
-        a record (the file it leads to is copied under its own name when it is in
-        ``names``); any other file that cannot be copied is recorded as not evaluated,
-        which makes the row ``ERROR`` naming it.
+        It is made in the scanner run's own directory (``empty_tool_directory``): in the
+        temporary directory, else in the output directory, and with a warning inside the
+        scanned tree when neither can be used. The copy is read and sent with the tree
+        in the last case, and in the second it is uploaded with ASH's output when a
+        killed run leaves it there, so the run is refused when the directory made is
+        inside the scanned tree or the output directory. The paths are compared as they
+        really are, and the empty directory is removed first.
+
+        The copies earlier runs left and no process holds are removed before this
+        one is made (``_sweep_abandoned_copies``), and the new one is locked
+        (``_hold``) until ``_release_copy`` removes it.
 
         Raises:
-            ScannerError: The copy could not be written, or none of the files could be
-                copied. ggshield is not started on a partial tree.
+            ScannerError: The directory is inside the scanned tree or the output
+                directory. ggshield is not started.
         """
         root = Path(target)
+        output = getattr(self.context, "output_dir", None)
+        places = [("scanned tree", root), ("scanned tree", self._scan_root())]
+        if output is not None:
+            places.append(("output directory", Path(output)))
+        try:
+            temp_root: Optional[Path] = Path(os.path.realpath(tempfile.gettempdir()))
+        except OSError:
+            # No temporary directory to sweep; the directory below is made elsewhere.
+            temp_root = None
+        if temp_root is not None:
+            _sweep_abandoned_copies(
+                temp_root,
+                older_than=(
+                    self._effective_scan_timeout() or _UNBOUNDED_SWEEP_AGE_SECONDS
+                ),
+                # Never the scan's own directories, whatever they are named.
+                keep=[directory for _, directory in places],
+            )
         copy_root = Path(empty_tool_directory(COPY_DIR_NAME, context=self.context))
-        copied = 0
+        for label, directory in places:
+            if resolves_inside(copy_root, directory):
+                try:
+                    os.rmdir(copy_root)
+                except OSError:
+                    pass
+                raise ScannerError(
+                    f"Not running ggshield on {root.as_posix()}: the copy of the files "
+                    f"it would send would be made in '{copy_root.as_posix()}', inside "
+                    f"the {label} '{Path(directory).as_posix()}', because no private "
+                    "directory outside the scanned tree and the output directory is "
+                    "available. A copy there is read and sent with the tree, or "
+                    "uploaded with ASH's output when a killed run leaves it. Set "
+                    "TMPDIR to a directory outside both that only this account can "
+                    "write (ggshield was not started)."
+                )
+        self._copy_root = copy_root
+        self._copy_lock = _hold(copy_root)
+        return copy_root
+
+    def _copy_files(self, target: Path, names: Sequence[str]) -> Optional[Path]:
+        """Copy the files ``names`` of ``target`` into a new directory and return it.
+
+        The directory is made outside the scanned tree and the output directory
+        (``_make_copy_root``), and is removed when the run ends (``_release_copy``).
+        Each file is read through ``open_in_scanned_tree``, which refuses a link and a
+        file that is not regular, and the copy holds the same names below its root, so
+        a report's locations map back to the tree's. A link is left out without a record
+        (the file it leads to is copied under its own name when it is in ``names``);
+        any other file that cannot be copied is recorded as not evaluated, which makes
+        the row ``ERROR`` naming it.
+
+        Returns:
+            The copy, or None when no file is left to send: ``names`` is empty or holds
+            only links, and no file was refused or failed to copy. Nothing is made for
+            an empty ``names``.
+
+        Raises:
+            ScannerError: The copy could not be written, or it could not be made in a
+                place outside the tree, or at least one file was refused or failed to
+                copy and none could be copied. ggshield is not started on a partial tree.
+        """
+        root = Path(target)
+        if not names:
+            return None
+        copy_root = self._make_copy_root(root)
+        copied = refused = 0
         for name in names:
             parts = PurePosixPath(name).parts
             try:
@@ -1107,16 +1397,18 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             except TreeInputRefused as refusal:
                 if refusal.reason != REASON_SYMLINK:
                     self.record_unevaluated_target(name)
+                    refused += 1
                 continue
             except OSError:
                 self.record_unevaluated_target(name)
+                refused += 1
                 continue
             destination = copy_root.joinpath(*parts)
             with source:
                 try:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     with open_for_write_bytes(destination) as handle:
-                        readable = _copy_stream(source, handle)
+                        unreadable = _copy_stream(source, handle)
                 except OSError as error:
                     raise ScannerError(
                         "Not running ggshield: ASH could not write its copy of the "
@@ -1124,17 +1416,20 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
                         "so ggshield was not run on a partial tree (ggshield was not "
                         "started)."
                     ) from error
-            if not readable:
+            if unreadable:
                 destination.unlink(missing_ok=True)
                 self.record_unevaluated_target(name)
+                refused += 1
                 continue
             copied += 1
         if not copied:
-            raise ScannerError(
-                f"Not running ggshield on {root.as_posix()}: no file is left to "
-                "send. Every file in the scan set, or every staged file, is left "
-                "out or could not be copied (ggshield was not started)."
-            )
+            if refused:
+                raise ScannerError(
+                    f"Not running ggshield on {root.as_posix()}: no file is left to "
+                    "send. Every file in the scan set, or every staged file, is left "
+                    "out or could not be copied (ggshield was not started)."
+                )
+            return None
         return copy_root
 
     def _build_arguments(
@@ -1182,18 +1477,26 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         self._working_dir = None
         self._sent_root = None
         # The two refusals that take no walk come first, then the directory ggshield
-        # runs in, then what ggshield is given: the target, with the walk for its
-        # links, or a copy of the files ASH may send, which holds no link.
+        # runs in, then what ggshield is given: a copy of the files ASH may send for a
+        # source target, which holds no link, or the converted target itself, with the
+        # walk for its links. The ignore paths are the ones that keep a file from being
+        # uploaded, which ``--ignore-suppressions`` does not lift.
         self._refuse_upload_of_output_dir(target)
-        self._refuse_upload_of_ignored_paths(global_ignore_paths)
+        self._refuse_upload_of_ignored_paths(
+            self._upload_ignore_paths(global_ignore_paths)
+        )
         working_dir = self._new_working_dir(target)
         names = self._files_to_send(target, target_type)
         if names is None:
             exclusions = self._link_exclusions(target)
             scan_path = Path(target)
         else:
+            self._refuse_upload_of_earlier_output(target, names)
             exclusions = []
-            scan_path = self._copy_files(target, names)
+            copied = self._copy_files(target, names)
+            if copied is None:
+                raise self._nothing_to_send_stop(target_type)
+            scan_path = copied
         config_file = empty_tool_config(EMPTY_CONFIG_NAME, "", context=self.context)
         results_file = (
             Path(self.results_dir).absolute().joinpath(target_type, "ggshield.sarif")
@@ -1214,6 +1517,107 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         # given, which is the copy and not the target when it was given a copy.
         self._sent_root = scan_path if names is not None else None
         return final_args, results_file, ggshield_environment(snapshot_environ())
+
+    def _nothing_to_send_stop(self, target_type: TargetType) -> ScannerError:
+        """The error that stops a run with no file left to send, for ``scan`` to read.
+
+        ``_execute_scan`` has to raise to stop the template before ggshield starts, and
+        the template wraps whatever it is given into a failure. ``_nothing_to_send``
+        tells ``scan`` that this one is not: nothing was evaluated and no file failed to
+        be, so the row is SKIPPED with this reason, as snyk-code's is for the same case.
+        A run in which a file was refused or could not be copied never gets here.
+        """
+        reason = (
+            f"{self.__class__.__name__} was skipped: no file is left to send, because "
+            "the run's scan set (under --staged, the staged files it keeps) holds no "
+            "regular file"
+        )
+        self._nothing_to_send = True
+        self._nothing_scanned_reason = reason
+        self._plugin_log(
+            f"{reason}. Not running ggshield on {target_type}.",
+            target_type=target_type,
+            level=logging.INFO,
+        )
+        return ScannerError(reason)
+
+    def scan(
+        self,
+        target: Path,
+        target_type: TargetType,
+        global_ignore_paths: List[IgnorePathWithReason] | None = None,
+        config: Any | None = None,
+        *args,
+        **kwargs,
+    ) -> Any:
+        """The template's scan, with the copy released at its end and an empty run SKIPPED.
+
+        The copy of the files ASH may send (``_copy_files``) is removed when the scan
+        ends, however it ends, and the lock that marks it in use is let go
+        (``_release_copy``). A run that attempted nothing records
+        ``targets_attempted = 0``, which the executor grades SKIPPED and not PASSED for
+        a tool that never ran, as it does snyk-code's. That is a run with no file left
+        to send (``_nothing_to_send_stop``), and one the template skips under
+        ``--staged`` because no staged file is left to scan.
+        """
+        # No claim until this target's run makes one, and nothing carried over from the
+        # target the instance scanned before: it scans the source and then the
+        # converted target.
+        self.targets_attempted = None
+        self._nothing_scanned_reason = None
+        self._nothing_to_send = False
+        try:
+            try:
+                result = super().scan(
+                    target, target_type, global_ignore_paths, config, *args, **kwargs
+                )
+            except ScannerError:
+                if not self._nothing_to_send:
+                    raise
+                # ggshield was not started and nothing failed: the template ended the
+                # timing as it does for a failure, and the row is not one.
+                self._post_scan(target=target, target_type=target_type)
+                result = True
+            if self._nothing_scanned_reason is not None:
+                self.targets_attempted = 0
+            return result
+        finally:
+            self._release_copy()
+
+    def _release_copy(self) -> None:
+        """Remove the copy this run made, then let go of the lock that marked it in use.
+
+        The copy goes first, while the lock still says it is in use, so another run's
+        sweep never finds it half removed and unheld. Run when ``scan`` ends: left to
+        the end of the scanner run's directory, or of the process, a full copy of the
+        files would outlive the scan that needed it.
+        """
+        copy, self._copy_root = self._copy_root, None
+        held, self._copy_lock = self._copy_lock, None
+        self._sent_root = None
+        if copy is not None:
+            shutil.rmtree(copy, ignore_errors=True)
+        if held is not None:
+            os.close(held)
+
+    def _inject_invocation(
+        self,
+        sarif_report: SarifReport,
+        final_args: List[str],
+        target: Path,
+        success_codes: Optional[Set[int]] = None,
+    ) -> None:
+        """Record the directory that was scanned, not the copy removed when the run ends.
+
+        The argument list ggshield ran with ends in the copy's path. The invocation
+        the result keeps would then name a directory that is gone, and a report
+        that read as a scan of a temporary directory the target never was.
+        """
+        if self._sent_root is not None:
+            sent = Path(self._sent_root).absolute().as_posix()
+            scanned = Path(target).absolute().as_posix()
+            final_args = [scanned if arg == sent else arg for arg in final_args]
+        super()._inject_invocation(sarif_report, final_args, target, success_codes)
 
     def _process_command_response(self, response: Dict[str, Any]) -> None:
         """Count the exit code and keep ggshield's stderr out of ``self.errors``."""

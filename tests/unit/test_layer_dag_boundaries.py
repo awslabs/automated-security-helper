@@ -88,7 +88,11 @@ KNOWN_VIOLATIONS: Dict[Tuple[str, str], int] = {
     ("base", "plugins"): 5,
     # 96 -> 97: one more utils import landed with the vocabulary/facets waves this
     # census re-measured at; the edge itself is long-known debt.
-    ("base", "utils"): 97,
+    # 97 -> 98: the scanner base's _upload_ignore_paths reads
+    # utils.suppression_matcher.active_ignore_paths (a deferred import), the way
+    # the scanner base reads the rest of utils. It moved here from the snyk-code
+    # plugin so that ggshield, which also uploads what it reads, uses the same one.
+    ("base", "utils"): 98,
     ("config", "core"): 42,
     ("config", "plugins"): 5,
     ("express", "cli"): 1,

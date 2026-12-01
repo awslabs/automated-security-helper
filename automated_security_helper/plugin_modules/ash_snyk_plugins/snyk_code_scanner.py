@@ -26,10 +26,7 @@ from automated_security_helper.base.scanner_facets import (
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.base.scanner_plugin import ScannerPluginConfigBase
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
-from automated_security_helper.models.core import (
-    ToolArgs,
-    ignore_paths_that_skip_scanning,
-)
+from automated_security_helper.models.core import ToolArgs
 from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
     redacted_command_record,
@@ -69,7 +66,6 @@ from automated_security_helper.utils.subprocess_utils import (
     find_executable,
     in_tree_refusal,
 )
-from automated_security_helper.utils.suppression_matcher import active_ignore_paths
 
 # snyk code test reads exclusions from files in the tree it tests, at any depth,
 # and leaves the files they name out of the analysis. Its native implementation
@@ -766,35 +762,6 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             "Pass --output-dir with a directory outside the scanned tree to run "
             "snyk-code on it (snyk code test was not started)."
         )
-
-    def _upload_ignore_paths(self, global_ignore_paths: Any) -> List[Any]:
-        """The ignore paths that keep a file from being uploaded to Snyk.
-
-        ``global_ignore_paths`` as ``scan()`` was given them, and under
-        ``--ignore-suppressions`` also the operator's entries of the config.
-        ``--ignore-suppressions`` lifts suppressions, ignore paths included, from the
-        findings, and the executor then hands ``scan()`` no ignore path at all
-        (``ignore_paths_that_skip_scanning``). That flag says which findings are
-        reported, not which files leave the host: snyk uploads what it is given, so a
-        file the operator told ASH to leave out is kept from it whatever the flag
-        says. An entry a delivered tree's own config supplied skips nothing here, as
-        without the flag: its findings are kept and marked suppressed, and its files
-        are tested.
-        """
-        given = list(global_ignore_paths or [])
-        if getattr(self.context, "ignore_suppressions", False) is not True:
-            return given
-        settings = getattr(
-            getattr(self.context, "config", None), "global_settings", None
-        )
-        known = {getattr(entry, "path", entry) for entry in given}
-        for entry in ignore_paths_that_skip_scanning(
-            active_ignore_paths(getattr(settings, "ignore_paths", None)),
-            ignore_suppressions=False,
-        ):
-            if getattr(entry, "path", entry) not in known:
-                given.append(entry)
-        return given
 
     def _refuse_ignored_files(self, target: Path, ignore_paths: Any) -> None:
         """Refuse a target holding a file the global ignore paths ignore.

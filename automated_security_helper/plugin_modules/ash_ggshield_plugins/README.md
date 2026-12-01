@@ -28,7 +28,7 @@ export GITGUARDIAN_API_KEY=<your key>
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_ggshield_plugins --config-overrides 'scanners.ggshield.enabled=true'
 ```
 
-Without `GITGUARDIAN_API_KEY` the scanner is reported as unavailable, with a message naming the variable. ASH does not read the credentials `ggshield auth login` stores. Under `ASH_OFFLINE` the scanner is skipped. ASH refuses to run it when ASH's own output directory is inside the scanned tree or when `global_settings.ignore_paths` is set, because ggshield would upload those files.
+Without `GITGUARDIAN_API_KEY` the scanner is reported as unavailable, with a message naming the variable. ASH does not read the credentials `ggshield auth login` stores. Under `ASH_OFFLINE` the scanner is skipped. ASH refuses to run it when ASH's own output directory is inside the scanned tree, when `global_settings.ignore_paths` is set (also under `--ignore-suppressions`), or when the files to send hold a file under an earlier run's `.ash/ash_output` that ASH scans, because ggshield would upload those files. For a source target ggshield is always given a copy of the files ASH may send, never the tree itself.
 
 ## Installing the tool
 
@@ -62,7 +62,7 @@ ggshield loads a `.env` file and a `.gitguardian.yaml` from where it runs, and e
 
 ## Links leaving the tree
 
-ggshield reads a link to a file and sends what it leads to, under the link's own name, and enters no symlink to a directory. ASH passes `ggshield --exclude=//<path>` for each link to a file whose target is outside the scanned directory, so the file it leads to is not sent, and passes nothing for a link to a directory or for a link that stays inside. It does not run ggshield, and the error names the link, when a link's path holds a `*`, which no pattern can name exactly, or when a sibling is named like the link plus a line break, which the same pattern would leave out too. On Windows none of this holds: ggshield's walk can enter a junction, which is a link to a directory, and its exclusion pattern cannot match a Windows path. ASH does not run ggshield on a directory that holds any link leaving it there, to a file or to a directory, and the error names the link.
+A source target is given a copy of the files ASH may send, which holds no link and no `.git` entry, so what follows applies to a non-source target only: the converted files, which ggshield walks itself. ggshield reads a link to a file and sends what it leads to, under the link's own name, and enters no symlink to a directory. ASH passes `ggshield --exclude=//<path>` for each link to a file whose target is outside the scanned directory, so the file it leads to is not sent, and passes nothing for a link to a directory or for a link that stays inside. It does not run ggshield, and the error names the link, when a link's path holds a `*`, which no pattern can name exactly, or when a sibling is named like the link plus a line break, which the same pattern would leave out too. On Windows none of this holds: ggshield's walk can enter a junction, which is a link to a directory, and its exclusion pattern cannot match a Windows path. ASH does not run ggshield on a directory that holds any link leaving it there, to a file or to a directory, and the error names the link.
 
 ## Documentation
 
