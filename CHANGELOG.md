@@ -601,6 +601,9 @@
   `tests/unit/workspace/test_workspace_root_unions_support_notices.py`,
   `tests/unit/workspace/test_workspace_scan_carries_each_projects_support_notices.py` and
   `tests/snapshot/reporters/test_snapshot_reporters_support_notices.py` cover it.
+  Each notice and each upgrade path also carries `docs_url`, the address of its section
+  of the documentation site, which is null in a results file written before the field
+  existed. The reports still build their links from `docs` alone.
 - Added `tests/unit/test_docs_deploy_never_force_pushes.py`, which fails when a workflow
   or a composite action can force-push `gh-pages`. For every file under
   `.github/workflows/` it checks three rules: no step runs `mkdocs gh-deploy` or
@@ -952,6 +955,9 @@
   path, and a backslash starts the root of a drive only when two word characters follow
   it that do not begin an escape such as `\n` or `\t`. A `file:` URI, a drive written
   `C://Users` and a home path that follows a URL are still refused.
+  Each support notice and each upgrade path also carries `docs_url`, the address of its
+  section of the documentation site. The CloudWatch Logs and Amazon Simple Storage
+  Service reporters send it with the other keys, null when unset.
   `tests/unit/models/test_a_results_file_drops_the_support_notices_it_cannot_read.py`,
   `tests/unit/cli/test_merge_reads_a_shard_that_holds_a_notice_another_version_wrote.py`,
   `tests/unit/cli/mcp/test_the_mcp_tools_read_a_results_file_that_holds_a_notice_another_version_wrote.py`,
