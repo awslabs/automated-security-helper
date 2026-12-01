@@ -38,12 +38,12 @@ from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.workspace.execution import execute_workspace
 from tests.unit.core.test_support_notices_reach_the_results import (
     ReportPhaseThatRendersNothing,
-    Silent,
     a_decision_row,
     cpu,
 )
 from tests.unit.models._support_notice_helpers import CPU_ID, said_about
 from tests.unit.workspace.test_execution import _make_workspace, _sarif, _settings
+from tests.utils.planted_child_host import Recorder
 
 pytestmark = pytest.mark.unit
 
@@ -148,7 +148,7 @@ def run_workspace(tmp_path, *, parallel: int = 1, bound: bool = True, start=()):
         return execute_workspace(
             plan, settings, orchestrator_factory=ProjectOrchestrator.create
         )
-    with support_notices.run_support_notices(emitter=Silent()) as sink:
+    with support_notices.run_support_notices(emitter=Recorder()) as sink:
         if start:
             sink.raise_notices(start, raised="start")
         return execute_workspace(

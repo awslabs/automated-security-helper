@@ -49,30 +49,6 @@ def notices():
     return importlib.import_module("automated_security_helper.core.support_notices")
 
 
-class Silent:
-    """An emitter that drops what it is given: these cases read the results."""
-
-    def stderr(self, text: str) -> None:
-        pass
-
-    def log(self, level: int, text: str) -> None:
-        pass
-
-    def log_file(self, level: int, text: str) -> None:
-        pass
-
-
-class Counting(Silent):
-    """An emitter that counts the log records it is given. The planted decision row is
-    degraded without ``cli``, so a print of it is one log record."""
-
-    def __init__(self) -> None:
-        self.logged = 0
-
-    def log(self, level: int, text: str) -> None:
-        self.logged += 1
-
-
 def evaluation(row_id: str, **overrides: str) -> sr.Evaluation:
     """The START row *row_id* as the register raises it on the reference host with
     *overrides* on it."""
@@ -295,7 +271,7 @@ class TestEachEngineRecordsTheRowsItRaised:
                 .raise_notices([a_decision_row(row_id)], raised="decision")
             )
 
-        with notices().run_support_notices(emitter=Silent()) as sink:
+        with notices().run_support_notices(emitter=Recorder()) as sink:
             sink.raise_notices([cpu()], raised="start")
             first = an_engine(
                 tmp_path / "one", monkeypatch, on_scan=meeting("host.test.met-by-one")
@@ -322,7 +298,7 @@ class TestEachEngineRecordsTheRowsItRaised:
                 )
             )
 
-        with notices().run_support_notices(emitter=Silent()):
+        with notices().run_support_notices(emitter=Recorder()):
             first = an_engine(
                 tmp_path / "one", monkeypatch, on_scan=raising("one found this.")
             ).execute_phases(phases=["scan"])
@@ -342,7 +318,7 @@ class TestEachEngineRecordsTheRowsItRaised:
     ):
         (tmp_path / "one").mkdir()
         (tmp_path / "two").mkdir()
-        printed = Counting()
+        printed = Recorder()
         with notices().run_support_notices(emitter=printed) as sink:
             for name in ("one", "two"):
                 an_engine(
@@ -355,13 +331,15 @@ class TestEachEngineRecordsTheRowsItRaised:
                     ),
                 ).execute_phases(phases=["scan"])
 
-        assert printed.logged == 1
+        # The planted row is degraded without ``cli``, so printing it is one log
+        # record: the run's emitter is given exactly one.
+        assert len(printed.texts("log")) == 1
         assert DECIDED in sink.shown
 
     def test_an_unsupported_row_an_engine_raised_counts_for_the_end_of_the_run(
         self, tmp_path, monkeypatch
     ):
-        with notices().run_support_notices(emitter=Silent()) as sink:
+        with notices().run_support_notices(emitter=Recorder()) as sink:
             assert sink.unsupported_raised is False
             an_engine(
                 tmp_path,
@@ -376,7 +354,7 @@ class TestEachEngineRecordsTheRowsItRaised:
     def test_the_run_sink_is_the_one_bound_again_when_the_engine_ends(
         self, tmp_path, monkeypatch
     ):
-        with notices().run_support_notices(emitter=Silent()) as sink:
+        with notices().run_support_notices(emitter=Recorder()) as sink:
             an_engine(tmp_path, monkeypatch).execute_phases(phases=["scan"])
             assert notices().current_sink() is sink
 
@@ -395,7 +373,7 @@ class TestARunStartedWithOrWithoutTheRunsSink:
         engine = an_engine(tmp_path, monkeypatch, on_scan=raise_a_row_by_facts)
 
         if bound:
-            with notices().run_support_notices(emitter=Silent()):
+            with notices().run_support_notices(emitter=Recorder()):
                 results = engine.execute_phases(phases=["scan"])
         else:
             assert notices().current_sink() is None
