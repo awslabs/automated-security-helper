@@ -1227,10 +1227,14 @@ _WHAT_THE_LIST_DECIDES = (
     "settings but not widen them, and a delivered module list may add only the "
     "modules the `ash_plugin_modules` item above allows. Whatever your list says, a "
     "delivered config that asks for more `sandbox` access than the server's, or for "
-    "a plugin module that item keeps out, is refused. To refuse every module list "
-    "other than the server's, name `/ash_plugin_modules` in your list. The three "
-    "entries in the example above are enough on their own, because a list of your "
-    "own is added to the default list and they name the three fields."
+    "a plugin module that item keeps out, is refused. A delivered module list also "
+    "replaces the server's: a module the server's own list names is then not loaded "
+    "unless the delivered list names it too, except the modules of the AWS, "
+    "Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which "
+    "stay loaded. To refuse every module list other than the server's, name "
+    "`/ash_plugin_modules` in your list. The three entries in the example above are "
+    "enough on their own, because a list of your own is added to the default list and "
+    "they name the three fields."
 )
 #: A plugin module ASH ships that sends nothing off the host. The trust rule admits it
 #: into a delivered list whether or not the server's own list names it.
@@ -1269,6 +1273,14 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     of suppressions, ignore paths and exclusions. The three alone are enough, since a
     list of the server's own is added to the default. The first two alone are what the
     page gave before, and they leave exclusions applied.
+
+    The page also says that a delivered module list replaces the server's: a module the
+    server's own list names is then not loaded unless the delivered list names it too,
+    except the modules of the AWS, Dependency-Check, ggshield, KICS, Kingfisher and
+    Snyk plugin packages, which stay loaded. The two tests after this one hold the code
+    behind it: a list that leaves out a module of the server's is not refused, and
+    ``confine_plugin_modules`` keeps the server's off-host modules and no other module
+    of its list.
     """
     from pydantic import ValidationError
 
@@ -1460,6 +1472,114 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     assert "sandbox.network_scanners" in refused_for(tighter, denied_paths=["/sandbox"])
 
 
+@pytest.mark.unit
+def test_a_delivered_module_list_that_leaves_out_the_servers_modules_is_not_refused(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set, and Refuse delivered
+    suppressions too) and trust-model.md (When a lower tier sets something it may not).
+
+    The pages say that a delivered module list replaces the server's, so a module the
+    server's own list names is not loaded unless the delivered list names it too. Under
+    the default ``denied_paths`` that is admitted: ``_widenings`` judges only the
+    entries the delivered file names, and accepts an entry the server's list also
+    names, so a list that leaves out one of the server's modules, or all of them,
+    scans. The control is a module the trust rule keeps out, which the same list is
+    refused for. Which modules the scan then loads is the next test.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+    )
+
+    def refused_for(rules: Any, document: Dict[str, Any]) -> List[str]:
+        """The fields a delivered ``document`` is refused for under ``rules``."""
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
+    for package in OFF_HOST_PLUGIN_SENDS:
+        # The server's own list names a module of an off-host package and another one.
+        server_modules = [package, _GUARDDOG_MODULE]
+        rules = ccp.rules_from(
+            AshConfig.model_validate({"ash_plugin_modules": server_modules})
+        )
+        # A delivered list that leaves out one of them, or both, is not refused.
+        for delivered in ([_GUARDDOG_MODULE], [package], []):
+            found = refused_for(rules, {"ash_plugin_modules": delivered})
+            assert found == [], (package, delivered, found)
+        # The control: a module the trust rule keeps out is refused beside them.
+        found = refused_for(
+            rules, {"ash_plugin_modules": [_GUARDDOG_MODULE, "no_such_mod_9q"]}
+        )
+        assert found == ["ash_plugin_modules"], (package, found)
+
+
+@pytest.mark.unit
+def test_a_delivered_module_list_loads_only_what_it_names_and_the_servers_off_host_modules(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set, and Refuse delivered
+    suppressions too) and trust-model.md (When a lower tier sets something it may not).
+
+    The list a scan loads for a delivered config is the delivered list after
+    ``confine_plugin_modules``, not a merge with the server's: the server's own list is
+    only the trusted base its entries are checked against. ``confine_plugin_modules``
+    keeps each entry that list also names, and adds that list's modules of the off-host
+    packages (``OFF_HOST_PLUGIN_SENDS``) when the delivered list leaves them out,
+    because a config the server's operator did not write may not turn off the reporters
+    that send findings off the host, and a list without their package would. It adds no
+    other module of the trusted list.
+
+    Given a trusted list that holds a module of an off-host package and another module,
+    a delivered list that names neither is left holding the off-host module alone, and
+    a delivered list that names the other module is left holding it, then the off-host
+    module. The scan then runs ASH's built-in plugins and the plugins of the modules in
+    that list (``plugins.loader.scan_plugin_filter``), so a module the delivered list
+    leaves out takes no part in it.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+        confine_plugin_modules,
+    )
+
+    def loaded_for(trusted: List[str], delivered: List[str]) -> List[str]:
+        """The modules a delivered config is left holding after the confinement."""
+        config = AshConfig.model_validate({"ash_plugin_modules": delivered})
+        confine_plugin_modules(
+            config,
+            AshConfig.model_validate({"ash_plugin_modules": trusted}),
+            [],
+            tmp_path,
+            [tmp_path / "delivered.yaml"],
+            untrusted=True,
+            checkout_membership=False,
+            mixed_membership=False,
+            given_root_membership=False,
+            undecided_membership=False,
+        )
+        return list(config.ash_plugin_modules)
+
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
+    for package in OFF_HOST_PLUGIN_SENDS:
+        server = [package, _GUARDDOG_MODULE]
+        # The delivered list names neither of the server's modules: only the off-host
+        # module stays.
+        neither = loaded_for(server, [])
+        assert neither == [package], (package, neither)
+        # The control: a delivered list that names the other module keeps it, and the
+        # off-host module comes after it.
+        other = loaded_for(server, [_GUARDDOG_MODULE])
+        assert other == [_GUARDDOG_MODULE, package], (package, other)
+
+
 _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED = (
     "Sandbox settings may restrict the server's own but not widen them, and a "
     "delivered module list may add only what the table above allows: a delivered "
@@ -1469,15 +1589,22 @@ _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED = (
     "other than the server's when the server's mode is not `off`, or whose own "
     "`ash_plugin_modules` list loads a module the table above keeps out, is refused "
     "the same way. A repository file that asks for the same things is not refused: "
-    "ASH drops them, logs a warning that names the file, and runs the scan."
+    "ASH drops them, logs a warning that names the file, and runs the scan. A "
+    "delivered module list also replaces the server's: a module the server's own "
+    "list names is then not loaded unless the delivered list names it too, except "
+    "the modules of ASH's off-host packages, which stay loaded."
 )
 _THE_DEFAULT_LIST_ON_SANDBOX_AND_MODULES = (
     "Under the default `denied_paths`, a delivered config's sandbox settings may "
     "restrict the server's own but not widen them, and its plugin module list may add "
-    "only the modules the last item below allows. A file whose own `sandbox` section "
-    "or `ash_plugin_modules` list asks for more in one of these ways is refused with "
-    "`config_field_denied`, naming the setting; an equal or tighter sandbox value, and "
-    "a module list that adds only what that item allows, scans:"
+    "only the modules the last item below allows. A delivered module list also "
+    "replaces the server's: a module the server's own list names is then not loaded "
+    "unless the delivered list names it too, except the modules of the AWS, "
+    "Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which "
+    "stay loaded. A file whose own `sandbox` section or `ash_plugin_modules` list "
+    "asks for more in one of these ways is refused with `config_field_denied`, naming "
+    "the setting; an equal or tighter sandbox value, and a module list that adds only "
+    "what that item allows, scans:"
 )
 _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE = (
     "Under the MCP server's default policy, a delivered file whose own `sandbox` "
@@ -1521,6 +1648,12 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
     test_a_config_in_any_checkout_cannot_grant_and_the_warning_names_it, and the
     plugin-modules case of
     test_every_warning_that_ignores_a_repository_setting_says_how_to_keep_it.
+
+    The trust-model sentence also says that a delivered module list replaces the
+    server's: a module the server's own list names is then not loaded unless the
+    delivered list names it too, except the modules of ASH's off-host packages, which
+    stay loaded. The code half is the two tests after
+    test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides.
     """
     from automated_security_helper.config import client_config_policy as ccp
     from automated_security_helper.config.ash_config import AshConfig
