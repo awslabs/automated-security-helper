@@ -101,7 +101,8 @@ When both finish, you see:
   scanner was turned off or found nothing in the repository to scan.
 - The same summary in the scan job's summary page.
 - A check run named **ASH Scan JUnit Test Report**, which lists each actionable finding as a
-  failed test.
+  failed test, except some results of kind `pass`, `informational` or `notApplicable`
+  (see [JUnit](../how-to/export-reports.md#junit)).
 - An artifact named `ash_output` with every report, including `ash.html`.
 
 If the job fails, the end of its log says why:
