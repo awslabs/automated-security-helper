@@ -43,6 +43,7 @@ HOOKS = ".pre-commit-hooks.yaml"
 POWERSHELL_HELPER = "utils/ash_helpers.ps1"
 PRE_COMMIT_SH = ".github/actions/validate-install/pre-commit.sh"
 RUN_CONTAINER_PY = "automated_security_helper/interactions/run_ash_container.py"
+SCAN_ACTION = ".github/actions/run-scan-test/action.yml"
 
 MATRIX_NAMES = (
     "run-modes",
@@ -466,6 +467,41 @@ def test_a_count_that_differs_by_machine_names_the_machine(mode_value):
         assert " on Linux x86-64" in cell, (mode_value, answers, cell)
     else:
         assert " on " not in cell, (mode_value, cell)
+
+
+def test_a_scanner_set_that_changes_with_the_machine_but_not_its_count_names_no_machine(
+    monkeypatch,
+):
+    m = modes()
+    shared = routes()
+    real = shared.scanners_for
+    system_index = {"linux": 0, "darwin": 1, "windows": 2}
+
+    def one_missing_each(env, regs=None):
+        """The same count on every machine, with a different scanner missing on each."""
+        availability = real(env, regs)
+        builtin = [row for row in availability.rows if row.builtin]
+        missing = builtin[system_index[env.os]].scanner
+        rows = tuple(
+            dataclasses.replace(
+                row,
+                status=(
+                    shared.Status.MISSING
+                    if row.scanner == missing
+                    else shared.Status.AVAILABLE
+                ),
+                reason="not on this machine" if row.scanner == missing else "",
+            )
+            if row.builtin
+            else row
+            for row in availability.rows
+        )
+        return dataclasses.replace(availability, rows=rows)
+
+    monkeypatch.setattr(shared, "scanners_for", one_missing_each)
+    cell, _listed, availability = m._scanner_cells("local", registers())
+    assert cell == shared.scanner_set_cell(availability)
+    assert " on " not in cell, cell
 
 
 def test_the_local_scanners_cell_names_the_machine_its_list_holds_for():
@@ -935,6 +971,72 @@ def test_a_scan_step_that_stops_passing_the_matrix_method_is_refused(tree):
         m.read_wrapper_inputs(tree)
 
 
+#: A scan step of the scan action rewritten under its own name. Each keeps the line that
+#: names the step, and either its call is another program or its gate names another
+#: method. ``(row, the text rewritten, what it becomes)``.
+SCAN_STEP_REWRITES = [
+    pytest.param(
+        "ash-bash",
+        "else\n          ./ash --build-target ci --verbose",
+        "else\n          ashv3 --build-target ci --verbose",
+        id="bash-step-calls-another-program",
+    ),
+    pytest.param(
+        "helper-sh",
+        "else\n          invoke-ash --build-target ci --verbose",
+        "else\n          ./ash --build-target ci --verbose",
+        id="sh-helper-step-skips-the-helper",
+    ),
+    pytest.param(
+        "helper-ps1-7",
+        "} else {\n            Invoke-ASH -BuildTarget ci",
+        "} else {\n            & ./ash --build-target ci",
+        id="powershell-step-skips-the-helper",
+    ),
+    pytest.param(
+        "ash-bash",
+        "      if: inputs.method == 'bash'\n      shell: bash\n",
+        "      if: inputs.method == 'sh-helper'\n      shell: bash\n",
+        id="bash-step-gated-on-another-method",
+    ),
+    pytest.param(
+        "helper-sh",
+        "      if: inputs.method == 'sh-helper'\n      shell: bash\n",
+        "      if: inputs.method == 'bash'\n      shell: bash\n",
+        id="sh-helper-step-gated-on-another-method",
+    ),
+    pytest.param(
+        "helper-ps1-7",
+        "      if: inputs.method == 'powershell'\n      shell: pwsh -File {0}\n",
+        "      if: inputs.method == 'bash'\n      shell: pwsh -File {0}\n",
+        id="powershell-step-gated-on-another-method",
+    ),
+]
+
+
+@pytest.mark.parametrize(("row", "old", "new"), SCAN_STEP_REWRITES)
+def test_a_scan_step_rewritten_under_its_own_name_is_refused_naming_its_row(
+    tree, row, old, new
+):
+    m = modes()
+    assert m.read_wrapper_inputs(tree), "the control must read before the edit"
+    edit(tree, SCAN_ACTION, old, new)
+    with pytest.raises(model().ModelError) as error:
+        m.read_wrapper_inputs(tree)
+    assert row in str(error.value)
+    assert SCAN_ACTION in str(error.value)
+
+
+def test_every_wrapper_a_workflow_runs_binds_its_methods_gate_and_more_than_a_name():
+    tested = [wrapper for wrapper in modes()._WRAPPERS if wrapper.method is not None]
+    assert tested, "no wrapper names a scan method, so nothing would be checked"
+    for wrapper in tested:
+        needles = [fact.needle for fact in wrapper.binding]
+        gate = f"if: inputs.method == '{wrapper.method}'\n"
+        assert any(gate in needle for needle in needles), wrapper.key
+        assert len(needles) > 1, wrapper.key
+
+
 def test_a_planted_wrapper_appears_as_a_row():
     m = modes()
     inputs = m.read_wrapper_inputs(REPO_ROOT)
@@ -997,6 +1099,46 @@ def test_a_sandbox_mode_with_no_backend_is_refused_naming_it(monkeypatch):
     with pytest.raises(model().ModelError) as error:
         modes().read_backend_inputs()
     assert "gvisor" in str(error.value)
+
+
+@pytest.mark.parametrize("table", ["_BACKEND_FACTS", "_BACKEND_BINDINGS"])
+def test_a_declaration_for_a_backend_no_sandbox_mode_selects_is_refused_naming_it(
+    monkeypatch, table
+):
+    m = modes()
+    declared = getattr(m, table)
+    monkeypatch.setitem(declared, "gvisor", next(iter(declared.values())))
+    with pytest.raises(model().ModelError) as error:
+        m.read_backend_inputs()
+    assert "gvisor" in str(error.value)
+    assert table in str(error.value)
+
+
+def test_a_linux_backend_nobody_classified_for_the_socket_filter_is_refused(
+    monkeypatch,
+):
+    m = modes()
+    monkeypatch.setattr(
+        m, "_SOCKET_FILTER_BACKENDS", m._SOCKET_FILTER_BACKENDS - {"firejail"}
+    )
+    with pytest.raises(model().ModelError) as error:
+        m.read_backend_inputs()
+    assert "firejail" in str(error.value)
+    assert "_SOCKET_FILTER_BACKENDS" in str(error.value)
+
+
+def test_a_linux_backend_declared_not_to_run_the_socket_filter_shows_no_architecture(
+    monkeypatch,
+):
+    m = modes()
+    monkeypatch.setattr(
+        m, "_SOCKET_FILTER_BACKENDS", m._SOCKET_FILTER_BACKENDS - {"firejail"}
+    )
+    monkeypatch.setattr(m, "_NO_SOCKET_FILTER_BACKENDS", frozenset({"firejail"}))
+    inputs = {item.name: item for item in m.read_backend_inputs()}
+    assert inputs["firejail"].architectures == ()
+    assert inputs["bwrap"].architectures == inputs["landlock"].architectures
+    assert inputs["bwrap"].architectures != ()
 
 
 def test_each_backends_platform_and_auto_position_come_from_the_backend_tables():
@@ -1573,6 +1715,51 @@ def test_the_container_row_follows_the_order_of_the_runtimes_the_code_lists(tree
     assert inputs["container"].needs.endswith("podman or finch, tried in that order")
 
 
+def test_a_second_container_requirement_of_a_run_mode_is_shown_after_the_runtimes(
+    monkeypatch,
+):
+    m = modes()
+    facts = m._MODE_FACTS["container"]
+    extra = m.Cited(
+        "a second requirement",
+        m.SCAN_PY,
+        "'container' builds the ASH container",
+    )
+    planted = dataclasses.replace(facts, needs=(*facts.needs, extra))
+    monkeypatch.setitem(m._MODE_FACTS, "container", planted)
+    inputs = {item.value: item for item in m.read_mode_inputs(REPO_ROOT, registers())}
+    needs = inputs["container"].needs
+    assert "tried in that order" in needs, needs
+    assert needs.endswith("; a second requirement"), needs
+
+
+def test_a_second_container_requirement_of_a_hook_is_shown_after_the_runtimes(
+    monkeypatch,
+):
+    m = modes()
+    group = m._HOOK_NEEDS["container"]
+    extra = m.Cited(
+        "a second requirement",
+        HOOKS,
+        "the host needs a container runtime (finch, docker, nerdctl or podman)",
+    )
+    monkeypatch.setitem(m._HOOK_NEEDS, "container", (*group, extra))
+    inputs = {item.id: item for item in m.read_hook_inputs(REPO_ROOT)}
+    needs = inputs["ash-full-scan"].needs
+    assert "tried in that order" in needs, needs
+    assert needs.endswith("; a second requirement"), needs
+
+
+def test_a_third_landlock_requirement_is_shown_in_the_needs_cell(monkeypatch):
+    m = modes()
+    extra = m.Cited("a third requirement", m.BACKENDS_PY, "MIN_LANDLOCK_ABI = 3")
+    monkeypatch.setitem(
+        m._BACKEND_FACTS, "landlock", (*m._BACKEND_FACTS["landlock"], extra)
+    )
+    needs = {item.name: item.needs for item in m.read_backend_inputs()}["landlock"]
+    assert needs.endswith("and a third requirement"), needs
+
+
 def test_a_run_mode_with_no_provisioning_recipe_is_refused_naming_it(monkeypatch):
     m = modes()
     monkeypatch.delitem(m._MODE_PROVISIONS, "nix")
@@ -1615,23 +1802,45 @@ def test_a_mode_for_which_the_reader_names_no_scanner_is_refused(monkeypatch):
     assert "names no scanner" in str(error.value)
 
 
+def _cdk_nag_availability(*reasons, status=None):
+    """An availability with one cdk-nag row for each reason, missing unless told."""
+    status = routes().Status.MISSING if status is None else status
+    return SimpleNamespace(
+        rows=[
+            SimpleNamespace(scanner="cdk-nag", status=status, reason=text)
+            for text in reasons
+        ]
+    )
+
+
 def test_the_nix_sentence_about_the_cdk_extra_is_refused_when_the_reader_drops_it():
     m = modes()
-
-    def availability(*reasons):
-        return SimpleNamespace(
-            rows=[SimpleNamespace(scanner="cdk-nag", reason=text) for text in reasons]
-        )
-
-    m._expect_nix_cdk(availability("it needs the cdk extra, which the shell lacks"))
+    m._expect_nix_cdk(
+        _cdk_nag_availability("it needs the cdk extra, which the shell lacks")
+    )
     for refused in (
-        availability("it is not installed"),
-        availability(),
-        availability("the cdk extra", "the cdk extra"),
+        _cdk_nag_availability("it is not installed"),
+        _cdk_nag_availability(),
+        _cdk_nag_availability("the cdk extra", "the cdk extra"),
     ):
         with pytest.raises(model().ModelError) as error:
             m._expect_nix_cdk(refused)
         assert "cdk-nag" in str(error.value)
+
+
+@pytest.mark.parametrize("reason", [None, ""])
+def test_a_cdk_nag_row_with_no_reason_is_refused_and_does_not_crash(reason):
+    with pytest.raises(model().ModelError) as error:
+        modes()._expect_nix_cdk(_cdk_nag_availability(reason))
+    assert "cdk-nag" in str(error.value)
+
+
+def test_a_cdk_nag_row_that_reads_available_is_refused_whatever_its_reason_says():
+    available = routes().Status.AVAILABLE
+    refused = _cdk_nag_availability("it needs the cdk extra", status=available)
+    with pytest.raises(model().ModelError) as error:
+        modes()._expect_nix_cdk(refused)
+    assert "cdk-nag" in str(error.value)
 
 
 # -- the flake ---------------------------------------------------------------
@@ -1907,6 +2116,23 @@ def test_a_twin_of_a_hook_the_manifest_lacks_is_refused(tree, monkeypatch):
             "  pass_filenames: true\n  args: []\n# `language: python`, not",
             "pass_filenames",
         ),
+        *[
+            (
+                "  pass_filenames: false\n  args: []\n# `language: python`, not",
+                (
+                    f"  pass_filenames: false\n  args: []\n  {key}: {value}\n"
+                    "# `language: python`, not"
+                ),
+                key,
+            )
+            for key, value in (
+                ("stages", "[pre-push]"),
+                ("files", "src"),
+                ("types", "[python]"),
+                ("exclude", "tests"),
+                ("always_run", "true"),
+            )
+        ],
     ],
 )
 def test_a_twin_that_differs_from_its_original_is_refused_naming_the_key(
@@ -1916,6 +2142,42 @@ def test_a_twin_that_differs_from_its_original_is_refused_naming_the_key(
     with pytest.raises(model().ModelError) as error:
         modes().read_hook_inputs(tree)
     assert f"their {key} differ" in str(error.value)
+
+
+def test_a_twin_may_differ_from_its_original_in_its_name_and_description_only(tree):
+    edit(
+        tree,
+        HOOKS,
+        "  description: Same hook as `ash`; kept for configurations that use this id\n",
+        "  description: A different sentence for a reader of the manifest\n",
+    )
+    inputs = {item.id: item for item in modes().read_hook_inputs(tree)}
+    assert inputs["ash-simple-scan"].tested == "declared, not tested"
+
+
+def test_a_twin_of_a_hook_the_check_does_not_run_is_refused(tree, monkeypatch):
+    m = modes()
+    path = tree / HOOKS
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "- id: ash-nightly\n"
+        + "  name: Use ASH for SAST/IaC/Secrets scanning\n"
+        + "  description: Same hook as `ash-simple-scan`\n"
+        + TWIN_ENTRY
+        + "  language: python\n"
+        + '  additional_dependencies: [".[cdk]"]\n'
+        + "  pass_filenames: false\n"
+        + "  args: []\n",
+        encoding="utf-8",
+    )
+    chain = dataclasses.replace(
+        m._HOOK_CHECKS["ash-simple-scan"], twin_of="ash-simple-scan"
+    )
+    monkeypatch.setitem(m._HOOK_CHECKS, "ash-nightly", chain)
+    with pytest.raises(model().ModelError) as error:
+        m.read_hook_inputs(tree)
+    assert "ash-nightly" in str(error.value)
+    assert "does not run" in str(error.value)
 
 
 def test_a_mode_with_no_declared_host_needs_is_refused_naming_it(tree, monkeypatch):
