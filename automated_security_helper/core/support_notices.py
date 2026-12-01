@@ -12,6 +12,9 @@ turns a matched row into text:
 * Every polyfilled row of one raise is named in one INFO log record.
 * Every notice but a row that says ``results=False`` is kept for the results
   (:meth:`SupportNoticeSink.records`), in the shape ``metadata.support_notices`` holds.
+  The rows raised at the start come first, in the order raised, and the rows raised
+  where a decision was made follow by row id, so two runs that met the same rows write
+  the same list however their workers were scheduled.
 * A row prints once per run, whether it is raised at the start or where a decision is
   made. The ids already shown are an input, so a caller that knows another process
   showed them can leave them out.
@@ -681,7 +684,12 @@ class SupportNoticeSink:
             pass
 
     def records(self) -> list[SupportNotice]:
-        """The notices for the results, in the order raised, as the model holds them.
+        """The notices for the results, as the model holds them.
+
+        The rows raised at the start come first, in the order raised. The rows raised
+        where a decision was made follow, by row id: the workers that reach a decision
+        finish in whatever order the scheduler gives them, so the order raised would
+        write two identical runs differently.
 
         A row that says ``results=False`` is left out. The model refuses a record whose
         text names a path on this machine, and one refused notice never costs the
@@ -691,8 +699,13 @@ class SupportNoticeSink:
         """
         with self._lock:
             entries = [entry for entry in self._entries if entry.evaluation.row.results]
+        started = [entry for entry in entries if entry.raised == "start"]
+        decided = sorted(
+            (entry for entry in entries if entry.raised != "start"),
+            key=lambda entry: entry.evaluation.row.id,
+        )
         notices = []
-        for entry in entries:
+        for entry in [*started, *decided]:
             notice = self._record_or_none(entry)
             if notice is not None:
                 notices.append(notice)

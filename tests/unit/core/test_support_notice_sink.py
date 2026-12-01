@@ -555,6 +555,51 @@ class TestTheRecordsForTheResults:
 
         assert [record.raised for record in sink.records()] == ["decision"]
 
+    def test_the_start_rows_come_first_and_the_decision_rows_follow_by_row_id(self):
+        n = notices()
+        sink = n.SupportNoticeSink(emitter=Recorder())
+        later = planted_evaluation(a_degraded_row_without_cli("host.test.b"))
+        earlier = planted_evaluation(a_degraded_row_without_cli("host.test.a"))
+
+        sink.raise_notices([later], raised="decision")
+        sink.raise_notices([cpu_evaluation()], raised="start")
+        sink.raise_notices([earlier], raised="decision")
+
+        assert [record.id for record in sink.records()] == [
+            CPU,
+            "host.test.a",
+            "host.test.b",
+        ]
+
+    def test_two_runs_that_met_the_same_decisions_write_the_same_list(self):
+        n = notices()
+        ids = ["host.test.c", "host.test.a", "host.test.b"]
+        written = []
+        for order in (ids, ids[::-1]):
+            sink = n.SupportNoticeSink(emitter=Recorder())
+            for row_id in order:
+                sink.raise_notices(
+                    [planted_evaluation(a_degraded_row_without_cli(row_id))],
+                    raised="decision",
+                )
+            written.append([record.id for record in sink.records()])
+
+        assert written[0] == written[1] == sorted(ids)
+
+    def test_the_start_rows_keep_the_order_they_were_raised_in(self):
+        n = notices()
+        sink = n.SupportNoticeSink(emitter=Recorder())
+        later = planted_evaluation(a_degraded_row_without_cli("host.test.b"))
+        earlier = planted_evaluation(a_degraded_row_without_cli("host.test.a"))
+
+        sink.raise_notices([later], raised="start")
+        sink.raise_notices([earlier], raised="start")
+
+        assert [record.id for record in sink.records()] == [
+            "host.test.b",
+            "host.test.a",
+        ]
+
     def test_a_row_that_keeps_itself_out_of_the_results_is_printed_and_not_recorded(
         self,
     ):
