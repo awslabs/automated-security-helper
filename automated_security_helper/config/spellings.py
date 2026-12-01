@@ -81,9 +81,9 @@ from automated_security_helper.models import spelling_table
 
 # The table, and the rules a model reads from it, are in the models package, which
 # this one imports and not the other way round. Re-exported: this module is where
-# callers have always imported them from.
+# callers have always imported them from. The table itself is not bound here: see
+# ``__getattr__`` below.
 from automated_security_helper.models.spelling_table import (
-    ROWS as ROWS,
     SpellingRow as SpellingRow,
     _alias_strings as _alias_strings,
     _import_model as _import_model,
@@ -110,6 +110,20 @@ _PATCH_KEY = "patch"
 _VALUE_OPS = ("add", "replace", "test")
 
 _GLOB_CHARS = frozenset("*?[")
+
+
+def __getattr__(name: str) -> Any:
+    """``ROWS``, the table, looked up in ``spelling_table`` when it is asked for.
+
+    A name bound by an import is a copy of the object at that moment, and the
+    readers read ``spelling_table.ROWS`` when they read: a ``ROWS`` bound here
+    would be a second table that goes stale as soon as the first is replaced, so
+    it would answer with rows the readers were not given. Nothing sets the name on
+    this module, so every ask reaches the table.
+    """
+    if name == "ROWS":
+        return spelling_table.ROWS
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ---------------------------------------------------------------------------

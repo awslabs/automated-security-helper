@@ -83,9 +83,7 @@ def _with_row(monkeypatch, **fields: Any) -> spellings.SpellingRow:
         note="a row added by a test",
         **fields,
     )
-    rows = (*spelling_table.ROWS, row)
-    monkeypatch.setattr(spelling_table, "ROWS", rows)
-    monkeypatch.setattr(spellings, "ROWS", rows)
+    monkeypatch.setattr(spelling_table, "ROWS", (*spelling_table.ROWS, row))
     return row
 
 
