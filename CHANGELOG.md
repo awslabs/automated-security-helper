@@ -195,12 +195,18 @@
   the two together. With a `--source-dir` in `ash-args` as well, the directory stays and
   `fs` refuses the pair by name. The step says on stderr which of these it did, and it
   asks the installed ASH nothing about a clone or an image.
-- **The reusable scan workflow refuses a workspace no scan can take, and an empty
-  `--source-dir=`, by position before it runs anything.** A second `--workspace`, a
-  `--workspace` beside `--source-dir`, and a `--workspace-config` with no `--workspace`
-  each end the step with an error that names the word. ASH refuses these too, but only
-  after the step's first probe and a reinstall. A `--source-dir=` with nothing after the
-  equals sign is refused the way a trailing `--source-dir` is.
+- **The reusable scan workflow refuses a workspace no scan can take, a second image or
+  clone, and an empty `--source-dir=`, by position before it runs anything.** A second
+  `--workspace`, a `--workspace` beside `--source-dir`, and a `--workspace-config` with
+  no `--workspace` each end the step with an error that names the word. ASH refuses
+  these too, but only after the step's first probe and a reinstall. A second `--image`,
+  or a comma in an `--image` value, is refused by position too, because ASH writes the
+  reports of each image it scans to a directory of its own and this workflow reads the
+  reports of one scan: scan one image per job. So is a second `--source-git`,
+  `--image-archive` or `--image-layout`, of which ASH would scan only the last. An empty
+  `--workspace=` or `--workspace-config=` names no file, so the step does not count it
+  and passes it to ASH as written. A `--source-dir=` with nothing after the equals sign
+  is refused the way a trailing `--source-dir` is.
 - **A `--source-dir DIR` in the `extraScanArguments` of the CDK `ASHScanStep` names the
   directory scanned on ASH 3.9 as well**, as `ash scan fs DIR`; the build failed with a
   usage error before. The step reads DIR as the shell does, with its line continuations
@@ -403,8 +409,9 @@
 - The help text of `ash container build` lives in `cli/help_text.py`, so
   `cli/container.py` no longer imports the root CLI module (`cli/main.py`). The text is
   unchanged.
-- The check of the markdown the package ships flags `--scanners` on `ash scan` and a
-  top-level `ash diff` or `ash trend`, as it flags the other deprecated spellings.
+- The check of the markdown the package ships flags `--scanners` on `ash scan`, as it
+  flags the other deprecated spellings, and a top-level `ash diff` or `ash trend`, which
+  no release has: the two commands are `ash results diff` and `ash results trend`.
 
 ### Deprecations
 

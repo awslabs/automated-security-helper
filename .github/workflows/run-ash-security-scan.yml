@@ -2259,6 +2259,15 @@ jobs:
           # Set when ash-args names a clone or an image: --source-git, --image,
           # --image-archive or --image-layout.
           other_source_named=""
+          # The clone and image options ash-args has named so far, and the first word
+          # that names a second clone or image: the position and the option of a second
+          # --source-git, --image, --image-archive or --image-layout, or the position of
+          # the first --image when its value is a comma list. The refusals after the
+          # loop name it.
+          sources_named=" "
+          source_again_at=""
+          source_again_word=""
+          image_list_at=""
           # Files an option that names a workspace or qualifies one, for the subject
           # that scans it, and notes an option that names a clone or an image. $1 is
           # the option, $2 its value and $3 the position of its word. The workspace
@@ -2267,12 +2276,28 @@ jobs:
           # loop files as it was written. It is 1 as well for an empty value
           # (--workspace=), and for the options that name a clone or an image, which
           # are only noted: no ASH has a subject for them, so they stay on `ash scan
-          # fs` as written. A workspace file that starts with a dash is given as
-          # ./NAME, as a directory is, so it is not read as an option.
+          # fs` as written. A second one of these options, or an --image whose value
+          # is a comma list, is noted by position for the refusals after the loop. A
+          # workspace file that starts with a dash is given as ./NAME, as a directory
+          # is, so it is not read as an option.
           route_option() {
             case "$1" in
               --image | --image-archive | --image-layout | --source-git)
                 other_source_named=yes
+                if [ -z "${source_again_at}" ] && [ -z "${image_list_at}" ]; then
+                  case "${sources_named}" in
+                    *" $1 "*)
+                      source_again_at="$3"
+                      source_again_word="$1"
+                      ;;
+                    *)
+                      case "$1:$2" in
+                        --image:*,*) image_list_at="$3" ;;
+                      esac
+                      sources_named="${sources_named}$1 "
+                      ;;
+                  esac
+                fi
                 return 1
                 ;;
             esac
@@ -2397,6 +2422,14 @@ jobs:
           # --source-dir, which that ASH refuses beside --workspace, and it takes
           # --workspace-config only with a workspace. Left to ASH, each would end the
           # step only after the first probe and a --reinstall.
+          #
+          # A second clone or image is refused here too, before any probe. ASH scans a
+          # list of images, a repeated --image or a comma list, as a batch: each image
+          # goes to a directory of its own under the output directory, which the
+          # summary and artifact steps after this one do not read, so the job would
+          # fail with no report collected. Click keeps the last value of a repeated
+          # --source-git, --image-archive or --image-layout, so the others would be
+          # dropped without a word.
           if [ -n "${workspace_again_at}" ]; then
             echo "::error::ash-args word $(one_line "${workspace_again_at}") is --workspace for the second time. A scan takes one workspace, so name it once."
             exit 1
@@ -2405,6 +2438,21 @@ jobs:
             exit 1
           elif [ -z "${workspace_at}" ] && [ -n "${workspace_config_at}" ]; then
             echo "::error::ash-args word $(one_line "${workspace_config_at}") is --workspace-config with no --workspace. The policy file applies to a workspace scan, and ASH refuses it otherwise. Add --workspace FILE, or leave the option out."
+            exit 1
+          elif [ -n "${image_list_at}" ]; then
+            echo "::error::ash-args word $(one_line "${image_list_at}") is --image with a comma in its value, which names more than one image. ASH writes the reports of each image it scans to a directory of its own, and this workflow reads the reports of one scan, so scan one image per job."
+            exit 1
+          elif [ "${source_again_word}" = --image ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --image for the second time. ASH writes the reports of each image it scans to a directory of its own, and this workflow reads the reports of one scan, so scan one image per job."
+            exit 1
+          elif [ "${source_again_word}" = --source-git ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --source-git for the second time. A scan takes one clone, so name it once."
+            exit 1
+          elif [ "${source_again_word}" = --image-archive ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --image-archive for the second time. A scan takes one image archive, so name it once."
+            exit 1
+          elif [ "${source_again_word}" = --image-layout ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --image-layout for the second time. A scan takes one image layout, so name it once."
             exit 1
           fi
           betterleaks_args=()
@@ -2467,7 +2515,9 @@ jobs:
           # starts. With a --source-dir as well the directory stays, and ASH refuses
           # the pair by name; the step says so on stderr. No ASH has an `ash scan
           # image` or an `ash scan git` yet, so the step sends these options to no
-          # subject of their own and asks the ASH nothing about one.
+          # subject of their own and asks the ASH nothing about one. Each of them is
+          # named once: a second is refused before the probes (the refusals after the
+          # loop).
           #
           # The subject. A workspace is the one thing ash-args names that `fs` does
           # not scan, and an ASH that has the `workspace` subject takes it on a

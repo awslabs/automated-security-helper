@@ -239,6 +239,11 @@ When `ash-args` names a clone or a container image with `--source-git`, `--image
 `--image-archive` or `--image-layout`, that is what the scan reads in place of a directory,
 so the step passes no directory and gives `ash scan fs` those options as written. A
 `--source-dir` in the same `ash-args` keeps the directory, and ASH refuses the pair by name.
+The step refuses a second `--image`, or a comma in an `--image` value, before it runs ASH,
+because ASH writes the reports of each image it scans to a directory of its own and this
+workflow reads the reports of one scan: scan one image per job. A second
+`--source-git`, `--image-archive` or `--image-layout` is refused the same way, since ASH
+would scan only the last.
 
 <!-- release: end -->
 After the scan, whether it passed or failed, the scan job appends `ash.summary.md` to the
