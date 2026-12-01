@@ -6,14 +6,15 @@
 get_config's resolved config of an operator's file shows a value read from the
 environment as its reference also where the load reshapes the value. A list made
 of the variable's text (``output_formats: ${VAR}`` holding ``html,sarif``) shows
-the reference for each entry, and a relative path the load anchors at the file's
-directory and normalizes (``../shared/bandit.yaml``, ``./conf/bandit.yaml``) shows
-that directory and the reference, never the value. A relative path that a ``patch``
-operation sets or appends, or that the file's own ``patch`` moves, is shown the same
-way. The cells run both routes to an operator's file (the call names it, or
-``ASH_CONFIG`` does) and keep the controls that must not change: a list the file
-wrote as text, a relative path the anchoring keeps whole, and a text field read
-from a variable.
+the reference once, followed by any entry a later step appended, so the length of
+the answer does not tell how many names the variable holds. A relative path the
+load anchors at the file's directory and normalizes (``../shared/bandit.yaml``,
+``./conf/bandit.yaml``) shows that directory and the reference, never the value.
+A relative path that a ``patch`` operation sets or appends, or that the file's own
+``patch`` moves, is shown the same way. The cells run both routes to an operator's
+file (the call names it, or ``ASH_CONFIG`` does) and keep the controls that must
+not change: a list the file wrote as text, a relative path the anchoring keeps
+whole, and a text field read from a variable.
 
 A scanner's own config file is the operator's choice, so the config of a file in a
 checkout takes the operator's value there when ASH_CONFIG names the operator's
@@ -25,16 +26,17 @@ another checkout.
 ``tool_version`` is the operator's choice the same way, for every scanner and
 converter section, so the config of a file in a checkout takes the operator's
 value there too, and the answer shows the operator's reference at that place, in a
-built-in section and in a plugin's, whether or not the checkout wrote a value.
+built-in scanner's section, in a plugin's and in a converter's, whether the
+checkout wrote nothing there, the operator's own value or another.
 
 A base that an ``extends`` entry read from the environment chose is in a directory
 that holds what the variable gave. A relative path the load takes from that
 directory is shown as ``<value>`` and then the path: the reference where the base
 read it from a variable, and the text the base wrote where it wrote the path
 itself, in the settings or in a ``patch`` operation, and in a list the root's own
-``patch`` moves. A base the file's own text names keeps its directory in the
-answer, and a later document's value over the base's path is shown as it was
-written.
+``patch`` moves, whether the base read the entry from a variable or wrote it. A
+base the file's own text names keeps its directory in the answer, and a later
+document's value over the base's path is shown as it was written.
 
 A field whose own validation respells what it reads holds a text that is neither
 the variable's nor holds it: a reporter's ``output_format`` lowercases it, and a
@@ -49,7 +51,7 @@ spelling.
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import pytest
 
@@ -173,20 +175,41 @@ _CHECKOUT_WRITES_CONFIG_FILE = (
 
 
 @_ROUTES
-def test_a_list_the_load_makes_of_a_variables_text_shows_the_reference_for_each_entry(
+def test_a_list_the_load_makes_of_a_variables_text_shows_the_reference_once(
     tmp_path, monkeypatch, answer
 ):
     """The field's validator splits ``html,sarif`` into two names after the
-    reference is recorded at the list's own place, so each entry is shown as the
-    reference and no name is shown."""
+    reference is recorded at the list's own place, so the answer shows the
+    reference once and no name. No later step appends an entry here; one would
+    follow the reference."""
     monkeypatch.setenv("ASH_TEST_FMT", "html,sarif")
 
     result = answer(tmp_path, monkeypatch, "output_formats: ${ASH_TEST_FMT}\n")
 
-    assert result["output_formats"] == [
-        "<from ${ASH_TEST_FMT}>",
-        "<from ${ASH_TEST_FMT}>",
-    ], result
+    assert result["output_formats"] == ["<from ${ASH_TEST_FMT}>"], result
+
+
+@_ROUTES
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("html", id="one-name"),
+        pytest.param("html,sarif,csv", id="three-names"),
+    ],
+)
+def test_a_list_the_load_makes_of_a_variables_text_has_one_answer_whatever_its_length(
+    tmp_path, monkeypatch, answer, text
+):
+    """How many names the variable holds is the operator's, and an answer whose
+    length followed it would tell a client that number: one reference for ``html``
+    and three for ``html,sarif,csv`` would tell the two apart. The answer is the
+    same one reference for a text of one name and for one of three, as it is for
+    the two of ``html,sarif`` (the cell above)."""
+    monkeypatch.setenv("ASH_TEST_FMT", text)
+
+    result = answer(tmp_path, monkeypatch, "output_formats: ${ASH_TEST_FMT}\n")
+
+    assert result["output_formats"] == ["<from ${ASH_TEST_FMT}>"], result
 
 
 @_ROUTES
@@ -439,51 +462,77 @@ def test_a_literal_relative_path_the_operators_file_writes_is_shown_anchored_in_
     )
 
 
-#: A checkout's file that writes bandit's ``tool_version`` itself, as a quoted string.
+#: A checkout's file that writes the ``tool_version`` of one section of ``scanners``
+#: or ``converters`` itself, as a quoted string.
 _CHECKOUT_WRITES_TOOL_VERSION = (
-    "scanners:\n  bandit:\n    options:\n      tool_version: '{}'\n"
+    "{kind}:\n  {section}:\n    options:\n      tool_version: '{version}'\n"
 )
 
 
-def _operators_tool_version(section: str, written: str) -> str:
-    """The operator's file, which gives the ``scanners`` section *section* the
-    ``tool_version`` *written*: a reference, or a quoted specifier set."""
-    return f"scanners:\n  {section}:\n    options:\n      tool_version: {written}\n"
+def _operators_tool_version(section: str, written: str, kind: str = "scanners") -> str:
+    """The operator's file, which gives the section *section* of *kind* (``scanners``
+    or ``converters``) the ``tool_version`` *written*: a reference, or a quoted
+    specifier set."""
+    return f"{kind}:\n  {section}:\n    options:\n      tool_version: {written}\n"
+
+
+def _checkouts_own(kind: str, section: str, written: Optional[str]) -> str:
+    """The file in a checkout: it writes nothing of *section* when *written* is
+    None, and otherwise writes the quoted ``tool_version`` *written* there."""
+    if written is None:
+        return "project_name: checkout-own-4b1e\n"
+    return _CHECKOUT_WRITES_TOOL_VERSION.format(
+        kind=kind, section=section, version=written
+    )
+
+
+#: The sections the ``tool_version`` cells run, one for each way the configuration
+#: holds a section the operator pins: a built-in scanner's, a plugin scanner's and
+#: a converter's. ferret-scan's section is a plugin's, which the configuration
+#: holds as an extra that keeps the loader's mark, so a ``tool_version`` read from
+#: a variable could be shown by the reference from the operator's file or from the
+#: mark. What the checkout writes of its own carries no mark, so only the
+#: operator's reference describes it.
+_TOOL_VERSION_SECTIONS = pytest.mark.parametrize(
+    "kind, section",
+    [
+        pytest.param("scanners", "bandit", id="built-in-scanner"),
+        pytest.param("scanners", "ferret-scan", id="plugin-scanner"),
+        pytest.param("converters", "jupyter", id="converter"),
+    ],
+)
 
 
 @_CONFINED_ROUTES
+@_TOOL_VERSION_SECTIONS
 @pytest.mark.parametrize(
-    "own",
+    "written",
     [
-        pytest.param("project_name: checkout-own-4b1e\n", id="written-nowhere"),
-        pytest.param(
-            _CHECKOUT_WRITES_TOOL_VERSION.format(">=1.7.8,<1.7.97"),
-            id="the-operators-value",
-        ),
-        pytest.param(
-            _CHECKOUT_WRITES_TOOL_VERSION.format(">=1.7.8,<1.7.95"),
-            id="another-value",
-        ),
+        pytest.param(None, id="written-nowhere"),
+        pytest.param(">=1.7.8,<1.7.97", id="the-operators-value"),
+        pytest.param(">=1.7.8,<1.7.95", id="another-value"),
     ],
 )
 def test_a_tool_version_the_operators_file_reads_is_shown_by_its_reference_in_a_checkouts_config(
-    tmp_path, monkeypatch, confined, own
+    tmp_path, monkeypatch, confined, kind, section, written
 ):
-    """The operator's file reads bandit's ``tool_version`` from a variable. The
+    """The operator's file reads a section's ``tool_version`` from a variable. The
     load gives the checkout's config the operator's value, whether the checkout
     wrote none, the operator's value or another, so the answer shows the
     operator's reference in all three, and none of the text the variable held or
-    the checkout wrote."""
+    the checkout wrote. A checkout's value equal to the operator's is no mark
+    either: if it were shown as written, the answer would hold the version only
+    when a guess of it was right."""
     monkeypatch.setenv("ASH_TEST_TOOL_RANGE", ">=1.7.8,<1.7.97")
 
     result = confined(
         tmp_path,
         monkeypatch,
-        _operators_tool_version("bandit", "${ASH_TEST_TOOL_RANGE}"),
-        own,
+        _operators_tool_version(section, "${ASH_TEST_TOOL_RANGE}", kind),
+        _checkouts_own(kind, section, written),
     )
 
-    shown = result["scanners"]["bandit"]["options"]["tool_version"]
+    shown = result[kind][section]["options"]["tool_version"]
     assert shown == "<from ${ASH_TEST_TOOL_RANGE}>", shown
     dumped = json.dumps(result, default=str)
     assert "1.7.97" not in dumped
@@ -505,28 +554,6 @@ def test_a_literal_tool_version_the_operators_file_writes_is_shown_as_written_in
 
     shown = result["scanners"]["bandit"]["options"]["tool_version"]
     assert shown == ">=1.7.8,<1.7.96", shown
-
-
-@_CONFINED_ROUTES
-def test_a_tool_version_an_operators_plugin_section_reads_is_shown_by_its_reference_in_a_checkouts_config(
-    tmp_path, monkeypatch, confined
-):
-    """The control: ferret-scan's section is a plugin's, which the configuration
-    holds as an extra that keeps the loader's mark, so its ``tool_version`` read
-    from a variable is shown by the reference whether the answer takes it from the
-    operator's reference or from the mark."""
-    monkeypatch.setenv("ASH_TEST_TOOL_RANGE", ">=1.7.8,<1.7.97")
-
-    result = confined(
-        tmp_path,
-        monkeypatch,
-        _operators_tool_version("ferret-scan", "${ASH_TEST_TOOL_RANGE}"),
-        "project_name: checkout-own-4b1e\n",
-    )
-
-    shown = result["scanners"]["ferret-scan"]["options"]["tool_version"]
-    assert shown == "<from ${ASH_TEST_TOOL_RANGE}>", shown
-    assert "1.7.97" not in json.dumps(result, default=str)
 
 
 #: What ``ASH_TEST_TEAM_BASE`` holds: the operator's file extends this base through
@@ -564,6 +591,12 @@ _EXTENDS_THE_TEAM_BASE_AND_ADDS_A_RULE = (
     "extends: ${ASH_TEST_TEAM_BASE}\n"
     "patch:\n  - op: add\n    path: /scanners/cfn-guard/options/rules_paths/0\n"
     "    value: first.guard\n"
+)
+
+#: The same base, reading its one rules path from a variable instead of writing it.
+_BASE_READS_A_RULES_LIST = (
+    "scanners:\n  cfn-guard:\n    options:\n      rules_paths:\n"
+    "        - ${ASH_TEST_GUARD_RULES}\n"
 )
 
 
@@ -673,6 +706,36 @@ def test_a_relative_path_a_base_a_variable_chose_writes_follows_the_roots_patch(
         os.path.join(directory, "first.guard"),
         os.path.join("<value>", "") + "lit-guard-1d3c.guard",
     ], shown
+    assert "teams-4c7e" not in json.dumps(result, default=str)
+
+
+@_ROUTES
+@_RELATIVE_PATHS
+def test_a_relative_path_a_variable_in_a_base_a_variable_chose_reads_follows_the_roots_patch(
+    tmp_path, monkeypatch, answer, held, canary
+):
+    """The base the first variable names reads its rules path from another
+    variable, and the root's ``patch`` adds an entry in front of it. The entry's
+    list position is no longer the one the base wrote it at, but its directory is
+    still the base's, which holds what the first variable gave: the answer shows
+    ``<value>`` and the reference at the index the patch moved it to, and the entry
+    the patch added anchored at the operator's directory, with none of the text
+    either variable held."""
+    monkeypatch.setenv("ASH_TEST_TEAM_BASE", _TEAM_BASE)
+    monkeypatch.setenv("ASH_TEST_GUARD_RULES", held)
+    _base(tmp_path, "teams-4c7e", _BASE_READS_A_RULES_LIST)
+
+    result = answer(tmp_path, monkeypatch, _EXTENDS_THE_TEAM_BASE_AND_ADDS_A_RULE)
+
+    directory = os.path.realpath(tmp_path / "operator")
+    shown = result["scanners"]["cfn_guard"]["options"]["rules_paths"]
+    assert shown == [
+        os.path.join(directory, "first.guard"),
+        os.path.join("<value>", "") + "<from ${ASH_TEST_GUARD_RULES}>",
+    ], shown
+    dumped = json.dumps(result, default=str)
+    assert "teams-4c7e" not in dumped
+    assert canary not in dumped
 
 
 @_ROUTES

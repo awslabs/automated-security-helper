@@ -10,8 +10,10 @@ from its files has each reference at the index its file wrote, and with
 same text is shown as it is.
 
 A list the field made of one reference's text (``output_formats: ${VAR}`` holding
-two names) has its reference at the list's own place. A view walks a list that does
-not start with those names as written, and a copy written to be loaded again
+two names) has its reference at the list's own place. A view shows that list as the
+reference once, followed by each entry a later step appended, so its length does not
+follow the number of names the variable held. A view walks a list that does not
+start with those names as written, and a copy written to be loaded again
 (``whole_only``) writes the reference itself, which loads back as the list, and
 refuses a list that holds an entry past the text's names.
 """
@@ -103,10 +105,16 @@ def test_by_default_the_reference_matches_any_index():
 FORMATS = "sarif,html"
 
 
+def _made_of(text: str) -> EnvironmentReference:
+    """A file's ``output_formats: ${ASH_PN}``, which read *text*: the reference is
+    at the list's own place, and the field made an entry of each name in the text."""
+    return EnvironmentReference(("output_formats",), "${ASH_PN}", text, text)
+
+
 def _made_of_formats() -> EnvironmentReference:
     """A file's ``output_formats: ${ASH_PN}``, which read ``FORMATS``: the reference
     is at the list's own place, and the field made two entries of its text."""
-    return EnvironmentReference(("output_formats",), "${ASH_PN}", FORMATS, FORMATS)
+    return _made_of(FORMATS)
 
 
 def test_a_copy_writes_a_list_made_of_one_reference_as_the_reference():
@@ -142,6 +150,42 @@ def test_a_view_walks_a_list_that_does_not_start_with_the_references_text():
         data, [_made_of_formats()], mark=environment_marker
     )
     assert shown["output_formats"] == ["markdown"], shown
+
+
+#: The text a variable holds for ``output_formats``: how many names it holds is the
+#: operator's, and no view of the list the field made of it may show that number.
+_NAME_COUNTS = pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("sarif", id="one-name"),
+        pytest.param("sarif,html", id="two-names"),
+        pytest.param("sarif,html,csv", id="three-names"),
+    ],
+)
+
+
+@_NAME_COUNTS
+def test_a_view_shows_a_list_made_of_one_reference_as_that_reference_once(text):
+    """The field made one entry of each name in the text, and the view shows the
+    list as the reference alone, so its length is the same for one name and for
+    three."""
+    data = {"output_formats": text.split(",")}
+    shown = record_environment_references(
+        data, [_made_of(text)], mark=environment_marker, exact_indices=True
+    )
+    assert shown["output_formats"] == ["<from ${ASH_PN}>"], shown
+
+
+@_NAME_COUNTS
+def test_a_view_shows_an_entry_a_later_step_appended_after_the_one_reference(text):
+    """An entry past the names the text made (an appending ``--config-overrides``)
+    is not part of the variable's value: it is shown as it is, after the one
+    reference."""
+    data = {"output_formats": [*text.split(","), "markdown"]}
+    shown = record_environment_references(
+        data, [_made_of(text)], mark=environment_marker, exact_indices=True
+    )
+    assert shown["output_formats"] == ["<from ${ASH_PN}>", "markdown"], shown
 
 
 def test_a_client_copy_reads_a_reference_at_its_own_entry_alone():
