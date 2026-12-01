@@ -585,6 +585,49 @@ def _gate_clears_the_exit(
     return not (could_not_stop or unevaluated_rules or stale_database_records)
 
 
+def _ways_out(*ways: str) -> str:
+    # The ways out of a gated exit as one list: commas between them, and
+    # "or" before the last, whether or not the gate's own way is among them.
+    return ", ".join(ways[:-1]) + ", or " + ways[-1] if len(ways) > 1 else ways[0]
+
+
+def _dropped_plugin_module_ways_out(*gate_ways: str) -> str:
+    """The sentence that says how the operator loads a plugin module ASH listed.
+
+    ``print_incompleteness_message`` ends its line for the listed modules with it,
+    and ``_print_summary`` prints it under the note for the same modules when
+    ``fail_on_incomplete_scanners`` is off, so both give the same ways out. The ways
+    only a gated exit has come last, as *gate_ways*: the message printed with the
+    gate on passes the way that declines the gate, and the note, which is printed
+    because the gate is already off, passes none.
+
+    The exact-name rule is stated for what it applies to. A module a config file
+    named is cleared by ``--ash-plugin-modules`` and ``ASH_PLUGIN_MODULES`` only
+    under its exact name (``forget_dropped_plugin_modules_the_operator_loads``), so a
+    submodule of a package the operator names stays listed. The rest is not held to
+    it, and no sentence here says that naming a package fails to clear a module. A
+    plugin class ASH left out is selected again once a trusted name or
+    ``--ash-plugin-modules`` names its module or a package around it
+    (``drop_untrusted_off_host_plugins``). A config file's entry under an off-host
+    package is no longer refused for its package once the trusted list, which
+    ``--config-overrides`` and ``--config`` feed, names that package
+    (``confine_plugin_modules``).
+    """
+    return (
+        "To load a module that is installed, name the module itself where the "
+        "repository cannot; a module that a config file named is cleared by "
+        "--ash-plugin-modules (or ASH_PLUGIN_MODULES) only under its exact name: "
+        + _ways_out(
+            "pass --ash-plugin-modules (or set ASH_PLUGIN_MODULES)",
+            "pass --config-overrides 'ash_plugin_modules+=[\"<module>\"]'",
+            "list it in a config file outside every git checkout and the "
+            "scanned directory, passed with --config",
+            *gate_ways,
+        )
+        + "."
+    )
+
+
 def print_incompleteness_message(
     incomplete_scanner_rows: List[tuple[str, str]],
     incomplete_converter_rows: Sequence[Union["IncompleteConverter", tuple[str, str]]],
@@ -678,11 +721,6 @@ def print_incompleteness_message(
         could_not_stop, unevaluated_rules, stale_database_records
     )
 
-    def ways_out(*ways: str) -> str:
-        # The ways out of a gated exit as one list: commas between them, and
-        # "or" before the last, whether or not the gate's own way is among them.
-        return ", ".join(ways[:-1]) + ", or " + ways[-1] if len(ways) > 1 else ways[0]
-
     # The gate's own way out, the last in each gated arm's list.
     accept_partial = (
         ("pass --no-fail-on-incomplete-scanners to accept a partial scan",)
@@ -741,18 +779,10 @@ def print_incompleteness_message(
             "(the reason beside it says why, for example that it sends data off the "
             "host, that it lies inside the scanned tree, or that it is not "
             "installed), or when it defines a plugin class that sends data off the "
-            "host and no module the operator names loads. The plugins of a listed "
-            "module may not have run. To load a module that is installed, name the "
-            "module itself where the repository cannot; ASH matches module names "
-            "exactly, so naming its package does not clear a submodule: "
-            + ways_out(
-                "pass --ash-plugin-modules (or set ASH_PLUGIN_MODULES)",
-                "pass --config-overrides 'ash_plugin_modules+=[\"<module>\"]'",
-                "list it in a config file outside every git checkout and the "
-                "scanned directory, passed with --config",
-                *accept_partial,
-            )
-            + ".[/yellow]"
+            "host and no module the operator names loads it. The plugins of a listed "
+            "module may not have run. "
+            + _dropped_plugin_module_ways_out(*accept_partial)
+            + "[/yellow]"
         )
     if incomplete_scanner_rows:
         # "did not run" would be false for the coverage case: that scanner ran,
@@ -798,7 +828,7 @@ def print_incompleteness_message(
                 "[yellow]ERROR means the scanner ran and failed; MISSING means it "
                 "could not run, for the reason under it; a target count means the "
                 "scanner ran but could not read that many of its inputs. "
-                + ways_out(
+                + _ways_out(
                     "Act on each MISSING scanner's reason",
                     "fix or exclude the unreadable targets",
                     "exclude the scanners with --exclude-scanners",
@@ -811,7 +841,7 @@ def print_incompleteness_message(
                 "[yellow]ERROR means the scanner ran and failed; MISSING means its "
                 "dependencies were unavailable; a target count means the scanner ran "
                 "but could not read that many of its inputs. "
-                + ways_out(
+                + _ways_out(
                     "Install the missing tools",
                     "fix or exclude the unreadable targets",
                     "exclude the scanners with --exclude-scanners",
@@ -871,7 +901,7 @@ def print_incompleteness_message(
             print(
                 "[yellow]A converter listed with inputs it could not convert ran, "
                 "and the scanners did not see those inputs in converted form: "
-                + ways_out(
+                + _ways_out(
                     "fix the listed inputs or add them to ignore_paths",
                     "accept a reviewed one with a global_settings.suppressions "
                     "entry with rule_id ash-unconverted-input",
@@ -923,7 +953,7 @@ def print_incompleteness_message(
             print(
                 "[yellow]A converter that did not run leaves its inputs unscanned, "
                 "so the scanners saw fewer files than this repository holds. "
-                + ways_out(
+                + _ways_out(
                     "Install the converter's tool",
                     "disable the converter if its inputs are not wanted",
                     *(
@@ -6736,10 +6766,13 @@ def _compute_exit_code(
         # (config/plugin_module_trust.py). Dropping it is right, and the scan that
         # follows is not a whole one: the plugins in that module may not have run,
         # so what they would have found may be absent from the results, and every
-        # other signal reads clean. A submodule of a package the operator names is
-        # still listed, because the operator's modules are matched by exact name,
-        # although the package's own import can run its plugins; ASH cannot tell, so
-        # the arm fails closed. The drop was only a warning until this arm.
+        # other signal reads clean. A submodule of a package the operator names with
+        # --ash-plugin-modules or ASH_PLUGIN_MODULES is still listed when a config
+        # file named it, because those options clear a config's entry only under its
+        # exact name, although the package's own import can run its plugins; ASH
+        # cannot tell, so the arm fails closed. A plugin class ASH left out is not
+        # listed once the operator names its module or a package around it. The drop
+        # was only a warning until this arm.
         #
         # Behind fail_on_incomplete_scanners, with the arms above and for the same
         # reason: it is the question "did what I asked for actually run", and an
@@ -7207,17 +7240,7 @@ def _print_summary(
             )
             for _module, _reason in dropped_plugin_modules:
                 _print_text((f"  {_module}: {_reason}", "yellow"))
-            _print_text(
-                (
-                    (
-                        "To load them, pass --ash-plugin-modules, pass "
-                        "--config-overrides 'ash_plugin_modules+=[\"<module>\"]', or "
-                        "list them in a config file outside every git checkout and "
-                        "the scanned directory, passed with --config."
-                    ),
-                    "yellow",
-                )
-            )
+            _print_text((_dropped_plugin_module_ways_out(), "yellow"))
             print("")
 
         print(
