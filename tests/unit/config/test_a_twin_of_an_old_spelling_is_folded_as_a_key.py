@@ -10,10 +10,12 @@ loader took it for a key no field reads, and the setting was lost.
 
 One rule now holds for the key and for the pointer: a key or segment whose lookup
 matches an old spelling of a row is that old spelling, wherever the loader reads a
-twin: a key in a file that extends a base and in a document the removal check
-reads, a pointer segment in any document. In a file that extends nothing the twin
-key is one the model drops, and the fold leaves it as it stands. A message names
-it as the file wrote it, the twin, and not as the field spells it.
+twin: a key or a pointer segment in a file merged over another document (one that
+extends a base, a later base of a list, a base of a layered file, the operator's
+overlay) and in a document the removal check reads. In a file merged over nothing
+the twin key is one the model drops, and the fold leaves it, and a pointer through
+it, as they stand. A message names it as the file wrote it, the twin, and not as the
+field spells it.
 
 No shipped row has a separator in its old spelling, so the cases plant a row on the
 global settings: ``severity_floor`` is the old spelling of ``severity_threshold``.
@@ -73,8 +75,13 @@ def _settings(*, extends: bool = True, **keys: Any) -> Dict[str, Any]:
     return {"extends": "base.yaml", **document} if extends else document
 
 
-def _patching(path: str) -> Dict[str, Any]:
-    return {"patch": [{"op": "replace", "path": path, "value": "HIGH"}]}
+def _patching(path: str, *, extends: bool) -> Dict[str, Any]:
+    """One ``replace`` operation. The loader reads a twin segment of a pointer where
+    it reads a twin key, in a file that extends a base and not in one that extends
+    nothing."""
+    operation = {"op": "replace", "path": path, "value": "HIGH"}
+    document: Dict[str, Any] = {"patch": [operation]}
+    return {"extends": "base.yaml", **document} if extends else document
 
 
 def test_the_fold_renames_a_key_written_as_the_twin_of_an_old_spelling(
@@ -167,7 +174,7 @@ def test_a_pointer_through_the_twin_names_it_as_the_file_wrote_it(
     live_row: spellings.SpellingRow,
 ) -> None:
     folded = spellings.fold_spellings(
-        _patching("/global_settings/severity-floor"), SOURCE
+        _patching("/global_settings/severity-floor", extends=True), SOURCE
     )
 
     (op,) = folded.document["patch"]
@@ -182,12 +189,39 @@ def test_a_pointer_through_the_twin_is_refused_as_the_file_wrote_it(
 ) -> None:
     with pytest.raises(spellings.SpellingRefused) as refused:
         spellings.fold_spellings(
-            _patching("/global_settings/severity-floor"), SOURCE, version="4.0.0"
+            _patching("/global_settings/severity-floor", extends=True),
+            SOURCE,
+            version="4.0.0",
         )
 
     message = str(refused.value)
     assert "patch[0].path" in message
     assert "'severity-floor'" in message
+
+
+def test_a_pointer_through_the_twin_is_left_as_written_in_a_file_that_extends_nothing(
+    live_row: spellings.SpellingRow,
+) -> None:
+    """The loader merges a file only over another, so in a file with no ``extends`` the
+    twin key is one the model drops; a pointer through it names the entry beside it as
+    written, and the fold respells and says nothing."""
+    document = _patching("/global_settings/severity-floor", extends=False)
+
+    folded = spellings.fold_spellings(document, SOURCE)
+
+    assert folded.document == document
+    assert folded.warnings == ()
+
+
+def test_a_pointer_through_the_twin_is_not_refused_in_a_file_that_extends_nothing(
+    removed_row: spellings.SpellingRow,
+) -> None:
+    document = _patching("/global_settings/severity-floor", extends=False)
+
+    folded = spellings.fold_spellings(document, SOURCE, version="4.0.0")
+
+    assert folded.document == document
+    assert folded.warnings == ()
 
 
 def test_the_old_spelling_itself_is_folded_and_named_as_it_was(
@@ -196,7 +230,7 @@ def test_the_old_spelling_itself_is_folded_and_named_as_it_was(
     """The control: the exact old spelling, as a key and in a pointer."""
     as_key = spellings.fold_spellings(_settings(severity_floor="HIGH"), SOURCE)
     as_pointer = spellings.fold_spellings(
-        _patching("/global_settings/severity_floor"), SOURCE
+        _patching("/global_settings/severity_floor", extends=False), SOURCE
     )
 
     assert as_key.document == _settings(severity_threshold="HIGH")

@@ -4,18 +4,25 @@ loader reads it.
 ``global-settings`` is the ``-``/``_`` twin of ``global_settings``, and the model
 reads only the second. The merge reads the first as the same key, but only for a
 file merged over another: ``deep_merge`` maps a key onto the key a lower document
-already holds (``_resolve_dict_key``), and the loader merges a file over a base only
-when the file ``extends`` one. In a file that extends nothing the twin is an unknown
-key, which the model drops, so no entry under it is read. The fold leaves such a
-section alone: it says no line for an old spelling in it, and refuses none at the
-release that removes the old spelling, since a refusal would stop a file that loads.
+already holds (``_resolve_dict_key``). The loader merges a file over another
+document when the file ``extends`` a base, when it is a later base of its parent's
+``extends`` list, when it is a base of a file that is itself merged over another
+document, and when it is the operator's overlay; it hands the fold that decision
+(``twin_keys``), and a document handed none reads a twin key when it holds
+``extends`` (``reads_twin_keys``, which lint reads too). In a file merged over
+nothing the twin is an unknown key, which the model drops, so no entry under it is
+read. The fold leaves such a section alone: it says no line for an old spelling in
+it, and refuses none at the release that removes the old spelling, since a refusal
+would stop a file that loads.
 
 Two readings differ. A pointer is resolved against the document a ``patch`` is
-applied to, so a pointer's twin segment is read in any file. The value an operation
+applied to, which is the file's own document as the fold leaves it, so a pointer's
+twin segment is read exactly when the file's keys are: in a file merged over nothing
+the pointer is left as written, beside the keys it names. The value an operation
 writes is written whole, never merged, so a key inside it is read only as itself.
 A document an override or a patch is applied to is merged over the configuration,
 which holds every field under its own name, so the removal check reads a twin key
-in any document.
+in any document, a pointer's twin segment included.
 """
 
 from pathlib import Path
@@ -169,24 +176,106 @@ def test_the_removal_check_reads_a_twin_key_in_any_document() -> None:
     assert "global-settings.suppressions[0]" in str(refused.value)
 
 
-def test_a_twin_in_a_pointer_is_read_in_a_file_that_extends_nothing() -> None:
-    """A pointer is resolved against the document the operation applies to, which
-    holds the key the model reads, so the pointer's twin segment names that
-    section whatever the file extends."""
-    document = {
-        "patch": [
-            {
-                "op": "replace",
-                "path": "/global-settings/suppressions/0/expiration",
-                "value": "2099-01-01",
-            }
-        ]
-    }
+_TWIN_POINTER = "/global-settings/suppressions/0/expiration"
+
+
+def _pointer_document(*, extends: bool) -> Dict[str, Any]:
+    """A file whose one operation names an entry through the twin of its section."""
+    operation = {"op": "replace", "path": _TWIN_POINTER, "value": "2099-01-01"}
+    document: Dict[str, Any] = {"patch": [operation]}
+    return {"extends": "base.yaml", **document} if extends else document
+
+
+def test_a_twin_in_a_pointer_is_read_in_a_file_that_extends_a_base() -> None:
+    """A pointer is resolved against the document the operation applies to, which is
+    the file's own document as the fold leaves it. The file's twin keys are read, so
+    the pointer's twin segment names that section and its old key is respelled."""
+    document = _pointer_document(extends=True)
 
     folded = spellings.fold_spellings(document, SOURCE, version=LIVE_RELEASE)
 
     (operation,) = folded.document["patch"]
     assert operation["path"] == "/global-settings/suppressions/0/expires"
+
+
+def test_a_pointer_twin_is_left_as_written_in_a_file_that_extends_nothing() -> None:
+    """The file's twin keys are not read, so the document the patch applies to holds
+    the entry under the key the file wrote: the pointer names it as written, and the
+    fold says nothing about it, at the release that removes the old spelling as
+    before it."""
+    document = _pointer_document(extends=False)
+
+    for version in _VERSIONS:
+        folded = spellings.fold_spellings(document, SOURCE, version=version)
+
+        assert folded.document == document
+        assert folded.warnings == ()
+        assert folded.renamed == ()
+
+
+def test_the_decision_handed_to_the_fold_replaces_the_documents_own_keys() -> None:
+    """The loader merges a later base over another document without the base holding
+    ``extends``, so it hands the fold the decision: the keys and the pointers of the
+    file are read as twins, or left alone, as it says."""
+    document = {**_SECTION_TWIN, **_pointer_document(extends=False)}
+
+    read = spellings.fold_spellings(
+        document,
+        SOURCE,
+        version=LIVE_RELEASE,
+        twin_keys=True,
+    )
+
+    (entry,) = read.document["global-settings"]["suppressions"]
+    assert entry["expires"] == "2099-01-01"
+    assert "expiration" not in entry
+    (operation,) = read.document["patch"]
+    assert operation["path"] == "/global-settings/suppressions/0/expires"
+    assert len(read.warnings) == 1
+
+    held = {"extends": "base.yaml", **document}
+    left = spellings.fold_spellings(
+        held,
+        SOURCE,
+        version=LIVE_RELEASE,
+        twin_keys=False,
+    )
+    assert left.document == held
+    assert left.warnings == ()
+
+
+@pytest.mark.parametrize("decision", [True, False], ids=["read", "left"])
+def test_the_written_view_takes_the_decision_the_fold_took(decision: bool) -> None:
+    """The as-written copy of a file pairs with the folded data key for key, so it is
+    given the decision the fold was."""
+    document = {**_SECTION_TWIN, **_pointer_document(extends=False)}
+
+    folded = spellings.fold_spellings(
+        document,
+        SOURCE,
+        version=LIVE_RELEASE,
+        twin_keys=decision,
+    )
+
+    written = spellings.fold_written_spellings(document, twin_keys=decision)
+    assert written == folded.document
+    assert (written != document) is decision
+
+
+def test_the_removal_check_reads_a_pointers_twin_segment_in_any_document() -> None:
+    """A document an override or a patch is applied to is merged over a
+    configuration that holds every field under its own name, so the removal check
+    reads a pointer's twin segment whether or not the document extends anything."""
+    with pytest.raises(spellings.SpellingRefused) as refused:
+        spellings.refuse_removed_spellings(
+            _pointer_document(extends=False),
+            "override_yaml",
+            version=REMOVAL_RELEASE,
+        )
+
+    message = str(refused.value)
+    assert "patch[0].path" in message
+    assert "'expiration'" in message
 
 
 def test_field_at_reads_a_twin_unless_told_not_to() -> None:

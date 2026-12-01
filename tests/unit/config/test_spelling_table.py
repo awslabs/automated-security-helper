@@ -689,7 +689,8 @@ def test_the_fold_reads_a_pointer_through_another_spelling_of_its_section(
     (``global-settings``) or as another spelling of a plugin's name (``Bandit``),
     and the fold reads the same pointer: it keeps those segments as written,
     respells the old key after them, reads the value an op adds as the entry model
-    and says the deprecation once."""
+    and says the deprecation once. The file extends a base, which is where the
+    loader reads a twin."""
     document = _patching(
         {"op": "replace", "path": f"{entries}/0/expiration", "value": "2099-01-01"},
         {
@@ -698,6 +699,7 @@ def test_the_fold_reads_a_pointer_through_another_spelling_of_its_section(
             "value": {**entry, "expiration": "2099-01-02"},
         },
     )
+    document["extends"] = "base.yaml"
 
     folded = spellings.fold_spellings(document, SOURCE)
 
@@ -706,6 +708,30 @@ def test_the_fold_reads_a_pointer_through_another_spelling_of_its_section(
     assert added["path"] == f"{entries}/-"
     assert added["value"] == {**entry, "expires": "2099-01-02"}
     assert folded.warnings == (f"Config {SOURCE}: {EXPIRATION_SPELLING_DEPRECATION}",)
+
+
+def test_the_fold_leaves_a_twin_section_pointer_as_written_without_extends() -> None:
+    """In a file that extends nothing the twin section is a key the model drops, so a
+    pointer through it, and the value an op adds there, stay as the file wrote them
+    and nothing is said."""
+    document = _patching(
+        {
+            "op": "replace",
+            "path": "/global-settings/suppressions/0/expiration",
+            "value": "2099-01-01",
+        },
+        {
+            "op": "add",
+            "path": "/global-settings/suppressions/-",
+            "value": _entry(expiration="2099-01-02"),
+        },
+    )
+
+    folded = spellings.fold_spellings(document, SOURCE)
+
+    assert folded.document == document
+    assert folded.warnings == ()
+    assert folded.renamed == ()
 
 
 @pytest.mark.parametrize(
