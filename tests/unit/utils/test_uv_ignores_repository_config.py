@@ -1148,6 +1148,18 @@ def tree(tmp_path, monkeypatch):
     return src
 
 
+def _python_requests(argv: List[str]) -> List[str]:
+    """The interpreter requests a uv command carries: ``--python 3.8``, ``-p 3.8`` and
+    ``--python=3.8`` each make one, ``3.8``."""
+    found = []
+    for position, word in enumerate(argv):
+        if word in ("--python", "-p") and position + 1 < len(argv):
+            found.append(argv[position + 1])
+        elif word.startswith("--python="):
+            found.append(word[len("--python=") :])
+    return found
+
+
 def _assert_guarded(runs: List[dict], src: Path, tool: str):
     assert runs, "no uv tool run was recorded"
     for run in runs:
@@ -1159,10 +1171,11 @@ def _assert_guarded(runs: List[dict], src: Path, tool: str):
             assert not where.startswith(os.fspath(src) + os.sep), (value, where)
         # The tree's .python-version names 3.8. uv's tool commands do not read it
         # (test_the_real_uv_reads_no_python_version_file_on_a_runners_run), and ASH
-        # passes no version from it.
+        # passes no version from it: not as an argument, not as a ``--python`` request
+        # in either spelling, and not as UV_PYTHON.
         assert "3.8" not in argv, argv
-        if "--python" in argv:
-            assert argv[argv.index("--python") + 1] != "3.8", argv
+        assert "3.8" not in _python_requests(argv), argv
+        assert "UV_PYTHON" not in _effective(run["env"]), argv
 
 
 def _plugin_context(src: Path, tmp_path: Path):
@@ -1348,6 +1361,19 @@ def test_the_real_uv_reads_no_env_file_on_a_runners_run(isolated_uv, monkeypatch
     assert marker.exists(), "the control did not load the env file"
     marker.unlink()
 
+    # The runner's own spawn is recorded, and still made. The check below means
+    # something only while the environment the runner gives uv still names the env
+    # file, so that the flag alone keeps uv from loading it.
+    real_run = subprocess_utils.run_command_with_output_handling
+    given: List[dict] = []
+
+    def recording_run(command, **kwargs):
+        given.append({"command": list(command), "env": kwargs.get("env")})
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(
+        subprocess_utils, "run_command_with_output_handling", recording_run
+    )
     result = UVToolRunner(uv_executable=UV).run_tool(
         PLANTED,
         cwd=sub,
@@ -1358,6 +1384,12 @@ def test_the_real_uv_reads_no_env_file_on_a_runners_run(isolated_uv, monkeypatch
     assert result.returncode == 0, result.stderr
     assert "planted 9.9.9" in result.stdout, result.stdout
     assert not marker.exists(), "uv tool run loaded the env file"
+    runs = [run for run in given if run["command"][1:3] == ["tool", "run"]]
+    assert runs, given
+    for run in runs:
+        assert NO_ENV_FILE in run["command"], run["command"]
+        given_env_file = _effective(run["env"]).get("UV_ENV_FILE")
+        assert given_env_file == str(env_file), run["command"]
 
 
 @pytest.mark.unit
@@ -1421,8 +1453,9 @@ def test_the_nbconvert_uv_route_is_guarded(tree, tmp_path, spawns, monkeypatch):
     assert runs, spawns.runs
     for run in runs:
         argv = run["command"]
-        assert NO_ENV_FILE in argv, argv
-        assert argv.index(NO_ENV_FILE) < argv.index("--to"), argv
+        # uv reads the flag ahead of the program it runs. After it, the flag is an
+        # argument of nbconvert, which refuses it, and uv still reads the env file.
+        assert NO_ENV_FILE in argv[: argv.index(converter.command)], argv
         names = set(_effective(run["env"]))
         assert "UV_CONFIG_FILE" not in names, argv
 
