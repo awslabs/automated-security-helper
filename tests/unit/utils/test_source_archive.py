@@ -4121,6 +4121,27 @@ class TestAReaderOfTheEndRecordAloneStartsWhereTheValuesPutIt:
             importer.get_source("__main__")
 
 
+class TestTheRawZipHelperWritesWhatItIsGiven:
+    """``end_values`` are the values an end record states beside a zip64 end record, the
+    one place ``_raw_zip`` writes them. Without ``zip64_end`` it builds an end record
+    from the real counts and had no place for them, so a row that gave them without it
+    tested another archive than the one it named, and passed or failed for that.
+    Red at the base: nothing refused them."""
+
+    def test_values_that_nothing_would_write_are_refused(self):
+        with pytest.raises(AssertionError):
+            _raw_zip([_Raw(b"a.py", b"x")], end_values=(1, 1, 7, 7))
+
+    def test_values_beside_a_zip64_end_record_are_the_ones_the_end_record_states(self):
+        payload = _raw_zip(
+            [_Raw(b"a.py", b"x")], zip64_end=True, end_values=(1, 1, 7, 7)
+        )
+
+        stated = struct.unpack_from("<2H2L", payload, _end_record_at(payload) + 8)
+
+        assert stated == (1, 1, 7, 7)
+
+
 class TestTheRefusal:
     def test_it_is_a_value_error_whose_kind_and_words_survive_a_copy(self):
         refused = sa.SourceArchiveRefused(Kind.PATH_TRAVERSAL, "path traversal in zip")
