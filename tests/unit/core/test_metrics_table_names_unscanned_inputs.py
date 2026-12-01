@@ -71,3 +71,62 @@ def test_control_nothing_is_printed_when_every_input_was_scanned():
     text = _render(_model([]))
 
     assert "Not scanned" not in text, text
+
+
+def _cdk_nag_result(rule_id, kind, level, suppressed=True):
+    result = {
+        "ruleId": rule_id,
+        "kind": kind,
+        "level": level,
+        "message": {"text": rule_id},
+        "properties": {"scanner_name": "cdk-nag"},
+    }
+    if suppressed:
+        result["suppressions"] = [{"kind": "external", "justification": "accepted"}]
+    return result
+
+
+def _suppressed_information_lines(*results):
+    """What the summary prints after the table about suppressed information."""
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+
+    model = AshAggregatedResults()
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [
+                {"tool": {"driver": {"name": "cdk-nag"}}, "results": list(results)}
+            ],
+        }
+    )
+    console = Console(record=True, width=200)
+    metrics_table.print_suppressed_information(model, console)
+    return console.export_text().splitlines()
+
+
+def test_a_scanner_with_suppressed_information_gets_a_line():
+    lines = _suppressed_information_lines(
+        _cdk_nag_result("R-1", "notApplicable", "none"),
+        _cdk_nag_result("R-2", "notApplicable", "none"),
+        _cdk_nag_result("R-3", "notApplicable", "none", suppressed=False),
+    )
+
+    expected = (
+        "Suppressed information: cdk-nag holds 2 suppressed result(s) that state no "
+        "finding; no figure counts them."
+    )
+    assert lines == [expected]
+
+
+def test_no_line_is_printed_without_suppressed_information():
+    lines = _suppressed_information_lines(
+        _cdk_nag_result("R-1", "notApplicable", "none", suppressed=False)
+    )
+
+    assert lines == []
+
+
+def test_a_suppressed_finding_gets_no_such_line():
+    lines = _suppressed_information_lines(_cdk_nag_result("R-1", "fail", "error"))
+
+    assert lines == []

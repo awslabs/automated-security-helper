@@ -93,7 +93,8 @@ changes the verdict, is in
 
 On GitHub, the [reusable workflows](../getting-started/ci.md) put the results
 where the review happens: the scanner summary as a pull request comment, each
-actionable finding as a failed test in a check run, and `ash.ghas.sarif`
+actionable finding as a failed test in a check run, apart from the exceptions
+[JUnit](../how-to/export-reports.md#junit) lists, and `ash.ghas.sarif`
 uploaded to code scanning, which annotates the changed lines and compares the
 pull request against the analysis of its base branch
 ([Upload results to code scanning](../how-to/export-reports.md#github)). On
