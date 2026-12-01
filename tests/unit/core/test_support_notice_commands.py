@@ -31,6 +31,7 @@ from typer._click.core import Command, Context
 from typer._click.exceptions import UsageError
 
 from automated_security_helper.base import support_register as sr
+from tests.utils.planted_child_host import Recorder
 
 pytestmark = pytest.mark.unit
 
@@ -381,7 +382,7 @@ class TestThePolarsCompatibilityRuntime:
 
         assert "polars-compat-runtime" not in [path.id for path in evaluation.paths]
         assert "rtcompat" not in n.render_cli(evaluation)
-        sink = n.SupportNoticeSink(emitter=_Silent())
+        sink = n.SupportNoticeSink(emitter=Recorder())
         sink.raise_notices([evaluation], raised="start")
         assert "polars-compat-runtime" not in [
             path.id for record in sink.records() for path in record.paths
@@ -404,17 +405,6 @@ class TestThePolarsCompatibilityRuntime:
 
         assert "polars-compat-runtime" in [path.id for path in evaluation.paths]
         assert "polars[rtcompat]==9.8.7" in n.render_cli(evaluation)
-
-
-class _Silent:
-    def stderr(self, text: str) -> None:
-        pass
-
-    def log(self, level: int, text: str) -> None:
-        pass
-
-    def log_file(self, level: int, text: str) -> None:
-        pass
 
 
 class TestTheInstalledVersion:

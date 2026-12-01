@@ -35,6 +35,7 @@ from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.execution_engine import ScanExecutionEngine
 from automated_security_helper.models.asharp_model import AshAggregatedResults
 from tests.unit.models._support_notice_helpers import CPU_ID, cpu_notice
+from tests.utils.planted_child_host import Recorder
 
 pytestmark = pytest.mark.unit
 
@@ -45,19 +46,6 @@ PYTHON = "host.python.outside-requires"
 
 def notices():
     return importlib.import_module("automated_security_helper.core.support_notices")
-
-
-class Silent:
-    """An emitter that drops what it is given: these cases read the results."""
-
-    def stderr(self, text: str) -> None:
-        pass
-
-    def log(self, level: int, text: str) -> None:
-        pass
-
-    def log_file(self, level: int, text: str) -> None:
-        pass
 
 
 def evaluation(row_id: str, **overrides: str) -> sr.Evaluation:
@@ -154,7 +142,7 @@ def an_engine(tmp_path: Path, monkeypatch, *, on_scan=None, model=None):
 def run(tmp_path, monkeypatch, phases, *, start=(), found=None, on_scan=None):
     """The phases of a run, inside a run sink that was handed *start* before them."""
     engine = an_engine(tmp_path, monkeypatch, on_scan=on_scan)
-    with notices().run_support_notices(emitter=Silent()) as sink:
+    with notices().run_support_notices(emitter=Recorder()) as sink:
         if start:
             sink.raise_notices(start, raised="start", found=found)
         results = engine.execute_phases(phases=phases)
@@ -233,7 +221,7 @@ class TestARunThatScans:
             raise RuntimeError("a scanner that took the run down")
 
         engine = an_engine(tmp_path, monkeypatch, on_scan=decide_then_fail, model=model)
-        with notices().run_support_notices(emitter=Silent()) as sink:
+        with notices().run_support_notices(emitter=Recorder()) as sink:
             sink.raise_notices([cpu()], raised="start")
             with pytest.raises(RuntimeError):
                 engine.execute_phases(phases=["scan"])
@@ -283,7 +271,7 @@ class TestTheSavedFile:
         engine = an_engine(tmp_path, monkeypatch, model=saved)
         monkeypatch.setattr(engine, "_apply_final_suppressions", lambda: None)
 
-        with notices().run_support_notices(emitter=Silent()) as sink:
+        with notices().run_support_notices(emitter=Recorder()) as sink:
             sink.raise_notices(
                 [evaluation(PYTHON, python_in_range="no")], raised="start"
             )
@@ -301,7 +289,7 @@ class TestTheSavedFile:
         engine = an_engine(tmp_path, monkeypatch, model=saved)
         monkeypatch.setattr(engine, "_apply_final_suppressions", lambda: None)
 
-        with notices().run_support_notices(emitter=Silent()) as sink:
+        with notices().run_support_notices(emitter=Recorder()) as sink:
             sink.raise_notices([cpu()], raised="start")
             results = engine.execute_phases(phases=["report"])
 

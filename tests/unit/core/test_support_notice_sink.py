@@ -38,6 +38,14 @@ import pytest
 
 from automated_security_helper.base import support_register as sr
 from automated_security_helper.core.constants import ASH_DOCS_URL
+from tests.utils.planted_child_host import (
+    Recorder,
+    degraded_support_row as a_degraded_row_without_cli,
+    host_reading as reading,
+    planted_evaluation,
+    planted_row,
+    windows_host_reading as windows_reading,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -57,66 +65,9 @@ def notices():
     return importlib.import_module("automated_security_helper.core.support_notices")
 
 
-class Recorder:
-    """An emitter that keeps what it is given, in order."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, int | None, str]] = []
-
-    def stderr(self, text: str) -> None:
-        self.calls.append(("stderr", None, text))
-
-    def log(self, level: int, text: str) -> None:
-        self.calls.append(("log", level, text))
-
-    def log_file(self, level: int, text: str) -> None:
-        self.calls.append(("log_file", level, text))
-
-    def texts(self, kind: str) -> list[str]:
-        return [text for name, _, text in self.calls if name == kind]
-
-    def levels(self, kind: str) -> list[int | None]:
-        return [level for name, level, _ in self.calls if name == kind]
-
-
 def facts(**overrides: str) -> sr.HostFacts:
     """The reference host (Linux, amd64, a full processor) with *overrides* on it."""
     return sr.settle(replace(sr.REFERENCE_FACTS, **overrides))
-
-
-def reading(**overrides):
-    """A host reading of a supported Linux machine, with *overrides* on it."""
-    from automated_security_helper.utils.host_facts import HostReading
-
-    fields = {
-        "os": "linux",
-        "host_os": "linux",
-        "os_release": "Planted Linux 1",
-        "arch": "amd64",
-        "translation": "native",
-        "cpu_level": "full",
-        "polars_runtime": "runtime-32",
-        "libc": "glibc",
-        "python_in_range": "yes",
-        "python_build": "standard",
-        "install_channel": "uv-tool",
-        "wsl": "no",
-        "express_available": "yes",
-    }
-    fields.update(overrides)
-    return HostReading(**fields)
-
-
-def windows_reading(**overrides):
-    return reading(
-        os="windows",
-        host_os="windows",
-        os_release="Planted Windows 11",
-        libc="n/a",
-        wsl="n/a",
-        express_available="no",
-        **overrides,
-    )
 
 
 def start_evaluations(host: sr.HostFacts | None = None, register=None, **overrides):
@@ -132,39 +83,6 @@ def start_evaluations(host: sr.HostFacts | None = None, register=None, **overrid
 
 def cpu_evaluation(**overrides):
     return start_evaluations(cpu_level="compat-only", **overrides)[CPU]
-
-
-def planted_row(**overrides) -> sr.SupportRow:
-    fields = {
-        "id": "host.test.planted",
-        "scope": "ash",
-        "dimension": "platform",
-        "match": sr.Match(),
-        "level": sr.SupportLevel.UNSUPPORTED,
-        "behavior": sr.Behavior.CONTINUES,
-        "notify": sr.Notify.START,
-        "reason": "A planted configuration that ASH does not support.",
-        "cell": "planted configuration",
-        "paths": ("ci-runner",),
-    }
-    fields.update(overrides)
-    return sr.SupportRow(**fields)
-
-
-def planted_evaluation(row: sr.SupportRow, paths=(), polyfill=None):
-    return sr.Evaluation(
-        row=row, facts=facts(), paths=tuple(paths), polyfill=polyfill, matched={}
-    )
-
-
-def a_degraded_row_without_cli(row_id: str = "host.test.degraded") -> sr.SupportRow:
-    return planted_row(
-        id=row_id,
-        level=sr.SupportLevel.DEGRADED,
-        reason="A planted configuration that loses a planted function.",
-        lost="A planted configuration that loses a planted function.",
-        cli=False,
-    )
 
 
 def matching_facts(row: sr.SupportRow) -> sr.HostFacts:

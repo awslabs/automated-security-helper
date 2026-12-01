@@ -14,14 +14,18 @@ the places the scan CLI calls the sink from, and what a user sees:
   after the configuration warnings and not under ``--quiet``;
 * in a child process, with a host planted by a ``sitecustomize`` (the register's text
   cannot be planted any other way), row 1's reason is on stderr exactly once and never
-  on stdout, under no quieting, ``--quiet`` and ``--log-level ERROR``; a polyfill and a
-  degraded row without ``cli`` are log records that ``--quiet`` hides; nothing is
-  printed for a supported host; and ``--express`` on a platform without express prints
-  row 13 once, with the cold run that follows adding nothing.
+  on stdout, under no quieting, ``--quiet`` and ``--log-level ERROR``, and before polars
+  is first imported (the plant writes a marker line to the same stream when that import
+  begins); a polyfill and a degraded row without ``cli`` are log records that
+  ``--quiet`` hides; nothing is printed for a supported host; and ``--express`` on a
+  platform without express prints row 13 once, with the cold run that follows adding
+  nothing.
 
 The child process runs the real CLI. Only the host reader, the local scan and the
 express platform answer are replaced (``tests/utils/planted_child_host.py``), so no scanner
-starts.
+starts. Each case that checks a text is absent from a child's output first checks that
+the child reached the end of its planted scan, so the text is absent from a whole run
+and not from one that died early.
 """
 
 from __future__ import annotations
@@ -36,10 +40,19 @@ from automated_security_helper.base import support_register as sr
 from automated_security_helper.core.enums import ExecutionPhase, RunMode
 from automated_security_helper.interactions import run_ash_scan
 from tests.utils.planted_child_host import (
+    DEGRADED_REASON,
+    POLARS_AT_STARTUP,
+    POLARS_IMPORT_MARKER,
+    POLARS_IN_THE_MODE,
     WINDOWS_READING,
+    Recorder,
+    assert_the_planted_scan_ran_to_its_end,
     degraded_row_without_cli,
+    degraded_support_row,
     host_reading,
+    one_line as _one_line,
     plant_in_process,
+    planted_evaluation,
     reading,
     run_a_planted_scan,
     windows_reading,
@@ -55,33 +68,6 @@ END_OF_RUN = (
     "reports list the upgrade paths."
 )
 POLYFILL_LINE = "ASH: running with polyfills:"
-DEGRADED_REASON = "A planted configuration that loses a planted function."
-
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-
-
-def _one_line(text: str) -> str:
-    """The text with its color codes dropped and the console's line wrapping undone."""
-    return " ".join(_ANSI.sub("", text).split())
-
-
-class Recorder:
-    """An emitter that keeps what it is given."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, int | None, str]] = []
-
-    def stderr(self, text: str) -> None:
-        self.calls.append(("stderr", None, text))
-
-    def log(self, level: int, text: str) -> None:
-        self.calls.append(("log", level, text))
-
-    def log_file(self, level: int, text: str) -> None:
-        self.calls.append(("log_file", level, text))
-
-    def texts(self, kind: str) -> list[str]:
-        return [text for name, _, text in self.calls if name == kind]
 
 
 def an_options(tmp_path, **fields):
@@ -180,14 +166,44 @@ class TestTheStartCheck:
 
         assert recorder.calls == []
 
+    @pytest.mark.parametrize("asked_by", ["a config file", "an override"])
     def test_the_sandbox_row_of_container_mode_is_left_to_the_site_that_knows_the_modes(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, asked_by
     ):
         """The start check cannot say which modes the configuration asks for without
-        reading it, so row 9 is raised where `_run_container_mode` has them."""
-        recorder = raised_at_start(tmp_path, monkeypatch, mode=RunMode.container)
+        reading it, so row 9 is raised where `_run_container_mode` has them.
+
+        Here the configuration does ask for a sandbox. A start check that learned the
+        mode would raise the row first, and a row prints once, so the `Found:` line
+        that names the modes would be lost."""
+        monkeypatch.delenv("ASH_CONFIG", raising=False)
+        fields: dict = {"mode": RunMode.container}
+        if asked_by == "a config file":
+            source = tmp_path / "src"
+            source.mkdir(exist_ok=True)
+            (source / ".ash.yaml").write_text(
+                "project_name: sandboxed\nsandbox:\n  mode: auto\n", encoding="utf-8"
+            )
+        else:
+            fields["config_overrides"] = ["sandbox.mode=auto"]
+        # The control: the reader the container site uses sees the mode, so a start
+        # check that read the configuration had a mode to raise the row with.
+        visible = run_ash_scan._sandbox_modes_requested(an_options(tmp_path, **fields))
+        assert visible == ["auto"], visible
+        asked: list[tuple[str, dict]] = []
+        the_check = notices().check_start
+
+        def spy(run_mode, **kwargs):
+            asked.append((run_mode, kwargs))
+            return the_check(run_mode, **kwargs)
+
+        monkeypatch.setattr(notices(), "check_start", spy)
+
+        recorder = raised_at_start(tmp_path, monkeypatch, **fields)
 
         assert recorder.calls == []
+        assert [run_mode for run_mode, _ in asked] == ["container"]
+        assert [kwargs.get("sandbox_mode", "off") for _, kwargs in asked] == ["off"]
 
     def test_a_check_that_fails_never_stops_the_scan(self, tmp_path, monkeypatch):
         def broken(*args, **kwargs):
@@ -202,7 +218,24 @@ class _Stop(Exception):
     """Raised by the stand-in of a mode, which ends the run where the mode starts."""
 
 
+@pytest.fixture
+def the_steps_before_the_mode_do_nothing(monkeypatch):
+    """Stand-ins for the steps ``_run_with_options`` takes between the logger and the
+    mode: the git ignore, the config file read, the two exit-code fields it resolves
+    and the report identity read. A case that places the start check among the steps
+    that matter to it supplies its own logger, check and mode."""
+    for step in (
+        "_ignore_output_dir_in_git",
+        "_load_config_file_or_its_exit_fields",
+        "_resolve_config_fail_on_findings",
+        "_resolve_config_fail_on_incomplete_scanners",
+        "report_sarif_identity",
+    ):
+        monkeypatch.setattr(run_ash_scan, step, lambda *args, **kwargs: None)
+
+
 @pytest.mark.unit
+@pytest.mark.usefixtures("the_steps_before_the_mode_do_nothing")
 class TestWhereTheStartCheckRuns:
     @pytest.mark.parametrize(
         ("mode", "runner"),
@@ -231,21 +264,6 @@ class TestWhereTheStartCheckRuns:
         monkeypatch.setattr(run_ash_scan, "_setup_logger", the_logger)
         monkeypatch.setattr(run_ash_scan, "_check_support_at_start", the_check)
         monkeypatch.setattr(run_ash_scan, runner, the_mode)
-        monkeypatch.setattr(
-            run_ash_scan, "_ignore_output_dir_in_git", lambda opts: None
-        )
-        monkeypatch.setattr(
-            run_ash_scan, "_load_config_file_or_its_exit_fields", lambda *a, **k: None
-        )
-        monkeypatch.setattr(
-            run_ash_scan, "_resolve_config_fail_on_findings", lambda *a, **k: None
-        )
-        monkeypatch.setattr(
-            run_ash_scan,
-            "_resolve_config_fail_on_incomplete_scanners",
-            lambda *a, **k: None,
-        )
-        monkeypatch.setattr(run_ash_scan, "report_sarif_identity", lambda path: None)
 
         with pytest.raises(_Stop):
             run_ash_scan._run_with_options(an_options(tmp_path, mode=mode), 0.0)
@@ -269,16 +287,6 @@ class TestWhereTheStartCheckRuns:
         monkeypatch.setattr(run_ash_scan, "_setup_logger", lambda opts: object())
         monkeypatch.setattr(run_ash_scan, "_check_support_at_start", the_check)
         monkeypatch.setattr(run_ash_scan, "_run_local_mode", the_mode)
-        monkeypatch.setattr(
-            run_ash_scan, "_ignore_output_dir_in_git", lambda opts: None
-        )
-        monkeypatch.setattr(
-            run_ash_scan, "_load_config_file_or_its_exit_fields", lambda *a, **k: None
-        )
-        monkeypatch.setattr(
-            run_ash_scan, "_resolve_config_fail_on_findings", lambda *a, **k: None
-        )
-        monkeypatch.setattr(run_ash_scan, "report_sarif_identity", lambda path: None)
 
         with pytest.raises(_Stop):
             run_ash_scan._run_with_options(an_options(tmp_path), 0.0)
@@ -365,13 +373,18 @@ class TestTheDroppedSandboxOfContainerMode:
         assert sr.REGISTER.row(CONTAINER_SANDBOX).message in err
 
 
-def _summary(
-    tmp_path, monkeypatch, capsys, *, raise_cpu: bool, results=None, **fields
-) -> str:
-    """The text ``_print_summary`` prints for a run in which *raise_cpu* says whether
-    an unsupported notice was raised."""
+@pytest.fixture
+def a_run_in_its_own_directory(tmp_path, monkeypatch):
+    """What ``_print_summary`` reads of the process: the working directory is the one
+    the case made, and no earlier run has named an output directory in the
+    environment."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("ASH_ACTUAL_OUTPUT_DIR", raising=False)
+
+
+def _summary(tmp_path, capsys, *, raise_cpu: bool, results=None, **fields) -> str:
+    """The text ``_print_summary`` prints for a run in which *raise_cpu* says whether
+    an unsupported notice was raised."""
     opts = an_options(tmp_path, **fields)
     with notices().run_support_notices(emitter=Recorder()) as sink:
         if raise_cpu:
@@ -381,17 +394,18 @@ def _summary(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("a_run_in_its_own_directory")
 class TestTheEndOfRunLine:
     def test_it_is_said_once_when_an_unsupported_notice_was_raised(
-        self, tmp_path, monkeypatch, capsys
+        self, tmp_path, capsys
     ):
-        out = _summary(tmp_path, monkeypatch, capsys, raise_cpu=True)
+        out = _summary(tmp_path, capsys, raise_cpu=True)
 
         assert out.count(END_OF_RUN) == 1
         assert "Next Steps" in out
 
     def test_it_comes_after_the_configuration_warnings_and_before_the_next_steps(
-        self, tmp_path, monkeypatch, capsys
+        self, tmp_path, capsys
     ):
         from automated_security_helper.models.asharp_model import AshAggregatedResults
 
@@ -400,67 +414,49 @@ class TestTheEndOfRunLine:
             {"type": "config_warning", "message": "A planted configuration warning."}
         ]
 
-        out = _summary(tmp_path, monkeypatch, capsys, raise_cpu=True, results=results)
+        out = _summary(tmp_path, capsys, raise_cpu=True, results=results)
 
         warning = out.index("A planted configuration warning.")
         assert warning < out.index(END_OF_RUN) < out.index("Next Steps")
 
-    def test_it_repeats_no_reason(self, tmp_path, monkeypatch, capsys):
-        out = _summary(tmp_path, monkeypatch, capsys, raise_cpu=True)
+    def test_it_repeats_no_reason(self, tmp_path, capsys):
+        out = _summary(tmp_path, capsys, raise_cpu=True)
 
         assert sr.REGISTER.row(CPU).message not in out
 
-    def test_it_is_not_said_for_a_run_that_raised_nothing(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        out = _summary(tmp_path, monkeypatch, capsys, raise_cpu=False)
+    def test_it_is_not_said_for_a_run_that_raised_nothing(self, tmp_path, capsys):
+        out = _summary(tmp_path, capsys, raise_cpu=False)
 
         assert END_OF_RUN not in out
         assert "Next Steps" in out
 
-    def test_it_is_not_said_for_a_degraded_notice(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("ASH_ACTUAL_OUTPUT_DIR", raising=False)
-        row = sr.SupportRow(
-            id="host.test.degraded",
-            scope="ash",
-            dimension="platform",
-            match=sr.Match(),
-            level=sr.SupportLevel.DEGRADED,
-            behavior=sr.Behavior.CONTINUES,
-            notify=sr.Notify.START,
-            reason=DEGRADED_REASON,
-            cell="planted loss",
-            lost=DEGRADED_REASON,
-            paths=("ci-runner",),
-            cli=True,
-        )
-        evaluation = sr.Evaluation(
-            row=row, facts=sr.REFERENCE_FACTS, paths=(), polyfill=None, matched={}
-        )
+    def test_it_is_not_said_for_a_degraded_notice(self, tmp_path, capsys):
+        evaluation = planted_evaluation(degraded_support_row(cli=True))
         with notices().run_support_notices(emitter=Recorder()) as sink:
             sink.raise_notices([evaluation], raised="start")
             run_ash_scan._print_summary(None, an_options(tmp_path), 0.0, 0)
 
-        assert END_OF_RUN not in _one_line(capsys.readouterr().out)
+        out = _one_line(capsys.readouterr().out)
+        assert END_OF_RUN not in out
+        assert "Next Steps" in out
 
-    def test_it_is_not_said_under_quiet(self, tmp_path, monkeypatch, capsys):
-        out = _summary(tmp_path, monkeypatch, capsys, raise_cpu=True, quiet=True)
+    def test_it_is_not_said_under_quiet(self, tmp_path, capsys):
+        out = _summary(tmp_path, capsys, raise_cpu=True, quiet=True)
 
         assert END_OF_RUN not in out
 
-    def test_it_is_not_said_outside_a_run(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("ASH_ACTUAL_OUTPUT_DIR", raising=False)
+    def test_it_is_not_said_outside_a_run(self, tmp_path, capsys):
         assert notices().current_sink() is None
 
         run_ash_scan._print_summary(None, an_options(tmp_path), 0.0, 0)
 
-        assert END_OF_RUN not in _one_line(capsys.readouterr().out)
+        out = _one_line(capsys.readouterr().out)
+        assert END_OF_RUN not in out
+        assert "Next Steps" in out
 
 
-def _plant(tmp_path, host=None, rows=(), express_supported=None):
-    return write_plant(tmp_path / "plant", host, rows, express_supported)
+def _plant(tmp_path, host=None, rows=(), express_supported=None, **more):
+    return write_plant(tmp_path / "plant", host, rows, express_supported, **more)
 
 
 @pytest.mark.integration
@@ -475,10 +471,10 @@ class TestTheNoticeOfAScanInAChildProcess:
 
         result = run_a_planted_scan(tmp_path, plant, *quieting)
 
+        assert_the_planted_scan_ran_to_its_end(result)
         reason = sr.REGISTER.row(CPU).message
         assert _one_line(result.stderr).count(reason) == 1, result.stderr
         assert reason not in _one_line(result.stdout), result.stdout
-        assert "Traceback" not in result.stdout + result.stderr
 
     def test_the_text_names_what_was_found_and_the_paths(self, tmp_path):
         plant = _plant(
@@ -502,13 +498,55 @@ class TestTheNoticeOfAScanInAChildProcess:
 
         result = run_a_planted_scan(tmp_path, plant)
 
-        assert "produced no results" in _one_line(result.stdout + result.stderr)
+        assert sr.REGISTER.row(CPU).message in _one_line(result.stderr), result.stderr
+        assert_the_planted_scan_ran_to_its_end(result)
+
+    def test_today_polars_is_loaded_before_the_reason_is_printed(self, tmp_path):
+        """A processor below polars' runtime can end the process at the import, so
+        the text should come first. It does not today: the marker, which the plant
+        writes when polars is first looked up, is the first line on stderr although
+        the plant's own load is in the scan's mode, which runs after the start check.
+        This pins that order. When the program loads polars after the check, this
+        fails, and the comparison is flipped."""
+        plant = _plant(
+            tmp_path, reading(cpu_level="compat-only"), polars=POLARS_IN_THE_MODE
+        )
+
+        result = run_a_planted_scan(tmp_path, plant)
+
+        assert_the_planted_scan_ran_to_its_end(result)
+        err = _one_line(result.stderr)
+        reason = sr.REGISTER.row(CPU).message
+        assert reason in err, result.stderr
+        assert err.count(POLARS_IMPORT_MARKER) == 1, result.stderr
+        assert err.index(POLARS_IMPORT_MARKER) < err.index(reason), result.stderr
+
+    def test_control_a_polars_import_before_the_check_is_read_as_before_the_text(
+        self, tmp_path
+    ):
+        """A load the plant makes as the scan module is imported, which is before the
+        start check, puts the marker first. Today the program's own load gives the
+        same order, so this case does not tell the two apart; it is the one that
+        keeps the marker first once the case above reads the reason first."""
+        plant = _plant(
+            tmp_path, reading(cpu_level="compat-only"), polars=POLARS_AT_STARTUP
+        )
+
+        result = run_a_planted_scan(tmp_path, plant)
+
+        assert_the_planted_scan_ran_to_its_end(result)
+        err = _one_line(result.stderr)
+        reason = sr.REGISTER.row(CPU).message
+        assert reason in err, result.stderr
+        assert err.count(POLARS_IMPORT_MARKER) == 1, result.stderr
+        assert err.index(POLARS_IMPORT_MARKER) < err.index(reason), result.stderr
 
     def test_the_command_is_in_the_cli_text_and_not_in_the_log_file(self, tmp_path):
         plant = _plant(tmp_path, reading(cpu_level="compat-only"))
 
         result = run_a_planted_scan(tmp_path, plant)
 
+        assert_the_planted_scan_ran_to_its_end(result)
         assert "polars[rtcompat]==" in result.stderr
         log = (tmp_path / "out" / "ash.log").read_text(encoding="utf-8")
         assert "unsupported configuration: " in log
@@ -524,6 +562,7 @@ class TestTheNoticeOfAScanInAChildProcess:
 
         result = run_a_planted_scan(tmp_path, plant)
 
+        assert_the_planted_scan_ran_to_its_end(result)
         assert "rtcompat" not in result.stderr + result.stdout
         assert sr.REGISTER.row(CPU).message in _one_line(result.stderr)
 
@@ -532,6 +571,7 @@ class TestTheNoticeOfAScanInAChildProcess:
 
         result = run_a_planted_scan(tmp_path, plant)
 
+        assert_the_planted_scan_ran_to_its_end(result)
         assert _one_line(result.stdout).count(END_OF_RUN) == 1, result.stdout
         assert END_OF_RUN not in _one_line(result.stderr)
 
@@ -540,6 +580,7 @@ class TestTheNoticeOfAScanInAChildProcess:
 
         result = run_a_planted_scan(tmp_path, plant, "--quiet")
 
+        assert_the_planted_scan_ran_to_its_end(result)
         assert END_OF_RUN not in _one_line(result.stdout + result.stderr)
 
     def test_a_supported_host_prints_nothing_new(self, tmp_path):
@@ -547,6 +588,7 @@ class TestTheNoticeOfAScanInAChildProcess:
 
         result = run_a_planted_scan(tmp_path, plant)
 
+        assert_the_planted_scan_ran_to_its_end(result)
         output = _one_line(result.stdout + result.stderr)
         assert not re.search(r"(unsupported|degraded) configuration:", output)
         assert POLYFILL_LINE not in output
@@ -560,6 +602,8 @@ class TestTheNoticeOfAScanInAChildProcess:
         default = run_a_planted_scan(tmp_path, plant)
         quiet = run_a_planted_scan(tmp_path, plant, "--quiet")
 
+        assert_the_planted_scan_ran_to_its_end(default)
+        assert_the_planted_scan_ran_to_its_end(quiet)
         assert _one_line(default.stdout + default.stderr).count(POLYFILL_LINE) == 1
         assert POLYFILL_LINE not in _one_line(default.stderr)
         assert POLYFILL_LINE not in _one_line(quiet.stdout + quiet.stderr)
@@ -577,6 +621,8 @@ class TestTheNoticeOfAScanInAChildProcess:
         default_log = (tmp_path / "out" / "ash.log").read_text(encoding="utf-8")
         quiet = run_a_planted_scan(tmp_path, plant, "--quiet")
 
+        assert_the_planted_scan_ran_to_its_end(default)
+        assert_the_planted_scan_ran_to_its_end(quiet)
         text = f"degraded configuration: {DEGRADED_REASON}"
         assert _one_line(default.stdout + default.stderr).count(text) == 1
         assert DEGRADED_REASON not in _one_line(default.stderr)
@@ -593,6 +639,7 @@ class TestRowThirteenInAChildProcess:
 
         result = run_a_planted_scan(tmp_path, plant, express="yes")
 
+        assert_the_planted_scan_ran_to_its_end(result)
         reason = sr.REGISTER.row(EXPRESS).message
         err = _one_line(result.stderr)
         assert err.count(reason) == 1, result.stderr
@@ -600,13 +647,13 @@ class TestRowThirteenInAChildProcess:
         assert "needs unix-domain sockets" not in err
         assert sr.REGISTER.path("wsl2").summary in err
         assert sr.REGISTER.path("linux-or-macos-host").summary in err
-        assert "produced no results" in _one_line(result.stdout + result.stderr)
 
     def test_a_scan_that_did_not_ask_for_express_says_nothing_of_it(self, tmp_path):
         plant = _plant(tmp_path, windows_reading(), express_supported=False)
 
         result = run_a_planted_scan(tmp_path, plant, express="default")
 
+        assert_the_planted_scan_ran_to_its_end(result)
         reason = sr.REGISTER.row(EXPRESS).message
         assert reason not in _one_line(result.stdout + result.stderr)
 
