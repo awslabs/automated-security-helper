@@ -286,9 +286,12 @@ class TestEachEngineRecordsTheRowsItRaised:
     ):
         (tmp_path / "one").mkdir()
         (tmp_path / "two").mkdir()
+
         def meeting(row_id: str):
-            return lambda: notices().current_sink().raise_notices(
-                [a_decision_row(row_id)], raised="decision"
+            return lambda: (
+                notices()
+                .current_sink()
+                .raise_notices([a_decision_row(row_id)], raised="decision")
             )
 
         with notices().run_support_notices(emitter=Silent()) as sink:
@@ -310,8 +313,12 @@ class TestEachEngineRecordsTheRowsItRaised:
         (tmp_path / "two").mkdir()
 
         def raising(text: str):
-            return lambda: notices().current_sink().raise_notices(
-                [a_decision_row()], raised="decision", found={DECIDED: text}
+            return lambda: (
+                notices()
+                .current_sink()
+                .raise_notices(
+                    [a_decision_row()], raised="decision", found={DECIDED: text}
+                )
             )
 
         with notices().run_support_notices(emitter=Silent()):
@@ -340,8 +347,10 @@ class TestEachEngineRecordsTheRowsItRaised:
                 an_engine(
                     tmp_path / name,
                     monkeypatch,
-                    on_scan=lambda: notices().current_sink().raise_notices(
-                        [a_decision_row()], raised="decision"
+                    on_scan=lambda: (
+                        notices()
+                        .current_sink()
+                        .raise_notices([a_decision_row()], raised="decision")
                     ),
                 ).execute_phases(phases=["scan"])
 
@@ -356,8 +365,8 @@ class TestEachEngineRecordsTheRowsItRaised:
             an_engine(
                 tmp_path,
                 monkeypatch,
-                on_scan=lambda: notices().current_sink().raise_notices(
-                    [cpu()], raised="decision"
+                on_scan=lambda: (
+                    notices().current_sink().raise_notices([cpu()], raised="decision")
                 ),
             ).execute_phases(phases=["scan"])
 
