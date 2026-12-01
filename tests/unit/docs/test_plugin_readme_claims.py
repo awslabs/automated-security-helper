@@ -3,12 +3,11 @@
 dependency-check, ggshield, KICS and Kingfisher send data off the host, so
 ``config/plugin_module_trust.OFF_HOST_PLUGIN_SENDS`` lists their packages and a config
 the operator did not write cannot add them. The README beside each module says so in its
-"Enabling" section, and said that a config file inside the scanned tree or any git
-checkout, "or one an MCP client delivers", has its ``ash_plugin_modules`` entry for the
-package "ignored with a warning". That ran two cases together that differ. A config file
-inside the tree or a checkout has the entry dropped with a warning, and the scan reports
-itself incomplete, naming the entry. A config an MCP client delivers with such an entry
-is refused whole under the server's default policy.
+"Enabling" section. A config file inside the scanned tree or any git checkout has its
+``ash_plugin_modules`` entry for the package dropped with a warning, and with
+``fail_on_incomplete_scanners`` on, the default, the scan reports itself incomplete,
+naming the entry. A config an MCP client delivers with such an entry is refused whole
+under the server's default policy.
 
 Each test pins one claim, in two halves, as tests/unit/docs/test_page_claims.py does:
 the sentence is on the README, with whitespace collapsed and link targets dropped, so
@@ -55,7 +54,8 @@ _IN_TREE_SENTENCE = _normalize(
     "A config file inside the scanned tree or any git checkout, such as the "
     "repository's own `.ash/.ash.yaml`, cannot: an `ash_plugin_modules` entry "
     "there that names the package, or a module inside it, is dropped with a "
-    "warning, and the scan reports itself incomplete, naming the entry."
+    "warning, and the scan reports itself incomplete, naming the entry (with "
+    "`fail_on_incomplete_scanners` on, the default)."
 )
 _DELIVERED_SENTENCE = _normalize(
     "A config an MCP client delivers with such an entry is refused whole under "
@@ -76,19 +76,18 @@ def test_a_plugin_readme_says_a_trees_entry_is_dropped_and_a_delivered_config_is
     """The four READMEs (the paragraph of "Enabling" that says only the operator can
     load the module): a config file inside the scanned tree or any git checkout has
     its entry for the package dropped with a warning, and the scan reports itself
-    incomplete, naming the entry. A config an MCP client delivers with such an entry is
-    refused whole under the server's default policy.
+    incomplete, naming the entry, with ``fail_on_incomplete_scanners`` on, the default.
+    A config an MCP client delivers with such an entry is refused whole under the
+    server's default policy.
 
-    Red at the base for the page half: each README said such a config, "or one an MCP
-    client delivers", has the entry "ignored with a warning", and said nothing of the
-    scan's verdict. The code half is the route a delivered file takes,
+    The code half is the route a delivered file takes,
     ``apply_client_config_rules``, with the shipped policy and
     ``DENIED_FIELD_HANDLING`` at its default ("refuse"): the whole config is refused,
     naming the field. The in-tree half's code is pinned by
     ``test_an_off_host_plugin_page_says_a_trees_config_entry_is_dropped_and_the_scan_incomplete``
     in tests/unit/docs/test_page_claims.py, which reads the record
     ``confine_plugin_modules`` keeps and the verdict ``scan_incompleteness`` draws from
-    it, so it is not probed again here.
+    it with the gate on and with it off, so it is not probed again here.
     """
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.config.client_config_policy import (
@@ -134,13 +133,12 @@ def test_a_plugin_readme_says_a_trees_entry_is_dropped_and_a_delivered_config_is
 def test_no_plugin_readme_still_says_a_delivered_entry_is_only_ignored(
     readme: str, package: str
 ) -> None:
-    """The four READMEs no longer say the entry "is ignored with a warning", and no
-    longer say a config an MCP client delivers shares the fate of one inside the tree.
+    """The four READMEs do not say the entry "is ignored with a warning", and do not say
+    a config an MCP client delivers shares the fate of one inside the tree.
 
-    Red at the base: the clause is on every README. A delivered config is refused, not
-    ignored, and an entry in a config inside the tree is dropped and also reported, so
-    the clause is wrong for both, and a README that still held it beside the corrected
-    sentences would say two things about one entry.
+    A delivered config is refused, not ignored, and an entry in a config inside the
+    tree is dropped and also reported, so that clause is wrong for both, and a README
+    that held it beside the current sentences would say two things about one entry.
     """
     text = _readme_text(readme)
     assert "or one an MCP client delivers, cannot" not in text

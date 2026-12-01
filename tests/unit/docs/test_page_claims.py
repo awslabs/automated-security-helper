@@ -169,6 +169,23 @@ def _paragraphs(text: str) -> Iterable[Tuple[int, str, str]]:
         yield start, heading, _normalize(" ".join(lines))
 
 
+def _heading_ids(text: str) -> Set[str]:
+    """The ids the headings of a page give, as the Markdown build assigns them.
+
+    Only a heading line counts: one to six ``#``, a space, and the title. A ``#`` line
+    inside a fenced block is a comment of the code shown there, so it gives no id. A
+    heading that ends in an explicit ``{#id}`` has that id and no other. Any other
+    heading has the slug of its title: lowercase, backticks and punctuation left
+    out, spaces joined with hyphens.
+    """
+    ids: Set[str] = set()
+    for line in text.splitlines():
+        if line.startswith("#"):
+            title = _ANCHOR.sub("", line.lstrip("#")).replace("`", "").strip().lower()
+            ids.add(re.sub(r"[^\w\- ]", "", title).replace(" ", "-"))
+    return ids
+
+
 def _closest_paragraph(text: str, sentence: str) -> Tuple[str, int]:
     """The heading over, and first line of, the paragraph sharing most text with ``sentence``."""
     best = (-1, "(top of the page)", 1)
@@ -289,6 +306,12 @@ def _private_home(
     directories are unset, so nothing here can write to the real home. Child
     processes get a home of their own from ``_ash_environment`` as well.
 
+    ``ASH_CONFIG`` is unset too. ``resolve_config`` reads it in this process, so a
+    config that the machine running the tests names with it would otherwise take part
+    in a test that resolves a tree's config. The repository's conftest unsets it as
+    well, and a run with ``--confcutdir`` (see the top of this file) does not load that
+    conftest, so this file does it itself, as ``mcp_workspace_root`` does.
+
     uv reads UV_CACHE_DIR and UV_TOOL_DIR before the home directory, and a test
     runner may point both at a home of its own, which it then checks for files a tool
     left (tests/unit/conftest.py on the code tiers). So both point into this home too,
@@ -299,6 +322,7 @@ def _private_home(
         monkeypatch.setenv(name, str(home))
     for name in (
         "ASH_BIN_PATH",
+        "ASH_CONFIG",
         "XDG_BIN_HOME",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
@@ -24565,9 +24589,9 @@ def test_the_kingfisher_no_validate_check_has_a_control_where_the_flag_is_absent
     says decide the flag: ``validate_credentials`` is on, set by the operator (the
     config carries a provenance that names no file inside the tree and no client
     override), and the scan is online (``ASH_OFFLINE`` removed). The flag is then
-    absent, so the check above can tell the two runs apart. Green before and after
-    the change that records dropped plugin modules: no code the change touches is
-    read here.
+    absent, so the check above can tell the two runs apart. Nothing of the record of
+    dropped plugin modules is read here: the scanner is built and asked for its
+    arguments.
     """
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
@@ -24687,17 +24711,15 @@ def test_the_ggshield_page_names_the_pass_that_covers_the_other_snippets() -> No
 #
 # dependency-check, ggshield, KICS, Kingfisher and Snyk Code send data off the host,
 # so ``config/plugin_module_trust.OFF_HOST_PLUGIN_SENDS`` lists their packages and a
-# config file inside the scanned tree or any git checkout may not add them. Their pages
-# said that such a config, "or one an MCP client delivers", has its entry "ignored with
-# a warning naming the entry". That ran two cases together that differ, and left out
-# what the scan does next. A config file in the scanned tree or a checkout has the entry
-# dropped, with a warning, and the scan reports itself incomplete, naming the entry. A
-# config an MCP client delivers with such an entry is refused as a whole under the
-# server's default policy, which how-to/mcp-server.md describes. Each page also names
-# the three ways the operator loads the module: a config file outside every checkout
-# and the scanned directory (``--config``), ``--ash-plugin-modules`` (the
-# ``ASH_PLUGIN_MODULES`` variable is the same option's), and ``--config-overrides``
-# with an ``ash_plugin_modules+=[...]`` entry (cli/scan.py).
+# config file inside the scanned tree or any git checkout may not add them. A config
+# file in the scanned tree or a checkout has the entry dropped, with a warning, and
+# with ``fail_on_incomplete_scanners`` on, the default, the scan reports itself
+# incomplete, naming the entry. A config an MCP client delivers with such an entry is
+# refused as a whole under the server's default policy, which how-to/mcp-server.md
+# describes. Each page also names the three ways the operator loads the module: a
+# config file outside every checkout and the scanned directory (``--config``),
+# ``--ash-plugin-modules`` (the ``ASH_PLUGIN_MODULES`` variable is the same option's),
+# and ``--config-overrides`` with an ``ash_plugin_modules+=[...]`` entry (cli/scan.py).
 
 #: (page, the plugin package it is about, the repository's own config the page names).
 _OFF_HOST_PLUGIN_PAGES = [
@@ -24739,6 +24761,22 @@ _DELIVERED_CONFIG_LINK = (
     "(../../../how-to/mcp-server.md#what-a-delivered-config-cannot-set)"
 )
 
+#: The name the sentence of how-to/mcp-server.md uses for each package of the off-host
+#: table (``plugin_module_trust.OFF_HOST_PLUGIN_PACKAGES``), in the order it lists them.
+#: The pinned sentence is built from these values, and
+#: ``test_the_mcp_sentence_names_every_package_of_the_off_host_table`` holds the keys to
+#: the table.
+_MCP_DENIED_PLUGIN_NAMES = {
+    "automated_security_helper.plugin_modules.ash_aws_plugins": "AWS",
+    "automated_security_helper.plugin_modules.ash_dependency_check_plugins": (
+        "Dependency-Check"
+    ),
+    "automated_security_helper.plugin_modules.ash_ggshield_plugins": "ggshield",
+    "automated_security_helper.plugin_modules.ash_kics_plugins": "KICS",
+    "automated_security_helper.plugin_modules.ash_kingfisher_plugins": "Kingfisher",
+    "automated_security_helper.plugin_modules.ash_snyk_plugins": "Snyk",
+}
+
 
 def _config_of_a_tree_naming(tmp_path: Path, own_config: str, package: str) -> Any:
     """The config ``resolve_config`` gives a scan of a tree whose own config file,
@@ -24762,12 +24800,13 @@ def test_an_off_host_plugin_page_says_a_trees_config_entry_is_dropped_and_the_sc
 ) -> None:
     """The five alpha pages (Enabling it, Basic Configuration): a config file inside
     the scanned tree or any git checkout has its entry for the package dropped with a
-    warning, and the scan reports itself incomplete, naming the entry.
+    warning, and the scan reports itself incomplete, naming the entry, with
+    ``fail_on_incomplete_scanners`` on, the default.
 
-    Red at the base for the page half: the page says the entry "is ignored with a
-    warning naming the entry" and says nothing of the scan's verdict. The code half
-    reads the record ``confine_plugin_modules`` keeps and the verdict
-    ``scan_incompleteness`` draws from it.
+    The code half reads the record ``confine_plugin_modules`` keeps and the verdict
+    ``scan_incompleteness`` draws from it. An empty result reads complete, so the
+    dropped entry is what makes the verdict incomplete with the gate on, and with the
+    gate off the entry alone does not.
     """
     from automated_security_helper.config.plugin_module_trust import (
         OFF_HOST_PLUGIN_SENDS,
@@ -24782,22 +24821,29 @@ def test_an_off_host_plugin_page_says_a_trees_config_entry_is_dropped_and_the_sc
         "A config file inside the scanned tree or any git checkout, such as the "
         f"repository's own `{own_config}`, cannot: an `ash_plugin_modules` entry "
         "there that names the package, or a module inside it, is dropped with a "
-        "warning, and the scan reports itself incomplete, naming the entry.",
+        "warning, and the scan reports itself incomplete, naming the entry (with "
+        "`fail_on_incomplete_scanners` on, the default).",
     )
 
     # ``plugin_module_trust.confine_plugin_modules`` drops the entry of a config
-    # inside the tree and, since this change, keeps (entry, reason) on the config.
+    # inside the tree and keeps (entry, reason) on the config.
     config = _config_of_a_tree_naming(tmp_path, own_config, package)
     reason = OFF_HOST_PLUGIN_SENDS[package]
     assert package not in config.ash_plugin_modules
     assert config._dropped_plugin_modules == [(package, reason)]
     # ``scan_incompleteness`` reads the record from the results' metadata, where the
-    # scan phase puts it, and with the gate on the scan is incomplete and names it.
+    # scan phase puts it. With the gate on the scan is incomplete and names the entry;
+    # with the gate off the entry alone does not make it incomplete.
+    # An empty result reads complete, so the dropped entry is what makes ``found`` true.
+    assert not scan_incompleteness(AshAggregatedResults(), gate=True)
     results = AshAggregatedResults()
     results.metadata.dropped_plugin_modules = dict(config._dropped_plugin_modules)
     found = scan_incompleteness(results, gate=True)
     assert found.dropped_plugin_modules == ((package, reason),)
     assert found, "the dropped entry alone has to make the scan read incomplete"
+    assert not scan_incompleteness(results, gate=False), (
+        "with the gate off the dropped entry alone does not make the scan read incomplete"
+    )
 
 
 @pytest.mark.parametrize("page, package, own_config", _OFF_HOST_PLUGIN_PAGES)
@@ -24813,12 +24859,10 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
     refused whole under the server's default policy, and the page links the section of
     how-to/mcp-server.md that says so.
 
-    Red at the base for the page half: the pages said a delivered config's entry "is
-    ignored with a warning", which the default policy never does. The link is read from
-    the page as written, and the section it names is read: the file exists, it has the
-    heading, and it lists the package among the modules a delivered config may never
-    add. The code half is the route a delivered file takes,
-    ``apply_client_config_rules``.
+    The link is read from the page as written, and the section it names is read: the
+    file exists, it has the heading (``_heading_ids`` gives the ids), and it lists the
+    package among the modules a delivered config may never add. The code half is the
+    route a delivered file takes, ``apply_client_config_rules``.
     """
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.config.client_config_policy import (
@@ -24843,20 +24887,19 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
     target, _, fragment = link_target.partition("#")
     resolved = ((CONTENT / page).parent / target).resolve()
     assert resolved == (CONTENT / MCP_SERVER).resolve(), resolved
-    slugs = set()
-    for line in resolved.read_text(encoding="utf-8").splitlines():
-        if line.startswith("#"):
-            title = _ANCHOR.sub("", line.lstrip("#")).replace("`", "").strip().lower()
-            slugs.add(re.sub(r"[^\w\- ]", "", title).replace(" ", "-"))
+    slugs = _heading_ids(resolved.read_text(encoding="utf-8"))
     assert fragment in slugs, (fragment, sorted(slugs)[:10])
 
-    # What that section says of the plugin modules a delivered config may add.
+    # What that section says of the plugin modules a delivered config may add. The
+    # names are those of ``_MCP_DENIED_PLUGIN_NAMES``, which a test holds to the
+    # off-host table, in the order the sentence lists them.
+    denied = list(_MCP_DENIED_PLUGIN_NAMES.values())
     assert_on_page(
         MCP_SERVER,
         "`ash_plugin_modules` may add only ASH's own plugin modules and modules "
         "installed outside every git checkout and the scanned directory, and never "
-        "the AWS, Dependency-Check, ggshield, KICS, Kingfisher or Snyk plugin "
-        "modules, or a module inside one.",
+        f"the {', '.join(denied[:-1])} or {denied[-1]} plugin modules, or a module "
+        "inside one.",
     )
 
     # The route a delivered file takes: ``resolve_config`` and the MCP tools call
@@ -24883,6 +24926,81 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
     assert "entry number 1" in str(refused.value), str(refused.value)
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param(
+            "## What a delivered config cannot set {#x}\n", {"x"}, id="explicit-id"
+        ),
+        pytest.param(
+            "```yaml\n# what a delivered config cannot set\n```\n",
+            set(),
+            id="comment-in-a-code-block",
+        ),
+        pytest.param("## Plain Title\n", {"plain-title"}, id="plain-title"),
+    ],
+)
+@pytest.mark.unit
+def test_heading_ids_reads_explicit_ids_and_skips_code_blocks(
+    text: str, expected: Set[str]
+) -> None:
+    """``_heading_ids``, with which the delivered-config test reads the headings of
+    how-to/mcp-server.md: a heading with an explicit ``{#id}`` has that id and not the
+    slug of its title, a ``#`` comment line inside a fenced code block is no heading,
+    and any other heading has the slug of its title (the control).
+    """
+    assert _heading_ids(text) == expected
+
+
+@pytest.mark.unit
+def test_the_off_host_page_list_is_every_alpha_package_in_the_off_host_table() -> None:
+    """``_OFF_HOST_PLUGIN_PAGES`` has a page for each alpha plugin package of the
+    off-host table, and for no other.
+
+    The table is ``plugin_module_trust.OFF_HOST_PLUGIN_PACKAGES``, which
+    ``test_the_community_caution_names_the_modules_only_the_operator_loads`` in
+    tests/unit/docs/test_index_page_claims.py reads too. A package is an alpha
+    scanner's when its last name is one of ``alpha_scanners().values()``.
+    ``ash_aws_plugins`` has reporters only, so it is in the table and has no alpha
+    page. A package added to the table whose plugins include an alpha scanner fails
+    here until the list names it, and a package in the list that the table lacks fails
+    too.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    alpha = set(alpha_scanners().values())
+    expected = {
+        package
+        for package in OFF_HOST_PLUGIN_PACKAGES
+        if package.rsplit(".", 1)[-1] in alpha
+    }
+    listed = {param.values[1] for param in _OFF_HOST_PLUGIN_PAGES}
+    assert expected, (sorted(alpha), "no alpha package is in the off-host table")
+    assert listed == expected, (sorted(listed - expected), sorted(expected - listed))
+
+
+@pytest.mark.unit
+def test_the_mcp_sentence_names_every_package_of_the_off_host_table() -> None:
+    """The sentence of how-to/mcp-server.md that lists the plugin modules a delivered
+    config may never add names each package of the off-host table
+    (``plugin_module_trust.OFF_HOST_PLUGIN_PACKAGES``), by the name
+    ``_MCP_DENIED_PLUGIN_NAMES`` gives it, and no other package.
+
+    The delivered-config test builds the sentence it pins from the values of that
+    dict. A package added to the table fails here until the dict names it, and the
+    delivered-config test then fails until the page says it.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    named = set(_MCP_DENIED_PLUGIN_NAMES)
+    table = set(OFF_HOST_PLUGIN_PACKAGES)
+    assert named == table, (sorted(table - named), sorted(named - table))
+
+
 @pytest.mark.parametrize("page, package, own_config", _OFF_HOST_PLUGIN_PAGES)
 @pytest.mark.unit
 def test_an_off_host_plugin_page_names_the_three_ways_the_operator_loads_the_module(
@@ -24892,8 +25010,8 @@ def test_an_off_host_plugin_page_names_the_three_ways_the_operator_loads_the_mod
     with ``--config-overrides 'ash_plugin_modules+=["<module>"]'``, or in a config file
     outside every git checkout and the scanned directory, passed with ``--config``.
 
-    Red at the base: the pages named ``--config-overrides`` bare, with no entry to
-    write. The routes are the options of cli/scan.py: ``ash_plugin_modules`` (the
+    The page gives the ``--config-overrides`` route with the entry to write. The routes
+    are the options of cli/scan.py: ``ash_plugin_modules`` (the
     ``--ash-plugin-modules`` option, which ``ASH_PLUGIN_MODULES`` also fills) and
     ``config_overrides``. That each route loads the package for an operator, and that
     no route in a file inside the tree does, is held by
@@ -24942,14 +25060,13 @@ def test_an_off_host_plugin_page_names_the_three_ways_the_operator_loads_the_mod
 def test_no_off_host_plugin_page_still_says_the_entry_is_only_ignored(
     page: str, package: str, own_config: str
 ) -> None:
-    """The five alpha pages no longer say the entry "is ignored with a warning naming
-    the entry", and the four that said a delivered config shares the fate of one in the
-    tree no longer say so.
+    """The five alpha pages do not say the entry "is ignored with a warning naming
+    the entry", and the four that name a delivered config do not say it shares the fate
+    of one in the tree.
 
-    Red at the base: the sentence is on every page. A delivered config is refused, not
-    ignored, and an entry in a config in the tree is dropped and also reported, so the
-    sentence is wrong for both, and a page that still held it beside the new text would
-    say two things about one entry.
+    A delivered config is refused, not ignored, and an entry in a config in the tree is
+    dropped and also reported, so that sentence is wrong for both, and a page that held
+    it beside the current text would say two things about one entry.
     """
     text = _normalize(_page_text(page))
     assert "is ignored with a warning naming the entry" not in text
@@ -24961,7 +25078,9 @@ def test_no_off_host_plugin_page_still_says_the_entry_is_only_ignored(
 # --------------------------------------------------------------------------- #
 #
 # A plugin module that a config file in the scanned tree or a git checkout named, and
-# ASH dropped, is one more cause of an incomplete scan. It is behind
+# ASH dropped, and a plugin class that ASH left out because it is, or derives from, a
+# class of a package that sends data off the host, are two causes of an incomplete scan
+# that one record holds (``metadata.dropped_plugin_modules``). Both are behind
 # ``fail_on_incomplete_scanners`` as a scanner that did not run is: with the gate on the
 # exit code is 1, the MCP status ``incomplete`` and the summary says so; with it off the
 # scan passes and the summary names the drop in a note. The pages that list the causes
@@ -24977,32 +25096,37 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
         "3. With `fail_on_incomplete_scanners` on: a selected scanner ERROR, MISSING, "
         "or with lost targets; then no scanner ran; then a failed converter; then a "
         "plugin module that a config in the scanned tree or a git checkout named and "
-        "ASH dropped: 1.",
+        "ASH dropped, or ASH left out a plugin class that is, or derives from, a class "
+        "of a package that sends data off the host: 1.",
         id="exit-codes-precedence",
     ),
     pytest.param(
         EXIT_CODES,
         "| 1 | The scan is incomplete: a selected scanner ended ERROR or MISSING or "
         "lost some of its targets, no scanner ran (every selected scanner was "
-        "SKIPPED, also when none of them had a file to scan), a converter failed, or "
-        "a plugin module that a config in the scanned tree or a git checkout named "
-        "was dropped (with `fail_on_incomplete_scanners` on, the default) |",
+        "SKIPPED, also when none of them had a file to scan), a converter failed, a "
+        "plugin module that a config in the scanned tree or a git checkout named was "
+        "dropped, or ASH left out a plugin class that is, or derives from, a class of "
+        "a package that sends data off the host (with `fail_on_incomplete_scanners` "
+        "on, the default) |",
         id="exit-codes-table",
     ),
     pytest.param(
         SET_THE_GATE,
         "| 2 | A selected scanner did not complete (ERROR, MISSING, or some targets "
-        "not scanned), no scanner ran, a converter failed, or a plugin module named "
-        "in a config in the scanned tree or a git checkout was dropped | 1 | "
-        "`fail_on_incomplete_scanners`, on by default |",
+        "not scanned), no scanner ran, a converter failed, a plugin module named "
+        "in a config in the scanned tree or a git checkout was dropped, or ASH left "
+        "out a plugin class that is, or derives from, a class of a package that sends "
+        "data off the host | 1 | `fail_on_incomplete_scanners`, on by default |",
         id="set-the-gate",
     ),
     pytest.param(
         PYTHON_API,
         "| incomplete scan: a scanner MISSING, ERROR, or with lost targets, no "
         "scanner ran, a converter that lost inputs, a plugin module dropped from a "
-        "config in the scanned tree, a rule that could not be evaluated, or a stale "
-        "content database |",
+        "config in the scanned tree, ASH left out a plugin class that is, or derives "
+        "from, a class of a package that sends data off the host, a rule that could "
+        "not be evaluated, or a stale content database |",
         id="python-api-table",
     ),
     pytest.param(
@@ -25026,8 +25150,9 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
         STEERING_GUIDE,
         "| 1 | The scan is incomplete: a scanner was MISSING or ended in ERROR, a "
         "converter failed, a plugin module that a config in the scanned tree named "
-        "was dropped, a rule could not be evaluated, a content database was too old, "
-        "or ASH itself failed. |",
+        "was dropped, ASH left out a plugin class that is, or derives from, a class "
+        "of a package that sends data off the host, a rule could not be evaluated, a "
+        "content database was too old, or ASH itself failed. |",
         id="steering-guide-exit-code",
     ),
     pytest.param(
@@ -25067,8 +25192,14 @@ def test_the_pages_that_list_what_makes_a_scan_incomplete_name_a_dropped_plugin_
     ``get_scan_progress``, which scripts/generate_mcp_tool_reference.py writes) and
     output-files.md (the fields of ``metadata``).
 
-    Red at the base: none of the places names the cause. The code half is the next test.
-    Three cells are red until the wording change: the pages name only a config's drop.
+    Every cell names the dropped plugin module among what makes a scan incomplete. The
+    five that list the causes one by one (the exit-codes row and precedence list, the
+    set-the-gate order table, the python-api outcome table and the steering guide's
+    exit-code table) name both kinds: a plugin module that a config in the scanned tree
+    or a git checkout named and ASH dropped, and a plugin class ASH left out that is,
+    or derives from, a class of a package that sends data off the host. The other
+    cells say that ASH left plugins out of the scan, and the metadata cell names both
+    kinds in its own words. The code half is the next test.
     """
     assert_on_page(page, sentence)
 
@@ -25089,7 +25220,21 @@ def test_what_those_pages_say_of_a_dropped_plugin_module_is_what_the_code_does(
     unevaluated rules) is held by
     tests/unit/interactions/test_every_exit_one_cause_is_logged.py.
 
-    Red at the base: ``ScanIncompleteness`` has no such field.
+    The pages name two kinds of dropped module, and ``scan_incompleteness`` reads the
+    one record that holds both. A plugin class that ASH left out because it is, or
+    derives from, a class of an off-host package reaches
+    ``metadata.dropped_plugin_modules`` and the verdict (with the gate on and with it
+    off) in ``TestAnOffHostClassTheEngineLeftOutOfTheScan``
+    (``test_the_scan_records_the_dropped_class_and_why``,
+    ``test_the_gate_reads_the_scan_incomplete_and_names_the_module`` and
+    ``test_with_the_gate_off_the_scan_does_not_read_incomplete``) in
+    tests/unit/core/phases/test_scan_phase_expected_scanner_roster.py. A module the
+    operator also names is left out of the record by
+    ``forget_dropped_plugin_modules_the_operator_loads``, called as
+    core/execution_engine.py calls it, which ``TestAModuleTheOperatorAlsoNamesIsNoDrop``
+    (``test_the_scan_records_no_drop_for_it``) in that file and
+    ``test_a_pair_the_operator_names_whole_leaves_the_record`` in
+    tests/unit/config/test_dropped_plugin_modules_are_counted_by_module.py hold.
     """
     from automated_security_helper.interactions.run_ash_scan import (
         _compute_exit_code,
