@@ -85,7 +85,7 @@ def test_a_non_root_build_as_uid_0_is_refused_before_building(
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=True,
         build_target=build_target,
@@ -104,7 +104,7 @@ def test_the_ci_stage_builds_as_root(commands):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=False,
         build_target=BuildTarget.CI,
@@ -119,7 +119,7 @@ def test_a_non_root_build_with_a_container_uid_builds_as_root(commands):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=False,
         container_uid="1000",
@@ -148,7 +148,7 @@ def test_a_uid_of_digits_other_than_0_to_9_is_not_a_number(uid, commands):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=True,
         container_uid=uid,
@@ -165,7 +165,7 @@ def test_a_non_root_build_with_gid_0_is_refused_before_building(gid, commands):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=True,
         container_uid="1000",
@@ -187,7 +187,7 @@ def test_a_gid_of_anything_but_0_to_9_is_not_a_number(gid, commands):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=True,
         container_uid="1000",
@@ -207,7 +207,7 @@ def test_an_unprivileged_host_user_builds_non_root_as_itself(commands, monkeypat
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=False,
     )
@@ -226,7 +226,7 @@ def test_the_stage_is_built_by_its_lower_case_name(written, commands, monkeypatc
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=False,
         build_target=written,
@@ -253,7 +253,7 @@ def test_the_refusal_names_ci_first_and_other_ids_only_with_a_writable_output(
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         container_uid=container_uid,
         container_gid=container_gid,
     )
@@ -273,7 +273,7 @@ def test_the_gid_has_no_default():
 def test_the_refusal_names_the_opt_in_exactly(commands):
     """The message names the flag that builds the root stage, as it is typed."""
     result = rac.run_ash_container(
-        source_dir="src", output_dir="out", ash_revision_to_install="v3.7.0"
+        source_dir="src", output_dir="out", ash_revision_to_install="v3.9.0"
     )
 
     assert result.returncode == 3

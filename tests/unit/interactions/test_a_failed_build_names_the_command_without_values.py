@@ -114,7 +114,7 @@ def test_a_failed_build_does_not_print_a_value_the_chain_reads(failing_build, ca
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         config="own.yaml",
         custom_build_arg=[f"TOKEN={PLANTED}"],
         build=True,
@@ -140,7 +140,7 @@ def test_a_failed_build_alone_prints_no_raw_argv_quote(failing_build, capsys):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         config="own.yaml",
         custom_build_arg=[f"TOKEN={PLANTED}"],
         build=True,
@@ -241,7 +241,7 @@ def test_the_debug_dump_of_a_failed_build_hides_a_carried_value(echoing_build, c
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         config="own.yaml",
         custom_build_arg=[f"TOKEN={PLANTED}"],
         build=True,
@@ -266,7 +266,7 @@ def test_the_debug_dump_keeps_the_operators_own_literal(echoing_build, capsys):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         config="plain.yaml",
         custom_build_arg=[f"TOKEN={LITERAL}"],
         build=True,
@@ -289,7 +289,7 @@ def test_the_streamed_build_output_hides_a_carried_value(echoing_build, capsys):
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         config="own.yaml",
         custom_build_arg=[f"TOKEN={PLANTED}"],
         build=True,
@@ -316,7 +316,7 @@ def test_the_streamed_build_output_keeps_the_operators_own_literal(
     result = rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         config="plain.yaml",
         custom_build_arg=[f"TOKEN={LITERAL}"],
         build=True,
@@ -341,7 +341,7 @@ def test_a_build_that_succeeds_streams_no_carried_value(
     rac.run_ash_container(
         source_dir="src",
         output_dir="out",
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         config="own.yaml",
         custom_build_arg=[f"TOKEN={PLANTED}"],
         build=True,

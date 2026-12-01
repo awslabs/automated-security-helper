@@ -102,8 +102,10 @@
   `--ash-revision-to-install` and a published image must come from the same release line
   as the `ash` that starts them. A container scan whose `--ash-revision-to-install` is a
   release tag before v3.9.0, or the bare major version of an earlier line such as `v3`,
-  is refused with exit code 3 before the image is built; a build with `--no-run` still
-  takes it. An image built from another revision that rejects the
+  is refused with exit code 3 before the image is built, and so is a call into the
+  container module that does not come through the scan command. The message offers
+  `--no-run`, which builds the pinned image and scans nothing in it, and still takes
+  the pin. An image built from another revision that rejects the
   command ends at exit 3 with a message that names the `--ash-revision-to-install` it was
   built from. ASH's own callers keep working when you pin an ASH
   before 3.9: the reusable scan workflow, the CDK stacks and constructs, the Terraform

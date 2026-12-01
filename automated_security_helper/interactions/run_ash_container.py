@@ -3645,7 +3645,9 @@ def container_revision_refusal(
     judged, since only its build says which ASH it holds; an image built from one
     that rejects the command ends at the usage error, whose message names the
     revision. ``run_ash_scan`` checks this beside :func:`container_build_refusal`,
-    before it clears the previous run's output. None when the scan can go ahead.
+    before it clears the previous run's output, and ``run_ash_container`` checks it
+    right after that one, for a caller that does not come through the scan command.
+    None when the scan can go ahead.
     """
     if not (build and run) or ash_revision_to_install is None:
         return None
@@ -3657,8 +3659,9 @@ def container_revision_refusal(
         f"--ash-revision-to-install {ash_revision_to_install} installs an ASH older "
         f"than {first}, which cannot run the command this ASH starts in the "
         "container: `ash scan fs`, or `ash scan workspace` for a workspace scan. "
-        "Leave the option out to build the image from this ASH, or pin a revision "
-        "from this ASH's release line."
+        "Leave the option out to build the image from this ASH, pin a revision "
+        "from this ASH's release line, or add --no-run to build the pinned image "
+        "without scanning in it."
     )
 
 
@@ -5607,6 +5610,21 @@ def run_ash_container(
     )
     if build_refusal is not None:
         code, message = build_refusal
+        secho(message, fg=typer.colors.RED)
+        return _not_started(
+            create_completed_process(
+                args=[], returncode=code, stdout="", stderr=message
+            )
+        )
+    # The pin the scan inside cannot run, for a caller that did not come through
+    # run_ash_scan (a library call, a tool that starts the container itself): the
+    # same refusal, with the same exit code, before the runner is resolved or
+    # anything is built. A build with run=False takes any pin.
+    revision_refusal = container_revision_refusal(
+        build=build, run=run, ash_revision_to_install=ash_revision_to_install
+    )
+    if revision_refusal is not None:
+        code, message = revision_refusal
         secho(message, fg=typer.colors.RED)
         return _not_started(
             create_completed_process(
