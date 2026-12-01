@@ -52,8 +52,8 @@
   variable that points into the working directory is left out.** Every `uv tool run`
   ASH builds now passes `--no-env-file`, so an operator's own `UV_ENV_FILE` no longer
   applies to a scanner's run. A uv path variable whose value is relative or lies inside
-  the directory ASH treats as the tree is not passed to uv, and ASH warns once for each
-  variable and reason; the variables are the ones the Fixes section lists, and
+  the directory ASH treats as the tree is not passed to uv, and ASH warns once in a scan
+  for each variable and reason; the variables are the ones the Fixes section lists, and
   `UV_PYTHON`. `ash dependencies install` treats its working directory as the tree, so
   when it runs from a directory that holds the operator's own uv files (a home
   directory, say), it does not use them. To use such a file, name it by an absolute
@@ -274,10 +274,11 @@
   holds for a directory named like a version request (`3.12`) too, where uv would read
   the request first. A version request (`3.12`, `cpython@3.12`, `python3.12`), a
   program name that uv looks up on PATH, and an empty value are passed on.
-  Each variable left out is named in a warning, once in a process for each
+  Each variable left out is named in a warning, once in a scan for each
   reason (the value holds a relative path, which uv reads in the directory it starts
   in, or names a path inside the scanned tree or a directory ASH treats as one), and
-  the warning does not show the value. Some spellings that name the tree without lying
+  the warning does not show the value. A server that runs one scan after another warns
+  in each. Some spellings that name the tree without lying
   under it as written count as the tree's. On POSIX systems, a path through
   `/proc/self`, `/proc/thread-self` or `/dev/fd` is the tree's, with a run of leading
   slashes read as one (`//proc/self/cwd/uv.toml`) and even with a `..` component

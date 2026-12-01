@@ -2411,11 +2411,11 @@ class PluginBase(UVToolMixin, BaseModel):
                 # Said as a warning, since the operator or the scan's config set a
                 # variable that is not honored. It is said in the uv runner's warning
                 # for a variable it leaves out, which the filter below cannot say for
-                # this one, gone by then: once in a process for each variable and
+                # this one, gone by then: once in a scan for each variable and
                 # reason, so another tool run, another plugin, and a judgment of the
-                # same value on another route name it in one line between them. The
-                # value is not shown, and the reason is judged against the directory
-                # the check above used.
+                # same value on another route name it in one line between them, and
+                # the next scan names it again. The value is not shown, and the
+                # reason is judged against the directory the check above used.
                 warn_of_a_uv_python_left_out(env, (Path(source_dir),))
                 env = {
                     key: value

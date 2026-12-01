@@ -45,6 +45,7 @@ from automated_security_helper.utils.subprocess_utils import (
     _STARTED_CHILD_ATTRIBUTE,
     OutputPreference,
     _timeout_token,
+    scan_notes,
     signal_death,
     spawn_run,
     watched_launch,
@@ -315,12 +316,19 @@ _PATH_OF_THE_TREE = (
     "its value names a path inside the scanned tree or a directory ASH treats as one."
 )
 
-# The (variable, reason) pairs ``without_tree_uv_files`` and
-# ``warn_of_a_uv_python_left_out`` have already warned of in this process: a run judges
-# the same environment many times, and each is said once, whichever of the two says it.
-# ``_reset_uv_tool_runner_caches`` clears them. The lock is held for the check and the
-# add alone, so a caller may hold any other lock when it judges an environment.
-_uv_variables_warned: Set[Tuple[str, str]] = set()
+# What ``without_tree_uv_files`` and ``warn_of_a_uv_python_left_out`` have already said,
+# as (note, variable, reason): a run judges the same environment many times, and each
+# is said once, whichever of the two says it. A scan keeps its entries in its own notes
+# (``subprocess_utils.scan_notes``), which end with the scan, so the next scan says them
+# again: an MCP server runs scans one after another and side by side in one process, and
+# a process-wide memory left every later scan to run uv under ASH's own interpreter with
+# no notice. This set holds the entries of a run outside any scan (a command is one
+# process), and ``_reset_uv_tool_runner_caches`` clears it. The note name keeps an entry
+# from meeting another once-only note of a scan, which shares its set. The lock is held
+# for the check and the add alone, so a caller may hold any other lock when it judges an
+# environment.
+_UV_VARIABLE_NOTE = "uv-variable-left-out"
+_uv_variables_warned: Set[Tuple[str, str, str]] = set()
 _uv_variables_warned_lock = threading.Lock()
 
 # POSIX spellings through which a process opens something of its own. What such a path
@@ -547,15 +555,21 @@ def judging_uv_paths_in(root: Union[str, "os.PathLike[str]"]) -> Iterator[None]:
 
 
 def _warn_of_a_variable_left_out(name: str, reason: str) -> None:
-    """Warn that ``name`` is not passed to uv, once a process for each ``reason``.
+    """Warn that ``name`` is not passed to uv, once a scan for each ``reason``.
 
-    The warning names the variable and the reason and never the value, which may be a
-    path the tree chose or a credential in a URL.
+    What a scan said is kept with the scan (``subprocess_utils.scan_notes``), so its
+    nested scopes and scanner threads say it once between them and the next scan says
+    it again; outside a scan the process keeps it. The warning names the variable and
+    the reason and never the value, which may be a path the tree chose or a credential
+    in a URL.
     """
+    entry = (_UV_VARIABLE_NOTE, name, reason)
+    notes = scan_notes()
+    said: Set[Any] = _uv_variables_warned if notes is None else notes
     with _uv_variables_warned_lock:
-        if (name, reason) in _uv_variables_warned:
+        if entry in said:
             return
-        _uv_variables_warned.add((name, reason))
+        said.add(entry)
     from automated_security_helper.utils.log import ASH_LOGGER
 
     ASH_LOGGER.warning(f"{name} is not passed to uv: {reason}")
@@ -603,9 +617,10 @@ def without_tree_uv_files(
     bare ``UV_PYTHON`` as the entry of that name in the directory it starts in. Any
     other name, a version request or a program uv looks up on PATH, stays.
 
-    A variable that is dropped is named in one warning for each reason in the process
-    (``_reset_uv_tool_runner_caches`` forgets them), which never holds its value.
-    ``environment`` is what the child gets (this process's when None); the same object
+    A variable that is dropped is named in one warning for each reason in a scan (in
+    the process, outside one; ``_reset_uv_tool_runner_caches`` forgets those), which
+    never holds its value. ``environment`` is what the child gets (this process's when
+    None); the same object
     comes back when nothing is dropped, so a run that passed no environment still
     passes none.
     """
@@ -649,9 +664,9 @@ def warn_of_a_uv_python_left_out(
     never sees a variable that is already gone, so it cannot say that one is left
     out. A warning the caller keeps of its own is said again by each plugin, and
     again when the same value is judged on another route. Said here, it is the
-    filter's own warning (``_warn_of_a_variable_left_out``): once in a process for
-    each variable and reason, whichever route leaves the variable out first, and
-    never with its value.
+    filter's own warning (``_warn_of_a_variable_left_out``): once in a scan for each
+    variable and reason (once in the process, outside a scan), whichever route
+    leaves the variable out first, and never with its value.
 
     The reason is the one the filter gives for the value against ``roots``
     (``_tree_path_reason``), so a value both leave out is named in one line. The
@@ -4086,8 +4101,9 @@ def invalidate_tool_version_cache(name: str) -> None:
 def _reset_uv_tool_runner_caches() -> None:
     """Reset module-level caches (mainly for testing).
 
-    That includes the memory of the uv variables ``without_tree_uv_files`` and
-    ``warn_of_a_uv_python_left_out`` have warned of, so each is warned of again.
+    That includes the process's memory of the uv variables ``without_tree_uv_files``
+    and ``warn_of_a_uv_python_left_out`` have warned of outside a scan, so each is
+    warned of again. A scan's own memory ends with the scan.
     """
     global _lookup_generation
     with _uv_variables_warned_lock:

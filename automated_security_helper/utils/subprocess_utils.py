@@ -1225,6 +1225,20 @@ def scanned_trees() -> List[str]:
     return list(scope.roots) if scope is not None else []
 
 
+def scan_notes() -> Optional[set]:
+    """The set the active scan keeps its once-only notes in, or None outside one.
+
+    ``scanning_tree`` gives a nested scope the enclosing scope's set, so every scope
+    of one scan, and the scanner threads that run with a copy of the scan's context,
+    share one; the next scan opens its own, so what a scan said ends with it and the
+    next says it again. A caller outside a scan keeps what it said for the process.
+    The caller adds entries under a lock of its own and names its kind of note in
+    the entry, because every once-only note of the scan is kept in this one set.
+    """
+    scope = _TREE_SCOPE.get()
+    return scope.warned if scope is not None else None
+
+
 def tree_scope_key() -> Tuple[Tuple[str, ...], bool]:
     """What a lookup's answer depends on, for caches keyed by it."""
     scope = _TREE_SCOPE.get()

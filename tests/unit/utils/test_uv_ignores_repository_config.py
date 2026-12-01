@@ -2294,8 +2294,8 @@ def test_a_scanners_direct_run_gives_uv_no_bare_uv_python_naming_an_entry_where_
     assert seen["outside"] == {".venv"}, seen
 
 
-# The warning a left-out uv variable is named in: once per process for each
-# variable and reason, at WARNING, without the value.
+# The warning a left-out uv variable is named in: once for each variable and reason
+# in a scan (in the process, outside one), at WARNING, without the value.
 
 #: How each warning ends, after the variable's name.
 _RELATIVE_REASON = (
