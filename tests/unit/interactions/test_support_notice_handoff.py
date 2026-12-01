@@ -26,7 +26,6 @@ from __future__ import annotations
 import importlib
 import json
 import logging
-import os
 import re
 from types import SimpleNamespace
 
@@ -36,6 +35,7 @@ from automated_security_helper.base import support_register as sr
 from automated_security_helper.core import support_notices
 from automated_security_helper.core.enums import RunMode
 from automated_security_helper.interactions import run_ash_scan, support_notice_handoff
+from tests.utils.env_assertions import environ_names
 from tests.utils.planted_child_host import plant_in_process
 
 pytestmark = pytest.mark.unit
@@ -265,7 +265,7 @@ class TestWhatTheInnerRunDoes:
 
         assert handed_over is not None
         assert CPU in handed_over.shown
-        assert HANDOFF not in os.environ
+        assert HANDOFF not in environ_names()
         assert support_notice_handoff.take() is None
 
 
@@ -294,7 +294,7 @@ class TestAValueTheInnerRunCannotUse:
 
         assert records == []
         assert capsys.readouterr().err == ""
-        assert HANDOFF not in os.environ
+        assert HANDOFF not in environ_names()
 
     def test_a_row_with_an_unknown_word_is_dropped(self, tmp_path, monkeypatch):
         text, _ = outer_run(
