@@ -2400,11 +2400,13 @@ else
       # `./ash --scanners bandit`) names its directory that way, since that form
       # refuses a PATH. A scan whose words already hold a path after the subject (one
       # typed inside a single quoted argument) is left as it was typed, with the
-      # variable. So is a scan that names a source other than the directory
+      # variable. A scan that names a source other than the directory
       # (ASH_SCAN_OTHER_SOURCE_OPTIONS: a clone, an image, or a --cli-json-input
-      # document, which can name either): the scan inside refuses a PATH beside a
-      # clone, and it does not count the variable as the only name of the directory
-      # then, so it prints no line about it.
+      # document, which can name either) is given neither the path nor the variable,
+      # in the form with a subject, with none and with no command at all: the scan
+      # inside refuses a PATH beside a clone and refuses the variable beside an image,
+      # in the variable's own words. What such a scan reads of the mount, it reads
+      # from the container's working directory, which is /src.
       SOURCE_DIR_RUN_ARGS=(-e "ASH_SOURCE_DIR=/src")
       SOURCE_PATH_ADDED="NO"
       if [[ "${SUBCOMMAND}" = "scan" && "${SUBJECT}" = "fs" ]] && ((SUBJECT_PATH_AT < 0 && OTHER_SOURCE_AT < 0)); then
@@ -2416,6 +2418,8 @@ else
         )
         SOURCE_DIR_RUN_ARGS=()
         SOURCE_PATH_ADDED="YES"
+      elif ((OTHER_SOURCE_AT >= 0)) && [[ -z "${SUBCOMMAND}" || "${SUBCOMMAND}" = "scan" ]]; then
+        SOURCE_DIR_RUN_ARGS=()
       fi
       # --sandbox off goes right after the command word, or before every word when
       # no command is named, never after the caller's words: there a `--` would make
@@ -2462,7 +2466,7 @@ else
       # only scan takes --source-dir. scan, report and merge read the variables;
       # anything set on the command line still wins over them. `scan fs` is given the
       # source directory as its PATH argument instead (SOURCE_DIR_RUN_ARGS, above),
-      # unless it names another source.
+      # unless it names another source, which is given neither.
       # The image name is quoted, here and in the build, as is the build target that
       # names its default: either is the caller's value, and unquoted, a value with
       # spaces gave the runner options of its own (`-e ASH_CONFIG=...`) or gave the

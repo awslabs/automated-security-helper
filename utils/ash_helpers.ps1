@@ -943,6 +943,13 @@ function Invoke-ASH {
         $ashScanValueOptions = @('--archive', '--cli-json-input')
         $ashScanOtherSourceOptions = @('--cli-json-input', '--image', '--image-archive', '--image-layout', '--source-git')
         # END generated: ps1-scan-subjects
+        # The options after which a scan is given no directory of Invoke-ASH's: the ones
+        # that name a source other than the directory, and --source-dir, which names the
+        # directory itself, relative to the mount in the container. The scan inside
+        # refuses a PATH beside either ("Name the directory once", for --source-dir) and
+        # refuses the variable beside an image, so such a scan is given neither the
+        # PATH nor ASH_SOURCE_DIR.
+        $ashScanNoMountedPathOptions = @($ashScanOtherSourceOptions + '--source-dir')
         # The root ash options that take a value, ASH_ROOT_VALUE_OPTIONS in ./ash. A value
         # can be a subcommand's name (`--phases report`, `--source-dir report`), so the
         # word after one of these is the option's value, not the subcommand.
@@ -972,8 +979,8 @@ function Invoke-ASH {
         $subcommand = ''
         $skipValue = $false
         # Whether a word that is not an option's value is an option that names a source
-        # other than the directory, in front of the subcommand or after it (`--image=x`
-        # is the same word as `--image x`).
+        # other than the directory, or the directory itself (--source-dir), in front of
+        # the subcommand or after it (`--image=x` is the same word as `--image x`).
         $scanNamesOtherSource = $false
         for ($i = 0; $i -lt $forwardedAshArgs.Count; $i++) {
             $word = $forwardedAshArgs[$i]
@@ -981,7 +988,7 @@ function Invoke-ASH {
                 $skipValue = $false
                 continue
             }
-            if (($word -creplace '=.*$', '') -cin $ashScanOtherSourceOptions) {
+            if (($word -creplace '=.*$', '') -cin $ashScanNoMountedPathOptions) {
                 $scanNamesOtherSource = $true
             }
             if ($word -cin $ashSubcommands) {
@@ -1021,7 +1028,7 @@ function Invoke-ASH {
                     $skipValue = $false
                     continue
                 }
-                if (($word -creplace '=.*$', '') -cin $ashScanOtherSourceOptions) {
+                if (($word -creplace '=.*$', '') -cin $ashScanNoMountedPathOptions) {
                     $scanNamesOtherSource = $true
                 }
                 if ($word -ceq '--archive' -or $word -clike '--archive=*') {
@@ -1914,13 +1921,15 @@ function Invoke-ASH {
         # before: report and merge read it, config reads it as the variable of its own
         # --source-dir, and the form with no subject (`Invoke-ASH -AshArgs scan`, no
         # subcommand at all) names its directory that way, since that form refuses a
-        # PATH. So does a scan that names a source other than the directory
+        # PATH. A scan that names a source other than the directory
         # ($ashScanOtherSourceOptions: a clone, an image, or a --cli-json-input document,
-        # which can name either): the scan inside refuses a PATH beside a clone, and it
-        # does not count the variable as the only name of the directory then, so it
-        # prints no line about it. The subject is at $scanSubjectAt in $forwardedAshArgs,
-        # and what Invoke-ASH added after the command word moved it by the difference in
-        # length.
+        # which can name either), or a --source-dir, is given neither the path nor the
+        # variable, in the form with a subject, with none and with no command at all: the
+        # scan inside refuses a PATH beside a clone or a --source-dir and refuses the
+        # variable beside an image, in the variable's own words. What such a scan reads of
+        # the mount, it reads from the container's working directory, which is /src. The
+        # subject is at $scanSubjectAt in $forwardedAshArgs, and what Invoke-ASH added
+        # after the command word moved it by the difference in length.
         $sourceDirEnv = @('-e', 'ASH_SOURCE_DIR=/src')
         $sourcePathAdded = $false
         if ($subcommand -ceq 'scan' -and $scanSubject -ceq 'fs' -and -not $scanNamesOtherSource) {
@@ -1928,6 +1937,9 @@ function Invoke-ASH {
             $ashArguments.Insert($scanSubjectInArguments + 1, '/src')
             $sourceDirEnv = @()
             $sourcePathAdded = $true
+        }
+        elseif ($scanNamesOtherSource -and ($subcommand -ceq 'scan' -or $subcommand -ceq '')) {
+            $sourceDirEnv = @()
         }
 
         # OCI_RUNNER is what ./ash and the ash CLI read. ASH_OCI_RUNNER, a deprecated name
