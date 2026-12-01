@@ -26,8 +26,11 @@ ash dependencies install \
 
 This installs the pinned gosec release. It does not install Go. ASH runs the `go`
 command that gosec starts with `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local` and
-`GOENV=off`, and without `GOPRIVATE` or `GONOPROXY`, so a scan downloads nothing,
-online or offline. gosec needs the project's module dependencies in the local module
+`GOENV=off`, and with `GOPRIVATE` and `GONOPROXY` set to `none`, a pattern no module
+path matches, so a scan downloads nothing, online or offline. The `go` command reads
+`$GOROOT/go.env` whatever `GOENV` says, and takes a variable that is unset or empty in
+its environment from that file. ASH sets both lists, so neither is taken from that
+file. gosec needs the project's module dependencies in the local module
 cache already (run `go mod download` in the module before the scan; a `--sandbox`
 run does not use that cache, because by default it is passed no Go environment
 variable and does not see your home directory) or in a `vendor/`
@@ -77,11 +80,12 @@ directories by file path, so ASH then refuses every link to a directory that lea
 tree, whatever its name. The names the `go` command looks up (`go.mod`,
 `go.sum`, `go.work`, `go.work.sum` and `vendor/modules.txt`) are compared without
 regard to case, since a case-insensitive volume opens `GO.MOD` for `go.mod`. A link to
-any other file is not opened by
-the `go` command, so ASH leaves it alone (a header that a cgo file includes is read by
-the C compiler under any name, which ASH does not cover, and neither does it cover a
-local `replace` whose path leaves the tree with no link at all, such as
-`replace m => ../elsewhere`).
+any other file is not opened by the `go` command, so ASH leaves it alone (a header
+that a cgo file includes is read by the C compiler under any name, which ASH does not
+cover, and neither does it cover a path that leaves the tree with no link at all,
+relative or absolute, in a `use` line or a `replace` of a `go.work` or in a local
+`replace` of a `go.mod`, such as `use ../elsewhere` or `replace m => ../elsewhere`:
+the `go` command reads module files outside the tree, and no link rule can see it).
 
 ## Severity
 

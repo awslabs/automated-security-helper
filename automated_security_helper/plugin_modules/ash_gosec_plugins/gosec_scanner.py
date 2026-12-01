@@ -142,9 +142,10 @@ Links leaving the tree
       ASH's own directories in it otherwise, so a go.work or a go.mod committed there
       is looked at like any other). A link to a file is judged by its name as before.
       Read from Go's module reference (go.dev/ref/mod), not run. What it does not
-      cover: a local ``replace`` whose path leaves the tree with no link at all
-      (``replace m => ../elsewhere``) makes the go command read outside the tree,
-      and no link rule can see it.
+      cover: a ``use`` line or a ``replace`` in a ``go.work``, or a local ``replace``
+      in a ``go.mod``, whose path leaves the tree with no link at all, relative or
+      absolute (``use ../elsewhere``, ``replace m => ../elsewhere``), makes the go
+      command read outside the tree, and no link rule can see it.
 
     gosec has no option that names one path (``-exclude-dir`` names a directory by
     regular expression and drops its whole package), so a link it reads cannot be
@@ -158,10 +159,13 @@ Offline
     matches (``GOPRIVATE`` sets it by default) whatever ``GOPROXY`` says; their
     checksums from ``GOSUMDB``; and a newer toolchain than the installed one when
     ``GOTOOLCHAIN`` allows it. It also reads the settings ``go env -w`` saved
-    (``GOENV``). ASH starts gosec with the environment ``gosec_environment`` builds,
-    as it does for KICS: ``GOPROXY=off``, ``GOSUMDB=off``, ``GOTOOLCHAIN=local`` and
-    ``GOENV=off``, ``GOPRIVATE`` and ``GONOPROXY`` removed, every other variable kept,
-    and names compared in upper case. So a scan downloads nothing, online or offline.
+    (``GOENV``), and ``$GOROOT/go.env`` whatever ``GOENV`` says, from which it takes a
+    variable that is unset or empty in its environment. ASH starts gosec with the
+    environment ``gosec_environment`` builds, as it does for KICS: ``GOPROXY=off``,
+    ``GOSUMDB=off``, ``GOTOOLCHAIN=local`` and ``GOENV=off``, with ``GOPRIVATE`` and
+    ``GONOPROXY`` set to ``none``, a pattern no module path matches, so that neither
+    list is taken from ``$GOROOT/go.env``, every other variable kept, and names
+    compared in upper case. So a scan downloads nothing, online or offline.
     ``gosec_go_work`` then keeps the go command from using a ``go.work`` above the
     target, whose ``use`` lines name directories outside it: when the target has no
     ``go.work`` of its own and a directory above it holds one, ``GOWORK=off`` is set,
@@ -548,32 +552,39 @@ def _names_module_directories(
 
 
 #: What ``gosec_environment`` sets for the go command gosec starts: no proxy, no
-#: checksum database, no toolchain download and no saved ``go env -w`` settings.
+#: checksum database, no toolchain download and no saved ``go env -w`` settings, and
+#: ``none``, a pattern no module path matches, for the two lists of modules the go
+#: command fetches from their version control repository whatever ``GOPROXY`` says:
+#: ``GONOPROXY``, which ``GOPRIVATE`` sets by default. The go command reads
+#: ``$GOROOT/go.env`` whatever ``GOENV`` says and takes a variable that is unset or
+#: empty in its environment from that file, so both lists are set and neither is
+#: taken from it.
 GOSEC_ENVIRONMENT: Dict[str, str] = {
     "GOPROXY": "off",
     "GOSUMDB": "off",
     "GOTOOLCHAIN": "local",
     "GOENV": "off",
+    "GOPRIVATE": "none",
+    "GONOPROXY": "none",
 }
-
-#: The lists of modules the go command fetches from their version control repository
-#: whatever ``GOPROXY`` says: ``GONOPROXY``, which ``GOPRIVATE`` sets by default.
-#: ``gosec_environment`` removes both.
-GOSEC_REMOVED_ENVIRONMENT = ("GOPRIVATE", "GONOPROXY")
 
 
 def gosec_environment(parent: Mapping[str, str]) -> Dict[str, str]:
     """The environment gosec runs with: ``parent``'s, with the go command's fetches off.
 
-    Every name that is ``GOPROXY``, ``GOSUMDB``, ``GOTOOLCHAIN``, ``GOENV``,
-    ``GOPRIVATE`` or ``GONOPROXY`` in upper case is removed first, and then
-    ``GOPROXY=off``, ``GOSUMDB=off``, ``GOTOOLCHAIN=local`` and ``GOENV=off`` are set.
-    Names are compared in upper case, because Windows folds the case of a variable's
-    name. ``parent`` is not changed.
+    Every name that is one of ``GOSEC_ENVIRONMENT``'s in upper case is removed first,
+    and then ``GOPROXY=off``, ``GOSUMDB=off``, ``GOTOOLCHAIN=local``, ``GOENV=off``,
+    ``GOPRIVATE=none`` and ``GONOPROXY=none`` are set. ``none`` is a pattern no module
+    path matches, so no module is fetched from its version control repository ahead of
+    ``GOPROXY``. The two lists are set because the go command reads ``$GOROOT/go.env``
+    whatever ``GOENV`` says and takes a variable that is unset or empty in its
+    environment from that file. Names are compared in upper case, because Windows folds
+    the case of a variable's name. ``parent`` is not changed.
     """
-    replaced = {*GOSEC_ENVIRONMENT, *GOSEC_REMOVED_ENVIRONMENT}
     env = {
-        name: value for name, value in parent.items() if name.upper() not in replaced
+        name: value
+        for name, value in parent.items()
+        if name.upper() not in GOSEC_ENVIRONMENT
     }
     env.update(GOSEC_ENVIRONMENT)
     return env
@@ -914,13 +925,14 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
                     "network call, ASH passes no -ai-api-* flag and never runs `go "
                     "mod download`, and the go command gosec starts runs with the "
                     "environment gosec_environment builds (GOPROXY=off, GOSUMDB=off, "
-                    "GOTOOLCHAIN=local, GOENV=off, with GOPRIVATE and GONOPROXY "
-                    "removed), so it fetches no module, checksum or toolchain; the "
-                    "module dependencies must already be in the local module cache or "
-                    "a vendor directory. Go's own telemetry upload runs only when the "
-                    "operator has turned it on with `go telemetry on`; no environment "
-                    "variable turns it off, and ASH leaves that setting to the "
-                    "operator"
+                    "GOTOOLCHAIN=local, GOENV=off, GOPRIVATE=none and GONOPROXY=none, "
+                    "a pattern no module path matches, set because the go command "
+                    "reads $GOROOT/go.env whatever GOENV says), so it fetches no "
+                    "module, checksum or toolchain; the module dependencies must "
+                    "already be in the local module cache or a vendor directory. "
+                    "Go's own telemetry upload runs only when the operator has "
+                    "turned it on with `go telemetry on`; no environment variable "
+                    "turns it off, and ASH leaves that setting to the operator"
                 ),
             ),
             output=opsf.OutputFacet(
