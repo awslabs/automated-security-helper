@@ -705,13 +705,17 @@
   `build_engine`. Nothing picks it unless the caller names it, and it is in neither
   `ContainerEngine` nor the runner candidates. A call that builds looks buildah up first,
   and a host without it exits 1 with a message that adds, on macOS and Windows, that
-  buildah runs on Linux only. buildah builds with `--layers` right after `build`, and a
-  custom containerfile adds `--pull=missing` because it starts from the image the first
-  build wrote. ASH adds no `--format`, `--isolation`, `--storage-driver` or `--root`, and
+  buildah runs on Linux only. buildah builds with `--layers --pull=missing` right after
+  `build`, for ASH's image and for a custom containerfile alike: the pull policy is named
+  because the default of `buildah build --pull` differs between releases, and a custom
+  containerfile starts from the image the first build wrote. ASH adds no `--format`,
+  `--isolation`, `--storage-driver` or `--root`, and
   `OCI_RUNNER_WRAPPER` prefixes the buildah and podman calls alike. buildah runs nothing,
   so podman runs the scan. A call that builds and runs and names no runner tries podman
   first, and a run engine other than podman, named or found, is refused with exit 3
-  before anything is built. After the build ASH asks podman whether it holds the image
+  before anything is built; `run_ash_scan` refuses a named one before it clears the
+  previous run's output, and removes the containers an earlier run left through podman,
+  the runtime that run starts its container in. After the build ASH asks podman whether it holds the image
   that the run will take (`podman image exists`), and when it does not, ASH exits 1 with a
   message that names another user, another `storage.conf` and a wrapper on one side only.
   `--no-run` builds with buildah alone and looks up no run engine. `.ash.lock` holds the

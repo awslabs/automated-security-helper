@@ -17,6 +17,11 @@ A pin that is a member of the extra must also belong to a scanner whose tier is
 ``alpha``. Promoting a scanner is a one-line tier edit in ``alpha.py``, so a promoted
 scanner turns this gate red until its pin leaves the extra.
 
+The gate reads every scanner the alpha module declares, whatever its tier, and so do
+the pin sweeps in ``test_register_bindings.py`` (``python_scanner_names``): a promoted
+scanner stays in both lists with exactly one pin, excluded from the extra, and a state
+one file accepts the other accepts.
+
 The gate is one function, :func:`problems`, run over the real manifests (all green) and
 over planted facts (each defect flagged, each clean sibling, differing only in the flagged
 property, accepted). A gate that has only ever read green data could be flagging nothing.
@@ -29,6 +34,11 @@ note, so on real data the program name is what the rule checks, and the planted 
 build their facts directly to show the note check can fire. When the install-package
 facets carry a hint for these tools, this rule should read that instead.
 
+The bound of a pin's python marker is read by the reader in
+``tests/utils/python_bounds.py``, which ``test_register_bindings.py`` checks with
+planted texts in both directions, and the gate compares it with the bound of the
+interpreter request the installer derives for the scanner.
+
 The last test holds the sync script's rendering equal to what pyproject.toml carries, so
 the register, the script and the extra cannot say three things.
 """
@@ -37,7 +47,6 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
-import re
 import sys
 import tomllib
 from pathlib import Path
@@ -53,6 +62,7 @@ from automated_security_helper.base.plugin_manifest import PluginTier
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.plugin_manifests import alpha, scanner_manifests
 from tests.utils.planted_host import hosted_on
+from tests.utils.python_bounds import pin_row, python_bounds_for, python_upper_bound
 from tests.utils.scanner_enumeration import load_scanner_universe
 
 pytestmark = pytest.mark.unit
@@ -108,18 +118,12 @@ class Facts:
     prerequisites_note: str = ""
     #: What the scanner itself installs with its tool (``uv tool install --with``).
     with_dependencies: tuple[str, ...] = ()
-    #: The ``X.Y`` upper bound of each of the scanner's Python PIN rows.
+    #: The ``X.Y`` upper bound of the interpreter request the installer derives for
+    #: the scanner: the PIN rows that apply to its tool constraint, combined. Empty
+    #: when the request has no strict upper bound.
     python_bounds: frozenset[Optional[str]] = frozenset()
     #: Whether the scanner reports itself unsupported on Windows.
     unsupported_on_windows: bool = False
-
-
-def python_upper_bound(text: str) -> Optional[str]:
-    """The ``X.Y`` in a ``<X.Y`` bound, whether it is written in a request such as
-    ``>=3.10,<3.14`` or in a marker such as ``python_version < '3.14'``; None when
-    the text has no strict upper bound."""
-    match = re.search(r"(?<![<>=!~])<\s*'?(\d+\.\d+)", text)
-    return match.group(1) if match else None
 
 
 def membership_problems(
@@ -263,17 +267,15 @@ def real_facts(manifest, context) -> Facts:
     runtime = facets.runtime
     with_dependencies: tuple[str, ...] = ()
     unsupported_on_windows = False
+    python_bounds: frozenset[Optional[str]] = frozenset()
     if runtime.kind in PIN_RUNTIME:
         instance = cls(context=context)
         with_dependencies = tuple(instance._get_tool_with_dependencies() or ())
+        python_bounds = python_bounds_for(
+            facets.runtime_compat, instance._get_tool_version_constraint()
+        )
         with hosted_on("windows"):
             unsupported_on_windows = instance.unsupported_platform_reason() is not None
-    python_bounds = frozenset(
-        python_upper_bound(row.runtime_request)
-        for row in facets.runtime_compat.rows
-        if row.runtime is opsf.RuntimeName.PYTHON
-        and row.resolution is opsf.CompatResolution.PIN
-    )
     return Facts(
         name=manifest.name,
         tier=manifest.tier,
@@ -541,22 +543,49 @@ def test_a_planted_defect_is_flagged_for_only_the_reason_it_plants() -> None:
     assert len(found) == 1, found
 
 
-@pytest.mark.parametrize(
-    ("text", "bound"),
-    [
-        ("python_version < '3.14'", "3.14"),
-        (">=3.10,<3.14", "3.14"),
-        (">=3.10,<3.15", "3.15"),
-        (">=3.10", None),
-        ("<=3.13", None),
-        ("python_version >= '3.10'", None),
-        ("", None),
-    ],
-)
-def test_the_python_bound_reader_has_controls_in_both_directions(
-    text: str, bound: Optional[str]
-) -> None:
-    assert python_upper_bound(text) == bound
+def test_the_gate_reads_the_bound_the_installer_derives() -> None:
+    """A stale row, one that no longer applies to the scanner's tool constraint, asks
+    for nothing, so the gate agrees with the bound the installer derives rather than
+    with every row: a marker that matches the row that applies is sound beside a stale
+    one, and a marker with only stale rows behind it has no compat row."""
+    constraint = "==2.6.1"
+    two_apply = opsf.RuntimeCompatFacet(
+        rows=(pin_row(">=3.10,<3.15"), pin_row(">=3.10,<3.14", ">=2"))
+    )
+    one_stale = opsf.RuntimeCompatFacet(
+        rows=(pin_row(">=3.10,<3.14"), pin_row(">=3.10,<3.11", "<2.5"))
+    )
+    only_stale = opsf.RuntimeCompatFacet(rows=(pin_row(">=3.10,<3.11", "<2.5"),))
+
+    assert python_bounds_for(two_apply, constraint) == frozenset({"3.14"})
+    assert python_bounds_for(one_stale, constraint) == frozenset({"3.14"})
+    assert python_bounds_for(only_stale, constraint) == frozenset()
+
+    pins = (_pin(python_marker=_PYTHON_MARKER),)
+    beside_a_stale_row = _facts(
+        pins=pins, python_bounds=python_bounds_for(one_stale, constraint)
+    )
+    behind_only_stale_rows = _facts(
+        pins=pins, python_bounds=python_bounds_for(only_stale, constraint)
+    )
+
+    assert problems(beside_a_stale_row, _TOOLS) == []
+    found = problems(behind_only_stale_rows, _TOOLS)
+    assert any("has no compat row" in problem for problem in found), found
+
+
+@pytest.mark.parametrize("tier", list(PluginTier), ids=lambda tier: tier.value)
+def test_the_gate_requires_one_pin_at_every_tier(tier: PluginTier) -> None:
+    """One rule for both files: the alpha module's Python scanners are read whatever
+    their tier (``python_scanner_names`` in ``test_register_bindings.py``), so a
+    promoted scanner keeps exactly one pin, excluded from the extra. An excluded pin is
+    sound at every tier, and no pin and a second pin are flagged at every tier."""
+    two_pins = (_held(), _held(distribution="other-tool"))
+
+    assert problems(_facts(tier=tier, pins=(_held(),)), _TOOLS) == []
+    for pins in ((), two_pins):
+        found = problems(_facts(tier=tier, pins=pins), _TOOLS)
+        assert any("exactly one PyPI pin" in each for each in found), (tier, found)
 
 
 # ---------------------------------------------------------------------------

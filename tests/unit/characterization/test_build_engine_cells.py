@@ -23,7 +23,7 @@ import pytest
 
 from automated_security_helper.core.enums import BuildEngine
 from automated_security_helper.interactions import run_ash_container as rac
-from tests.unit.characterization._harness import LaunchRecord
+from tests.unit.characterization._harness import Exit, LaunchRecord
 from tests.unit.characterization._run_ash_container_double import (
     CUSTOM_CONTAINERFILE,
     FROZEN_NOW,
@@ -119,6 +119,7 @@ def _build(*, tag: str = IMAGE, target: str = "non-root") -> List[str]:
         "<BIN>/buildah",
         "build",
         "--layers",
+        "--pull=missing",
         "--build-arg",
         f"UID={HOST_UID}",
         "--build-arg",
@@ -358,6 +359,56 @@ def test_the_runner_engine_does_not_start_buildah_when_buildah_is_installed(char
     ]
     assert "--layers" not in _launched(char)[0][1]
     assert docker.images == {IMAGE}
+
+
+# ---------------------------------------------------------------------------
+# A build that fails
+# ---------------------------------------------------------------------------
+
+
+def test_a_failed_base_build_asks_podman_nothing(char):
+    """A failed build starts nothing after it: podman is not asked whether it holds
+    the image, and no container runs."""
+    store: Set[str] = set()
+    podman = RuntimeDouble(store=store)
+    buildah = BuildahDouble(
+        store=store,
+        build=Exit(1, stderr="buildah: the base image could not be pulled\n"),
+    )
+    _host(char, {"buildah": buildah, "podman": podman})
+
+    outcome = _run(char, build=True, run=True, build_engine=BuildEngine.BUILDAH)
+
+    assert outcome["returncode"] != 0
+    assert outcome["container_was_started"] is False
+    assert [tool for tool, _argv in _launched(char)] == ["buildah"]
+    assert store == set()
+    assert podman.images == set()
+
+
+def test_a_failed_custom_build_leaves_the_base_image_and_starts_nothing_else(char):
+    """The custom file fails to build on a base image that was built: that image stays
+    in the store, and neither ``image exists`` nor ``run`` starts."""
+    store: Set[str] = set()
+    buildah = BuildahDouble(
+        store=store,
+        custom_build=Exit(1, stderr="buildah: the custom file could not be built\n"),
+    )
+    _host(char, {"buildah": buildah, "podman": RuntimeDouble(store=store)})
+    char.write_source({"Containerfile": CUSTOM_CONTAINERFILE}, root=char.tmp / "custom")
+
+    outcome = _run(
+        char,
+        build=True,
+        run=True,
+        build_engine=BuildEngine.BUILDAH,
+        custom_containerfile=str(char.tmp / "custom" / "Containerfile"),
+    )
+
+    assert outcome["returncode"] != 0
+    assert outcome["container_was_started"] is False
+    assert [tool for tool, _argv in _launched(char)] == ["buildah", "buildah"]
+    assert store == {CI_IMAGE}
 
 
 # ---------------------------------------------------------------------------

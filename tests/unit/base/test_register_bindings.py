@@ -23,6 +23,7 @@ import importlib
 import inspect
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock
 
@@ -35,10 +36,11 @@ from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.base.plugin_manifest import PluginTier
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.core import enums
-from automated_security_helper.plugin_manifests import scanner_manifests
+from automated_security_helper.plugin_manifests import alpha, scanner_manifests
 from automated_security_helper.utils import tool_downloads as td
 from automated_security_helper.utils.install_providers import INSTALL_PROVIDERS
 from tests.utils.planted_host import plant_host
+from tests.utils.python_bounds import derived_python_bound, pin_row, python_upper_bound
 from tests.utils.scanner_enumeration import load_scanner_universe
 
 pytestmark = pytest.mark.unit
@@ -112,22 +114,56 @@ _PIN_RUNTIME = {
 }
 
 
-def _alpha_python_scanners() -> list[str]:
-    alpha = {m.name for m in scanner_manifests() if m.tier is PluginTier.ALPHA}
+def python_scanner_names(manifests, facets_by_name) -> list[str]:
+    """The scanners the pin sweeps read: the ones in *manifests* (the alpha module's)
+    whose tool is a PyPI distribution, whatever their tier.
+
+    Promoting a scanner is a one-line tier edit in ``alpha.py``. Its manifest stays
+    where it is and its pin stays, excluded from the alpha extra, so the tier is not
+    read here: a promoted scanner is still swept, with exactly one pin. The admission
+    gate (``test_alpha_extra_totality.py``) reads the same list the same way, so a
+    state one file accepts the other accepts.
+    """
     return sorted(
-        name
-        for name, facets in _facets_by_name().items()
-        if name in alpha and facets.runtime.kind in _PIN_RUNTIME
+        manifest.name
+        for manifest in manifests
+        if manifest.name in facets_by_name
+        and facets_by_name[manifest.name].runtime.kind in _PIN_RUNTIME
     )
 
 
-_ALPHA_PYTHON = _alpha_python_scanners()
+_ALPHA_PYTHON = python_scanner_names(alpha.MANIFESTS, _facets_by_name())
 
 
 def test_the_pin_sweep_covers_the_two_alpha_python_scanners() -> None:
-    """A sweep over an empty list would pass whatever the register held."""
+    """A sweep over an empty or shrunken list would pass whatever the register held.
+    The two are a floor, not an equality, as the admission gate's list is: admitting a
+    Python scanner adds a name to the list, and promoting one keeps its name in it."""
     assert not _REMAINING_LOAD_ERRORS, _REMAINING_LOAD_ERRORS
-    assert _ALPHA_PYTHON == ["ferret-scan", "guarddog"]
+    assert {"ferret-scan", "guarddog"} <= set(_ALPHA_PYTHON), _ALPHA_PYTHON
+
+
+def _planted_scanner(kind: opsf.RuntimeKind) -> SimpleNamespace:
+    """What the sweep reads of a scanner's facets: the kind of its runtime."""
+    return SimpleNamespace(runtime=SimpleNamespace(kind=kind))
+
+
+@pytest.mark.parametrize("tier", list(PluginTier), ids=lambda tier: tier.value)
+def test_the_pin_sweep_list_does_not_depend_on_the_tier(tier: PluginTier) -> None:
+    """Promoting a scanner is a tier edit that leaves its manifest in the alpha module
+    and its pin in the register, excluded from the extra. The sweeps read the Python
+    scanners that module declares at every tier, as the admission gate does, so a
+    promoted scanner is still swept. A scanner whose tool is not a PyPI distribution,
+    and one with no facets, are left out at every tier."""
+    facets = {
+        "planted-uv": _planted_scanner(opsf.RuntimeKind.UV_PYTHON),
+        "planted-pypi": _planted_scanner(opsf.RuntimeKind.PYPI_PACKAGE),
+        "planted-binary": _planted_scanner(opsf.RuntimeKind.PINNED_BINARY),
+    }
+    names = ("planted-uv", "planted-pypi", "planted-binary", "planted-bare")
+    manifests = [SimpleNamespace(name=name, tier=tier) for name in names]
+
+    assert python_scanner_names(manifests, facets) == ["planted-pypi", "planted-uv"]
 
 
 @pytest.mark.parametrize("name", _ALPHA_PYTHON)
@@ -172,20 +208,6 @@ def test_a_pins_with_requirements_are_the_scanners_with_dependencies(
     assert pin.with_requirements == tuple(instance._get_tool_with_dependencies() or ())
 
 
-def python_upper_bound(text: str) -> Optional[str]:
-    """The ``X.Y`` of the smallest ``<X.Y`` bound in *text*, written as a request
-    (``>=3.10,<3.14``) or as a marker (``python_version < '3.14'``); the bounds are
-    compared as numbers. None when the text has no strict upper bound."""
-    bounds = [
-        (int(major), int(minor))
-        for major, minor in re.findall(r"(?<![<>=!~])<\s*'?(\d+)\.(\d+)", text)
-    ]
-    if not bounds:
-        return None
-    major, minor = min(bounds)
-    return f"{major}.{minor}"
-
-
 @pytest.mark.parametrize(
     ("text", "bound"),
     [
@@ -208,38 +230,17 @@ def test_the_python_bound_reader_has_controls_in_both_directions(
     assert python_upper_bound(text) == bound
 
 
-def derived_python_bound(
-    facet: opsf.RuntimeCompatFacet, constraint: Optional[str]
-) -> Optional[str]:
-    """The upper bound of the interpreter request a scanner with the compatibility
-    rows *facet* and the tool constraint *constraint* hands to ``uv``: the request the
-    installer derives, read for its smallest bound."""
-    request = facet.pin_request(opsf.RuntimeName.PYTHON, constraint)
-    return python_upper_bound(request or "")
-
-
-def _pin_row(request: str, tool_versions: str = "") -> opsf.RuntimeCompatRow:
-    """A PIN row asking for the interpreter *request* on the tool versions it names."""
-    return opsf.RuntimeCompatRow(
-        runtime=opsf.RuntimeName.PYTHON,
-        tool_versions=tool_versions,
-        runtime_request=request,
-        resolution=opsf.CompatResolution.PIN,
-        reason="a planted row",
-    )
-
-
 def test_the_derived_bound_is_the_one_the_installer_asks_uv_for() -> None:
     """The installer keeps the PIN rows that apply to the scanner's tool constraint and
     combines their requests. Two applicable rows are one bound, the smaller, and a row
     that no longer applies asks for nothing."""
     two_apply = opsf.RuntimeCompatFacet(
-        rows=(_pin_row(">=3.10,<3.15"), _pin_row(">=3.10,<3.14", ">=2"))
+        rows=(pin_row(">=3.10,<3.15"), pin_row(">=3.10,<3.14", ">=2"))
     )
     one_stale = opsf.RuntimeCompatFacet(
-        rows=(_pin_row(">=3.10,<3.14"), _pin_row(">=3.10,<3.11", "<2.5"))
+        rows=(pin_row(">=3.10,<3.14"), pin_row(">=3.10,<3.11", "<2.5"))
     )
-    only_stale = opsf.RuntimeCompatFacet(rows=(_pin_row(">=3.10,<3.11", "<2.5"),))
+    only_stale = opsf.RuntimeCompatFacet(rows=(pin_row(">=3.10,<3.11", "<2.5"),))
 
     assert derived_python_bound(two_apply, "==2.6.1") == "3.14"
     assert derived_python_bound(one_stale, "==2.6.1") == "3.14"
@@ -546,7 +547,9 @@ def _host_match_of(which: str) -> type:
 #: matched opensuse, and ``versions="3.24"`` made every prefix one character long, so
 #: alpine 3.18 matched the prefix ``3``. ``arches`` is recorded and never matched, but a
 #: string there reads as a run of one-character architectures, so it is held to the
-#: same shape.
+#: same shape. A blank id is refused too, and so is no id at all: ``ids=("",)`` would
+#: match every host whose id is blank, the ``("", "")`` row of the host table above,
+#: and ``ids=()`` would match no host.
 _REFUSED_HOST_MATCHES = {
     "ids as a string that holds another id": (
         {"ids": "ubuntu-core"},
@@ -561,6 +564,9 @@ _REFUSED_HOST_MATCHES = {
         "tuple of strings",
     ),
     "ids as a list": ({"ids": ["ubuntu"]}, "tuple of strings"),
+    "an id that is blank": ({"ids": ("",)}, "no id is blank"),
+    "a blank id beside a real one": ({"ids": ("debian", " ")}, "no id is blank"),
+    "no id at all": ({"ids": ()}, "at least one id"),
     "versions as a list": (
         {"ids": ("alpine",), "versions": ["3.24"]},
         "tuple of strings",
