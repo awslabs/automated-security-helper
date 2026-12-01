@@ -23892,9 +23892,10 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     )
     assert_on_page(
         GOSEC_PLUGIN,
-        "`go env -w` settings are not read, so a `GOMODCACHE` or `GOPATH` set only that way "
-        "has to be set in the environment instead, and a `go` line in `go.mod` that is "
-        "newer than the installed Go needs that Go installed.",
+        "A `go` line in `go.mod` that is newer than the installed Go needs that Go "
+        "installed. In a run without `--sandbox`, `go env -w` settings are not read, "
+        "so a `GOMODCACHE` or `GOPATH` set only that way has to be set in the "
+        "environment instead.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23994,6 +23995,12 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
             "In a run without `--sandbox`, a `go.work` in a directory above the "
             "scanned tree is not used: when the tree has no `go.work` of its own, ASH "
             "runs the `go` command with `GOWORK=off`."
+        ),
+        (
+            "A `go` line newer than the installed Go needs that Go installed. In a "
+            "run without `--sandbox`, `go env -w` settings are not read, so a "
+            "`GOMODCACHE` or `GOPATH` set only that way has to be set in the "
+            "environment instead."
         ),
     ):
         assert _normalize(sentence) in readme, (
