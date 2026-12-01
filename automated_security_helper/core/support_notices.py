@@ -15,6 +15,11 @@ turns a matched row into text:
 * A row prints once per run, whether it is raised at the start or where a decision is
   made. The ids already shown are an input, so a caller that knows another process
   showed them can leave them out.
+* The notices an engine records are its own. Each engine run records into a scope of
+  the run's sink (:func:`engine_run_scope`): the rows raised at the start, and the rows
+  raised while that engine ran. A row that another engine of the same process raised,
+  such as another project of a workspace, is not in its results. The scope leaves
+  printing to the run, so a row still prints once however many engines raise it.
 
 The upgrade paths a notice offers carry commands in the CLI text only. A command can
 name the interpreter by its path under the user's home, so it is never in a log record
@@ -68,6 +73,7 @@ __all__ = [
     "command_lines",
     "current_sink",
     "docs_url",
+    "engine_run_scope",
     "express_unavailable_text",
     "found_for",
     "installed_version",
@@ -526,23 +532,49 @@ class SupportNoticeSink:
     *shown* is the ids a caller knows were shown already. A row in it is not printed
     here but is still recorded for the results and still counts for the end-of-run line.
     One lock covers the sink, because scanners raise rows from worker threads.
+
+    A sink made with a *parent* is a scope of the parent's run (:meth:`scope`). It
+    records the rows raised in the scope, so its :meth:`records` are those and no
+    others, and it leaves printing and the shown ids to the run's own sink: a row
+    prints once in the run however many scopes raise it, and an unsupported row
+    raised in a scope counts for the end-of-run line of the run. It writes through the
+    emitter of its parent and takes the parent's lock.
     """
 
     def __init__(
-        self, shown: Iterable[str] = (), emitter: Emitter | None = None
+        self,
+        shown: Iterable[str] = (),
+        emitter: Emitter | None = None,
+        *,
+        parent: SupportNoticeSink | None = None,
     ) -> None:
-        self._lock = threading.RLock()
+        self._parent = parent
+        self._lock = parent._lock if parent is not None else threading.RLock()
         self._shown: set[str] = set(shown)
         self._seen: set[str] = set()
         self._entries: list[_Entry] = []
         self._unsupported = False
-        self._emitter: Emitter = emitter if emitter is not None else LogEmitter()
+        self._refusals_said: set[str] = set()
+        if emitter is not None:
+            self._emitter: Emitter = emitter
+        elif parent is not None:
+            self._emitter = parent._emitter
+        else:
+            self._emitter = LogEmitter()
+
+    def _run_sink(self) -> SupportNoticeSink:
+        """The sink of the run: this one, or the first ancestor that has no parent."""
+        sink = self
+        while sink._parent is not None:
+            sink = sink._parent
+        return sink
 
     @property
     def shown(self) -> frozenset[str]:
-        """The row ids shown: the ones given, and the ones printed here."""
-        with self._lock:
-            return frozenset(self._shown)
+        """The row ids shown in the run: the ones given, and the ones printed."""
+        run = self._run_sink()
+        with run._lock:
+            return frozenset(run._shown)
 
     @property
     def unsupported_raised(self) -> bool:
@@ -551,8 +583,43 @@ class SupportNoticeSink:
             return self._unsupported
 
     def mark_shown(self, ids: Iterable[str]) -> None:
+        run = self._run_sink()
+        with run._lock:
+            run._shown.update(ids)
+
+    def scope(self) -> SupportNoticeSink:
+        """A scope of this run for one engine to record into.
+
+        It starts with the rows this sink raised at the start of the run, which every
+        engine of the run reports, and none of the rows raised where a decision was
+        made, which belong to the engines that reached the decision.
+        """
+        scope = SupportNoticeSink(parent=self)
         with self._lock:
-            self._shown.update(ids)
+            for entry in self._entries:
+                if entry.raised == "start":
+                    scope._seen.add(entry.evaluation.row.id)
+                    scope._entries.append(entry)
+                    if entry.evaluation.row.level.value == "unsupported":
+                        scope._unsupported = True
+        return scope
+
+    def _first_to_show(self, row_id: str) -> bool:
+        """Take the right to print *row_id*: True for the first taker in the run."""
+        run = self._run_sink()
+        with run._lock:
+            if row_id in run._shown:
+                return False
+            run._shown.add(row_id)
+            return True
+
+    def _note_unsupported(self) -> None:
+        """Say that an unsupported row was raised, here and in every sink above."""
+        with self._lock:
+            sink: SupportNoticeSink | None = self
+            while sink is not None:
+                sink._unsupported = True
+                sink = sink._parent
 
     def raise_notices(
         self,
@@ -565,7 +632,8 @@ class SupportNoticeSink:
 
         *raised* is ``start`` or ``decision``, and is kept with the record. *found* has
         the text a row found, by row id. A row raised before is neither printed nor
-        recorded again, whatever moment it came at the second time.
+        recorded again, whatever moment it came at the second time. In a scope, "before"
+        is in the scope for the record and in the run for the printing.
         """
         found = found or {}
         printed: list[Evaluation] = []
@@ -579,10 +647,9 @@ class SupportNoticeSink:
                     self._seen.add(row.id)
                     self._entries.append(_Entry(evaluation, raised, found.get(row.id)))
                 if row.level.value == "unsupported":
-                    self._unsupported = True
-                if row.id in self._shown:
+                    self._note_unsupported()
+                if not self._first_to_show(row.id):
                     continue
-                self._shown.add(row.id)
                 printed.append(evaluation)
                 if row.level.value == "polyfilled":
                     polyfilled.append(evaluation)
@@ -691,6 +758,8 @@ def run_support_notices(
 
     A run inside another run's context (the MCP server hosts several, and a library
     caller may nest one) joins the sink already bound: one run prints each row once.
+    What each engine of the run records is a separate matter, settled by
+    :func:`engine_run_scope`.
     """
     existing = _SINK.get()
     if existing is not None:
@@ -698,6 +767,33 @@ def run_support_notices(
         yield existing
         return
     sink = SupportNoticeSink(shown=shown, emitter=emitter)
+    token = _SINK.set(sink)
+    try:
+        yield sink
+    finally:
+        _SINK.reset(token)
+
+
+@contextlib.contextmanager
+def engine_run_scope() -> Iterator[SupportNoticeSink]:
+    """Bind the sink one engine run records into, and take it off when the run ends.
+
+    Inside a run (:func:`run_support_notices`) the engine records into a scope of the
+    run's sink: the rows raised at the start of the run, and the rows raised while
+    this engine runs. The other engines of the process share the run's sink, and each
+    gets a scope of its own, so the results of one project of a workspace do not hold
+    a row that only another project reached, nor the text it found there. Printing is
+    still the run's: a row prints once however many scopes raise it.
+
+    With no run sink bound (a library caller that started the scan without the CLI's
+    run), the scope is a sink of its own that prints as a run does, so a scan records
+    the rows it raised and prints each once, however it was started.
+
+    Threads of the engine read the scope the way they read the run's sink: through a
+    copy of the context they were started from, as the scan's own pools take it.
+    """
+    run = _SINK.get()
+    sink = run.scope() if run is not None else SupportNoticeSink()
     token = _SINK.set(sink)
     try:
         yield sink

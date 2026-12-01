@@ -1062,12 +1062,14 @@ class ScanExecutionEngine:
 
         Only a run that scans writes them, so a report over saved results keeps what
         those results recorded, and a run that raised nothing leaves the field absent.
-        The notices are the run's sink's (core/support_notices.py): the rows raised at
-        the start, and, when this is called again as the scan phase ends, the rows
-        raised where a decision was made. Each call writes all of them, in the order
-        raised, over what the last call wrote. The results model refuses a notice
-        whose text names a path on this machine; the scan is never failed over its own
-        notice, so the refusal leaves the field as it was.
+        The notices are those of this engine run's own scope of the run's sink
+        (``execute_phases`` binds it; core/support_notices.py): the rows raised at the
+        start, and, when this is called again as the scan phase ends, the rows raised
+        where a decision was made while this engine ran. A row that another engine of
+        the process raised, such as another project of a workspace, is not among them.
+        Each call writes all of them over what the last call wrote. The results model
+        refuses a notice whose text names a path on this machine; the scan is never
+        failed over its own notice, so the refusal leaves the field as it was.
         """
         if ExecutionPhase.SCAN not in ordered_phases:
             return
@@ -1092,6 +1094,10 @@ class ScanExecutionEngine:
     ) -> AshAggregatedResults:
         """Execute the specified phases in the correct order.
 
+        The phases run in a recording scope of their own for the support notices
+        (core/support_notices.py), so the results hold the notices of this run and not
+        those another engine of the process raised.
+
         Args:
             phases (List[ExecutionPhase], optional): The phases to execute.
                 Defaults to DEFAULT_EXECUTION_PHASES: convert, scan and report.
@@ -1102,6 +1108,16 @@ class ScanExecutionEngine:
         Returns:
             AshAggregatedResults: The results of the scan.
         """
+        from automated_security_helper.core import support_notices
+
+        with support_notices.engine_run_scope():
+            return self._execute_phases(phases)
+
+    def _execute_phases(
+        self,
+        phases: List[ExecutionPhase] | None = None,
+    ) -> AshAggregatedResults:
+        """The phases of :meth:`execute_phases`, inside the engine's recording scope."""
         if phases is None:
             phases = list(DEFAULT_EXECUTION_PHASES)
         ASH_LOGGER.debug(

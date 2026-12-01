@@ -864,6 +864,77 @@ class TestTheSinkBelongsToTheRun:
         assert [record.id for record in first.records()] == [CPU]
         assert second.records() == []
 
+
+class TestAnEngineRecordsIntoAScopeOfTheRun:
+    def test_the_scope_is_a_sink_of_its_own_and_the_runs_comes_back(self):
+        n = notices()
+
+        with n.run_support_notices(emitter=Recorder()) as run:
+            with n.engine_run_scope() as scope:
+                assert scope is not run
+                assert n.current_sink() is scope
+            assert n.current_sink() is run
+
+        assert n.current_sink() is None
+
+    def test_it_holds_the_rows_raised_at_the_start_and_none_raised_at_a_decision(self):
+        n = notices()
+        before = planted_evaluation(a_degraded_row_without_cli("host.test.before"))
+        inside = planted_evaluation(a_degraded_row_without_cli("host.test.inside"))
+
+        with n.run_support_notices(emitter=Recorder()) as run:
+            run.raise_notices([cpu_evaluation()], raised="start")
+            run.raise_notices([before], raised="decision")
+            with n.engine_run_scope() as scope:
+                assert [record.id for record in scope.records()] == [CPU]
+                scope.raise_notices([inside], raised="decision")
+                assert [record.id for record in scope.records()] == [
+                    CPU,
+                    "host.test.inside",
+                ]
+
+            assert [record.id for record in run.records()] == [CPU, "host.test.before"]
+
+    def test_two_scopes_that_raise_one_row_print_it_once_and_each_records_it(self):
+        n = notices()
+        recorder = Recorder()
+        evaluation = planted_evaluation(a_degraded_row_without_cli())
+
+        with n.run_support_notices(emitter=recorder) as run:
+            with n.engine_run_scope() as one:
+                printed = one.raise_notices([evaluation], raised="decision")
+            with n.engine_run_scope() as two:
+                printed_again = two.raise_notices([evaluation], raised="decision")
+
+        assert (printed, printed_again) == ((evaluation,), ())
+        assert len(recorder.texts("log")) == 1
+        assert run.shown == frozenset({evaluation.row.id})
+        assert [record.id for record in one.records()] == [evaluation.row.id]
+        assert [record.id for record in two.records()] == [evaluation.row.id]
+
+    def test_an_unsupported_row_raised_in_a_scope_counts_for_the_run(self):
+        n = notices()
+
+        with n.run_support_notices(emitter=Recorder()) as run:
+            with n.engine_run_scope() as scope:
+                scope.raise_notices([cpu_evaluation()], raised="decision")
+                assert scope.unsupported_raised is True
+
+            assert run.unsupported_raised is True
+
+    def test_with_no_run_sink_bound_the_scope_prints_as_a_run_does(self, capsys):
+        n = notices()
+        assert n.current_sink() is None
+
+        with n.engine_run_scope() as scope:
+            scope.raise_notices([cpu_evaluation()], raised="decision")
+            scope.raise_notices([cpu_evaluation()], raised="decision")
+            assert [record.id for record in scope.records()] == [CPU]
+
+        said = " ".join(capsys.readouterr().err.split())
+        assert said.count("unsupported configuration:") == 1, said
+        assert n.current_sink() is None
+
     def test_a_thread_started_without_the_context_has_no_sink(self):
         n = notices()
         seen: list[object] = []
