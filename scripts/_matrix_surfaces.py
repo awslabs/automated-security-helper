@@ -19,25 +19,37 @@ What each cell is read from
   inputs are the ``required`` list of its input schema. A row key holds no underscore, so
   a tool is keyed with hyphens and the "Call name" column holds the name a client passes.
 * Agent platforms: one row for each backend in the plugin builder's registry. What a
-  backend adds is read from its class variables (``MCP``, ``SKILL``, ``COMMANDS`` and the
-  rest of ``SECTION_WORDS``). Whether its output carries an MCP server entry is read
-  from the same variables: an ``MCP`` section does, and so does an ``MCPB_BUNDLE`` that
-  declares a server entry point. Its validator CLIs come from ``CLI_TOOLS``, and
-  whether it is a skill release from its format's ``is_format_only_release``. The
-  display name and the note of a platform are written once, in ``AGENT_DISPLAY``, and a
-  backend with no entry there, or an entry with no backend, is refused.
+  backend adds is read from the section class variables that ``BaseBackend`` declares,
+  every one of them: ``read_section_names`` reads them from its annotations, so a section
+  the builder gains is read the day it appears. Each is worded in ``SECTION_WORDS``
+  (``MCP``, ``SKILL``, ``COMMANDS`` and the rest) or left out of the row, with its
+  reason, in ``NOT_SHOWN``, and a section set on a backend that is in neither is
+  refused. Whether its output carries an MCP server entry is read from the same
+  variables: an ``MCP`` section does, and so does an ``MCPB_BUNDLE`` that declares a
+  server entry point. Its validator CLIs come from ``CLI_TOOLS``, and whether it is a
+  skill release from its format's ``is_format_only_release``. The display name and the
+  note of a platform are written once, in ``AGENT_DISPLAY``, and a backend with no entry
+  there, or an entry with no backend, is refused.
 * Output formats: the ``ExportFormat`` enum and the reporter registry. Every format needs
   a reporter, except the ones the code says no reporter writes, and every reporter needs
   a format; the reporters of a plugin module are the ones that load only when the
-  configuration lists their module.
+  configuration lists their module, and one of those that is also off by default writes
+  nothing until it is turned on as well, which its cell says.
 * MCP deployments: four declared ways to run the server (``DEPLOYMENTS``), each with its
   transport, how it starts and where its scanner set comes from. The scanner set of the
   uvx row is the install route reader's answer for a Linux x86-64 host in local mode with
   the extras the agent plugin's uvx entry names and no scanner tools, so the count and
   the names are never worded here. Every fact taken from a text of the repository (the
   validation steps, the AWS stacks, the sentence that the uvx install brings no scanner
-  tools) is a ``Cited`` fact: the collector reads the file and refuses to build while the
-  sentence is gone.
+  tools, the places that define the ``--transport`` option and the ``ASH_MCP_TRANSPORT``
+  variable) is a ``Cited`` fact: the collector reads the file and refuses to build while
+  the sentence is gone. A fact about the code, the CI workflows, the CDK app or the
+  transpiler is read under ``code_root`` (the tree these scripts run from, which is
+  where the rows come from) and a fact about a page of the docs under the docs tree the
+  collector was given, which the gate may take from another tree. A deployment with no
+  facts, and facts for no deployment, are refused. The default transport is read from the
+  code, and it has to be the transport of every deployment the MCP install validation
+  runs, because that validation names none.
 
 Where the data comes from, in one place
 ---------------------------------------
@@ -58,13 +70,22 @@ The second sources
 ------------------
 The page is rendered from the same rows a matrix holds, so a dropped row would be missing
 from the page and from the check that compares the page with the rows. A second source
-reads the same enumeration from somewhere else (the reporter registry for the formats,
-the syntax tree of the MCP server for the tools, the transpiler's registry for the
-backends) and the docs gate compares it with the committed page. The gate fails a second
-source whose matrix no registered page renders, so ``second_sources_for`` offers a source
-only for a matrix some page renders, and ``rendered_matrices`` reads that from the
-destination registry when the gate asks. The deployments have no second source: their
-rows are declared, not enumerated.
+reads the enumeration again (the reporter registry for the formats, the syntax tree of
+the MCP server for the tools, the ``Transport`` enum for the transports, the transpiler's
+registry for the backends) and the docs gate compares it with the committed page. The
+gate fails a second source whose matrix no registered page renders, so
+``second_sources_for`` offers a source only for a matrix some page renders, and
+``rendered_matrices`` reads that from the destination registry when the gate asks. The
+deployments have no second source: their rows are declared, not enumerated.
+
+What a second source catches depends on what it reads. The tools' source parses the
+syntax tree of the MCP server and the formats' source reads the reporter registry, so
+each is a list the rows are not built from, and a tool or a reporter that goes missing
+from one side shows up as a difference. The transports' source walks the same enum the
+rows are built from and the backends' source asks the same registry, so those two catch
+a renderer or a committed page that drops or adds a row, and they cannot catch a member
+the enum or the registry itself lacks (a backend module that fails to register is
+missing from both lists).
 
 Limits
 ------
@@ -82,6 +103,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
+import inspect
 import json
 import re
 import sys
@@ -108,6 +130,7 @@ from _support_model import (
     Row,
     SecondSource,
     ash_command,
+    scripts_on_path,
 )
 
 TRANSPORTS_MATRIX = "mcp-transports"
@@ -132,6 +155,9 @@ YES = "yes"
 NO = "no"
 OFF_BY_DEFAULT = "off by default"
 LOADS_WHEN_LISTED = "loads only when its module is listed"
+#: A plugin module's reporter that is also off by default: listing its module is not
+#: enough, because the reporter writes nothing until it is turned on as well.
+OFF_BY_DEFAULT_WHEN_LISTED = "off by default; loads only when its module is listed"
 NOT_DECLARED = "not declared"
 
 
@@ -162,28 +188,12 @@ def _refuse_repeats(what: str, names: Sequence[str]) -> None:
 
 
 @contextlib.contextmanager
-def _scripts_on_path() -> Iterator[None]:
-    """Have scripts/ on ``sys.path`` while the sibling scripts load, then leave it as found.
-
-    The scripts import each other by plain name. This file puts its directory on the path
-    when it loads, but a caller that imported it from somewhere else may have taken that
-    directory off the path again, so the imports a collector makes when it runs cannot
-    rely on what the path held at load time.
-    """
-    added = str(_SCRIPTS) not in sys.path
-    if added:
-        sys.path.insert(0, str(_SCRIPTS))
-    try:
-        yield
-    finally:
-        if added:
-            with contextlib.suppress(ValueError):
-                sys.path.remove(str(_SCRIPTS))
-
-
-@contextlib.contextmanager
 def _transpiler_on_path() -> Iterator[None]:
-    """Have the transpiler's directory on ``sys.path``, then leave the path as found."""
+    """Have the transpiler's directory on ``sys.path``, then leave the path as found.
+
+    The transpiler is the one in the tree these scripts run from, which is also the tree
+    the rows of the platforms matrix come from.
+    """
     folder = str(_SCRIPTS.parent.joinpath(*TRANSPILER_DIR))
     sys.path.insert(0, folder)
     try:
@@ -199,12 +209,22 @@ def _transpiler_on_path() -> Iterator[None]:
 TRANSPILER_DIR = ("ash-agent-plugins", "agentic-coding", "transpiler")
 
 _MCP_COMMAND_PY = "automated_security_helper/cli/mcp/__init__.py"
+_MCP_SANDBOX_PY = "automated_security_helper/config/mcp_sandbox.py"
 _ENUMS_PY = "automated_security_helper/core/enums.py"
 _VALIDATE_ACTION = ".github/actions/validate-mcp/action.yml"
 _CI_WORKFLOW = ".github/workflows/ash-unified-ci.yml"
 _MCP_HOWTO = "docs/content/how-to/mcp-server.md.template"
 _CDK_APP = "deploy/cdk/bin/ash.ts"
-UVX_ENTRY = "ash-agent-plugins/agentic-coding/transpiler/_base/mcp.json"
+#: The agent plugins' uvx entry, built from ``TRANSPILER_DIR`` so the two cannot differ.
+UVX_ENTRY = "/".join((*TRANSPILER_DIR, "_base", "mcp.json"))
+
+#: The tree a cited file is looked for in. The code, the CI workflows, the CDK app and the
+#: transpiler are read under ``code_root``, the tree these scripts run from and the one
+#: the rows come from; a page of the docs is read under the docs root. A plain run has
+#: one tree for both, and the gate has two when it reads docs from one tree and code from
+#: another, so a citation says which kind of file it cites.
+CODE_TREE = "code"
+DOCS_TREE = "docs"
 
 
 @dataclass(frozen=True)
@@ -215,13 +235,20 @@ class Cited:
     break or an indent in the file does not matter, and it is not a line number, so an
     unrelated edit above it does not move it. The collector refuses to build while the
     text is gone: the row is then a statement nothing supports, and someone reads the
-    file and changes the row or the citation.
+    file and changes the row or the citation. ``tree`` says whether the file is code
+    (``CODE_TREE``, the default) or a page of the docs (``DOCS_TREE``).
     """
 
     path: str
     needle: str
+    tree: str = CODE_TREE
 
     def __post_init__(self) -> None:
+        if self.tree not in (CODE_TREE, DOCS_TREE):
+            raise ModelError(
+                f"the citation of {self.path} is read from the tree {self.tree!r}, which "
+                f"is neither {CODE_TREE!r} nor {DOCS_TREE!r}"
+            )
         parts = self.path.split("/")
         if (
             not self.path
@@ -265,24 +292,40 @@ DEPRECATED_TRANSPORTS: Mapping[str, Cited] = MappingProxyType(
     {"sse": Cited(_MCP_COMMAND_PY, "the SSE transport is deprecated upstream")}
 )
 
+#: Where the option and the environment variable that name the transport are defined.
+#: The transports' notes and the start command of the streamable-http row spell both, so
+#: a rename of either has to fail the collector, which the sentence in the enum's
+#: docstring cannot do.
+TRANSPORT_OPTION_FACTS: Mapping[str, Cited] = MappingProxyType(
+    {
+        "--transport": Cited(_MCP_COMMAND_PY, '"--transport",'),
+        "ASH_MCP_TRANSPORT": Cited(
+            _MCP_SANDBOX_PY, 'ASH_MCP_TRANSPORT_ENV = "ASH_MCP_TRANSPORT"'
+        ),
+    }
+)
+
 #: The facts each deployment row rests on, by row key.
 DEPLOYMENT_FACTS: Mapping[str, tuple[Cited, ...]] = MappingProxyType(
     {
         "stdio-installed": (
-            Cited(_ENUMS_PY, "DEFAULT_TRANSPORT = Transport.STDIO"),
             Cited(_VALIDATE_ACTION, "run: pip install ."),
             Cited(_VALIDATE_ACTION, "sleep 5 | ash mcp &"),
             Cited(_CI_WORKFLOW, "uses: ./.github/actions/validate-mcp"),
         ),
         "stdio-uvx": (
-            Cited(_MCP_HOWTO, "The scanner tools are not part of that install"),
+            Cited(
+                _MCP_HOWTO, "The scanner tools are not part of that install", DOCS_TREE
+            ),
         ),
         "streamable-http": (
             Cited(_ENUMS_PY, "A transport ``ash mcp --transport`` accepts"),
         ),
         "on-aws": (
             Cited(
-                _MCP_HOWTO, "AgentCore and Fargate run `ash mcp` over streamable HTTP"
+                _MCP_HOWTO,
+                "AgentCore and Fargate run `ash mcp` over streamable HTTP",
+                DOCS_TREE,
             ),
             Cited(_CDK_APP, "new AshAgentCoreStack(app, 'AshAgentCore'"),
             Cited(_CDK_APP, "new AshFargateStack(app, 'AshFargate'"),
@@ -290,8 +333,9 @@ DEPLOYMENT_FACTS: Mapping[str, tuple[Cited, ...]] = MappingProxyType(
     }
 )
 
-#: The deployments the MCP install validation runs: it installs ASH with pip and starts
-#: the server with no transport named, which is stdio (the facts above state both).
+#: The deployments the MCP install validation runs: it installs ASH with pip (the facts
+#: above) and starts the server with no transport named, so it runs the default transport,
+#: which ``deployment_matrix`` checks against the transport of each of them.
 VALIDATED_DEPLOYMENTS = frozenset({"stdio-installed"})
 
 
@@ -301,6 +345,10 @@ def all_cited_facts() -> list[tuple[str, Cited]]:
         (f"the {name} transport", fact) for name, fact in DEPRECATED_TRANSPORTS.items()
     ]
     facts += [
+        (f"the {name} spelling of the transport", fact)
+        for name, fact in TRANSPORT_OPTION_FACTS.items()
+    ]
+    facts += [
         (f"the {key} deployment", fact)
         for key, cited in DEPLOYMENT_FACTS.items()
         for fact in cited
@@ -308,10 +356,17 @@ def all_cited_facts() -> list[tuple[str, Cited]]:
     return facts
 
 
-def check_all_cited(root: Path) -> None:
-    """Refuse to go on while any cited fact is missing from its file under ``root``."""
+def check_all_cited(code_root: Path, docs_root: Path | None = None) -> None:
+    """Refuse to go on while any cited fact is missing from its file.
+
+    A fact whose tree is ``CODE_TREE`` is looked for under ``code_root`` and one whose
+    tree is ``DOCS_TREE`` under ``docs_root``, which is ``code_root`` when none is given
+    (a plain run reads one tree). So a docs tree that holds no code, and a code tree that
+    holds no ``docs/content``, can each be named without the other's files.
+    """
+    docs = code_root if docs_root is None else docs_root
     for where, fact in all_cited_facts():
-        check_cited(root, fact, where)
+        check_cited(docs if fact.tree == DOCS_TREE else code_root, fact, where)
 
 
 # --- MCP transports ------------------------------------------------------------------
@@ -586,7 +641,7 @@ class AgentDisplay:
 
 #: What each backend adds, as the words a reader sees, in the order they are listed. The
 #: keys are the class variables of ``transpiler.core.BaseBackend`` that name a section of
-#: a backend's output.
+#: a backend's output, apart from the ones ``NOT_SHOWN`` leaves out.
 SECTION_WORDS: Mapping[str, str] = MappingProxyType(
     {
         "MCP": "MCP server",
@@ -599,6 +654,25 @@ SECTION_WORDS: Mapping[str, str] = MappingProxyType(
         "CONFIG_FILE": "config file",
         "MCPB_BUNDLE": "bundle",
         "EXTENSION_MANIFEST": "extension",
+    }
+)
+
+#: The section class variables of ``BaseBackend`` that the "What it adds" cell leaves out,
+#: each with the reason. ``SECTION_WORDS`` and ``NOT_SHOWN`` together have to name every
+#: section the builder declares (``read_section_names`` reads them), so a section added
+#: to ``BaseBackend`` is worded or left out on purpose, and never dropped by a lookup that
+#: only knows the sections it already had.
+NOT_SHOWN: Mapping[str, str] = MappingProxyType(
+    {
+        "PLUGIN_MANIFEST": (
+            "the manifest file that makes the directory a plugin for Claude Code or "
+            "Codex CLI; the Directory cell already names that directory, and a manifest "
+            "is not something a reader installs on its own"
+        ),
+        "MARKETPLACE": (
+            "the listing a marketplace reads to offer the plugin; it makes the plugin "
+            "findable and is not something the plugin adds for a reader to install"
+        ),
     }
 )
 
@@ -616,8 +690,8 @@ AGENT_DISPLAY: Mapping[str, AgentDisplay] = MappingProxyType(
         ),
         "amazonq": AgentDisplay(
             "Amazon Q Developer CLI",
-            "Amazon Q Developer CLI is now Kiro CLI. The script writes the Amazon Q "
-            "Developer CLI agent location.",
+            "Amazon Q Developer CLI is now Kiro CLI. The `install.sh` in its directory "
+            "writes the Amazon Q Developer CLI agent location.",
         ),
         "claude": AgentDisplay("Claude Code"),
         "cline": AgentDisplay("Cline", "macOS and Linux only."),
@@ -637,7 +711,7 @@ AGENT_DISPLAY: Mapping[str, AgentDisplay] = MappingProxyType(
         "opencode": AgentDisplay("OpenCode"),
         "roo": AgentDisplay(
             "Roo Code",
-            "Roo Code's maintainers announced its shutdown for 2026-05-15.",
+            "Roo Code's maintainers announced that it would shut down on 2026-05-15.",
         ),
         "skills-root": AgentDisplay(
             "Any Agent Skills client (repository root)",
@@ -788,17 +862,22 @@ PLATFORM_NOTES = (
 
 
 def _adds_words(backend: BackendInput) -> list[str]:
-    unknown = [name for name in backend.sections if name not in SECTION_WORDS]
+    unknown = [
+        name
+        for name in backend.sections
+        if name not in SECTION_WORDS and name not in NOT_SHOWN
+    ]
     if unknown:
         raise ModelError(
             f"backend {backend.name!r} declares the section {unknown[0]!r}, which this "
-            "collector has no word for; add the word to SECTION_WORDS"
+            "collector has no word for; add the word to SECTION_WORDS, or leave the "
+            "section out of the row with its reason in NOT_SHOWN"
         )
     words = [word for name, word in SECTION_WORDS.items() if name in backend.sections]
     if not words:
         raise ModelError(
-            f"backend {backend.name!r} declares no section, so it adds nothing a reader "
-            "could install"
+            f"backend {backend.name!r} declares no section it shows, so it adds nothing "
+            "a reader could install"
         )
     return words
 
@@ -911,9 +990,56 @@ def _backend_registry() -> dict[str, type]:
         return BackendRegistry.all()
 
 
-def _backend_input(name: str, cls: type) -> BackendInput:
+#: A section class variable of ``BaseBackend``, as its annotation is spelled:
+#: ``ClassVar[<section type> | None]``. The annotations are read as the source spells
+#: them, which ``from __future__ import annotations`` keeps as text.
+_SECTION_ANNOTATION = re.compile(r"ClassVar\[\s*[A-Za-z_]\w*\s*\|\s*None\s*\]")
+
+#: The class variables of ``BaseBackend`` annotated that way which are not a section of a
+#: backend's output: ``FORMAT`` names the format a backend produces, for display.
+_NOT_SECTION_VARIABLES = frozenset({"FORMAT"})
+
+
+def read_section_names(base: type | None = None) -> frozenset[str]:
+    """The section class variables of ``BaseBackend``, read from its annotations.
+
+    A section is a class variable annotated ``ClassVar[<section type> | None]`` with
+    ``None`` for a default, which a backend sets to declare it, apart from
+    ``_NOT_SECTION_VARIABLES``. ``base`` is the class to read; the default is the plugin
+    builder's own. ``SECTION_WORDS`` and ``NOT_SHOWN`` have to name exactly these, which a
+    test holds them to, so a section added to the builder cannot be skipped unseen.
+    """
+    if base is None:
+        with _transpiler_on_path():
+            from transpiler.core import BaseBackend
+
+            base = BaseBackend
+    names: set[str] = set()
+    for name, annotation in inspect.get_annotations(base).items():
+        if not isinstance(annotation, str):
+            raise ModelError(
+                f"the annotation of {base.__name__}.{name} is not text, so the section "
+                "class variables cannot be told from the others; this reader takes the "
+                "annotations as the source spells them"
+            )
+        is_section = _SECTION_ANNOTATION.fullmatch(annotation.strip()) is not None
+        if is_section and name not in _NOT_SECTION_VARIABLES:
+            names.add(name)
+    if not names:
+        raise ModelError(f"{base.__name__} declares no section class variable")
+    return frozenset(names)
+
+
+def _backend_input(
+    name: str, cls: type, section_names: Collection[str] = frozenset(SECTION_WORDS)
+) -> BackendInput:
+    # Every section the backend sets is passed on, the ones the row does not show
+    # included, so the row refuses a section nothing has a word for instead of never
+    # seeing it. The order is the one of ``SECTION_WORDS``, then the rest by name.
+    ordered = [section for section in SECTION_WORDS if section in section_names]
+    ordered += sorted(set(section_names) - set(SECTION_WORDS))
     sections = tuple(
-        section for section in SECTION_WORDS if getattr(cls, section, None) is not None
+        section for section in ordered if getattr(cls, section, None) is not None
     )
     validators = tuple(
         tool.name
@@ -935,14 +1061,20 @@ def _backend_input(name: str, cls: type) -> BackendInput:
 
 def read_backend_inputs(
     registry: Mapping[str, type] | None = None,
+    *,
+    section_names: Collection[str] | None = None,
 ) -> list[BackendInput]:
     """One ``BackendInput`` for each backend of the registry, by name.
 
     ``registry`` maps a backend name to its class; the default is the plugin builder's.
+    ``section_names`` are the class variables that name a section; the default is the
+    ones ``BaseBackend`` declares (``read_section_names``). A backend's input holds every
+    one of them that the backend sets.
     """
     if registry is None:
         registry = _backend_registry()
-    return [_backend_input(name, cls) for name, cls in sorted(registry.items())]
+    names = read_section_names() if section_names is None else frozenset(section_names)
+    return [_backend_input(name, cls, names) for name, cls in sorted(registry.items())]
 
 
 # --- output formats ------------------------------------------------------------------
@@ -1021,7 +1153,9 @@ FORMAT_NOTES = (
         "only after you turn it on; `no` means no reporter writes the format, so asking "
         "for it writes nothing; `loads only when its module is listed` means the "
         "reporter belongs to a plugin module, which a scan loads only when "
-        "`ash_plugin_modules` names it."
+        "`ash_plugin_modules` names it; `off by default; loads only when its module is "
+        "listed` means the same, and the reporter writes nothing until you turn it on "
+        "as well."
     ),
     (
         "`File extension`: the extension the reporter's configuration declares for the "
@@ -1087,7 +1221,10 @@ def format_matrix(inputs: FormatInputs) -> Matrix:
                     f"the format {fmt!r} is declared as one of the plugin module's, so "
                     f"it needs a reporter that is not built in, and it has {found}"
                 )
-            state, extension = LOADS_WHEN_LISTED, _extension_cell(reporter)
+            state = (
+                LOADS_WHEN_LISTED if reporter.enabled else OFF_BY_DEFAULT_WHEN_LISTED
+            )
+            extension = _extension_cell(reporter)
         else:
             if reporter is None:
                 raise ModelError(
@@ -1127,7 +1264,7 @@ def _read_reporters() -> list[ReporterInput]:
     docs generator's ``config_defaults``, which gives the extension the reporter's
     configuration declares: the same facts the reporter reference page states.
     """
-    with _scripts_on_path():
+    with scripts_on_path():
         from _plugin_reference import discover
         from generate_reporter_docs import config_defaults
 
@@ -1224,13 +1361,15 @@ class DeploymentInputs:
     """What the deployments matrix needs from the code and the repository's texts.
 
     ``mcp_command`` is the spelling of the MCP command read from the CLI, ``transports``
-    the transports the server accepts, ``deprecated`` the ones the code calls deprecated,
-    ``uvx`` the scanner cells of the uvx deployment and ``validated`` the deployment keys
-    the MCP install validation runs.
+    the transports the server accepts, ``default_transport`` the one it uses when none is
+    named, ``deprecated`` the ones the code calls deprecated, ``uvx`` the scanner cells of
+    the uvx deployment and ``validated`` the deployment keys the MCP install validation
+    runs.
     """
 
     mcp_command: str
     transports: tuple[str, ...]
+    default_transport: str
     deprecated: frozenset[str]
     uvx: ScannerCells
     validated: frozenset[str]
@@ -1382,17 +1521,41 @@ def _scanner_cells(deployment: Deployment, uvx: ScannerCells) -> tuple[str, str,
 
 
 def deployment_matrix(
-    inputs: DeploymentInputs, declared: Sequence[Deployment] = DEPLOYMENTS
+    inputs: DeploymentInputs,
+    declared: Sequence[Deployment] = DEPLOYMENTS,
+    facts: Mapping[str, tuple[Cited, ...]] = DEPLOYMENT_FACTS,
 ) -> Matrix:
     """The deployments matrix of ``inputs``: a row for each declared deployment.
 
     A deployment must use a transport the server accepts, a key in ``validated`` must be
     a deployment, and every transport that is not deprecated must be used by some
-    deployment, so a transport added to the server has to be given a way to run it.
+    deployment, so a transport added to the server has to be given a way to run it. The
+    deployments and ``facts`` (the facts each row rests on) must have the same keys, and
+    every deployment must cite at least one fact, so a row with nothing behind it, and
+    facts for a row that is gone, are refused. The MCP install validation names no
+    transport, so each deployment it runs must use ``inputs.default_transport``.
     """
     deployments = list(declared)
     keys = [deployment.key for deployment in deployments]
     _refuse_repeats("deployment", keys)
+    uncited = sorted(set(keys) - set(facts))
+    if uncited:
+        raise ModelError(
+            f"the deployments {uncited} have no entry in the table of cited facts "
+            "(DEPLOYMENT_FACTS), so nothing supports their rows; cite what each rests on"
+        )
+    orphaned = sorted(set(facts) - set(keys))
+    if orphaned:
+        raise ModelError(
+            f"the table of cited facts (DEPLOYMENT_FACTS) names {orphaned}, which are no "
+            f"deployments (the deployments are {keys}); remove each entry, or restore "
+            "the deployment"
+        )
+    bare = sorted(key for key in keys if not facts[key])
+    if bare:
+        raise ModelError(
+            f"the deployments {bare} cite no fact, so nothing supports their rows"
+        )
     stray = sorted(set(inputs.validated) - set(keys))
     if stray:
         raise ModelError(
@@ -1405,6 +1568,15 @@ def deployment_matrix(
                 f"the deployment {deployment.key!r} uses the transport "
                 f"{deployment.transport!r}, which the MCP server does not accept (it "
                 f"accepts {list(inputs.transports)})"
+            )
+        if (
+            deployment.key in inputs.validated
+            and deployment.transport != inputs.default_transport
+        ):
+            raise ModelError(
+                "the MCP install validation starts the server with no transport named, "
+                f"so it runs {inputs.default_transport!r}, but the deployment "
+                f"{deployment.key!r} it is said to run uses {deployment.transport!r}"
             )
     used = {deployment.transport for deployment in deployments}
     unused = sorted(set(inputs.transports) - set(inputs.deprecated) - used)
@@ -1495,7 +1667,7 @@ def read_uvx_extras(root: Path) -> frozenset[str]:
 
 def scanner_cells(availability: Any) -> ScannerCells:
     """The scanner-set cells for ``availability``, worded by the install route reader."""
-    with _scripts_on_path():
+    with scripts_on_path():
         import _install_routes as routes
 
         names = routes.scanner_names(availability)
@@ -1508,38 +1680,46 @@ def scanner_cells(availability: Any) -> ScannerCells:
 
 
 def read_deployment_inputs(
-    root: Path,
+    docs_root: Path,
     *,
+    code_root: Path | None = None,
     availability: Callable[[Any], Any] | None = None,
-    uvx_extras: Collection[str] | None = None,
+    extras: Collection[str] | None = None,
 ) -> DeploymentInputs:
-    """The inputs of the deployments matrix for the tree at ``root``.
+    """The inputs of the deployments matrix, read from a code tree and a docs tree.
 
-    The cited facts are checked first. The spelling of the MCP command is read from the
-    CLI. The uvx scanner set is ``availability`` (the install route reader's
-    ``scanners_for`` by default, called once) for a Linux x86-64 host in local mode that
-    installs the extras ``uvx_extras`` (read from the agent plugins' uvx entry by
+    ``code_root`` is the tree these scripts run from unless a caller names another, which
+    is where the rows come from: the imported ASH package, the transpiler and the agent
+    plugins' uvx entry. The cited facts are checked first, each in its own tree: the
+    code, the CI workflows and the CDK app under ``code_root`` and the pages of the docs
+    under ``docs_root``, so a docs tree that holds no code, read by the gate beside the
+    tree the code is in, is not asked for the code's files. The spelling of the MCP
+    command is read from the CLI. The uvx scanner set is ``availability`` (the install
+    route reader's ``scanners_for`` by default, called once) for a Linux x86-64 host in
+    local mode that installs ``extras`` (read from the agent plugins' uvx entry by
     default) and no scanner tools or runtimes.
     """
-    root = Path(root)
-    check_all_cited(root)
+    docs_root = Path(docs_root)
+    code_root = _SCRIPTS.parent if code_root is None else Path(code_root)
+    check_all_cited(code_root, docs_root)
     mcp_command = ash_command(("mcp",))
-    extras = read_uvx_extras(root) if uvx_extras is None else frozenset(uvx_extras)
-    from automated_security_helper.core.enums import RunMode
+    installed = read_uvx_extras(code_root) if extras is None else frozenset(extras)
+    from automated_security_helper.core.enums import DEFAULT_TRANSPORT, RunMode
 
-    with _scripts_on_path():
+    with scripts_on_path():
         import _install_routes as routes
 
         env = routes.Env(
             os="linux",
             arch="amd64",
             mode=RunMode.local,
-            provision=routes.Provision(kind="host", extras=extras),
+            provision=routes.Provision(kind="host", extras=installed),
         )
         answer = (routes.scanners_for if availability is None else availability)(env)
     return DeploymentInputs(
         mcp_command=mcp_command,
         transports=tuple(transport.value for transport in read_transport_inputs()),
+        default_transport=DEFAULT_TRANSPORT.value,
         deprecated=frozenset(DEPRECATED_TRANSPORTS),
         uvx=scanner_cells(answer),
         validated=VALIDATED_DEPLOYMENTS,
@@ -1608,7 +1788,10 @@ def _format_names() -> dict[str, str]:
 
 
 #: The second source of each matrix that has one: its label, the header of the column
-#: the page's table starts with, and the function that reads the independent inventory.
+#: the page's table starts with, and the function that reads its inventory. The tools'
+#: and the formats' inventories are lists the rows are not built from. The transports'
+#: and the backends' read the enum and the registry the rows come from, so they catch a
+#: page that drops or adds a row, and not a member the enum or the registry lacks.
 _SECOND_SOURCES = (
     (TRANSPORTS_MATRIX, "MCP transports support matrix", "Transport", _transport_names),
     (TOOLS_MATRIX, "MCP tools support matrix", "Tool", _tool_names),
@@ -1633,7 +1816,7 @@ def second_sources_for(rendered: Collection[str]) -> list[SecondSource]:
 
 def rendered_matrices() -> frozenset[str]:
     """The matrices some page of the destination registry renders whole."""
-    with _scripts_on_path():
+    with scripts_on_path():
         import generate_support_matrices
 
         registry = generate_support_matrices.load_destinations(_SCRIPTS)
