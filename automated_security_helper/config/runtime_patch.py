@@ -1811,11 +1811,13 @@ class _ReferencesThroughPatch:
     (``_lists``) in both trackers, as a set member is by its container: an op
     that writes at or above the list drops the rewrite, and ``references_in``
     leaves its reference out, so the list is the client's text from then on. An
-    op at one of the list's entries, an append included, is refused
-    (``refuse_a_write_over``): every entry is part of the value. Kept whatever an
-    op wrote, the rewrite was recorded as the reference only while the client's
-    list still started with the variable's names, so a test op refused a right
-    guess and bound a wrong one.
+    ``add`` at a list index inserts and writes over nothing, so a place at or
+    below that entry moves to the next index with it. An op at one of the list's
+    entries, an append included, is refused (``refuse_a_write_over``): every
+    entry is part of the value. Kept whatever an op wrote, the rewrite was
+    recorded as the reference only while the client's list still started with
+    the variable's names, so a test op refused a right guess and bound a wrong
+    one.
 
     ``items`` are the rewrites to follow where they are not the base's own
     (``references_in`` follows the configuration's references this way), and
@@ -2032,7 +2034,7 @@ class _ReferencesThroughPatch:
                     op, LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL
                 )
 
-    def _drop_what_an_op_writes_over(self, op: Dict[str, Any]) -> None:
+    def _drop_what_an_op_writes_over(self, op: Dict[str, Any], document: Any) -> None:
         """Drop the rewrite of each set member whose container ``op`` writes at
         or above: an add, a replace or a remove at the container or at a place
         above it, or a move's or a copy's target there. The container then
@@ -2046,7 +2048,13 @@ class _ReferencesThroughPatch:
         written to the session copy as the client wrote it, whatever names it
         holds. Kept, the rewrite was recorded as the reference while the client's
         list started with the variable's names and left any other list as it
-        stood, so a test op refused a right guess and bound a wrong one."""
+        stood, so a test op refused a right guess and bound a wrong one.
+
+        An ``add`` at a list index writes over nothing: it inserts, and the entry
+        that stood at the index moves to the next one with every entry after it
+        (RFC 6902). A place at or below that entry is still in the document, so
+        it stays followed and ``follow`` moves it with its entry. Dropped, a list
+        that stood in the entry was recorded as its names one index on."""
         if self.rewrites is None or not (self._members or self._lists):
             return
         if op.get("op") not in DOCUMENT_CHANGING_OPS:
@@ -2055,13 +2063,23 @@ class _ReferencesThroughPatch:
         if not isinstance(pointer, str):
             return
         segments = _path_segments(pointer)
-        written = {
-            ident
-            for ident, at in zip(self._ids, self._where)
-            if (ident in self._members or ident in self._lists)
-            and at
-            and [str(part) for part in at[: len(segments)]] == segments
-        }
+        inserts = (
+            op.get("op") == "add"
+            and bool(segments)
+            and _LIST_INDEX.fullmatch(segments[-1]) is not None
+            and _list_at(document, segments[:-1]) is not None
+        )
+        written = (
+            set()
+            if inserts
+            else {
+                ident
+                for ident, at in zip(self._ids, self._where)
+                if (ident in self._members or ident in self._lists)
+                and at
+                and [str(part) for part in at[: len(segments)]] == segments
+            }
+        )
         if not written:
             return
         kept = [
@@ -2163,26 +2181,14 @@ class _ReferencesThroughPatch:
         return tuple(followed)
 
     def follow(self, op: Dict[str, Any], document: Any) -> None:
-        self._drop_what_an_op_writes_over(op)
+        self._drop_what_an_op_writes_over(op, document)
         if self.rewrites is None or op.get("op") not in INSERT_OR_DELETE_OPS:
             return
         segments = _path_segments(op.get("path", ""))
         if not segments or not _LIST_INDEX.fullmatch(segments[-1]):
             return
         depth = len(segments) - 1
-        parent: Any = document
-        for segment in segments[:-1]:
-            if isinstance(parent, dict) and segment in parent:
-                parent = parent[segment]
-            elif (
-                isinstance(parent, list)
-                and _LIST_INDEX.fullmatch(segment)
-                and int(segment) < len(parent)
-            ):
-                parent = parent[int(segment)]
-            else:
-                return
-        if not isinstance(parent, list):
+        if _list_at(document, segments[:-1]) is None:
             return
         index = int(segments[-1])
         rewrites, where, ids = [], [], []
@@ -2461,6 +2467,25 @@ def _node_at(document: Any, path: Tuple[Any, ...]) -> Any:
         else:
             return None
     return node
+
+
+def _list_at(document: Any, segments: Sequence[str]) -> Optional[List[Any]]:
+    """The list ``segments``, the unescaped segments of a JSON Pointer, name in
+    ``document``, or None where they name no list: a member that is missing, an
+    index past the end of a list, or a node that is not a list."""
+    node = document
+    for segment in segments:
+        if isinstance(node, dict) and segment in node:
+            node = node[segment]
+        elif (
+            isinstance(node, list)
+            and _LIST_INDEX.fullmatch(segment)
+            and int(segment) < len(node)
+        ):
+            node = node[int(segment)]
+        else:
+            return None
+    return node if isinstance(node, list) else None
 
 
 def _holds_a_typed_value(container: Any, segment: Any) -> bool:
