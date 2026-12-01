@@ -820,10 +820,11 @@ _DENIED_ITEMS: Dict[str, Tuple[str, ...]] = {
     ),
     "options that limit how much a scanner reads or reports, or that turn on its own "
     "network calls, such as ferret-scan's `finding_limit` and `recursive`, gitleaks' "
-    "`max_target_megabytes`, and zizmor's `online_audits`": (
+    "`max_target_megabytes`, guarddog's `verify`, and zizmor's `online_audits`": (
         "/scanners/ferret-scan/options/finding_limit",
         "/scanners/ferret-scan/options/recursive",
         "/scanners/gitleaks/options/max_target_megabytes",
+        "/scanners/guarddog/options/verify",
         "/scanners/zizmor/options/online_audits",
     ),
     "any scanner's `offline` option": (),
@@ -862,6 +863,18 @@ _DENIED_ITEMS: Dict[str, Tuple[str, ...]] = {
         "/reporters/s3/options/key_prefix",
         "/reporters/s3/options/max_retries",
     ),
+    "any setting of the scanners that send data off the host, such as "
+    "`dependency-check`, `ggshield`, `kics`, and `kingfisher`, their `enabled` "
+    "included": (
+        "/scanners/dependency-check/enabled",
+        "/scanners/dependency-check/options/scan_timeout",
+        "/scanners/ggshield/enabled",
+        "/scanners/ggshield/options/scan_timeout",
+        "/scanners/kics/enabled",
+        "/scanners/kics/options/scan_timeout",
+        "/scanners/kingfisher/enabled",
+        "/scanners/kingfisher/options/scan_timeout",
+    ),
     "the `gitlab-sast` reporter's `exclude_suppressed`, which leaves suppressed findings "
     "out of its report": ("/reporters/gitlab-sast/options/exclude_suppressed",),
 }
@@ -876,6 +889,11 @@ _OFF_HOST_REPORTERS = (
     "cloudwatch-logs",
     "s3",
 )
+
+#: The scanners mcp-server.md names as examples of those that send data off the host.
+#: The default policy denies the whole section of each, and of every other scanner that
+#: sends data off the host.
+_OFF_HOST_SCANNERS = ("dependency-check", "ggshield", "kics", "kingfisher")
 
 
 def _client_value(field: str) -> Any:
@@ -908,6 +926,15 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
     added to the page without a field here fails too. And a file that writes the
     server's own value for a gate setting is accepted, since only a different value is
     refused.
+
+    The list names every setting of the reporters that send findings off the host, and,
+    as examples, of the scanners that send data off the host (dependency-check, ggshield,
+    kics and kingfisher), their ``enabled`` included, and guarddog's ``verify``, which
+    downloads the packages a manifest names, among the options that turn on a scanner's
+    own network calls. The sentence after the list says ASH always denies the whole
+    sections of those reporters and scanners, whatever ``denied_paths`` list the
+    server's config holds: each section is in ``ALWAYS_DENIED_PATHS``, and a list that
+    replaces the defaults has it too.
     """
     assert_on_page(MCP_SERVER, _DENIED_INTRO)
     for item in _DENIED_ITEMS:
@@ -922,12 +949,20 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
         "`offline` option, each scanner's own config file, which version of a tool runs, "
         "every setting of the reporters that send findings off the host "
         "(`aws-security-hub`, `bedrock-summary-reporter`, `cloudwatch-logs`, and `s3`), "
-        "their `enabled` included, and the `gitlab-sast` reporter's `exclude_suppressed`;",
+        "their `enabled` included, every setting of the scanners that send data off the "
+        "host, such as `dependency-check`, `ggshield`, `kics`, and `kingfisher`, their "
+        "`enabled` included, and the `gitlab-sast` reporter's `exclude_suppressed`;",
     )
     assert_on_page(
         TRUST_MODEL,
         "If a delivered file sets any of them to a value other than the trusted one, ASH "
         "refuses the whole file rather than trimming it.",
+    )
+    assert_on_page(
+        MCP_SERVER,
+        "ASH always denies the whole sections of the reporters and scanners that send "
+        "data off the host: a `denied_paths` list of the server's own cannot lift them, "
+        "with `replace_default_denied_paths` set or not.",
     )
 
     from automated_security_helper.config.client_config_policy import (
@@ -980,6 +1015,25 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
         assert not refused({gate: own_values[gate]}), (
             f"a delivered config that writes the server's own {gate} is refused"
         )
+
+    # The sentence after the list: the whole section of each reporter and scanner it
+    # names is in ALWAYS_DENIED_PATHS, which RuntimeOverridesConfig adds to every
+    # denied_paths list, so a server whose own list replaces the defaults has it too
+    # (tests/unit/config/test_denied_paths_edits.py holds the adding itself).
+    from automated_security_helper.config.ash_config import (
+        ALWAYS_DENIED_PATHS,
+        RuntimeOverridesConfig,
+    )
+
+    own_list = RuntimeOverridesConfig(
+        denied_paths=["/project_name"], replace_default_denied_paths=True
+    )
+    for section in (
+        *(f"/reporters/{name}/**" for name in _OFF_HOST_REPORTERS),
+        *(f"/scanners/{name}/**" for name in _OFF_HOST_SCANNERS),
+    ):
+        assert section in ALWAYS_DENIED_PATHS, section
+        assert section in own_list.denied_paths, section
 
 
 @pytest.mark.unit
@@ -13282,6 +13336,20 @@ def _instantiated_plugins(
     return found
 
 
+def _builtin_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attribute: str
+) -> List[Any]:
+    """Each built-in plugin ``attribute`` lists, built with its default config.
+
+    A plugin is built in when it comes from the module named ``ash_builtin``.
+    """
+    return [
+        plugin
+        for module, plugin in _instantiated_plugins(tmp_path, monkeypatch, attribute)
+        if module == "ash_builtin"
+    ]
+
+
 def _uv_package(spec: str) -> str:
     """The package of a uv requirement such as ``bandit[sarif,toml]>=1.7.0,<2.0.0``."""
     return re.split(r"[\[<>=!~ ]", spec, maxsplit=1)[0]
@@ -13353,9 +13421,7 @@ def test_the_pages_list_the_tools_ash_installs_with_uv(
     scanner_names: Set[str] = set()
     names = _uv_documented_names()
     for attribute in ("ASH_SCANNERS", "ASH_CONVERTERS"):
-        for module, plugin in _instantiated_plugins(tmp_path, monkeypatch, attribute):
-            if module != "ash_builtin":
-                continue
+        for plugin in _builtin_plugins(tmp_path, monkeypatch, attribute):
             names.add(plugin.config.name)
             if attribute == "ASH_SCANNERS":
                 scanner_names.add(plugin.config.name)
@@ -13386,6 +13452,60 @@ def test_the_pages_list_the_tools_ash_installs_with_uv(
             f"{page} lists {sorted(listed)}; ASH's built-in plugins install "
             f"{sorted(uv)} with uv"
         )
+
+
+@pytest.mark.unit
+def test_the_uv_tools_test_takes_its_built_in_plugins_from_the_registry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test above reads its plugins from ``_builtin_plugins``, which has to decide
+    "built in" as the alpha helpers do.
+
+    ``_shipped_scanner_split``, ``alpha_scanners`` and ``_shipped_plugin_configs`` take
+    the opt-in modules from ``_opt_in_plugin_modules``, which asks ``loads_unnamed``
+    about every module under ``plugin_modules``, and none decides by a module's name.
+    ``_builtin_plugins`` is held to the same definition. Planted: the registry says the
+    first alpha package loads unnamed, and that package's scanners join the built-in
+    ones while no other alpha scanner does. The control is the unplanted registry,
+    where the helper's scanners are the ones ``_shipped_scanner_split`` calls built in
+    and none of that package's is among them.
+    """
+    import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugins import enablement
+    from automated_security_helper.plugins.enablement import loads_unnamed
+
+    def builtin_scanners() -> Set[str]:
+        return {
+            plugin.config.name
+            for plugin in _builtin_plugins(tmp_path, monkeypatch, "ASH_SCANNERS")
+        }
+
+    # Must not flag: the registry as it is.
+    builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+    registered = alpha_scanners()
+    assert builtin and alpha, (sorted(builtin), sorted(alpha))
+    assert set(registered) == alpha, sorted(set(registered) ^ alpha)
+    unplanted = builtin_scanners()
+    assert unplanted == builtin, sorted(unplanted ^ builtin)
+    package = min(registered.values())
+    moved = {name for name, owner in registered.items() if owner == package}
+    mover_module = f"{plugin_modules.__name__}.{package}"
+    assert mover_module in _opt_in_plugin_modules()
+    assert not moved & unplanted, sorted(moved & unplanted)
+
+    # Must flag: the registry says that package loads unnamed.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            enablement,
+            "loads_unnamed",
+            lambda module: module == mover_module or loads_unnamed(module),
+        )
+        assert mover_module not in _opt_in_plugin_modules()
+        planted = builtin_scanners()
+    assert moved <= planted, sorted(planted)
+    assert planted == builtin | moved, sorted(planted ^ (builtin | moved))
+    # The patch ended with the block, and the answer is the registry's again.
+    assert mover_module in _opt_in_plugin_modules()
 
 
 # --------------------------------------------------------------------------- #
@@ -25560,12 +25680,24 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
         id="set-the-gate",
     ),
     pytest.param(
+        SET_THE_GATE,
+        "It also exits 1 when no scanner ran, a converter failed, a plugin module "
+        "that a config in the scanned tree or a git checkout named was dropped (the "
+        "scan drops it with a warning, and its plugins do not run), or ASH left out "
+        "a plugin class that is, or derives from, a class of a package that sends "
+        "data off the host.",
+        id="set-the-gate-incomplete-section",
+    ),
+    pytest.param(
         PYTHON_API,
         "| incomplete scan: a scanner MISSING, ERROR, or with lost targets, no "
         "scanner ran, a converter that lost inputs, a plugin module dropped from a "
-        "config in the scanned tree, ASH left out a plugin class that is, or derives "
-        "from, a class of a package that sends data off the host, a rule that could "
-        "not be evaluated, or a stale content database |",
+        "config in the scanned tree or a git checkout, or ASH left out a plugin "
+        "class that is, or derives from, a class of a package that sends data off "
+        "the host (with `fail_on_incomplete_scanners` on, the default); a rule that "
+        "could not be evaluated, or a scanner tool ASH could not stop (also with "
+        "`fail_on_incomplete_scanners` off); or a stale content database (with "
+        "`content_db_staleness: fail`, the default) |",
         id="python-api-table",
     ),
     pytest.param(
@@ -25577,21 +25709,42 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
     ),
     pytest.param(
         STEERING_GUIDE,
-        "| `incomplete` | The scan finished and its results are readable, but a "
-        "selected scanner did not run or did not finish, ASH left plugins of a "
-        "plugin module out of the scan, or a content database was too old. | Read "
-        "the results, report `incomplete_scanners`, "
-        "`dropped_plugin_modules` (when present) and `stale_content_databases`, and "
+        "| `completed` | The scan finished, and none of the causes in the next row "
+        "applies. With `fail_on_incomplete_scanners` on, the default, every selected "
+        "scanner ran. With `fail_on_incomplete_scanners: false`, a scan whose "
+        "scanners did not run, whose converter failed, or whose plugin modules were "
+        "dropped is `completed` too, with `coverage_complete: false`. | Read the "
+        "results and `coverage_complete`. When it is false, report the gaps and say "
+        "the coverage is partial. |",
+        id="steering-guide-completed",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "| `incomplete` | The scan finished and its results are readable, but its "
+        "coverage has a gap: a selected scanner did not run or did not finish "
+        "(ERROR, MISSING, or some targets lost), no scanner ran, a converter did "
+        "not run or lost some of its inputs, or ASH left plugins of a plugin module "
+        "out of the scan (with `fail_on_incomplete_scanners` on, the default); a "
+        "rule could not be evaluated, or a scanner tool ASH could not stop (also "
+        "with `fail_on_incomplete_scanners` off); or a content database was too old "
+        "(with `content_db_staleness: fail`, the default). | Read the results, "
+        "report the gaps named in `incomplete_scanners`, `no_scanner_ran`, "
+        "`incomplete_converters`, `dropped_plugin_modules` (when present), "
+        "`unevaluated_rules`, `could_not_stop` and `stale_content_databases`, and "
         "say the coverage is partial. |",
         id="steering-guide-status",
     ),
     pytest.param(
         STEERING_GUIDE,
-        "| 1 | The scan is incomplete: a scanner was MISSING or ended in ERROR, a "
-        "converter failed, a plugin module that a config in the scanned tree named "
-        "was dropped, ASH left out a plugin class that is, or derives from, a class "
-        "of a package that sends data off the host, a rule could not be evaluated, a "
-        "content database was too old, or ASH itself failed. |",
+        "| 1 | The scan is incomplete: a scanner was MISSING, ended in ERROR, or lost "
+        "some of its targets, no scanner ran, a converter failed, a plugin module "
+        "that a config in the scanned tree or a git checkout named was dropped, or "
+        "ASH left out a plugin class that is, or derives from, a class of a package "
+        "that sends data off the host (with `fail_on_incomplete_scanners` on, the "
+        "default); a rule could not be evaluated, or a scanner tool ASH could not "
+        "stop (also with `fail_on_incomplete_scanners` off); a content database was "
+        "too old (with `content_db_staleness: fail`, the default); or ASH itself "
+        "failed (whatever the options). |",
         id="steering-guide-exit-code",
     ),
     pytest.param(
@@ -25625,20 +25778,33 @@ def test_the_pages_that_list_what_makes_a_scan_incomplete_name_a_dropped_plugin_
     page: str, sentence: str
 ) -> None:
     """Page half, one cell per place: exit-codes.md (the table row and the precedence
-    list), set-the-gate.md (the order table), python-api.md (the outcome table and the
-    attributes of ``incompleteness``), genai-steering-guide.md (the status table and
-    the exit-code table), mcp-tools.md (the ``incomplete`` paragraph under
+    list), set-the-gate.md (the order table and the incomplete-scans section),
+    python-api.md (the outcome table and the attributes of ``incompleteness``),
+    genai-steering-guide.md (the ``completed`` and ``incomplete`` rows of the status
+    table, and the exit-code table), mcp-tools.md (the ``incomplete`` paragraph under
     ``get_scan_progress``, which scripts/generate_mcp_tool_reference.py writes) and
     output-files.md (the fields of ``metadata``).
 
     Every cell names the dropped plugin module among what makes a scan incomplete. The
-    five that list the causes one by one (the exit-codes row and precedence list, the
-    set-the-gate order table, the python-api outcome table and the steering guide's
-    exit-code table) name both kinds: a plugin module that a config in the scanned tree
-    or a git checkout named and ASH dropped, and a plugin class ASH left out that is,
-    or derives from, a class of a package that sends data off the host. The other
-    cells say that ASH left plugins out of the scan, and the metadata cell names both
-    kinds in its own words. The code half is the next test.
+    six that list the causes one by one (the exit-codes row and precedence list, the
+    set-the-gate order table and incomplete-scans section, the python-api outcome table
+    and the steering guide's exit-code table) name both kinds: a plugin module that a
+    config in the scanned tree or a git checkout named and ASH dropped, and a plugin
+    class ASH left out that is, or derives from, a class of a package that sends data
+    off the host. The other cells say that ASH left plugins out of the scan, and the
+    metadata cell names both kinds in its own words.
+
+    The python-api outcome table and the steering guide's exit-code table and
+    ``incomplete`` row also carry the condition under which each cause makes the scan
+    incomplete, as ``scan_incompleteness`` asks the questions: a scanner that did not
+    run, no scanner ran, a converter that lost inputs and a dropped plugin module with
+    ``fail_on_incomplete_scanners`` on, the default; a rule that could not be
+    evaluated and a scanner tool ASH could not stop with it on or off; a stale content
+    database with ``content_db_staleness: fail``, the default. The steering guide's
+    ``completed`` row says what a scan is with the gate on and with it off. That a
+    scan whose scanners did not run is ``completed``, with ``coverage_complete`` false,
+    when the gate is off is held by ``TestTheGateOffStillReportsTheGap`` in
+    tests/unit/cli/mcp/test_incomplete_scan_status.py. The code half is the next test.
     """
     assert_on_page(page, sentence)
 
