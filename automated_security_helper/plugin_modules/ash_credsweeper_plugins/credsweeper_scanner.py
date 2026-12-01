@@ -615,6 +615,19 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             "ash_credsweeper_plugins\"]' --tool credsweeper`"
         )
 
+    def _install_command(self) -> str:
+        """The ``uv tool install`` command for the credsweeper this scan accepts.
+
+        It carries the version constraint and the Python request the scan runs under.
+        The reason recorded for a missing credsweeper and the remedy given for a copy
+        on PATH that does not satisfy the requirement both give this command, so they
+        cannot name different installs.
+        """
+        requirement = f"credsweeper{self._get_tool_version_constraint() or ''}"
+        python_request = self._get_tool_python_request()
+        python_option = f"--python '{python_request}' " if python_request else ""
+        return f"uv tool install {python_option}'{requirement}'"
+
     def _install_timeout(self) -> int:
         options = getattr(self.config, "options", None)
         return int(getattr(options, "install_timeout", 300))
@@ -681,8 +694,8 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         An answer that starts uv keeps the uv route. An answer that names a copy on
         PATH runs the scan directly, and only a copy that satisfies the scan's
         requirement is taken (``_direct_copy_satisfies``): ``tool_version`` decides
-        which release uv installs and which copy on PATH ASH accepts
-        (``config/tool_config_trust``).
+        which release uv installs and, where uv is there to check the copy against
+        it, which copy on PATH ASH accepts (``config/tool_config_trust``).
         """
         if Path(command[0]).name.lower().removesuffix(".exe") == "uv":
             # The resolver names uv bare, or by its path (uv.exe on Windows): the uv
@@ -742,12 +755,15 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             )
             return False
         values: Tuple[str, ...] = read.values
+        # Read once: the check is given it, and the remedy below depends on whether
+        # there was one.
+        uv_executable = find_uv_or_none()
         answer = verify_pre_installed_tool(
             executable,
             package,
             extras,
             constraint,
-            uv_executable=find_uv_or_none(),
+            uv_executable=uv_executable,
             values=values,
         )
 
@@ -773,10 +789,8 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             _record_direct_route_version(self, getattr(answer, "version", None))
             return True
         if answer.status == "unsatisfied":
-            remedy = (
-                f"It is the only copy ASH can run here, so {_COMMAND} is missing. "
-                f"Install a copy that satisfies {requirement!r}, or install uv so ASH "
-                "can run one."
+            remedy = self._unsatisfied_copy_remedy(
+                requirement, uv_found=uv_executable is not None
             )
             # The log keeps the copy's path and the answer's detail, which quotes the
             # tool's own output. The reason that reaches the results is the answer's
@@ -803,11 +817,36 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         _record_direct_route_version(self, getattr(answer, "version", None))
         return True
 
+    def _unsatisfied_copy_remedy(self, requirement: str, *, uv_found: bool) -> str:
+        """What helps when the copy on PATH does not satisfy ``requirement``.
+
+        The copy is the only one ASH can run here, so credsweeper is missing, and what
+        fixes that depends on whether ASH can install one. Offline it installs nothing,
+        with a uv or without one: a copy has to be installed before going offline, or
+        the scanner left disabled. Online with a uv, the uv route was tried first and
+        its install failed, so "install uv" is no advice, and the command that
+        installs a copy is. Online with no uv, a copy or uv is what ASH needs.
+        """
+        lead = f"It is the only copy ASH can run here, so {_COMMAND} is missing."
+        if self._is_offline_mode():
+            return (
+                f"{lead} ASH installs nothing in offline mode. Install a copy that "
+                f"satisfies {requirement!r} before going offline "
+                f"(`{self._install_command()}`), or leave the {_COMMAND} scanner "
+                "disabled."
+            )
+        if uv_found:
+            return (
+                f"{lead} Install a copy that satisfies {requirement!r} "
+                f"(`{self._install_command()}`)."
+            )
+        return (
+            f"{lead} Install a copy that satisfies {requirement!r}, or install uv so "
+            "ASH can run one."
+        )
+
     def _record_missing_reason(self) -> None:
-        requirement = f"credsweeper{self._get_tool_version_constraint() or ''}"
-        python_request = self._get_tool_python_request()
-        python_option = f"--python '{python_request}' " if python_request else ""
-        install = f"uv tool install {python_option}'{requirement}'"
+        install = self._install_command()
         if self._is_offline_mode():
             reason = (
                 "credsweeper is not installed, and ASH does not install tools in "

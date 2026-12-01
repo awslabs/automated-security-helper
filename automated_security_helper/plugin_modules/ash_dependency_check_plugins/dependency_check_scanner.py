@@ -1114,15 +1114,21 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         whole when git lists no committed file under it, and ASH's own directories in
         it otherwise. A file the repository committed under the output directory is
         analyzed like any other, and the lock file check reads it too.
+
+        Asking works the directories out from git each time, and an ask that cannot
+        reads as an empty list, so two asks of one scan can differ. ``_execute_scan``
+        asks once and gives the answer to ``_refuse_links_leaving`` and to
+        ``_build_arguments``, so the tool is told to skip the directories the check
+        skipped and no others.
         """
         return self._ash_output_dirs_inside(target)
 
-    def _excluded_output_dirs(self, target: Path) -> List[str]:
-        """Ant patterns for ASH's output directories inside ``target``."""
-        return [
-            f"**/{Path(rel).as_posix().strip('/')}/**"
-            for rel in self._output_dirs_to_skip(target)
-        ]
+    def _excluded_output_dirs(self, skipped: List[Path]) -> List[str]:
+        """Ant patterns for the output directories a scan skips, ``--exclude`` values.
+
+        *skipped* is ``_output_dirs_to_skip``'s answer, relative to the target.
+        """
+        return [f"**/{Path(rel).as_posix().strip('/')}/**" for rel in skipped]
 
     def _property_file(self) -> Optional[Path]:
         """A mode 0600 properties file holding ``NVD_API_KEY``, or None without one."""
@@ -1139,7 +1145,20 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             handle.write(f"nvd.api.key={escaped}\n")
         return path
 
-    def _build_arguments(self, target: Path, results_file: Path) -> List[str]:
+    def _build_arguments(
+        self,
+        target: Path,
+        results_file: Path,
+        skipped: Optional[List[Path]] = None,
+    ) -> List[str]:
+        """The command line, with an ``--exclude`` for each directory in *skipped*.
+
+        *skipped* is the list ``_refuse_links_leaving`` was given, so the tool leaves
+        out the directories the check left out. A call that passes none asks
+        ``_output_dirs_to_skip`` itself.
+        """
+        if skipped is None:
+            skipped = self._output_dirs_to_skip(target)
         args: List[str] = [
             self.command or "dependency-check",
             "--format=SARIF",
@@ -1159,13 +1178,15 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             "--disableAssembly",
             f"--scan={self._scan_path(target)}",
         ]
-        args.extend(f"--exclude={p}" for p in self._excluded_output_dirs(target))
+        args.extend(f"--exclude={p}" for p in self._excluded_output_dirs(skipped))
         properties = self._property_file()
         if properties is not None:
             args.append(f"--propertyfile={properties.as_posix()}")
         return args
 
-    def _refuse_links_leaving(self, target: Path) -> None:
+    def _refuse_links_leaving(
+        self, target: Path, skipped: Optional[List[Path]] = None
+    ) -> None:
         """Refuse a target in which dependency-check would read outside the tree.
 
         Two things stop the scan, each naming what it found (see "Links leaving the
@@ -1181,11 +1202,16 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         lock names under that directory is checked all the same: the exclusion reaches
         the walk, not a path an analyzer opens.
 
+        *skipped* is the directories to leave out, as ``_output_dirs_to_skip`` answers
+        for ``target``. ``_execute_scan`` asks once and gives the same list to
+        ``_build_arguments``; a call that passes none asks itself.
+
         Raises:
             ScannerError: Naming the first link, or else the first lock file and key.
                 dependency-check is then not run on ``target``.
         """
-        skipped = self._output_dirs_to_skip(target)
+        if skipped is None:
+            skipped = self._output_dirs_to_skip(target)
         refusal = reachable_link_refusal(
             target,
             "dependency-check",
@@ -1212,10 +1238,14 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         target_type: TargetType,
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
+        # ASH's output directories are worked out once for the scan. The link and lock
+        # check skips them and --exclude names them, so the tool leaves out the
+        # directories the check left out; asking twice could answer differently.
+        skipped = self._output_dirs_to_skip(target)
         # A target in which dependency-check would read outside the tree is refused
-        # first, with no exit code. The --exclude for ASH's output directory below is
-        # passed as before.
-        self._refuse_links_leaving(target)
+        # first, with no exit code. The --exclude for ASH's output directories below
+        # is passed as before.
+        self._refuse_links_leaving(target, skipped)
         if self.results_dir is None:
             raise ScannerError("DependencyCheckScanner has no results directory")
         results_file = (
@@ -1224,7 +1254,7 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         results_file.parent.mkdir(exist_ok=True, parents=True)
         # A report left by an earlier run must not be read as this run's.
         results_file.unlink(missing_ok=True)
-        final_args = self._build_arguments(target, results_file)
+        final_args = self._build_arguments(target, results_file, skipped)
         # The key is in the properties file, not in this line.
         self._plugin_log(
             f"Running: {' '.join(final_args)}",

@@ -22,7 +22,11 @@ Flags, read from gosec v2.30.0 ``cmd/gosec/main.go`` (the pinned version)
     the scanned tree (an empty report, or one whose results are all in files ASH
     wrote under its own output directory and drops) means gosec could not process the
     code (for instance packages that did not load), and the scan fails instead of
-    passing as clean.
+    passing as clean. An empty report fails with the remedies for packages that did
+    not load (``go mod download``, ``go mod vendor``). A report whose results were all
+    in files ASH wrote fails with another message, since those remedies cannot clear
+    it: it names ASH's output directory inside the scanned tree and says to run with
+    ``--output-dir`` set to a directory outside it.
 
 Severity
     gosec's SARIF result level comes from the issue severity only: LOW is
@@ -118,7 +122,10 @@ Links leaving the tree
       holding such a ``replace``, since ASH refuses rather than guesses (a ``go.mod``
       link that leaves the tree is refused by name in any case). The files are found
       with the walk the links come from, which follows no link, and ASH's own output
-      directories are left out. A link to a file is judged by its name as before.
+      directories are left out (``_ash_output_dirs_inside``: this run's output
+      directory whole when git lists no file the repository committed under it, and
+      ASH's own directories in it otherwise, so a go.work or a go.mod committed there
+      is looked at like any other). A link to a file is judged by its name as before.
       Read from Go's module reference (go.dev/ref/mod), not run. What it does not
       cover: a local ``replace`` whose path leaves the tree with no link at all
       (``replace m => ../elsewhere``) makes the go command read outside the tree,
@@ -849,7 +856,12 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         directories by file path. That is looked for only when the first pass met a
         link to a directory leaving the tree and let it go, since the tree is walked
         again to find the files (``_names_module_directories``); then every link to
-        a directory leaving the tree is refused, whatever its path.
+        a directory leaving the tree is refused, whatever its path. A file under ASH's
+        own output directories is left out, since ASH wrote it, and one the
+        repository committed there is not (``_ash_output_dirs_inside``, which names
+        ASH's own directories in an output directory that holds a committed file, not
+        the whole of it): that file is the tree's own and is looked at like the same
+        file anywhere else.
 
         Raises:
             ScannerError: Naming the first such link. gosec is then not run on
@@ -876,9 +888,7 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         if (
             refusal is None
             and met_a_directory_link
-            and _names_module_directories(
-                target, self._output_dirs_inside_target(target)
-            )
+            and _names_module_directories(target, self._ash_output_dirs_inside(target))
         ):
             refusal = reachable_link_refusal(
                 target,
@@ -943,18 +953,58 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             )
         return super()._read_results_file(results_file)
 
-    def _refuse_exit_one_with_no_findings(self, sarif_report: SarifReport) -> None:
+    def _named_output_dirs(self, target: Path) -> str:
+        """ASH's output directories inside ``target``, each in quotes, for a refusal.
+
+        Each is a path relative to ``target``. One that lies inside another in the
+        list is left out: when the output directory holds a file the repository
+        committed, the base class lists ASH's own directories in it beside it. Empty
+        when none is listed, which the caller leaves unnamed.
+        """
+        inside = self._output_dirs_inside_target(target)
+        outermost = [
+            directory
+            for directory in inside
+            if all(
+                directory == other or not directory.is_relative_to(other)
+                for other in inside
+            )
+        ]
+        return ", ".join(f"'{directory.as_posix()}'" for directory in outermost)
+
+    def _refuse_exit_one_with_no_findings(
+        self, sarif_report: SarifReport, target: Path, held_results: bool = False
+    ) -> None:
         """Refuse an exit 1 with no result left in the scanned tree.
 
         gosec exits 1 for "at least one unsuppressed finding or processing error", so
         a run that exited 1 and left no result has shown no finding and may not have
         processed the code at all. It is read after the drop of ASH's own files, so a
         run whose only results were in files ASH wrote is not taken for a clean scan.
+
+        ``held_results`` is whether the report gosec wrote held a result before that
+        drop. When it did not, gosec reported nothing, and the message gives the
+        remedies for packages that did not load. When it did, every result was in a
+        file ASH wrote under its own output directory inside ``target``: those
+        remedies cannot clear the refusal, so the message names the output directory
+        and the ``--output-dir`` that does.
         """
         if self.exit_code != 1:
             return
         if any(run.results for run in sarif_report.runs or []):
             return
+        if held_results:
+            named = self._named_output_dirs(target)
+            where = f" ({named})" if named else ""
+            raise ScannerError(
+                "gosec exited 1, and every result it reported is in a file ASH wrote "
+                f"under its own output directory inside the scanned tree{where}. ASH "
+                "drops those results, and gosec exits 1 for a processing error as "
+                "well as for a finding, so with no result left in the tree its exit 1 "
+                "cannot be read and the scan is not treated as clean. Run ASH with "
+                "--output-dir set to a directory outside the scanned tree, and remove "
+                "the output an earlier run left in the tree."
+            )
         raise ScannerError(
             "gosec exited 1 but reported no findings in the scanned tree: it exits 1 "
             "for a processing error too (for example packages that did not load "
@@ -989,10 +1039,13 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         """Drop ASH's own files, then rate every result; see "Severity" above.
 
         The exit 1 check reads what the drop leaves, so a run whose only results were
-        in files ASH wrote is not taken for a clean scan.
+        in files ASH wrote is not taken for a clean scan. Whether the report held a
+        result before the drop is passed to it, so that run is refused with the way
+        out of it and not with the advice for a run that reported nothing.
         """
+        held_results = any(run.results for run in sarif_report.runs or [])
         self._drop_results_under_output_dir(sarif_report, target)
-        self._refuse_exit_one_with_no_findings(sarif_report)
+        self._refuse_exit_one_with_no_findings(sarif_report, target, held_results)
         rule_severities = _rule_severities(sarif_report)
         for result in sarif_report.get_all_results():
             severity = severity_for(
