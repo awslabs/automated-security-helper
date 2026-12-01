@@ -152,8 +152,10 @@ from automated_security_helper.base.scanner_facets import (
 )
 from automated_security_helper.models.vocab import Severity, TargetType
 from automated_security_helper.base.scanner_plugin import (
+    ResultsRefusal,
     ScannerPluginBase,
     ScannerPluginConfigBase,
+    read_sarif_document,
 )
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
@@ -175,7 +177,6 @@ from automated_security_helper.schemas.sarif_schema_model import (
 )
 from automated_security_helper.schemas.scanner_output_ingest import (
     IngestRecord,
-    ingest_sarif,
     read_json_text_tolerant,
 )
 from automated_security_helper.utils.download_utils import (
@@ -216,6 +217,40 @@ PARSE_ERROR_RULE = "DL1000"
 #: hadolint's stderr text for a configuration file it could not parse and is
 #: about to ignore. Verbatim from 2.15.1.
 _CONFIG_PARSE_ERROR_MARKER = "Error parsing your config file"
+
+
+def _refused_report(refusal: ResultsRefusal) -> ScannerError:
+    """The error for one run's report that could not be graded: hadolint's words, and
+    the code ``read_sarif_document`` decided, the one every reader of a tool's SARIF
+    gives the same document."""
+    if refusal.code == ReasonCode.RESULTS_EMPTY:
+        return ScannerError(
+            "hadolint exited 0 but wrote no report",
+            reason=FailureReason(
+                ReasonCode.RESULTS_EMPTY,
+                "its tool exited 0 but wrote no report, so there is nothing to grade",
+            ),
+        )
+    if refusal.code == ReasonCode.RESULTS_NO_RUN:
+        return ScannerError(
+            "hadolint wrote a SARIF report with no runs",
+            reason=FailureReason(
+                ReasonCode.RESULTS_NO_RUN,
+                "its report holds no SARIF run, so there is nothing to grade",
+            ),
+        )
+    # Output that is not JSON, JSON that is not a SARIF log, JSON nested deeper than
+    # the decoder reads, or a document the SARIF model refuses. The decoder's or the
+    # model's error says which, and quotes none of the report.
+    detail = "" if refusal.cause is None else f": {error_text(refusal.cause)}"
+    return ScannerError(
+        f"hadolint wrote a report that could not be read as SARIF{detail}",
+        reason=FailureReason(
+            ReasonCode.RESULTS_UNREADABLE,
+            "its report is not SARIF ASH can read, so there is nothing to grade",
+        ),
+    )
+
 
 #: hadolint environment variables that control the invocation rather than the
 #: rules, removed from hadolint's environment. The list is every ``HADOLINT_*``
@@ -815,7 +850,7 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             # inputs are not recorded as unevaluated until one other chunk has
             # been read: with none read the scan fails, as it did when any one
             # chunk's report was refused.
-            unreadable: List[Tuple[int, Exception]] = []
+            unreadable: List[Tuple[int, ScannerError]] = []
             for index, (response, exit_code) in enumerate(zip(responses, exit_codes)):
                 self.exit_code = exit_code
                 self._check_sarif_response(response, timeout, config_file)
@@ -826,44 +861,36 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
                 try:
                     with self._ingest_record.scoped(f"chunk {index + 1}"):
                         reports.append(self._parse_sarif(response, self._ingest_record))
-                except (ScannerError, ValueError, RecursionError) as refusal:
-                    # RecursionError: a report nested deeper than the decoder
-                    # reads. Like the others it refuses this one chunk's report,
-                    # so the other chunks' findings are kept.
+                except ScannerError as refusal:
+                    # Every report that cannot be read is refused as a
+                    # ScannerError carrying its reason (``_parse_sarif``): nothing
+                    # printed, no run, output that is not JSON, JSON nested deeper
+                    # than the decoder reads, or a document the SARIF model
+                    # refuses. It refuses this one chunk's report, so the other
+                    # chunks' findings are kept.
                     self._ingest_record.rollback(checkpoint)
                     unreadable.append((index, refusal))
 
             if unreadable and not reports:
-                first_refusal = unreadable[0][1]
-                if isinstance(first_refusal, ScannerError):
-                    # An empty report (nothing, white space, or only a byte-order
-                    # mark) or one with no run: it names its own reason.
-                    raise first_refusal
-                # Output that is not JSON, JSON that is not an object, JSON nested
-                # deeper than the decoder reads, or a document the SARIF model
-                # refuses. The decoder's or the model's error carries no reason, so
-                # left as it was the row said only that the scan failed.
-                raise ScannerError(
-                    "hadolint wrote a report that could not be read as SARIF: "
-                    f"{error_text(first_refusal)}",
-                    reason=FailureReason(
-                        ReasonCode.RESULTS_UNREADABLE,
-                        "its report is not SARIF ASH can read, so there is nothing "
-                        "to grade",
-                    ),
-                ) from first_refusal
-            for index, cause in unreadable:
+                # With nothing read there is no report to keep: the first
+                # refusal is the scan's, under the reason it carries.
+                raise unreadable[0][1]
+            for index, refusal in unreadable:
                 # The other chunks' findings are kept; this chunk's Dockerfiles
-                # were not evaluated, and are named so the run is not a clean one.
+                # were not evaluated, and are named, under the reason the report
+                # was refused for, so the run is not a clean one.
                 inputs = chunks[index]
                 self.targets_failed += len(inputs)
+                refused = reason_of(refusal)
                 for path in inputs:
-                    self.record_unevaluated_target(path)
+                    self.record_unevaluated_target(
+                        path, reason=None if refused is None else refused.code
+                    )
                 self._plugin_log(
                     f"hadolint did not evaluate {len(inputs)} "
                     f"{'Dockerfile' if len(inputs) == 1 else 'Dockerfiles'} (chunk "
                     f"{index + 1} of {len(chunks)}): its report could not be read "
-                    f"({error_text(cause)}).",
+                    f"({error_text(refusal.__cause__ or refusal)}).",
                     target_type=target_type,
                     level=logging.ERROR,
                     append_to_stream="stderr",
@@ -986,44 +1013,33 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             )
 
     @staticmethod
-    def _parse_sarif(
-        response: Dict[str, Any], record: Optional[IngestRecord] = None
-    ) -> SarifReport:
+    def _parse_sarif(response: Dict[str, Any], record: IngestRecord) -> SarifReport:
         """One run's report, read from its stdout.
 
         ``record`` takes what reading it repaired (see
         ``schemas.scanner_output_ingest``): the smallest out-of-spec part is
-        dropped or rewritten and the other findings are kept. Without one the
-        repairs are made and not kept. A report that cannot be read raises.
+        dropped or rewritten and the other findings are kept. It is required: a
+        caller that left it out would lose what the reading repaired without a
+        word.
+
+        A report that cannot be read raises a ``ScannerError`` that carries the
+        reason the template gives the same document
+        (``scanner_plugin.read_sarif_document``): nothing printed, a byte-order
+        mark alone, or JSON ``null`` is ``results_empty``; a report with no run is
+        ``results_no_run``; anything else is ``results_unreadable``.
         """
-        if record is None:
-            record = IngestRecord()
-        stdout = response.get("stdout") or ""
-        # A byte-order mark is not white space to ``str.strip``, so a report that is
-        # only a mark would get past this check and be refused below as not SARIF.
-        # It holds no report, as an empty file does (the bytes reader answers the
-        # same). A mark in front of a document is the reader's to repair.
-        if not stdout.lstrip(chr(0xFEFF)).strip():
-            raise ScannerError(
-                "hadolint exited 0 but wrote no report",
-                reason=FailureReason(
-                    ReasonCode.RESULTS_EMPTY,
-                    "its tool exited 0 but wrote no report, so there is nothing "
-                    "to grade",
-                ),
+        try:
+            return read_sarif_document(
+                read_json_text_tolerant(response.get("stdout") or "", record), record
             )
-        report = ingest_sarif(
-            read_json_text_tolerant(stdout, record), record, isolate=True
-        )
-        if not report.runs:
-            raise ScannerError(
-                "hadolint wrote a SARIF report with no runs",
-                reason=FailureReason(
-                    ReasonCode.RESULTS_NO_RUN,
-                    "its report holds no SARIF run, so there is nothing to grade",
-                ),
-            )
-        return report
+        except ResultsRefusal as refusal:
+            raise _refused_report(refusal) from refusal.cause
+        except (ValueError, RecursionError) as error:
+            # Output that is not JSON, or JSON nested deeper than the decoder
+            # reads (a RecursionError).
+            raise _refused_report(
+                ResultsRefusal(ReasonCode.RESULTS_UNREADABLE, error)
+            ) from error
 
     def _hadolint_levels(
         self,

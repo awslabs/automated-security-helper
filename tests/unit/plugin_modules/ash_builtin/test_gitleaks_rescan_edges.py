@@ -27,9 +27,11 @@ Each test pins one behavior the scanner lacked:
 * a re-scan report whose ``runs`` is not a list, a run that is not an object, and a run
   whose results are not a list were skipped by the merge, so the findings the ignore
   file hides went unreported and the row graded on the first report alone. An empty
-  report, one without a run, one that is not JSON or not UTF-8, and one nested deeper
-  than the decoder reads were already refused, and each now says which way the report
-  is the problem.
+  report, one without a run, one that is not JSON, and one nested deeper than the
+  decoder reads were already refused, and each now says which way the report is the
+  problem. The report is read and classified as the first run's results file is (a
+  byte that is not UTF-8 is read and noted, not refused), so a document the template
+  says is not SARIF is not SARIF here either.
 """
 
 from __future__ import annotations

@@ -256,12 +256,17 @@ their own file give fewer of them:
   row is `ERROR`, where it used to read as a scan that found nothing. Output with
   nothing in it, or only `null`, is `results_empty`, as it is for the other scanners.
 - gitleaks reads a second report when the scanned tree's `.gitleaksignore` names files
-  that it scans again. That report is read at any size, and a missing one is
-  `rescan_failed`, not `results_not_written`; a re-scan that ran out of time is
-  `timed_out`. A report that is not a JSON object, or has no `runs`, or has `runs` that
-  is empty or not a list, is `results_no_run`. A run that is not an object, or whose
-  `results` is neither a list nor `null`, is `results_unreadable`, and so is a report
-  that is not JSON, not UTF-8 or nested deeper than ASH reads; its sentence says it is
+  that it scans again. That report is read as the first one is: a report larger than
+  ASH reads is `results_too_large`, a link or a file that is not a regular file is not
+  followed, and a byte-order mark, a byte that is not UTF-8 or a control character
+  inside a string is read as the tool meant it. A missing report is `rescan_failed`,
+  not `results_not_written`, and so is a link or a file that is not a regular file where
+  the report goes; a re-scan that ran out of time is `timed_out`. A report that is empty,
+  or holds only `null`, is `results_empty`. A SARIF log with no run, as `{}` or an empty
+  list of `runs` is, is `results_no_run`. A report that is not JSON or is nested deeper
+  than ASH reads is `results_unreadable`, and so is JSON that is not a SARIF log the
+  first report would be read as: a list, a `runs` that is not a list, a run that is not
+  an object or names no tool, or `results` that are not a list. Its sentence says it is
   the re-scan report that cannot be read. The row is `ERROR` for each of these, whatever
   the first report found, because the findings that the ignore file hides would
   otherwise go unreported.
@@ -289,12 +294,13 @@ their own file give fewer of them:
   document with no results object, or with a `risks` that is neither a list nor null,
   is a failed target (`targets_failed`); neither reads as a scan that found nothing.
 - hadolint reads standard output too, one chunk of Dockerfiles at a time. When no chunk
-  can be used it gives `results_empty` if the output is only white space or a
-  byte-order mark, `results_no_run` if it holds no run, and `results_unreadable` for
-  anything else it cannot read as SARIF: text that is not JSON, a document cut off,
-  `null`, a list, or a document nested deeper than ASH reads. When only some
-  chunks cannot be read, their Dockerfiles are targets no rule was evaluated against,
-  and the findings of the other chunks are kept.
+  can be used it gives `results_empty` if the output is only white space, a
+  byte-order mark or `null`, `results_no_run` if it holds no run, and
+  `results_unreadable` for anything else it cannot read as SARIF: text that is not
+  JSON, a document cut off, a list, or a document nested deeper than ASH reads. When
+  only some chunks cannot be read, their Dockerfiles are targets no rule was evaluated
+  against, under the code that chunk's report would have given alone, and the findings
+  of the other chunks are kept.
 
 For cdk-nag and cfn-lint, which read one report for each template or batch of templates,
 one report can be the problem while the others are fine. The row then carries the first

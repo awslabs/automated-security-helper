@@ -80,9 +80,10 @@ _ALLOWED_HELPER_CALLS = {
     "redacted with the run's values before the excerpt cut",
     (
         "base/scanner_plugin.py",
-        "ScannerPluginBase._read_results_file",
-    ): "bounded+1 read of the tool's results file for grading, refused over "
-    "the cap and parsed as JSON; structured results, no text shown",
+        "read_results_document",
+    ): "bounded+1 read of a tool's results file for grading (the template's, and "
+    "the gitleaks re-scan's report), refused over the cap and parsed as JSON; "
+    "structured results, no text shown",
     (
         "plugin_modules/ash_builtin/scanners/detect_secrets_scanner.py",
         "DetectSecretsScanner._scan_in_worker",

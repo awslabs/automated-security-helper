@@ -24,6 +24,7 @@ from automated_security_helper.base.uv_tool_mixin import (
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import (
+    DEFAULT_SENTENCES,
     FailureReason,
     ReasonCode,
     ScannerError,
@@ -114,6 +115,104 @@ _NOTIFICATIONS_READ_LIMIT = 5 * 1024 * 1024
 #: The most of a tool's results file the template scan reads (``_read_results_file``);
 #: a larger one is refused with its size rather than read without bound.
 _RESULTS_FILE_READ_LIMIT = 1 << 30
+
+
+class ResultsRefusal(Exception):
+    """A tool's document that cannot be graded, and which way.
+
+    ``code`` is the ``ReasonCode`` the row says (``results_empty``,
+    ``results_no_run``, ``results_unreadable`` or ``results_too_large``) and
+    ``cause`` is what made the document unreadable, the model's own error, or None.
+    :func:`read_results_document` and :func:`read_sarif_document` decide which of
+    them a document is, for every reader of a tool's SARIF: the template's read of a
+    results file, hadolint's of the SARIF its tool printed, and gitleaks' of the
+    report of its second run. A reader words the refusal for itself ("its results
+    file", "its re-scan report") as a ``ScannerError`` and keeps the code, so one
+    document gets one reason whichever scanner reads it. It is not a
+    ``ScannerError`` itself, which would make every place it is raised a construction
+    with no reason of its own to word; one that reaches the scan's handler unworded
+    still carries its reason, which ``reason_of`` reads off any error.
+    """
+
+    def __init__(self, code: str, cause: Optional[BaseException] = None) -> None:
+        super().__init__(DEFAULT_SENTENCES.get(code, code))
+        self.code = code
+        self.cause = cause
+        self.reason = FailureReason(code)
+
+
+def read_results_document(path: "Path", record: IngestRecord) -> Any:
+    """The JSON a tool's results file holds, read the one way ASH reads them.
+
+    Under fs_guard's reader semantics (``read_bytes_at_most``): no link is followed
+    at the name, a FIFO left there cannot block the open or the read, anything but
+    a regular file is refused with OSError, and the read is bounded. A plain open
+    followed a link to any file on the host and blocked ASH for good on a FIFO a
+    scanner's process left at the name. A byte-order mark, bytes that are not UTF-8
+    and a control character inside a string are read as the tool meant them and
+    noted on *record* (``schemas.scanner_output_ingest``).
+
+    ``None`` is a file that is empty, holds only a byte-order mark, or holds JSON
+    ``null``.
+
+    Raises:
+        ResultsRefusal: ``results_too_large``, the file is larger than ASH reads.
+        OSError: the name is a link, or not a regular file, or cannot be read.
+        ValueError, RecursionError: the text is not JSON (``json.JSONDecodeError``
+            is a ``ValueError``, and so is the error the decoder raises for a
+            number with more digits than the interpreter converts), or it is
+            nested deeper than the decoder reads.
+    """
+    from automated_security_helper.utils.sandbox.fs_guard import read_bytes_at_most
+
+    data = read_bytes_at_most(path, _RESULTS_FILE_READ_LIMIT + 1)
+    if len(data) > _RESULTS_FILE_READ_LIMIT:
+        raise ResultsRefusal(ReasonCode.RESULTS_TOO_LARGE)
+    return read_json_tolerant(data, record)
+
+
+def read_sarif_document(
+    raw: Any,
+    record: IngestRecord,
+    *,
+    after_ingest: Optional[Callable[[], None]] = None,
+) -> SarifReport:
+    """A tool's SARIF, as parsed JSON, as a report that holds a run, or why not.
+
+    The one place the reason a tool's SARIF is refused is decided:
+
+    * ``None`` (an empty file, a byte-order mark alone, JSON ``null``) is
+      ``results_empty``;
+    * a document the model cannot read, once what can be repaired is, is
+      ``results_unreadable``, and the model's error is the refusal's ``cause``. A
+      list, a string, a number, a ``runs`` that is not a list, a run that is not
+      an object, a run with no tool and a ``results`` that is not a list are each
+      one;
+    * a log that holds no run is ``results_no_run``. Every field of a SARIF log is
+      optional, so ``{}`` validates, and a log with no run is no scan.
+
+    *record* takes what reading the document repaired. *after_ingest* is called
+    once the document has been read, before a log with no run is refused, so a
+    reader says what it repaired whether or not the log holds a run. *raw* is not
+    changed.
+
+    Raises:
+        ResultsRefusal: ``results_empty``, ``results_unreadable`` or
+            ``results_no_run``.
+    """
+    if raw is None:
+        raise ResultsRefusal(ReasonCode.RESULTS_EMPTY)
+    try:
+        report = ingest_sarif(raw, record, isolate=True)
+    except Exception as error:
+        # Not returned as it is: the executor would grade a dict without a verdict
+        # on its zero findings, which is how a clean scan reads.
+        raise ResultsRefusal(ReasonCode.RESULTS_UNREADABLE, error) from error
+    if after_ingest is not None:
+        after_ingest()
+    if not report.runs:
+        raise ResultsRefusal(ReasonCode.RESULTS_NO_RUN)
+    return report
 
 
 class _AshInvocation(Invocation):
@@ -2285,23 +2384,19 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         meant it and noted on :attr:`output_ingest_record`
         (``schemas.scanner_output_ingest``). Any other JSON error is raised.
         """
-        # Under fs_guard's reader semantics (``read_bytes_at_most``): no link is
-        # followed at the name, a FIFO left there cannot block the open or the
-        # read, anything but a regular file is refused with OSError, and the read
-        # is bounded. A plain open followed a link to any file on the host and
-        # blocked ASH for good on a FIFO a scanner's process left at the name.
-        from automated_security_helper.utils.sandbox.fs_guard import (
-            read_bytes_at_most,
-        )
-
-        data = read_bytes_at_most(results_file, _RESULTS_FILE_READ_LIMIT + 1)
-        if len(data) > _RESULTS_FILE_READ_LIMIT:
+        # The one reader every results file and the gitleaks re-scan's report go
+        # through (``read_results_document``): bounded, and no link is followed.
+        try:
+            return read_results_document(results_file, self._ingest_record)
+        except ResultsRefusal:
+            # Only results_too_large comes from it as a refusal; the decoder's
+            # errors and an OSError for a name that is not a regular file go up as
+            # they are.
             raise ScannerError(
                 f"its results file is larger than {_RESULTS_FILE_READ_LIMIT} bytes, "
                 "the most this scanner reads, so it is not graded",
                 reason=FailureReason(ReasonCode.RESULTS_TOO_LARGE),
-            )
-        return read_json_tolerant(data, self._ingest_record)
+            ) from None
 
     def _results_unreadable_error(self, error: BaseException) -> ScannerError:
         """The refusal for a results file ASH could not read as SARIF.
@@ -3041,11 +3136,14 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         try:
             raw = self._read_results_file(results_file)
-        except (json.JSONDecodeError, RecursionError) as e:
+        except (ValueError, RecursionError) as e:
             # What the file holds, not whether it is there: a document that is not
             # valid JSON, or is nested deeper than the decoder reads, is a results
-            # file ASH cannot read, and says so the way the ingest below does. Only
-            # these errors: a missing file keeps raising as it is, for
+            # file ASH cannot read, and says so the way the ingest below does. A
+            # ValueError and not only a JSONDecodeError: the decoder raises one of
+            # another kind for a number with more digits than the interpreter
+            # converts, which went to the handler below with no reason. Only these
+            # errors: a missing file keeps raising as it is, for
             # _scan_failure_reason, and a file too large to read raises with a
             # reason of its own.
             raise self._results_unreadable_error(e) from e
@@ -3091,23 +3189,25 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             self._inject_invocation(report, final_args, target)
             return self._post_process_sarif(report, final_args, target)
 
+        # The one classifier of a tool's SARIF (``read_sarif_document``), shared with
+        # hadolint's read of its stdout and gitleaks' of its re-scan's report, so a
+        # document gets one reason from every scanner. ``raw`` is not None here.
         try:
-            sarif_report: SarifReport = ingest_sarif(
-                raw, self._ingest_record, isolate=True
+            sarif_report: SarifReport = read_sarif_document(
+                raw,
+                self._ingest_record,
+                after_ingest=lambda: self._say_what_the_ingest_repaired(target_type),
             )
-        except Exception as e:
-            # Not returned as it is: the executor would grade a dict without a
-            # verdict on its zero findings, which is how a clean scan reads.
-            raise self._results_unreadable_error(e) from e
-        self._say_what_the_ingest_repaired(target_type)
-        if not sarif_report.runs:
+        except ResultsRefusal as refusal:
+            if refusal.code == ReasonCode.RESULTS_UNREADABLE:
+                raise self._results_unreadable_error(refusal.cause) from refusal.cause
             # Every field of a SARIF log is optional, so `{}` validates. No run
             # is no scan; see _handle_empty_results. Checked on the report as
             # the tool wrote it, before any scanner adjusts it.
             raise ScannerError(
                 "its results file holds no SARIF run, so there is nothing to grade",
                 reason=FailureReason(ReasonCode.RESULTS_NO_RUN),
-            )
+            ) from None
         # Failures from here on are ASH's or the scanner's own code, and the
         # outer handler reports them as what they are.
         self._inject_invocation(sarif_report, final_args, target)
