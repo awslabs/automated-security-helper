@@ -2088,12 +2088,14 @@ class ConfigLinter:
         A scanner's section is found under any spelling the file gives it, as a
         scan finds it (``plugin_section_names``): an expired entry under
         ``Bandit:`` is applied as one under ``bandit:`` and is reported the same.
-        Any other key is found as the loader reads it, as the key itself or its
-        ``-``/``_`` twin (``_as_the_file_spells``), so an entry under
-        ``global-settings:`` is reported as one under ``global_settings:`` is. A
-        message names the entry by the keys the file writes (``_shown_keys``): a
-        key the file read from the environment is named by its written
-        reference, never by the value it resolved to.
+        Any other key is found as the loader reads it, as the key itself or, in a
+        file that extends a base, its ``-``/``_`` twin (``_as_the_file_spells``),
+        so an entry under ``global-settings:`` is reported as one under
+        ``global_settings:`` is. In a file that extends nothing that twin is a key
+        the model drops, and an entry under it is not reported. A message names the
+        entry by the keys the file writes (``_shown_keys``): a key the file read
+        from the environment is named by its written reference, never by the value
+        it resolved to.
 
         Two spellings of one section are merged by a scan key by key, the
         canonical spelling winning where both set a key, so when both hold the
@@ -2146,18 +2148,20 @@ class ConfigLinter:
         """The key paths of ``config_data`` that ``keys`` names, as the file writes
         them. A known plugin's section is taken under every spelling the file
         gives it. Any other key is the one the loader reads as the declared one
-        (``spellings.key_in``: the key itself, or its ``-``/``_`` twin), followed
-        through the mappings it reaches; the keys after a list or a dict are the
-        declared ones, which ``_follow`` reads in turn. A path the file does not
-        hold gives none."""
+        (``spellings.key_in``: the key itself, or its ``-``/``_`` twin when the
+        file extends a base, ``spellings.reads_twin_keys``), followed through the
+        mappings it reaches; the keys after a list or a dict are the declared
+        ones, which ``_follow`` reads in turn. A path the file does not hold gives
+        none."""
         if len(keys) < 2 or keys[0] not in PLUGIN_SEGMENT_KEYS:
+            twins = spellings.reads_twin_keys(config_data)
             model: type[BaseModel] = AshConfig
             node: Any = config_data
             written: List[str] = []
             for position, key in enumerate(keys):
                 shape = spellings.child_model(model, key)
                 found = (
-                    spellings.key_in(model, node, key)
+                    spellings.key_in(model, node, key, twins=twins)
                     if isinstance(node, dict)
                     else None
                 )
@@ -3039,19 +3043,29 @@ class ConfigLinter:
 
         The places are those of ``spellings.entry_paths``, the root mapping
         included. A known plugin's section is followed under every spelling the
-        file gives it, each element of a list and each value of a dict of one
-        model is a mapping of its own, and a value that is not a mapping holds
-        nothing and is skipped. ``leaving`` is declared key paths another check
-        reads, which are not walked. ``references`` is what the file read from the
-        environment, for naming a key.
+        file gives it, a key under its ``-``/``_`` twin only in a file that
+        extends a base (``spellings.reads_twin_keys``), each element of a list and
+        each value of a dict of one model is a mapping of its own, and a value that
+        is not a mapping holds nothing and is skipped. ``leaving`` is declared key
+        paths another check reads, which are not walked. ``references`` is what the
+        file read from the environment, for naming a key.
         """
         sites: List[_SpellingSite] = []
+        twins = spellings.reads_twin_keys(config_data)
         for keys in spellings.entry_paths(model):
             if keys in leaving:
                 continue
             for spelled in cls._as_the_file_spells(config_data, keys):
                 cls._follow(
-                    config_data, AshConfig, keys, spelled, (), (), references, sites
+                    config_data,
+                    AshConfig,
+                    keys,
+                    spelled,
+                    (),
+                    (),
+                    references,
+                    twins,
+                    sites,
                 )
         return sites
 
@@ -3065,14 +3079,16 @@ class ConfigLinter:
         parts: Tuple[Union[str, int], ...],
         shown: Tuple[Union[str, int], ...],
         references: Sequence[EnvironmentReference],
+        twins: bool,
         sites: List[_SpellingSite],
     ) -> None:
         """Follow the keys that remain from ``value``, a mapping read as
         ``model``: ``declared`` as the models name them, ``spelled`` as the file
         writes them. A mapping the keys end at is added to ``sites``.
 
-        A key the file writes as the loader reads the declared one (its ``-``/``_``
-        twin, another spelling of a plugin's section: ``spellings.key_in``) is
+        A key the file writes as the loader reads the declared one (another
+        spelling of a plugin's section, and its ``-``/``_`` twin when ``twins``,
+        which is whether the file extends a base: ``spellings.key_in``) is
         followed too, and named as the file writes it."""
         if not isinstance(value, dict):
             return
@@ -3080,7 +3096,7 @@ class ConfigLinter:
             sites.append(_SpellingSite(value, model, parts, shown))
             return
         shape = spellings.child_model(model, declared[0])
-        written = spellings.key_in(model, value, spelled[0])
+        written = spellings.key_in(model, value, spelled[0], twins=twins)
         if shape is None or written is None:
             return
         named, _ = cls._named_key(references, parts, written)
@@ -3096,6 +3112,7 @@ class ConfigLinter:
                 here,
                 shown_here,
                 references,
+                twins,
                 sites,
             )
         elif shape.kind == "list":
@@ -3109,6 +3126,7 @@ class ConfigLinter:
                         (*here, index),
                         (*shown_here, index),
                         references,
+                        twins,
                         sites,
                     )
         elif isinstance(child, dict):
@@ -3123,6 +3141,7 @@ class ConfigLinter:
                     (*here, name),
                     (*shown_here, item_named),
                     references,
+                    twins,
                     sites,
                 )
 
