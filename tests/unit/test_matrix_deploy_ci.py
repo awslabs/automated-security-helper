@@ -341,8 +341,15 @@ def azure_page(
     apt="ruby-dev libyaml-dev",
     tools=TOOLS,
     quote='"',
+    other_task=None,
 ):
+    """An Azure Pipelines page with one pipeline. ``other_task`` is (task, versionSpec
+    as written) of one more step before UsePythonVersion, such as UseRubyVersion@0."""
     flags = " ".join(f"--tool {tool}" for tool in tools)
+    other = ""
+    if other_task is not None:
+        task, spec = other_task
+        other = f"  - task: {task}\n    inputs:\n      versionSpec: {spec}\n"
     return (
         "# Run ASH in other CI systems\n\n"
         "<!-- doctest: config kind=azure-pipelines -->\n"
@@ -352,6 +359,7 @@ def azure_page(
         "variables:\n"
         '  INSTALL_SPEC: "automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0"\n'
         "steps:\n"
+        f"{other}"
         "  - task: UsePythonVersion@0\n"
         "    inputs:\n"
         f"      versionSpec: {quote}{python}{quote}\n"
@@ -1959,6 +1967,60 @@ def test_an_azure_version_spec_that_is_no_version_is_refused(tmp_path, version):
         build(m, plant(tmp_path / "plant", {OTHER: page}))
 
     assert version in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "other", [("UseRubyVersion@0", "'3.3'"), ("NodeTool@0", "'20'")]
+)
+def test_the_python_cell_is_the_use_python_version_tasks_version_spec_alone(
+    tmp_path, other
+):
+    m = collector_module()
+    page = azure_page(other_task=other)
+
+    _s, _w, recipes = build(m, plant(tmp_path, {OTHER: page}))
+
+    # the other task names its Ruby or Node.js in digits and dots, so a reader of every
+    # versionSpec of the block would publish it beside the Python of UsePythonVersion
+    assert cells_of(recipes, "azure-pipelines")["python"] == "`3.12`"
+
+
+@pytest.mark.parametrize(
+    "other", [("UseRubyVersion@0", "'>= 2.4'"), ("NodeTool@0", "'20.x'")]
+)
+def test_a_version_spec_of_another_azure_task_that_is_no_version_is_not_refused(
+    tmp_path, other
+):
+    m = collector_module()
+    page = azure_page(other_task=other)
+
+    _s, _w, recipes = build(m, plant(tmp_path, {OTHER: page}))
+
+    assert cells_of(recipes, "azure-pipelines")["python"] == "`3.12`"
+
+
+def test_a_python_version_spec_that_is_no_version_is_refused_beside_another_task(
+    tmp_path,
+):
+    m, md = collector_module(), model()
+    other = ("UseRubyVersion@0", "'3.3'")
+    build(m, plant(tmp_path / "control", {OTHER: azure_page(other_task=other)}))
+    page = azure_page(python="3.x", quote="'", other_task=other)
+
+    with pytest.raises(md.ModelError, match="versionSpec") as refused:
+        build(m, plant(tmp_path / "plant", {OTHER: page}))
+
+    assert "3.x" in str(refused.value)
+
+
+def test_an_unquoted_azure_version_spec_is_read_as_written(tmp_path):
+    m = collector_module()
+    page = azure_page(python="3.10", quote="")
+
+    _s, _w, recipes = build(m, plant(tmp_path, {OTHER: page}))
+
+    # a YAML load reads an unquoted 3.10 as the number 3.1; the page wrote 3.10
+    assert cells_of(recipes, "azure-pipelines")["python"] == "`3.10`"
 
 
 def test_the_tools_of_a_block_are_refused_when_the_command_parser_reports_a_problem(

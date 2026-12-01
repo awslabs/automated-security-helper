@@ -1279,7 +1279,6 @@ _APT_RUNTIMES = {
 _VERSION_RUNTIMES = {"nodejs": ("node", "npm"), "ruby": ("ruby",)}
 _APT_INSTALL = re.compile(r"\bapt(?:-get)?\s+install\b([^\n]*)")
 _PYTHON_IMAGE = re.compile(r"(?:^|/)python:([0-9]+(?:\.[0-9]+)*)")
-_VERSION_SPEC = re.compile(r"versionSpec:[ \t]*([^\n]*)")
 _AGENT_LABEL = re.compile(r"agent\s*\{\s*label\s+['\"]([^'\"]+)['\"]")
 #: The words of a Jenkins agent label that name a platform other than Linux x86-64.
 _OTHER_PLATFORM_WORDS = frozenset(
@@ -1308,6 +1307,17 @@ def _strings_of(node: Any) -> Iterator[str]:
     elif isinstance(node, (list, tuple)):
         for item in node:
             yield from _strings_of(item)
+
+
+def _mappings_of(node: Any) -> Iterator[Mapping[Any, Any]]:
+    """Every mapping under ``node``, at any depth, ``node`` itself included."""
+    if isinstance(node, Mapping):
+        yield node
+        for value in node.values():
+            yield from _mappings_of(value)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _mappings_of(item)
 
 
 def _command_strings(text: str, document: Any) -> list[str]:
@@ -1437,20 +1447,41 @@ def _apt_runtimes(commands: str | Sequence[str]) -> set[str]:
 
 
 def _version_specs(text: str) -> list[str]:
-    """The Python versions the ``versionSpec:`` values of a block name, as written. A
-    value that is not digits and dots (``'3.x'``) is refused."""
+    """The Python versions the block's UsePythonVersion tasks name, each the
+    ``versionSpec`` of the task's own ``inputs``: another task's versionSpec
+    (UseRubyVersion, NodeTool) names no Python. The block is read with every value kept
+    as the text it is written as, since a YAML load reads an unquoted ``3.10`` as the
+    number 3.1. A value that is not digits and dots (``'3.x'``), or a versionSpec that
+    is not one value as written, is refused."""
+    import yaml
+
+    try:
+        documents = list(yaml.load_all(text, Loader=yaml.BaseLoader))
+    except yaml.YAMLError as error:
+        raise ModelError(
+            f"the versionSpec of the block cannot be read as written: {error}"
+        ) from error
     found = []
-    for raw in _VERSION_SPEC.findall(text):
-        written = re.sub(r"\s+#.*$", "", raw).strip()
-        value = written
-        if len(value) >= 2 and value[0] in "'\"" and value[-1] == value[0]:
-            value = value[1:-1]
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value):
-            raise ModelError(
-                f"versionSpec {written!r} is not a version of digits and dots, so the "
-                "Python the pipeline names is unknown"
-            )
-        found.append(value)
+    for document in documents:
+        for step in _mappings_of(document):
+            task = str(step.get("task", ""))
+            if task.partition("@")[0] != "UsePythonVersion":
+                continue
+            inputs = step.get("inputs")
+            spec = inputs.get("versionSpec") if isinstance(inputs, Mapping) else None
+            if spec is None:
+                continue
+            if not isinstance(spec, str):
+                raise ModelError(
+                    f"the UsePythonVersion task's versionSpec is {spec!r}, not one "
+                    "value as written, so the Python the pipeline names is unknown"
+                )
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", spec):
+                raise ModelError(
+                    f"versionSpec {spec!r} is not a version of digits and dots, so the "
+                    "Python the pipeline names is unknown"
+                )
+            found.append(spec)
     return found
 
 
@@ -1488,7 +1519,7 @@ def _read_block(kind: str, block: Any, root: Path) -> dict[str, Any]:
         ]
     versions = _runtime_versions(text) if kind == "buildspec" else ()
     python = [m.group(1) for image in images if (m := _PYTHON_IMAGE.search(image))]
-    if "UsePythonVersion" in text:
+    if block.lang in ("yaml", "yml") and "UsePythonVersion" in text:
         python += _version_specs(text)
     python += [version for name, version in versions if name == "python"]
     runtimes = _apt_runtimes(_command_strings(text, document))
