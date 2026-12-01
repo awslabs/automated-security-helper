@@ -335,11 +335,11 @@ def _own_misconfig_memo(monkeypatch) -> None:
     """An empty memo for the test, in place of the one the unit tier installs.
 
     The unit tier's tool guard replaces ``_DEFAULT_MISCONFIG_SCANNERS`` with a memo
-    that already holds "unknown" for every trivy, so no ``--help`` is ever run
-    (tests/utils/tool_guard.py, ``stub_tool_probes``). These tests are about the
-    memo itself and answer the ``--help`` read with their own double, so they need
-    a real, empty one; clearing the guard's memo would leave it answering for every
-    key still.
+    that already holds trivy's default list for every trivy, so no ``--help`` is
+    ever run (tests/utils/tool_guard.py, ``stub_tool_probes``). These tests are
+    about the memo itself and answer the ``--help`` read with their own double, so
+    they need a real, empty one; clearing the guard's memo would leave it answering
+    for every key still.
     """
     monkeypatch.setattr(trivy_base, "_DEFAULT_MISCONFIG_SCANNERS", {})
 

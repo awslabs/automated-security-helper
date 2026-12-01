@@ -223,22 +223,15 @@ def _online(monkeypatch):
     so the unit guard's probe stand-ins are not installed here. No test here reads
     trivy's ``--help``, and building a trivy-repo scanner runs it (the default
     misconfig scanners, ``trivy_default_misconfig_scanners``), which the guard records
-    as a tool start on a host without trivy. The memo it reads first is replaced
-    the way the guard replaces it elsewhere, so no ``--help`` runs.
+    as a tool start on a host without trivy. The memo it reads first is replaced by
+    one for a trivy whose help cannot be read (``the_help_cannot_be_read``, the
+    opt-in the guard's own tests use), so no ``--help`` runs.
     """
-    from tests.utils.tool_guard import _NoDefaultMisconfigScanners
-
-    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
-        _trivy_scanner_base,
-    )
+    from tests.utils.tool_guard import the_help_cannot_be_read
 
     monkeypatch.delenv("ASH_OFFLINE", raising=False)
     monkeypatch.delenv("TRIVY_CONFIG", raising=False)
-    monkeypatch.setattr(
-        _trivy_scanner_base,
-        "_DEFAULT_MISCONFIG_SCANNERS",
-        _NoDefaultMisconfigScanners(),
-    )
+    the_help_cannot_be_read(monkeypatch)
 
 
 # --------------------------------------------------------------------------- #

@@ -172,14 +172,13 @@ def _no_trivy_help_probe(monkeypatch):
     reads trivy's default misconfiguration scanners from ``trivy repository --help``
     (``trivy_default_misconfig_scanners``), which the guard records as a tool start
     on a host without trivy and fails the test at teardown. None of these tests asks
-    about that list; the memo it reads first is replaced the way the guard replaces
-    it elsewhere, so no ``--help`` runs.
+    about that list; the memo it reads first is replaced by one for a trivy whose help
+    cannot be read (``the_help_cannot_be_read``, the opt-in the guard's own tests
+    use), so no ``--help`` runs.
     """
-    from tests.utils.tool_guard import _NoDefaultMisconfigScanners
+    from tests.utils.tool_guard import the_help_cannot_be_read
 
-    monkeypatch.setattr(
-        trivy_base, "_DEFAULT_MISCONFIG_SCANNERS", _NoDefaultMisconfigScanners()
-    )
+    the_help_cannot_be_read(monkeypatch)
 
 
 def _inside(path: Path, root: Path) -> bool:
