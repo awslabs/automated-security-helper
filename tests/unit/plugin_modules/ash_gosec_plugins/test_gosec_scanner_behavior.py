@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -1470,7 +1471,14 @@ class TestLinks:
             ("vendor/other/modules.txt", "notes.txt"),
             ("docs/my docs", "dir"),
             ("x@v1", "dir"),
-            ("pkg/trailing.", "dir"),
+            pytest.param(
+                "pkg/trailing.",
+                "dir",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32",
+                    reason="Win32 cannot create a name that ends in a dot",
+                ),
+            ),
             (".venv/bin/python", "notes.txt"),
         ],
         ids=[
