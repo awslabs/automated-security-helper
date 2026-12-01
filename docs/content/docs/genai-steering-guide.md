@@ -29,9 +29,12 @@ The rest of this file is written for the agent.
 
 ## Rules
 
-- Never report a project as clean unless every selected scanner ran and there are zero
-  actionable findings. A scan that ended `incomplete`, or with exit code 1, did not run every
-  scanner: name the scanners that did not run, and why.
+- Never report a project as clean unless its coverage is complete and there are zero
+  actionable findings. When a scan ended `incomplete`, has `coverage_complete: false`, or
+  exited with code 1, name each gap the results give, and why: a scanner that did not run, a
+  converter that failed, a plugin module ASH dropped, a rule that could not be evaluated, a
+  scanner tool ASH could not stop, or a content database that was too old. If ASH itself
+  failed, report its error.
 - Fix before you suppress. Propose a suppression only for a false positive or a risk the user
   accepts, with a reason the user agrees with, and never to make a scan pass.
 - Do not change what the scan checks to get a passing result: do not disable scanners, raise
