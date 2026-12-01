@@ -88,7 +88,6 @@ of that register, read for the class and the operating system.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import importlib.util
 import os
@@ -118,6 +117,7 @@ from _support_model import (
     Row,
     SecondSource,
     platform_refusal,
+    scripts_on_path,
     state_problem,
 )
 
@@ -1374,29 +1374,9 @@ def _refusals(cls: type, name: str) -> dict[str, str | None]:
     return refusals
 
 
-@contextlib.contextmanager
-def _scripts_on_path():
-    """Have scripts/ on ``sys.path`` while the sibling scripts load, then leave it as found.
-
-    The scripts import each other by plain name. This file puts its directory on the path
-    when it loads, but a caller that imported it from somewhere else (a test, the docs
-    gate) may have taken that directory off the path again, so the imports a collector
-    makes when it runs cannot rely on what the path held at load time.
-    """
-    added = str(_SCRIPTS) not in sys.path
-    if added:
-        sys.path.insert(0, str(_SCRIPTS))
-    try:
-        yield
-    finally:
-        if added:
-            with contextlib.suppress(ValueError):
-                sys.path.remove(str(_SCRIPTS))
-
-
 def _routes_module():
     """scripts/_install_routes.py, imported by its plain name once ASH is importable."""
-    with _scripts_on_path():
+    with scripts_on_path():
         import _install_routes
     return _install_routes
 
@@ -1619,7 +1599,7 @@ def read_scanner_inputs(docs_root: Path) -> list[ScannerInput]:
     class no plugin package registers is refused, so a manifest cannot publish a row
     for a scanner a scan would never load.
     """
-    with _scripts_on_path():
+    with scripts_on_path():
         return _read_scanner_inputs(docs_root)
 
 

@@ -57,6 +57,7 @@ import ast
 import contextlib
 import inspect
 import re
+import sys
 import textwrap
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -93,6 +94,7 @@ __all__ = [
     "platform_refusal",
     "read_commands",
     "refuse_unread_commands",
+    "scripts_on_path",
     "state_problem",
     "typer_command_exists",
 ]
@@ -109,6 +111,30 @@ KINDS = (NAME, STATE, VALUE)
 
 class ModelError(ValueError):
     """A matrix, a cell or a command spelling the model refuses; the message says why."""
+
+
+_SCRIPTS = Path(__file__).resolve().parent
+
+
+@contextlib.contextmanager
+def scripts_on_path() -> Iterator[None]:
+    """Have scripts/ on ``sys.path`` while the sibling scripts load, then leave it as found.
+
+    The scripts import each other by plain name. A collector puts its directory on the path
+    when it loads, but a caller that imported it from somewhere else may have taken that
+    directory off the path again, so the imports a collector makes when it runs cannot
+    rely on what the path held at load time. Every collector that imports a sibling script
+    when it runs uses this one.
+    """
+    added = str(_SCRIPTS) not in sys.path
+    if added:
+        sys.path.insert(0, str(_SCRIPTS))
+    try:
+        yield
+    finally:
+        if added:
+            with contextlib.suppress(ValueError):
+                sys.path.remove(str(_SCRIPTS))
 
 
 # --- the closed vocabulary --------------------------------------------------------
@@ -137,6 +163,7 @@ VOCABULARY: tuple[str, ...] = (
     r"documented, not run in ASH's CI",
     r"missing: [a-z0-9][a-z0-9-]* \(needs [^()]+\)",
     r"loads only when its module is listed",
+    r"off by default; loads only when its module is listed",
     r"no deployment recorded",
     r"static|glibc|musl|unread",
     r"in image",

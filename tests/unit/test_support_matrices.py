@@ -245,6 +245,7 @@ VOCABULARY_SAMPLES = (
     "documented, not run in ASH's CI",
     "missing: trivy (needs docker)",
     "loads only when its module is listed",
+    "off by default; loads only when its module is listed",
     "no deployment recorded",
     "static",
     "glibc",
@@ -296,6 +297,35 @@ def test_every_phrase_of_the_closed_vocabulary_is_accepted(phrase):
 @pytest.mark.parametrize("phrase", OFF_VOCABULARY)
 def test_a_cell_outside_the_closed_vocabulary_is_refused(phrase):
     assert model().state_problem(phrase)
+
+
+@pytest.mark.unit
+def test_the_helper_puts_the_scripts_directory_on_the_path_and_leaves_it_as_found(
+    monkeypatch,
+):
+    m = model()
+    scripts = str(Path(m.__file__).resolve().parent)
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != scripts])
+    before = list(sys.path)
+    with m.scripts_on_path():
+        assert sys.path[0] == scripts
+    assert sys.path == before
+    with pytest.raises(RuntimeError, match="inside"), m.scripts_on_path():
+        raise RuntimeError("inside")
+    assert sys.path == before
+
+
+@pytest.mark.unit
+def test_the_helper_leaves_the_scripts_directory_on_the_path_when_it_was_there(
+    monkeypatch,
+):
+    m = model()
+    scripts = str(Path(m.__file__).resolve().parent)
+    monkeypatch.setattr(sys, "path", [scripts, *sys.path])
+    before = list(sys.path)
+    with m.scripts_on_path():
+        assert sys.path == before
+    assert sys.path == before
 
 
 @pytest.mark.unit

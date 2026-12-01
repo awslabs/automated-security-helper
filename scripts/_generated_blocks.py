@@ -54,9 +54,13 @@ A file is replaced in one step, written to a temporary file beside it and swappe
 it, so a write that fails or is cut off leaves the page as it was, never cut short. The
 swap puts a new file in the old one's place, so a hard link to the page is split and
 only its permission bits carry over (``_replace_file`` lists the rest). On Windows a
-swap refused because another process has the page open is tried again a few times. The
-two files of a pair are written one after the other: if the second write fails, the
-first stays, ``check_blocks`` reports the second, and the next run finishes the pair.
+swap refused because another process has the page open is tried again a few times, and
+the page is read again before each new try: if it no longer holds the bytes the write was
+built from, the write is refused (``MarkerError``, "the page changed while it was being
+written") and the page stays as the other process left it, never covered by older
+content. The two files of a pair are written one after the other: if the second write
+fails, the first stays, ``check_blocks`` reports the second, and the next run finishes
+the pair.
 
 A generator owns every block whose begin marker names it: the marker holds the string
 the caller passes as ``generator``, character for character, so ``scripts/x.py`` and
@@ -72,7 +76,11 @@ given and that file's template or page twin, and nothing else, so a block is che
 only while its generator still calls ``check_blocks`` or ``write_blocks`` on its page.
 A begin marker that names a generator that was renamed or deleted, one that spells the
 path another way, and one on a page that no generator call reads are not found by
-anything here: such a block keeps its last body.
+anything in this module: such a block keeps its last body. For the pages of this
+repository, ``tests/unit/test_generated_blocks.py`` finds the first two (its test that
+parses every page requires each block's generator to be a file of the repository,
+spelled as a plain path, with no leading ``./`` and no doubled slash); no check finds the
+third.
 
 ``check_blocks`` returns one ``Drift`` per block that differs from its body, and one per
 orphan block, each with a unified diff that names the block, and writes nothing. A
@@ -446,11 +454,19 @@ def _body_lines(file: str, name: str, body: Body) -> list[str]:
         )
     for number, line in enumerate(lines, start=1):
         if not isinstance(line, str):
+            # A list of bytes lines is what ``bytes.splitlines`` and a subprocess's
+            # output give, so it gets the same advice as one whole bytes body.
+            advice = (
+                "decode it to a string first, for example with "
+                "`bytes(line).decode('utf-8')`, and pass one string per line"
+                if isinstance(line, (bytes, bytearray, memoryview))
+                else "pass one string per line"
+            )
             raise MarkerError(
                 file,
                 name,
                 f"body line {number} is not a string (it is "
-                f"`{type(line).__name__}`); pass one string per line",
+                f"`{type(line).__name__}`); {advice}",
             )
         if "\n" in line:
             raise MarkerError(
@@ -674,8 +690,29 @@ _REPLACE_ATTEMPTS = 5
 _REPLACE_PAUSE = 0.05
 
 
-def _swap(temporary: Path, target: Path) -> None:
+class _PageChanged(Exception):
+    """A page no longer holds the bytes a write was built from; ``write_blocks`` names it."""
+
+
+def _require_unchanged(target: Path, read: bytes) -> None:
+    """Raise _PageChanged unless ``target`` still holds ``read``, or let its refusal out.
+
+    A page that has gone, or holds other bytes, has been changed by someone else. A page
+    that cannot be read just now because another process has it open raises its
+    PermissionError, which ``_swap`` counts as one more refused try.
+    """
+    try:
+        held = target.read_bytes()
+    except FileNotFoundError:
+        raise _PageChanged from None
+    if held != read:
+        raise _PageChanged
+
+
+def _swap(temporary: Path, target: Path, read: bytes) -> None:
     """Replace ``target`` with ``temporary`` in one step; retry on Windows if refused.
+
+    ``read`` is what ``target`` held when the new content was built from it.
 
     Windows refuses the swap with a PermissionError while any other process has
     ``target``, or the new file just written beside it, open without sharing delete
@@ -684,6 +721,13 @@ def _swap(temporary: Path, target: Path) -> None:
     ``_REPLACE_ATTEMPTS`` times with a pause between the tries, and the last refusal is
     raised naming ``target``, with the refusal itself as its cause. Anywhere else, and
     for any error that is not a PermissionError, the first failure is raised at once.
+
+    A refusal can mean that a process is writing the page, and that process may close
+    it within the pause. Swapping then would put ``read`` over what it wrote, so before
+    each new try the page is read again, and a page that no longer holds ``read``
+    raises _PageChanged and is left alone. Without the check, a refusal that used to
+    stop the write would turn into a write that loses the other process's change and
+    says nothing.
     """
     if sys.platform != "win32":
         os.replace(temporary, target)
@@ -691,6 +735,8 @@ def _swap(temporary: Path, target: Path) -> None:
     pause = _REPLACE_PAUSE
     for attempt in range(1, _REPLACE_ATTEMPTS + 1):
         try:
+            if attempt > 1:
+                _require_unchanged(target, read)
             os.replace(temporary, target)
             return
         except PermissionError as error:
@@ -705,11 +751,12 @@ def _swap(temporary: Path, target: Path) -> None:
             pause *= 2
 
 
-def _replace_file(path: Path, data: bytes) -> None:
+def _replace_file(path: Path, data: bytes, read: bytes) -> None:
     """Make ``path`` hold ``data`` in one step, through a temporary file beside it.
 
-    A write that fails or is cut off partway leaves ``path`` as it was, never cut short,
-    and removes the temporary file. The new file keeps the permission bits of the old
+    ``read`` is the bytes ``path`` held when ``data`` was built from them. A write that
+    fails or is cut off partway leaves ``path`` as it was, never cut short, and removes
+    the temporary file. The new file keeps the permission bits of the old
     one, and a symlink is written through: the file it points at is replaced and the
     link stays. The directory must be writable, and a process killed outright can leave
     its temporary file (a dot file ending in ``.tmp``) behind.
@@ -733,7 +780,7 @@ def _replace_file(path: Path, data: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         shutil.copymode(target, temporary)
-        _swap(temporary, target)
+        _swap(temporary, target, read)
     except BaseException:
         with contextlib.suppress(OSError):
             temporary.unlink()
@@ -776,7 +823,15 @@ def write_blocks(
             results.append(WriteResult(member, UNCHANGED, ()))
             continue
         drifts = diff_blocks(text, member, wanted, generator, partial=partial)
-        _replace_file(root / member, new.encode("utf-8"))
+        try:
+            _replace_file(root / member, new.encode("utf-8"), text.encode("utf-8"))
+        except _PageChanged:
+            raise MarkerError(
+                member,
+                None,
+                "the page changed while it was being written; it is left as the "
+                "other writer left it, so run again",
+            ) from None
         results.append(WriteResult(member, WRITTEN, tuple(d.block for d in drifts)))
     return results
 
