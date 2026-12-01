@@ -191,9 +191,15 @@ them out.
 ## JUnit {#junit}
 
 `ash.junit.xml` has one test suite per scanner and one test case per finding. Suppressed
-findings and findings below the severity threshold are written as skipped test cases, so
-a CI test view shows the same verdict as the scan. Actionable findings are written as
-`<error>` elements. To report those below the threshold as errors too, set `reporters.junitxml.options.respect_severity_threshold: false`.
+findings and findings below the severity threshold are written as skipped test cases,
+and actionable findings as `<error>` elements, with three exceptions where a CI test
+view and the scan disagree. A result of kind `pass` or `informational` at level `note`,
+or at level `none` or `null` with an `issue_severity` above INFO, is a passing test case
+where another finding would be an `<error>`, though the scan fails on it at or above the
+threshold. A `notApplicable` result is a skipped test case whatever its level, while
+the scan counts one whose level or `issue_severity` reports a problem. To report
+findings below the threshold as errors too, set
+`reporters.junitxml.options.respect_severity_threshold: false`.
 
 ## CycloneDX and SPDX {#sbom}
 
@@ -216,6 +222,17 @@ when you enable the `spdx` reporter.
 ## CSV, HTML, and the summaries {#other}
 
 - `ash.csv` has one row per finding, with suppression status and justification columns.
+  A `result_kind` column holds the SARIF kind of each row's result. A row whose result is
+  of kind `pass`, `notApplicable` or `informational` states no finding only when that
+  result's level is `none` or not stated and no `issue_severity` it declares is above
+  `INFO`; the reports count such a row in no total. A row of one of those kinds whose
+  result states the level `note`, `warning` or `error` is a finding, even when its
+  `severity` is `INFO`. The CSV has no column for the level or for whether a row states a
+  finding, so `result_kind` and `severity` alone cannot tell such a finding from a row
+  that states none; the `raw_data` column holds the result as SARIF JSON, and the `level`
+  in it can, unless the cell's text holds a CI command form, such as `##vso[`. The CSV
+  breaks each such form in every cell, so such a `raw_data` cell is not valid JSON;
+  `ash.flat.json` writes `raw_data` without the break.
 - `ash.html` is a single page with inline styles, suitable for an artifact viewer.
 - `ash.summary.md` is a Markdown summary for pull request comments. `--compact-report`
   shortens it.
