@@ -629,6 +629,9 @@ class TestTheRecordsForTheResults:
 class TestTheStartCheck:
     def test_a_supported_host_prints_and_records_nothing(self):
         n = notices()
+        # Outside check_start, which swallows every failure: the register itself
+        # raises no start row for this reading, so nothing below is a crash.
+        assert start_evaluations(host=n.start_facts(reading(), run_mode="local")) == {}
         recorder = Recorder()
         sink = n.SupportNoticeSink(emitter=recorder)
 
@@ -724,14 +727,24 @@ class TestTheStartCheck:
 
     def test_a_refusal_is_left_to_the_code_that_refuses(self):
         n = notices()
+        # Asked of the register outside check_start, which swallows every failure: the
+        # row matches this host and refuses, so its absence below is the filter's work
+        # and not a start check that crashed on the reading.
+        matching = start_evaluations(
+            host=n.start_facts(windows_reading(), run_mode="nix")
+        )
+        assert matching[NIX_ON_WINDOWS].row.behavior is sr.Behavior.REFUSES
         recorder = Recorder()
         sink = n.SupportNoticeSink(emitter=recorder)
 
         raised = n.check_start("nix", reading=windows_reading(), sink=sink)
 
-        assert raised == ()
-        assert recorder.calls == []
-        assert sink.records() == []
+        # The row, not "nothing at all": another Windows start row may be declared
+        # later, and it would be raised here.
+        assert NIX_ON_WINDOWS not in [item.row.id for item in raised]
+        refusal = sr.REGISTER.row(NIX_ON_WINDOWS).message
+        assert not [text for _, _, text in recorder.calls if refusal in text]
+        assert NIX_ON_WINDOWS not in [record.id for record in sink.records()]
 
     def test_a_register_that_raises_stops_nothing_and_raises_no_notice(self):
         n = notices()

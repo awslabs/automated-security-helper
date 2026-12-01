@@ -88,15 +88,6 @@ _PYTHON_ROW = "host.python.outside-requires"
 _EXPRESS_ROW = "host.express.unavailable"
 _NIX_ON_WINDOWS_ROW = "host.mode.nix-on-windows"
 
-#: What the refusal of Nix mode said before the register worded it. It stays as the
-#: ``Found:`` line of the Windows notice, without its install hint: that hint sends a
-#: Windows user to a tool that cannot work on that machine.
-_NIX_NOT_FOUND = (
-    "--mode nix requires Nix, which was not found on PATH. ASH will not fall back to "
-    "--mode local here, because that would scan with whatever tools happen to be "
-    "installed and report the absent ones as MISSING."
-)
-
 #: What a notice offers when the register has no path for the host it ran on.
 _NO_PATH = "No upgrade path is declared for this configuration."
 
@@ -915,20 +906,22 @@ def express_unavailable_text() -> str | None:
         return None
 
 
-def nix_on_windows_text() -> str | None:
+def nix_on_windows_text(found: str | None = None) -> str | None:
     """The refusal of Nix mode on Windows as the CLI prints it, from row
     ``host.mode.nix-on-windows``, or None on any other host.
 
     Called where ``nix`` is not found: the host is then asked whether it is Windows, and
     only on Windows is the text the row's. Anywhere else the refusal keeps its own text.
-    The sentences the refusal said before are the ``Found:`` line, minus the install
-    hint, which sends a Windows user to a tool that cannot work on that machine.
+    *found* is the ``Found:`` line, given by the caller that owns the sentence (the
+    Nix module, whose own refusal starts with the same one). It is the fact that
+    ``nix`` is not on PATH and nothing more: the install hint the refusal gives
+    elsewhere sends a Windows user to a tool that cannot work on that machine.
     """
     try:
         facts = run_facts("nix")
         evaluation = _evaluation_of(_NIX_ON_WINDOWS_ROW, facts)
         if evaluation is None:
             return None
-        return render_cli(evaluation, found=_NIX_NOT_FOUND)
+        return render_cli(evaluation, found=found)
     except Exception:
         return None

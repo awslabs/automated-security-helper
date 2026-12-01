@@ -12,8 +12,9 @@ This file holds what stays and what changes:
 
 * the exit code and the clean refusal are what ``test_nix_mode_refusals.py`` pins, and
   no shell is entered;
-* on a Windows host the text is the register's notice, with the old sentence as its
-  ``Found:`` line, so what was said before is still said;
+* on a Windows host the text is the register's notice, with the fact that `nix` is
+  not on PATH as its ``Found:`` line (the first sentence of the old text, which the
+  Nix module holds once), and without the old text's install hint;
 * on every other host the refusal keeps its own text, because there a missing `nix` is
   a missing dependency, not an unsupported platform;
 * the recursion guard is not the row's, and a `nix` that is found is not refused.
@@ -102,17 +103,22 @@ class TestOnAWindowsHost:
         assert lines[-1] == "  ASH stops here."
         assert shell_calls == []
 
-    def test_what_was_said_before_is_still_said_as_what_was_found(
+    def test_what_is_found_is_the_fact_that_nix_is_not_on_path_and_nothing_more(
         self, in_project, shell_calls, no_nix, monkeypatch
     ):
+        """The fact is the module's one constant, which the text of every other host
+        also starts with; the install hint and the rest of that text are not said on
+        Windows, where they send the reader to a tool that cannot work."""
         plant_in_process(monkeypatch, **WINDOWS_READING)
 
         text = _refused(CliRunner().invoke(app, SCAN))
 
         (found,) = [line for line in text.splitlines() if line.startswith("  Found:")]
-        assert found.startswith(f"  Found: {OLD_FRAGMENT}.")
-        assert OLD_NO_FALLBACK in text
-        assert "report the absent ones as MISSING" in text
+        assert found == f"  Found: {run_ash_nix.NIX_NOT_FOUND}"
+        assert run_ash_nix.NIX_NOT_FOUND == f"{OLD_FRAGMENT}."
+        assert "Install it from" not in text
+        assert "nixos.org" not in text
+        assert OLD_NO_FALLBACK not in text
 
     def test_the_ways_out_are_the_registers_with_the_commands_the_cli_has(
         self, in_project, shell_calls, no_nix, monkeypatch
@@ -182,6 +188,13 @@ class TestOnAnyOtherHost:
         assert "unsupported configuration" not in text
         assert "Upgrade paths" not in text
         assert shell_calls == []
+        # The whole sentence, not its fragments: it is the Windows `Found:` line, the
+        # install hint and the reason for not falling back, joined from their own
+        # constants, so none of the three can drift from what the refusal says.
+        assert " ".join(text.split()) == " ".join(
+            run_ash_nix._nix_missing_text().split()
+        )
+        assert run_ash_nix._nix_missing_text().startswith(run_ash_nix.NIX_NOT_FOUND)
 
     def test_a_host_that_cannot_be_read_keeps_the_text_it_had(
         self, in_project, shell_calls, no_nix, monkeypatch
