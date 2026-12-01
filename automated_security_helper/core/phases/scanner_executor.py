@@ -165,10 +165,14 @@ _TERMINAL_SCANNER_STATUSES = frozenset(
 _COMPLETED_RESULT_STATUSES = frozenset({"passed", "completed", "success", "ok"})
 
 
-#: The codes of a refusal to grade the result a scan returned. A run whose tool was
-#: killed (a recorded timeout) can return such a result, and the timeout, not the
-#: result, is then why the row is ERROR.
-_RESULT_REFUSAL_CODES = frozenset({ReasonCode.RESULT_UNGRADABLE, ReasonCode.RUN_FAILED})
+#: The codes a run whose tool was killed (a recorded timeout) can leave on its row from
+#: the scan's own answer: it returned nothing (``no_result``, the commonest ending of a
+#: kill), or a result ASH refused to grade (``result_ungradable``, ``run_failed``). A
+#: tool that was killed has no result that can be graded, so the timeout, not one of
+#: these, is why the row is ERROR.
+_LEFT_BEHIND_BY_A_KILL = frozenset(
+    {ReasonCode.NO_RESULT, ReasonCode.RESULT_UNGRADABLE, ReasonCode.RUN_FAILED}
+)
 
 
 def _file_reason(container: ScanResultsContainer, reason: FailureReason) -> None:
@@ -225,6 +229,26 @@ def _clear_the_accounting_reason(
     if accounting_code is not None and container.error_reason_code == accounting_code:
         container.error_reason_code = None
         container.error_reason = None
+
+
+def _clear_what_a_kill_left_behind(
+    container: ScanResultsContainer, accounting_code: Optional[str]
+) -> None:
+    """Clear from *container* the reasons a killed tool left on its row, so the
+    timeout's can be filed in their place.
+
+    There are two kinds, and both follow from the kill: the scan's own answer (it
+    returned nothing, or a result ASH refused to grade; ``_LEFT_BEHIND_BY_A_KILL``)
+    and what the per-target accounting put on the row in this pass
+    (``_clear_the_accounting_reason``, which says which code that is). Both timeout
+    branches call this one function, so a kill gives one reason whichever way the
+    recorder stored it, with or without its limit. A row that is ERROR for another
+    cause keeps that cause's reason, and the error lines stay as they are.
+    """
+    if container.error_reason_code in _LEFT_BEHIND_BY_A_KILL:
+        container.error_reason_code = None
+        container.error_reason = None
+    _clear_the_accounting_reason(container, accounting_code)
 
 
 def _refuse_to_grade(
@@ -3294,11 +3318,15 @@ class ScannerExecutor:
                     # (its tool did not run as a tool) with the line beside it.
                     #
                     # The accounting above may have filed its own reason first,
-                    # and the first reason filed stays. Both branches clear the
-                    # code it put on this row, and only that code, before they
-                    # file theirs: a killed tool leaves its targets without a
-                    # result, so the timeout is why, and the error lines the
-                    # accounting wrote stay in the row's errors.
+                    # and the first reason filed stays, as does the scan's own
+                    # answer filed before it (nothing returned, a result ASH
+                    # refused to grade). Both branches clear those reasons with
+                    # one function (_clear_what_a_kill_left_behind), the code
+                    # the accounting put on this row and only that code, before
+                    # they file theirs: a killed tool leaves its targets without
+                    # a result, so the timeout is why, and the error lines the
+                    # accounting and the scan's answer wrote stay in the row's
+                    # errors.
                     accounting_reason_code = _code_filed_since(
                         container, reason_before_accounting
                     )
@@ -3334,14 +3362,12 @@ class ScannerExecutor:
                         )
                         if container.status != ScannerStatus.MISSING:
                             container.status = ScannerStatus.ERROR
-                            if container.error_reason_code in _RESULT_REFUSAL_CODES:
-                                # The refusal to grade was filed first, but it is
-                                # what the kill left behind: a tool that was
-                                # killed has no result that can be graded. The
-                                # timeout is the cause, so it takes the place.
-                                container.error_reason_code = None
-                                container.error_reason = None
-                            _clear_the_accounting_reason(
+                            # What was filed first (nothing returned, a result
+                            # ASH refused to grade, the accounting's code) is
+                            # what the kill left behind: a tool that was killed
+                            # has no result that can be graded. The timeout is
+                            # the cause, so it takes the place.
+                            _clear_what_a_kill_left_behind(
                                 container, accounting_reason_code
                             )
                             _file_reason(
@@ -3376,7 +3402,9 @@ class ScannerExecutor:
                         )
                         if container.status != ScannerStatus.MISSING:
                             container.status = ScannerStatus.ERROR
-                            _clear_the_accounting_reason(
+                            # The same as for a timeout recorded with its limit:
+                            # the kill, not what it left behind, is the reason.
+                            _clear_what_a_kill_left_behind(
                                 container, accounting_reason_code
                             )
                             _file_reason(
