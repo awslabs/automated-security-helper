@@ -737,8 +737,13 @@ def _raw_zip(
     before the end record, whose own fields then say to read them, as zip64 writers do.
     ``end_values`` are the four values the end record then states (the entries on this
     disk and in all, the central directory's size and its offset), the zip64 markers by
-    default; a writer may state a value that fits instead.
+    default; a writer may state a value that fits instead. They go with ``zip64_end``
+    alone: nothing else writes them, so giving them without it is refused.
     """
+    assert end_values is None or zip64_end, (
+        "end_values are stated beside a zip64 end record; without zip64_end nothing "
+        "would write them"
+    )
     out = bytearray(before)
     offsets: List[int] = []
     for member in members:
