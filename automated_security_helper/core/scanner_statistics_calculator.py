@@ -535,7 +535,9 @@ class ScannerStatisticsCalculator:
         processor drops ``raw_results`` from a SARIF report's entry, and that
         report's findings are in the SARIF above, so nothing is counted twice.
         """
-        dict_counts = ScannerStatisticsCalculator._dict_result_counts(
+        # Read through the public name, the one ``to_flat_vulnerabilities`` is held
+        # to: it reaches this method by ``suppressed_count``.
+        dict_counts = ScannerStatisticsCalculator.dict_result_counts(
             asharp_model, scanner_name
         )
         for field in SEVERITY_COUNT_FIELDS:
@@ -549,6 +551,31 @@ class ScannerStatisticsCalculator:
             counts.low,
             counts.info,
         )
+
+    @staticmethod
+    def suppressed_count(
+        asharp_model: AshAggregatedResults,
+        scanner_name: str,
+        sarif_counts: "SeverityCountsByName",
+    ) -> int:
+        """The suppressed findings the metrics count for *scanner_name*.
+
+        Its suppressed SARIF results (from *sarif_counts*, one
+        ``sarif_counts_by_scanner`` walk, which matches the name in any case) plus
+        the suppressed findings its dict result recorded on the per-target reports.
+        ``extract_scanner_statistics`` takes this value as the first of the six
+        counts ``_with_dict_counts`` returns for a name, and
+        ``AshAggregatedResults.to_flat_vulnerabilities`` reads the count it sets on
+        a scanner row here, from that same function.
+
+        Pass *scanner_name* as the caller holds it: the dict reports are looked up
+        under it, the exact key first and then any case. ``for_name`` returns a new
+        counter on every call and ``_with_dict_counts`` adds the dict counts into
+        the counter it is given, so a call leaves *sarif_counts* as it was.
+        """
+        return ScannerStatisticsCalculator._with_dict_counts(
+            asharp_model, scanner_name, sarif_counts.for_name(scanner_name)
+        )[0]
 
     @staticmethod
     def extract_sarif_counts_for_scanner(
