@@ -301,6 +301,12 @@ def check_spellings(model: type[BaseModel], data: Any, info: ValidationInfo) -> 
     been folded already, so this meets only what was built from a mapping
     directly: a model validated in code, an override.
 
+    A row with two old spellings is read the same way when the mapping writes no
+    canonical one: the first old spelling it writes, in the row's order (the order
+    the field's aliases are read in), stands for the canonical one, and each later
+    old spelling is compared with it, so two spellings of one setting are one
+    setting, or a refusal, or a note, and never an extra key the field ignores.
+
     The deprecation is a Python warning and not an ``ASH_LOGGER`` line because
     entries are validated wherever a config or an override is read, so a logger
     line would land in every command's output for a spelling that still works.
@@ -316,34 +322,35 @@ def check_spellings(model: type[BaseModel], data: Any, info: ValidationInfo) -> 
         return data
     notes = tolerated_notes(info)
     for row in rows:
+        # The key the setting is read under: the canonical spelling when the
+        # mapping writes it, else the first old spelling it writes, which is the
+        # one the field's aliases name first (``renamed_field``). Each later old
+        # spelling is compared with it.
+        read = row.canonical if row.canonical in data else None
         for old in row.old:
             if old not in data:
                 continue
-            if notes is not None:
-                if row.canonical not in data:
-                    continue
-                if data[old] == data[row.canonical]:
-                    data = _without(data, old)
-                else:
-                    notes.append(disagreement_note(row, old))
-                continue
             # A removed row's old spelling is no deprecation any more: it is
             # renamed below and nothing is said.
-            if row.status() != "removed":
+            if notes is None and row.status() != "removed":
                 message = deprecation_message(row, old)
                 warnings.warn(message, DeprecationWarning)
                 warned = warned_notes(info)
                 if warned is not None:
                     kind = getattr(model, "ENTRY_KIND", None) or model.__name__
                     warned.append(f"In {kind}: {message}")
-            if row.canonical not in data:
-                if not _field_reads(model, row.canonical, old):
+            if read is None:
+                read = old
+                if notes is None and not _field_reads(model, row.canonical, old):
                     data = {
                         (row.canonical if key == old else key): value
                         for key, value in data.items()
                     }
-            elif data[old] == data[row.canonical]:
+                    read = row.canonical
+            elif data[old] == data[read]:
                 data = _without(data, old)
+            elif notes is not None:
+                notes.append(disagreement_note(row, old))
             else:
                 raise ValueError(disagreement_message(row, old))
     return data
