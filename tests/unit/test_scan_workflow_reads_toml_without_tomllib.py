@@ -35,14 +35,25 @@ What this asserts
    or some other text, would leave every other test here checking nothing.
 6. With ``config-ref-missing: defaults`` and a ``config`` that its ref lacks, the file
    the first step writes for a TOML name is read by the program's TOML branch (for
-   ``pyproject.toml`` too), and the step that runs the program accepts it.
-7. ASH's own loader reads that file as the empty config a YAML ``{}`` is. This holds for
-   a TOML name in any letter case (ASH takes the format from the suffix in either, and
-   the program's own checks match lower case only), and for a ``pyproject.toml`` wherever
-   it sits (ASH reads it only through its ``[tool.ash]`` table, and refuses a file
-   without one). A name that only resembles it, such as ``not-pyproject.toml``, is a
-   config at its top level and gets no such table.
+   ``pyproject.toml`` too, in a directory or not), and the step that runs the program
+   accepts it. It accepts it for a TOML name in capitals too, which the program reads
+   as YAML.
+7. ASH's own loader reads that file as the empty config a YAML ``{}`` is: the same
+   document and the same model. This holds for a TOML name in any letter case (ASH
+   takes the format from the suffix in either, and the program's own checks match lower
+   case only), and for a ``pyproject.toml`` wherever it sits (ASH reads it only through
+   its ``[tool.ash]`` table, and refuses a file without one). A name that only
+   resembles it, such as ``not-pyproject.toml``, is a config at its top level and gets
+   no such table.
 8. A YAML or JSON name keeps ``{}``.
+9. Text that is not TOML stops the program. The reader's own error class
+   (``TOMLDecodeError`` for tomllib and tomli, ``TomlDecodeError`` for toml) goes to
+   the excepthook the program installs, which prints the traceback. The exit status is
+   1 and nothing is written to GITHUB_OUTPUT.
+10. Controls for the checks of items 6 and 7: ``{}``, which the first step used to
+    write for every name, is not a TOML document. The program stops on it under a TOML
+    name and ASH's loader refuses it, so a first step that went back to writing it
+    turns those checks red.
 
 How it runs
 -----------
@@ -50,12 +61,16 @@ The program is the heredoc of the workflow step, executed in this process. Each 
 three readers is either replaced in ``sys.modules`` by a stand-in or set to ``None``,
 which makes ``import`` raise ``ModuleNotFoundError`` as it does on a Python that lacks
 the module. A stand-in records that it was called and parses with this interpreter's
-``tomllib``. None of the configs here names a file to fetch, so nothing reaches git.
+``tomllib``; text that is not TOML raises its own error class, spelled as that reader
+spells it. An error the program does not catch goes to the excepthook the program
+installed and ends the run with status 1, as it does in the interpreter. The stand-ins,
+the environment and the excepthook are put back when the run ends. None of the configs
+here names a file to fetch, so nothing reaches git.
 
-The placeholder cases do reach git. They run the first step's own shell, as
-test_required_scan_reads_the_base_branchs_config.py does, against a scratch repository
-whose base commit lacks the config, and read the file it wrote. Those are integration
-tests; the rest of this file is unit.
+The placeholder cases do reach git. They run the first step's own shell through
+tests/utils/config_ref_step.py, as test_required_scan_reads_the_base_branchs_config.py
+does, against a scratch repository whose base commit lacks the config, and read the
+file it wrote. Those are integration tests; the rest of this file is unit.
 
 What it does not cover
 ----------------------
@@ -80,12 +95,9 @@ from typing import Any
 import pytest
 
 from automated_security_helper.config.resolve_config import load_config_file
-from tests.unit.test_required_scan_reads_the_base_branchs_config import (
-    Repository,
-    _pull_request,
-    _run_config_ref_step,
-)
+from automated_security_helper.core.exceptions import ASHConfigSourceError
 from tests.utils import github_actions as ga
+from tests.utils.config_ref_step import Repository, pull_request, run_config_ref_step
 
 SCAN_WORKFLOW = ga.WORKFLOWS_DIR / "run-ash-security-scan.yml"
 STEP_ID = "config-ref-files"
@@ -130,6 +142,23 @@ OTHER_NAMES = (".ash.yaml", "ash.yml", ".config/ash.json", "toml/ash.yaml")
 
 ALL_NAMES = TOML_NAMES + PYPROJECT_NAMES + CAPITAL_NAMES + OTHER_NAMES
 
+#: The names the whole step is run on: a TOML name, a pyproject.toml at the top and in a
+#: directory, a YAML name, and the TOML names in capitals.
+STEP_NAMES = (".ashrc.toml", *PYPROJECT_NAMES, ".ash.yaml", *CAPITAL_NAMES)
+
+#: What the first step wrote for every name before it wrote an empty file for a TOML
+#: one. It is an empty mapping in YAML and JSON, and it is not a TOML document.
+EMPTY_MAPPING = "{}\n"
+
+#: What each reader raises for text that is not TOML: the module the class is in, and
+#: its name. tomllib and tomli spell it TOMLDecodeError. toml spells it TomlDecodeError
+#: and keeps it in toml.decoder. All three are ValueErrors.
+DECODE_ERRORS = {
+    "tomllib": ("tomllib", "TOMLDecodeError"),
+    "tomli": ("tomli", "TOMLDecodeError"),
+    "toml": ("toml.decoder", "TomlDecodeError"),
+}
+
 
 def _program() -> str:
     """The step's Python program, as the workflow hands it to the interpreter."""
@@ -145,14 +174,24 @@ def _program() -> str:
 
 
 def _reader(name: str, used: list[str]) -> types.ModuleType:
-    """A stand-in for a reader: it records its use and parses with ``tomllib``."""
+    """A stand-in for a reader: it records its use and parses with ``tomllib``.
+
+    Text that is not TOML raises the reader's own error class, spelled as that reader
+    spells it (DECODE_ERRORS).
+    """
+    module_name, class_name = DECODE_ERRORS[name]
+    decode_error = type(class_name, (ValueError,), {"__module__": module_name})
     module = types.ModuleType(name)
 
     def loads(text: str) -> dict:
         used.append(name)
-        return tomllib.loads(text)
+        try:
+            return tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            raise decode_error(str(error)) from None
 
     module.loads = loads
+    setattr(module, class_name, decode_error)
     return module
 
 
@@ -164,23 +203,25 @@ class Run:
     used: list[str]  # the readers that parsed, in order
     output: str  # what the program wrote to GITHUB_OUTPUT
     exit_code: int | None  # None when the program finished without exiting
+    error: BaseException | None  # what ended the program when it did not exit itself
     stdout: str
     stderr: str
 
 
 @pytest.fixture
 def run_program(tmp_path, monkeypatch, capsys):
-    """Run the step's program here, with only the named readers importable."""
+    """Run the step's program here, with only the named readers importable.
+
+    ``name`` is the config's path under the test's directory. It may hold directories.
+    """
     program = compile(_program(), "<config-ref-files>", "exec")
 
     def run(
         importable: tuple[str, ...], text: str = PLAIN, name: str = ".ashrc.toml"
     ) -> Run:
         used: list[str] = []
-        for reader in READERS:
-            stand_in = _reader(reader, used) if reader in importable else None
-            monkeypatch.setitem(sys.modules, reader, stand_in)
         config = tmp_path / name
+        config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(text, encoding="utf-8")
         output = tmp_path / "github-output"
         environment = {
@@ -190,27 +231,55 @@ def run_program(tmp_path, monkeypatch, capsys):
             "DEST_ROOT": str(tmp_path / "copies"),
             "GITHUB_OUTPUT": str(output),
         }
-        for name, value in environment.items():
-            monkeypatch.setenv(name, value)
-        # The program installs an excepthook of its own; the interpreter's comes back.
-        monkeypatch.setattr(sys, "excepthook", sys.excepthook)
         namespace = {"__name__": "config_ref_files"}
         exit_code = None
-        try:
-            exec(program, namespace)  # noqa: S102  # nosec B102
-        except SystemExit as stop:
-            exit_code = stop.code
+        error = None
+        # The stand-ins, the environment and the excepthook the program installs
+        # end with the run, so a later import in the same test finds the real modules.
+        with monkeypatch.context() as patch:
+            for reader in READERS:
+                stand_in = _reader(reader, used) if reader in importable else None
+                patch.setitem(sys.modules, reader, stand_in)
+            for key, value in environment.items():
+                patch.setenv(key, value)
+            # The program installs an excepthook of its own; the interpreter's own
+            # comes back when the context ends.
+            patch.setattr(sys, "excepthook", sys.excepthook)
+            try:
+                exec(program, namespace)  # noqa: S102  # nosec B102
+            except SystemExit as stop:
+                exit_code = stop.code
+            except KeyboardInterrupt:
+                raise
+            except BaseException as caught:
+                # An error the program does not catch goes to the excepthook it
+                # installed, and the interpreter exits with status 1.
+                error = caught
+                sys.excepthook(type(caught), caught, caught.__traceback__)
+                exit_code = 1
         captured = capsys.readouterr()
         return Run(
             config=config,
             used=used,
             output=output.read_text(encoding="utf-8") if output.exists() else "",
             exit_code=exit_code,
+            error=error,
             stdout=captured.out,
             stderr=captured.err,
         )
 
     return run
+
+
+def _names_the_reader(reader: str, line: str, config: Path) -> bool:
+    """Whether ``line`` names ``reader`` as a word of its own message.
+
+    The config's own path and name are cut out first. They end in ``.toml``, and a dot
+    is a word boundary, so they would read as the word ``toml`` in a message that never
+    names that module.
+    """
+    message = line.replace(str(config), "").replace(config.name, "")
+    return re.search(rf"\b{reader}\b", message) is not None
 
 
 @pytest.mark.unit
@@ -261,7 +330,63 @@ class TestWithNoReaderTheStepRefusesInItsOwnWords:
         (line,) = run.stdout.splitlines()
         assert line.startswith("::error::"), run
         for reader in READERS:
-            assert re.search(rf"\b{reader}\b", line), (reader, line)
+            assert _names_the_reader(reader, line, run.config), (reader, line)
+
+    def test_the_config_name_is_not_taken_for_the_toml_module(self, tmp_path):
+        """Control: the check above fails for a message that never names ``toml``."""
+        config = tmp_path / ".ashrc.toml"
+        line = f"::error::None of tomllib or tomli can be imported ({config})."
+        assert re.search(r"\btoml\b", line), "the path alone matches the word"
+        assert _names_the_reader("tomllib", line, config)
+        assert _names_the_reader("tomli", line, config)
+        assert not _names_the_reader("toml", line, config)
+
+
+@pytest.mark.unit
+class TestAConfigTheReaderRejectsStopsTheStep:
+    """Text that is not TOML ends the program with the reader's own error class.
+
+    The program does not catch it. It goes to the excepthook the program installs,
+    which prints the traceback, and the interpreter exits with status 1. The three
+    readers name the class differently (DECODE_ERRORS), so a program that caught one
+    spelling would miss the others.
+    """
+
+    @pytest.mark.parametrize("reader", READERS)
+    def test_the_readers_own_error_ends_the_program(self, run_program, reader):
+        module_name, class_name = DECODE_ERRORS[reader]
+        run = run_program((reader,), EMPTY_MAPPING)
+        assert run.used == [reader], run
+        assert run.exit_code == 1, run
+        assert run.output == "", run
+        assert type(run.error).__name__ == class_name, run
+        lines = run.stderr.splitlines()
+        assert lines, run
+        assert lines[-1].startswith(f"{module_name}.{class_name}: "), run
+
+
+@pytest.mark.unit
+class TestTheOldPlaceholderIsRefusedUnderATomlName:
+    """Controls for the placeholder cases below: what they check can fail.
+
+    ``{}`` is not a TOML document. The program stops on it under a TOML name, and so
+    does ASH's loader, whatever the name's letter case or directory. A first step that
+    went back to writing it would turn the placeholder cases red.
+    """
+
+    def test_the_program_stops_on_it(self, run_program):
+        run = run_program(READERS, EMPTY_MAPPING, ".ashrc.toml")
+        assert run.used == ["tomllib"], run
+        assert run.exit_code == 1, run
+        assert run.output == "", run
+
+    @pytest.mark.parametrize("name", TOML_NAMES + PYPROJECT_NAMES + CAPITAL_NAMES)
+    def test_ash_refuses_it(self, tmp_path, name):
+        config = tmp_path / name
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(EMPTY_MAPPING, encoding="utf-8")
+        with pytest.raises(ASHConfigSourceError):
+            load_config_file(config)
 
 
 @dataclass
@@ -288,8 +413,8 @@ def _missing_at_its_ref(root: Path, name: str) -> MissingConfig:
         ga.load_workflow(SCAN_WORKFLOW),
         ga.base_context(),
     )
-    context = _pull_request(repo.base_sha, fork=False)
-    run, steps = _run_config_ref_step(repo, context, inputs)
+    context = pull_request(repo.base_sha, fork=False)
+    run, steps = run_config_ref_step(repo, context, inputs)
     assert run is not None, "no step reads the config from config-ref"
     fetch = steps["config-ref"]
     assert fetch["outcome"] == "success", run.describe()
@@ -307,12 +432,12 @@ class TestAConfigItsRefLacksIsReplacedByAnEmptyConfigOfItsOwnFormat:
     def test_the_programs_toml_branch_reads_it(self, tmp_path, run_program, name):
         missing = _missing_at_its_ref(tmp_path / "steps", name)
         text = missing.placeholder.read_text(encoding="utf-8")
-        run = run_program(READERS, text, Path(name).name)
+        run = run_program(READERS, text, name)
         assert run.exit_code is None, run
         assert run.used == ["tomllib"], run
         assert run.output == f"path={run.config}\n", run
 
-    @pytest.mark.parametrize("name", [".ashrc.toml", "pyproject.toml", ".ash.yaml"])
+    @pytest.mark.parametrize("name", STEP_NAMES)
     def test_the_step_that_runs_the_program_accepts_it(self, tmp_path, name):
         missing = _missing_at_its_ref(tmp_path / "steps", name)
         assert missing.run.proc.returncode == 0, missing.run.describe()
@@ -326,10 +451,14 @@ class TestAConfigItsRefLacksIsReplacedByAnEmptyConfigOfItsOwnFormat:
     def test_ash_loads_it_as_an_empty_config(self, tmp_path, name):
         missing = _missing_at_its_ref(tmp_path / "steps", name)
         empty = tmp_path / "empty.yaml"
-        empty.write_text("{}\n", encoding="utf-8")
-        loaded, _ = load_config_file(missing.placeholder)
-        expected, _ = load_config_file(empty)
+        empty.write_text(EMPTY_MAPPING, encoding="utf-8")
+        loaded, loaded_config = load_config_file(missing.placeholder)
+        expected, expected_config = load_config_file(empty)
         assert loaded.data == expected.data, missing.placeholder.read_text()
+        # What ASH builds from the document is what a YAML `{}` builds: the defaults.
+        assert loaded_config.model_dump() == expected_config.model_dump(), (
+            missing.placeholder.read_text()
+        )
 
     @pytest.mark.parametrize("name", OTHER_NAMES)
     def test_a_name_that_is_not_toml_keeps_the_empty_mapping(self, tmp_path, name):
