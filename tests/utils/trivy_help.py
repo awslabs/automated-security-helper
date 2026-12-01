@@ -10,7 +10,8 @@ double for trivy prints them, so the two agree on what trivy says.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable, Sequence
+from types import SimpleNamespace
+from typing import Callable, Iterable, List, Optional, Sequence
 
 #: trivy 0.75.0's default for ``--misconfig-scanners``, in the order its help prints it.
 DEFAULT_MISCONFIG_SCANNERS = (
@@ -68,3 +69,53 @@ def is_the_help_probe(command: Sequence[object]) -> bool:
         and words[-1] == "--help"
         and Path(words[0]).stem.lower() == "trivy"
     )
+
+
+def the_probe_asks_trivy(monkeypatch) -> None:
+    """Take away the memo the unit tests' tool guard puts in front of the probe.
+
+    The guard (``tests/utils/tool_guard.stub_tool_probes``) answers what ASH asks
+    trivy for its misconfiguration scanners from a memo, so ``<trivy> <subcommand>
+    --help`` is never run. A test whose subject is that conversation, or whose double
+    is the trivy that answers it, puts back a real, empty memo, and the probe runs
+    through whatever stands in for trivy: ``the_help_answers`` below, or the
+    characterization harness's double.
+    """
+    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+        _trivy_scanner_base,
+    )
+
+    monkeypatch.setattr(_trivy_scanner_base, "_DEFAULT_MISCONFIG_SCANNERS", {})
+
+
+def _prints_the_default_list() -> object:
+    return SimpleNamespace(stdout=help_text(), stderr="", returncode=0)
+
+
+def the_help_answers(
+    monkeypatch, answer: Optional[Callable[[], object]] = None
+) -> List[List[str]]:
+    """Answer ``<trivy> <subcommand> --help`` with ``answer()``, or with what it raises.
+
+    ``answer`` is trivy 0.75.0's help, as ``help_text`` prints it, when it is not
+    given. The answer is patched over whatever answered before it, and every other
+    command goes on to that earlier ``run_command``, so a test can answer the probe
+    again with another help after an autouse fixture answered it first. Returns the
+    probes asked after this patch, each as the argv it was run with. Nothing is
+    started: this takes the place of trivy, and the probe's memo has to be a real
+    one for the probe to run (``the_probe_asks_trivy``).
+    """
+    from automated_security_helper.utils import subprocess_utils
+
+    previous = subprocess_utils.run_command
+    probes: List[List[str]] = []
+    reply = answer if answer is not None else _prints_the_default_list
+
+    def run_command(command, *args, **kwargs):
+        if is_the_help_probe(command):
+            probes.append([str(part) for part in command])
+            return reply()
+        return previous(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess_utils, "run_command", run_command)
+    return probes

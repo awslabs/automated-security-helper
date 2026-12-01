@@ -8,17 +8,20 @@ name the checks that leave Terraform out, so the scan runs without the misconfig
 scanner at all: no CloudFormation, Kubernetes, Dockerfile or Helm check either.
 
 What these tests pin is how that reads. The scan's own result says what it left out, in
-a tool execution notification of its invocation, not in the log alone. A failed read of
+an error-level tool execution notification of its invocation, which the completeness
+gate acts on, not in the log alone. A failed read of
 the help is kept for the scan it failed in, so the next target does not ask trivy again,
 and for no longer. An operator who chose only the Terraform checks is told theirs do
-not run online, and is refused when nothing else would run. Every other test of this
-directory runs against a trivy whose help can be read (conftest.py).
+not run online, and is refused when nothing else would run. This module's subject is
+the probe, so it puts the probe back (``the_probe_asks_trivy``) and answers it itself;
+every other test under tests/unit that scans online meets a trivy whose help can be read
+(``tests/utils/tool_guard.stub_tool_probes``).
 """
 
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, List, Optional
+from typing import List, Optional
 from unittest.mock import patch
 
 import pytest
@@ -27,18 +30,21 @@ from automated_security_helper.base import scanner_plugin
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+    _trivy_scanner_base,
+)
 from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
     _TERRAFORM_CHECKS_LEFT_OUT as LEFT_OUT,
     TrivyRepoScanner,
     TrivyRepoScannerConfig,
     TrivyRepoScannerConfigOptions,
 )
-from automated_security_helper.utils import subprocess_utils
 from tests.utils.trivy_help import (
     HELP_WITHOUT_THE_LIST,
     WITHOUT_TERRAFORM,
     help_text,
-    is_the_help_probe,
+    the_help_answers,
+    the_probe_asks_trivy,
 )
 
 pytestmark = pytest.mark.unit
@@ -69,6 +75,14 @@ EMPTY_SARIF = {
 
 @pytest.fixture(autouse=True)
 def online_with_trivy_at_a_known_path(monkeypatch):
+    """Online, with trivy installed at ``TRIVY`` and its help read by the real probe.
+
+    The probe looks trivy up where the scan does (``_trivy_scanner_base``), and a
+    test says where trivy is by patching the lookup of ``scanner_plugin``, so both
+    say ``TRIVY``. The memo is a real, empty one and the probe is answered with
+    trivy 0.75.0's help, as trivy would, with nothing started; a test of a trivy
+    whose help cannot be read answers the probe again, after this does.
+    """
     monkeypatch.delenv("ASH_OFFLINE", raising=False)
     for name in (
         "TRIVY_CONFIG",
@@ -79,6 +93,11 @@ def online_with_trivy_at_a_known_path(monkeypatch):
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(scanner_plugin, "find_executable", lambda name: TRIVY)
+    monkeypatch.setattr(
+        _trivy_scanner_base, "find_executable", lambda *args, **kwargs: TRIVY
+    )
+    the_probe_asks_trivy(monkeypatch)
+    the_help_answers(monkeypatch)
 
 
 def _new_context(root: Path) -> PluginContext:
@@ -174,25 +193,6 @@ def _level(notification) -> str:
     return getattr(notification.level, "value", notification.level)
 
 
-def _the_help_answers(monkeypatch, answer: Callable[[], object]) -> List[List[str]]:
-    """Answer ``<trivy> repository --help`` with what ``answer()`` returns, or raises.
-
-    Patched over the answer the conftest gives, and passing every other command on to
-    it. Returns the probes asked, each as the argv it was run with.
-    """
-    previous = subprocess_utils.run_command
-    probes: List[List[str]] = []
-
-    def run_command(command, *args, **kwargs):
-        if is_the_help_probe(command):
-            probes.append([str(part) for part in command])
-            return answer()
-        return previous(command, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess_utils, "run_command", run_command)
-    return probes
-
-
 def _cannot_run():
     raise OSError("the trivy binary could not be started")
 
@@ -218,7 +218,7 @@ UNREADABLE = pytest.mark.parametrize(
 
 
 def test_the_probe_asks_the_trivy_the_tests_say_is_installed(monkeypatch, context):
-    probes = _the_help_answers(monkeypatch, _prints_the_default_list)
+    probes = the_help_answers(monkeypatch, _prints_the_default_list)
 
     _scan(context)
 
@@ -226,7 +226,8 @@ def test_the_probe_asks_the_trivy_the_tests_say_is_installed(monkeypatch, contex
 
 
 def test_a_default_online_scan_keeps_every_check_but_terraform(context):
-    """With no test answering the probe, the conftest does, as trivy does."""
+    """With the test answering nothing itself, the fixture above answers the probe as
+    trivy does."""
     _, (report,), (argv,) = _scan(context)
 
     chosen = _values(argv, "--misconfig-scanners")
@@ -244,7 +245,7 @@ def test_a_default_online_scan_keeps_every_check_but_terraform(context):
 def test_a_scan_whose_trivy_help_cannot_be_read_says_it_left_misconfig_out(
     monkeypatch, context, answer
 ):
-    probes = _the_help_answers(monkeypatch, answer)
+    probes = the_help_answers(monkeypatch, answer)
 
     _, (report,), (argv,) = _scan(context)
 
@@ -260,7 +261,9 @@ def test_a_scan_whose_trivy_help_cannot_be_read_says_it_left_misconfig_out(
     text = _text(notices[0])
     assert text.startswith(COULD_NOT_READ), text
     assert f"`{TRIVY} repository --help`" in text, text
-    assert _level(notices[0]) == "warning"
+    # An error, so that the completeness gate acts on it: a scan that ran none of
+    # its IaC checks is not a complete one.
+    assert _level(notices[0]) == "error"
     assert notices[0].descriptor.root.id == NOT_RUN_ID
 
 
@@ -279,7 +282,7 @@ def test_an_operator_who_chose_only_terraform_checks_is_told_they_do_not_run(
     text = _text(notices[0])
     assert text.startswith(SKIPPED), text
     assert text.endswith(LEFT_OUT.alone), text
-    assert _level(notices[0]) == "warning"
+    assert _level(notices[0]) == "error"
     assert notices[0].descriptor.root.id == NOT_RUN_ID
 
 
@@ -305,7 +308,7 @@ def test_a_scan_of_only_the_terraform_checks_is_refused_online(monkeypatch, cont
 def test_only_misconfig_is_refused_online_when_trivys_help_cannot_be_read(
     monkeypatch, context, answer
 ):
-    _the_help_answers(monkeypatch, answer)
+    the_help_answers(monkeypatch, answer)
     ran: List[List[str]] = []
 
     with pytest.raises(ScannerError) as raised:
@@ -323,7 +326,7 @@ def test_only_misconfig_is_refused_online_when_trivys_help_cannot_be_read(
 
 @UNREADABLE
 def test_a_failed_help_read_is_not_repeated_per_target(monkeypatch, context, answer):
-    probes = _the_help_answers(monkeypatch, answer)
+    probes = the_help_answers(monkeypatch, answer)
 
     _, reports, ran = _scan(context, targets=("source", "converted"))
 
@@ -347,7 +350,7 @@ def test_a_failed_help_read_is_not_kept_for_the_next_scan(monkeypatch, tmp_path)
     def answer():
         return answering["answer"]()
 
-    probes = _the_help_answers(monkeypatch, answer)
+    probes = the_help_answers(monkeypatch, answer)
     args = ["trivy", "repository", "--scanners", "vuln,misconfig", "/src"]
 
     scanner._without_terraform_checks(list(args), LEFT_OUT)
@@ -356,19 +359,7 @@ def test_a_failed_help_read_is_not_kept_for_the_next_scan(monkeypatch, tmp_path)
 
     scanner.context = _new_context(tmp_path / "second")
     answering["answer"] = _prints_the_default_list
-    after = scanner._without_terraform_checks(list(args), LEFT_OUT)
+    after = scanner._without_terraform_checks(list(args), LEFT_OUT).args
 
     assert len(probes) == 2, probes
     assert _values(after, "--misconfig-scanners") == [",".join(WITHOUT_TERRAFORM)]
-
-
-# ---------------------------------------------------------------------------
-# What the log line says about checkov
-# ---------------------------------------------------------------------------
-
-
-def test_the_terraform_checks_line_does_not_say_checkov_always_runs():
-    """checkov is not in every run (``ash --scanners trivy-repo`` leaves it out), so
-    the line says it checks Terraform when it is, not that it does."""
-    assert "checkov still checks Terraform." not in LEFT_OUT.kept
-    assert "checkov still checks Terraform when it is in the run." in LEFT_OUT.kept

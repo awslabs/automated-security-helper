@@ -1103,7 +1103,7 @@ def test_offline_the_operators_misconfig_scanners_are_kept_without_terraform(
     _knows(monkeypatch)
 
     with patch.object(scanner, "_plugin_log"):
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert "--misconfig-scanners=dockerfile" in args, args
 
@@ -1123,7 +1123,7 @@ def test_offline_the_operators_config_file_misconfig_scanners_are_read(
     final_args = ["trivy", "repository", f"--config={operator.as_posix()}", "/src"]
 
     with patch.object(scanner, "_plugin_log"):
-        args = scanner._offline_misconfig_args(final_args)
+        args = scanner._offline_misconfig_args(final_args).args
 
     assert "--misconfig-scanners=kubernetes" in args, args
 
@@ -1144,7 +1144,7 @@ def test_offline_an_operator_list_of_terraform_alone_runs_no_misconfig_checks(
     messages, logging_patch = _logged(scanner)
 
     with logging_patch:
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert not _misconfig_flags(args), args
     assert _scanners_value(args) == "vuln"
@@ -1167,7 +1167,7 @@ def test_offline_a_config_file_set_without_misconfig_is_passed_as_a_token(
     final_args = ["trivy", "repository", f"--config={operator.as_posix()}", "/src"]
 
     with patch.object(scanner, "_plugin_log"):
-        args = scanner._offline_misconfig_args(final_args)
+        args = scanner._offline_misconfig_args(final_args).args
 
     assert not _misconfig_flags(args), args
     assert _scanners_value(args) == "vuln,secret"
@@ -1199,7 +1199,7 @@ def test_control_the_option_named_set_loses_misconfig_in_its_own_token(
     final_args = ["trivy", "repository", "--scanners", "vuln,misconfig", "/src"]
 
     with patch.object(scanner, "_plugin_log"):
-        args = scanner._offline_misconfig_args(final_args)
+        args = scanner._offline_misconfig_args(final_args).args
 
     assert _scanners_value(args) == "vuln"
     assert args == ["trivy", "repository", "--scanners", "vuln", "/src"]
@@ -1221,7 +1221,7 @@ def test_a_space_separated_misconfig_list_is_read_as_two_names(tmp_path, monkeyp
     _knows(monkeypatch)
 
     with patch.object(scanner, "_plugin_log"):
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert _misconfig_flags(args) == ["--misconfig-scanners=dockerfile"], args
 
@@ -1245,7 +1245,7 @@ def test_a_capitalized_terraform_is_the_terraform_scanner(tmp_path, monkeypatch)
     messages, logging_patch = _logged(scanner)
 
     with logging_patch:
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert not _misconfig_flags(args), args
     assert _scanners_value(args) == "vuln"
@@ -1264,7 +1264,7 @@ def test_a_name_trivy_does_not_know_is_dropped_with_a_warning_without_its_text(
     messages, logging_patch = _logged(scanner)
 
     with logging_patch:
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert _misconfig_flags(args) == ["--misconfig-scanners=dockerfile"], args
     (dropped,) = [m for m in messages if "not in this trivy's default list" in m]
@@ -1288,7 +1288,7 @@ def test_an_operator_list_of_unknown_names_alone_runs_no_misconfig_checks(
     messages, logging_patch = _logged(scanner)
 
     with logging_patch:
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert not _misconfig_flags(args), args
     assert _scanners_value(args) == "vuln"
@@ -1312,7 +1312,7 @@ def test_an_operator_list_with_trivys_list_unreadable_runs_no_misconfig_checks(
     messages, logging_patch = _logged(scanner)
 
     with logging_patch:
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert not _misconfig_flags(args), args
     assert _scanners_value(args) == "vuln"
@@ -1332,7 +1332,7 @@ def test_control_a_known_name_repeated_in_two_spellings_is_passed_once(
     _knows(monkeypatch)
 
     with patch.object(scanner, "_plugin_log"):
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert _misconfig_flags(args) == ["--misconfig-scanners=dockerfile,kubernetes"]
 
@@ -1641,7 +1641,7 @@ def test_offline_the_terraform_checks_are_left_out_of_a_set_written_with_config(
     _knows(monkeypatch)
 
     with patch.object(scanner, "_plugin_log"):
-        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS)
+        args = scanner._offline_misconfig_args(EMPTY_CONFIG_ARGS).args
 
     assert _misconfig_flags(args) == [
         "--misconfig-scanners=azure-arm,dockerfile,kubernetes"

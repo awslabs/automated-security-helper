@@ -161,7 +161,7 @@ def test_with_scanners_unset_a_misconfig_turned_on_by_the_environment_is_handled
         ),
         patch.object(scanner, "_plugin_log"),
     ):
-        args = scanner._offline_misconfig_args(final_args)
+        args = scanner._offline_misconfig_args(final_args).args
 
     assert "--misconfig-scanners=cloudformation,dockerfile" in args, args
 
@@ -183,7 +183,7 @@ def test_with_scanners_unset_a_misconfig_turned_on_by_the_config_file_is_handled
         ),
         patch.object(scanner, "_plugin_log"),
     ):
-        args = scanner._offline_misconfig_args(final_args)
+        args = scanner._offline_misconfig_args(final_args).args
 
     assert "--misconfig-scanners=cloudformation" in args, args
 
@@ -197,7 +197,7 @@ def test_control_with_scanners_unset_and_nothing_turning_misconfig_on_nothing_ch
     final_args = ["trivy", "repository", f"--config={EMPTY_TOOL_CONFIG}", "/src"]
 
     with patch.object(scanner, "_plugin_log"):
-        assert scanner._offline_misconfig_args(final_args) == final_args
+        assert scanner._offline_misconfig_args(final_args).args == final_args
 
 
 def test_the_effective_scanners_read_the_option_first(tmp_path, monkeypatch):
