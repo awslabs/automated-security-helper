@@ -15,10 +15,10 @@ share, and the one the support-matrix generators read.
   A runs-on that reads an input its workflow requires, with no default, gets the label
   each call passes, when workflow_call is the one event the workflow runs on.
   call_sites lists the calls a repository makes to a workflow, and check_runner_labels
-  accepts the workflow when every call passes the input, and when the repository has no
-  call of it, since its callers are other repositories'. A workflow that another event
-  runs as well has runs with no caller, and a runs-on that reads an input of it is
-  refused.
+  reads the label each call passes, as a plain string, and accepts the workflow when
+  every call passes the input, and when the repository has no call of it, since its
+  callers are other repositories'. A workflow that another event runs as well has runs
+  with no caller, and a runs-on that reads an input of it is refused.
 * evaluate_condition and step_runs say whether a step's ``if:`` holds in a leg, for the
   few condition shapes the validator steps use.
 
@@ -746,12 +746,18 @@ def call_sites(workflows: Mapping[str, Mapping[str, Any]]) -> dict[str, CallSite
     reads it. A call is a job whose ``uses:`` starts with ``./`` and names one of them,
     once ``.``, ``..`` and doubled slashes are folded as a path is. Every workflow
     has an entry, with no calls when no job calls it. The calls come in the order of the
-    callers' names, and of the jobs in each.
+    callers' names, and of the jobs in each. A workflow with no jobs mapping, or a job
+    that is not a mapping, raises a WorkflowError that names the workflow.
     """
     by_path = {posixpath.normpath(uses): uses for uses in workflows}
     found: dict[str, list[Call]] = {uses: [] for uses in workflows}
     for caller in sorted(workflows):
-        for job_id, job in workflows[caller]["jobs"].items():
+        jobs = workflows[caller].get("jobs")
+        if not isinstance(jobs, Mapping):
+            raise WorkflowError(f"{caller} has no jobs mapping")
+        for job_id, job in jobs.items():
+            if not isinstance(job, Mapping):
+                raise WorkflowError(f"{caller}: job {job_id} is not a mapping")
             uses = job.get("uses")
             if not (isinstance(uses, str) and uses.startswith("./")):
                 continue
@@ -761,48 +767,67 @@ def call_sites(workflows: Mapping[str, Mapping[str, Any]]) -> dict[str, CallSite
     return {uses: CallSites(uses, tuple(calls)) for uses, calls in found.items()}
 
 
-def _every_caller_passes(
-    workflow: Mapping[str, Any] | None, name: str, sites: CallSites | None
-) -> bool:
+def _label_comes_from_calls(workflow: Mapping[str, Any] | None, name: str) -> bool:
     """Whether a runs-on that reads the ``workflow_call`` input ``name`` has the label
-    each call of ``workflow`` passes.
+    each call of ``workflow`` passes, and not a default.
 
     That holds for an input declared required, with no string default, in a workflow
-    that runs only when it is called (_only_called), when ``sites`` lists the calls of
-    ``workflow`` and every one passes the input in its ``with:``. check_runner_labels
-    reads the label in that call, so the workflow read on its own names none. A required
-    input has no default to read, so a call that leaves it out is refused, naming the
-    first that does. A workflow with no call in this repository holds too, and names no
-    label: the repository publishes it to others, GitHub refuses a call there that
-    leaves a required input out, and the label is the caller's, in a repository this
-    file does not read.
+    that runs only when it is called (_only_called). check_runner_labels then reads the
+    label in each call (_labels_the_calls_pass), so the workflow read on its own names
+    none.
 
     False for any other input, whose default is read. An input not declared required is
     "" when a call leaves it out, as GitHub's workflow syntax reference says of a string
     input with no default, so its runs-on can be empty and no call names a label for it:
     https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
-    False too when ``sites`` is not given: the calls are not known, and the input is
-    refused for having no default. False too for a workflow that another event runs as
-    well: that event's run has no caller, so no call's label is the one it reads, and
-    _input_default refuses the input.
+    False too for a workflow that another event runs as well: that event's run has no
+    caller, so no call's label is the one it reads, and _input_default refuses the
+    input.
     """
     declared = _declared_input(workflow, name)
-    if (
-        declared is None
-        or declared.get("required") is not True
-        or isinstance(declared.get("default"), str)
-        or sites is None
-        or not _only_called(workflow)
-    ):
-        return False
+    return (
+        declared is not None
+        and declared.get("required") is True
+        and not isinstance(declared.get("default"), str)
+        and _only_called(workflow)
+    )
+
+
+def _labels_the_calls_pass(name: str, sites: CallSites) -> set[tuple[str, str]]:
+    """The ``(where, label)`` pairs the calls in ``sites`` pass for the required input
+    ``name``, one for each call, with ``where`` naming the call.
+
+    A required input has no default to read, so a call that leaves it out is refused,
+    naming the first that does. A label is read as _called_labels reads the one a caller
+    passes: a plain string, never an expression. A workflow with no call in this
+    repository has no pair and names no label: the repository publishes it to others,
+    GitHub refuses a call there that leaves a required input out, and the label is the
+    caller's, in a repository this file does not read.
+    """
+    named: set[tuple[str, str]] = set()
     for call in sites.calls:
+        where = f"runs-on from {call.caller} job {call.job}"
         if not (isinstance(call.given, Mapping) and name in call.given):
             raise UnsupportedExpression(
                 "a required runs-on input that a call leaves out",
                 f"inputs.{name}, left out by {call.caller} job {call.job}",
                 sites.uses,
             )
-    return True
+        value = call.given[name]
+        if not isinstance(value, str):
+            raise UnsupportedExpression(
+                "a runner input that is not a string",
+                repr(value),
+                f"{where} with.{name}",
+            )
+        if "${{" in value:
+            raise UnsupportedExpression(
+                "a runner input given as an expression",
+                value,
+                f"{where} with.{name}",
+            )
+        named.add((where, value))
+    return named
 
 
 def _matrix_labels(job: Mapping[str, Any], key: str) -> set[str]:
@@ -827,6 +852,40 @@ def _matrix_labels(job: Mapping[str, Any], key: str) -> set[str]:
     return {str(value) for value in values}
 
 
+def _runs_on_named(
+    job: Mapping[str, Any],
+    workflow: Mapping[str, Any] | None,
+    sites: CallSites | None,
+) -> set[tuple[str, str]]:
+    """The ``(where, label)`` pairs the job's ``runs-on`` can name (the shapes
+    runs_on_labels reads). ``where`` is "runs-on", or names the call whose label an
+    input of ``workflow`` carries."""
+    declared = _declared_runs_on(job)
+    if declared is None:
+        return set()
+    if "${{" not in declared:
+        return {("runs-on", declared)}
+    by_key = _RUNS_ON_MATRIX.match(declared)
+    if by_key:
+        return {("runs-on", label) for label in _matrix_labels(job, by_key.group(1))}
+    override = _RUNS_ON_OVERRIDE.match(declared)
+    if override:
+        axis = override.group("axis")
+        if not matrix_values(job, axis):
+            raise CiMatrixError(
+                f"runs-on compares matrix.{axis}, and the job's matrix names no {axis}"
+            )
+        labels = _matrix_labels(job, "os") | {override.group("label")}
+        return {("runs-on", label) for label in labels}
+    from_input = _RUNS_ON_INPUT.match(declared)
+    if from_input:
+        name = from_input.group(1)
+        if sites is not None and _label_comes_from_calls(workflow, name):
+            return _labels_the_calls_pass(name, sites)
+        return {("runs-on", _input_default(workflow, name, declared))}
+    raise UnsupportedExpression("runs-on expression", declared, "runs-on")
+
+
 def runs_on_labels(
     job: Mapping[str, Any],
     workflow: Mapping[str, Any] | None = None,
@@ -836,38 +895,17 @@ def runs_on_labels(
 
     Read: a literal label, ``${{ matrix.<key> }}``, the override shape above, and
     ``${{ inputs.<name> }}``. That is the default of the ``workflow_call`` input of
-    ``workflow``, or no label when the input is declared required with no default, the
-    workflow runs only when it is called and every call of ``workflow`` in ``sites``
-    passes it (_every_caller_passes): check_runner_labels reads the label each call
-    passes in that call. A workflow that another event runs as well has neither: an
-    input its runs-on reads is refused. A job that calls a reusable workflow names none:
-    check_runner_labels reads what its ``with:`` passes. Anything else raises. So does a
-    matrix key that the job's matrix does not name or that a leg lacks. The override
-    needs the axis it compares to be named, and an ``os`` in every leg.
+    ``workflow``, or, when the input is declared required with no default and the
+    workflow runs only when it is called (_label_comes_from_calls), the label each call
+    of ``workflow`` in ``sites`` passes (_labels_the_calls_pass). Without ``sites`` such
+    an input is refused for having no default. A workflow that another event runs as
+    well has neither: an input its runs-on reads is refused. A job that calls a reusable
+    workflow names none: check_runner_labels reads what its ``with:`` passes. Anything
+    else raises. So does a matrix key that the job's matrix does not name or that a leg
+    lacks. The override needs the axis it compares to be named, and an ``os`` in every
+    leg.
     """
-    declared = _declared_runs_on(job)
-    if declared is None:
-        return set()
-    if "${{" not in declared:
-        return {declared}
-    by_key = _RUNS_ON_MATRIX.match(declared)
-    if by_key:
-        return _matrix_labels(job, by_key.group(1))
-    override = _RUNS_ON_OVERRIDE.match(declared)
-    if override:
-        axis = override.group("axis")
-        if not matrix_values(job, axis):
-            raise CiMatrixError(
-                f"runs-on compares matrix.{axis}, and the job's matrix names no {axis}"
-            )
-        return _matrix_labels(job, "os") | {override.group("label")}
-    from_input = _RUNS_ON_INPUT.match(declared)
-    if from_input:
-        name = from_input.group(1)
-        if _every_caller_passes(workflow, name, sites):
-            return set()
-        return {_input_default(workflow, name, declared)}
-    raise UnsupportedExpression("runs-on expression", declared, "runs-on")
+    return {label for _, label in _runs_on_named(job, workflow, sites)}
 
 
 def _leg_value(cell: Mapping[str, Any], key: str) -> str:
@@ -944,7 +982,7 @@ def _called_labels(
     Only an input the called workflow feeds to a runs-on is a label. An input ``job`` leaves
     out names none here. The called workflow's own default is read with that workflow,
     and an input it requires with no default is held to every call in the check of that
-    workflow (_every_caller_passes), which refuses a call that leaves it out.
+    workflow (_labels_the_calls_pass), which refuses a call that leaves it out.
     """
     uses = job.get("uses")
     given = job.get("with")
@@ -994,13 +1032,14 @@ def check_runner_labels(
 
     ``sites`` holds the calls the repository makes to ``workflow`` itself (call_sites). A
     runs-on that reads an input ``workflow`` declares required, with no default, gets the
-    label each call passes, in a workflow whose one event is workflow_call: ``workflow``
-    is accepted when every call passes the input, and refused, naming the first call
-    that does not, when one leaves it out. With no call in the repository it is accepted
-    with no label, as a workflow published to other repositories is: the label is the
-    caller's. A workflow that another event runs as well has runs with no caller, so its
-    input is refused whatever the calls pass. Without ``sites`` the calls are not known,
-    and such an input is refused.
+    label each call passes, in a workflow whose one event is workflow_call: the check
+    reads each of those labels, as a plain string, and names the call of one the table
+    does not list. ``workflow`` is accepted when every call passes the input, and
+    refused, naming the first call that does not, when one leaves it out. With no call
+    in the repository it is accepted with no label, as a workflow published to other
+    repositories is: the label is the caller's. A workflow that another event runs as
+    well has runs with no caller, so its input is refused whatever the calls pass.
+    Without ``sites`` the calls are not known, and such an input is refused.
 
     Raises UnknownRunnerLabel naming each unknown label and its job, and otherwise returns
     the labels it checked, so a caller can see it read some.
@@ -1011,7 +1050,7 @@ def check_runner_labels(
     checked: set[str] = set()
     unknown: list[str] = []
     for job_id, job in jobs.items():
-        named = {("runs-on", label) for label in runs_on_labels(job, workflow, sites)}
+        named = _runs_on_named(job, workflow, sites)
         named |= {("matrix os", str(value)) for value in matrix_values(job, "os")}
         named |= _called_labels(job_id, job, called or {})
         for where, label in sorted(named):

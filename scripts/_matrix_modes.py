@@ -11,9 +11,9 @@ the code that says it, with the CI evidence kept apart from the declaration:
 * Nix systems: one row for every system ``flake.nix`` declares, read by a parser that
   refuses any form of the ``systems`` binding it does not know.
 * Wrappers and shells: ``./ash``, the POSIX shell helper and the PowerShell helper with
-  its PowerShell 7 and Windows PowerShell 5.1 branches. The shell of a script is read
-  from its first line, and each PowerShell threshold is bound to the line of the helper
-  that holds it.
+  its PowerShell 7.3 and later, PowerShell 7.0 to 7.2 and Windows PowerShell 5.1
+  branches. The shell of a script is read from its first line, and each PowerShell
+  threshold is bound to the line of the helper that holds it.
 * Sandbox backends: every sandbox mode beyond off and auto, with its platforms, the CPU
   architectures of the socket filter the Linux backends share, what it needs and its
   position in the order the auto mode tries.
@@ -58,16 +58,16 @@ Limits
 ------
 * The local mode's scanner set is counted for a Linux x86-64 machine with every tool, the
   cdk extra, Node.js, npm and Ruby installed, which is the most a local scan can run. The
-  cell says so, as does the cell of any mode whose built-in scanner set differs from one
-  machine to another: the shared reader is asked about every operating system and CPU it
-  knows, and a count that differs ends with the machine it is for. The Scanners column
+  cell says so, as does the cell of any mode whose count differs from one machine to
+  another: the shared reader is asked about every operating system and CPU it knows,
+  and a count that differs ends with the machine it is for. The Scanners column
   does the same for its list, in the same words: a list whose names or reasons differ
   from one machine to another starts with the machine it holds for, in parentheses,
   which the scanner name check drops like any other note.
 * A workflow that is reached only through ``workflow_call`` has no event of its own, so
   it gives no evidence and its legs read as untested.
-* No workflow runs the helper under Windows PowerShell 5.1, so that row is declared and
-  untested by construction.
+* No workflow runs the helper under PowerShell 7.0 to 7.2 or under Windows PowerShell
+  5.1, so those rows are declared and untested by construction.
 * The column that says how each platform degrades is not here: the support register
   tokens it needs are not in this tree yet.
 """
@@ -355,7 +355,10 @@ class _Wrapper:
     #: The scan method whose legs run the wrapper, None when no workflow does.
     method: str | None
     limit: tuple[Cited, ...]
-    #: What ties the scan method to this wrapper in the scan action.
+    #: What ties the scan method to this wrapper in the scan action: the step that runs
+    #: for the method, written with its gate, and the call that step makes under the
+    #: default config, which is the one every leg of these methods runs. A step's name
+    #: alone would pass for a step rewritten to call something else.
     binding: tuple[Cited, ...]
 
 
@@ -370,9 +373,14 @@ _WRAPPERS = (
         limit=(),
         binding=(
             Cited(
+                "the bash scan method has a step of its own in the scan action",
+                RUN_SCAN_TEST,
+                "- name: Validate ASH using Bash\n      if: inputs.method == 'bash'\n",
+            ),
+            Cited(
                 "the bash scan method runs the entry script itself",
                 RUN_SCAN_TEST,
-                "- name: Validate ASH using Bash",
+                "else\n          ./ash --build-target ci --verbose",
             ),
         ),
     ),
@@ -393,19 +401,60 @@ _WRAPPERS = (
         ),
         binding=(
             Cited(
-                "the sh-helper scan method sources the helper and runs invoke-ash",
+                "the sh-helper scan method has a step of its own in the scan action",
+                RUN_SCAN_TEST,
+                "- name: Validate ASH using ash_helpers.sh\n"
+                "      if: inputs.method == 'sh-helper'\n",
+            ),
+            Cited(
+                "the sh-helper scan method sources the helper",
                 RUN_SCAN_TEST,
                 ". ./utils/ash_helpers.sh",
+            ),
+            Cited(
+                "the sh-helper scan method runs invoke-ash",
+                RUN_SCAN_TEST,
+                "else\n          invoke-ash --build-target ci --verbose",
             ),
         ),
     ),
     _Wrapper(
         key="helper-ps1-7",
         entry="`Invoke-ASH`, after loading `utils/ash_helpers.ps1`",
-        shell="PowerShell 7",
+        shell="PowerShell 7.3 and later",
         script=None,
         shebang=None,
         method="powershell",
+        limit=(),
+        binding=(
+            Cited(
+                "the powershell scan method runs the helper under pwsh",
+                RUN_SCAN_TEST,
+                "- name: Validate ASH using PowerShell\n"
+                "      if: inputs.method == 'powershell'\n"
+                "      shell: pwsh -File {0}\n",
+            ),
+            Cited(
+                "the powershell scan method loads the helper",
+                RUN_SCAN_TEST,
+                ". ./utils/ash_helpers.ps1",
+            ),
+            Cited(
+                "the powershell scan method runs Invoke-ASH",
+                RUN_SCAN_TEST,
+                "} else {\n            Invoke-ASH -BuildTarget ci",
+            ),
+        ),
+    ),
+    # The branch below 7.3 is a row of its own because no workflow runs it, and a limit
+    # of that branch beside the tested row would read as tested.
+    _Wrapper(
+        key="helper-ps1-7-0",
+        entry="`Invoke-ASH`, after loading `utils/ash_helpers.ps1`",
+        shell="PowerShell 7.0 to 7.2",
+        script=None,
+        shebang=None,
+        method=None,
         limit=(
             Cited(
                 "before 7.3, argument values the legacy quoting rules cannot pass "
@@ -414,18 +463,7 @@ _WRAPPERS = (
                 "$legacyArgumentsOnly = $PSVersionTable.PSVersion -lt [version]'7.3'",
             ),
         ),
-        binding=(
-            Cited(
-                "the powershell scan method runs the helper under pwsh",
-                RUN_SCAN_TEST,
-                "shell: pwsh -File {0}",
-            ),
-            Cited(
-                "the powershell scan method loads the helper",
-                RUN_SCAN_TEST,
-                ". ./utils/ash_helpers.ps1",
-            ),
-        ),
+        binding=(),
     ),
     _Wrapper(
         key="helper-ps1-5-1",
@@ -520,7 +558,14 @@ _BACKEND_BINDINGS: dict[str, tuple[Cited, ...]] = {
     ),
 }
 
-#: Why the Linux backends share one architecture list: each runs the same socket filter.
+#: The Linux backends that run the socket filter, which the architecture list below is
+#: the table of, and the ones declared not to. A Linux backend in neither set is refused
+#: by name, so a new one is shown with the list only after someone says it runs the
+#: filter.
+_SOCKET_FILTER_BACKENDS = frozenset({"bwrap", "firejail", "landlock"})
+_NO_SOCKET_FILTER_BACKENDS: frozenset[str] = frozenset()
+
+#: Why those backends share one architecture list: each runs the same socket filter.
 _ARCH_FACTS = (
     Cited(
         "bwrap and firejail run the Landlock wrapper for its socket filter",
@@ -774,9 +819,10 @@ def evidence_phrase(observations: Sequence[Observation]) -> str | None:
     One part for each workflow, by workflow name, listing the runner labels by name
     with the events that start the job: "tested on macos-15 (push) in First;
     windows-latest (GitHub's current image; push) in Second with Python 3.12". A label
-    that ends in ``-latest`` is whichever image GitHub currently maps it to, and a
-    pull request is "path-filtered" when the workflow limits it to some files. The
-    Python versions close the phrase only when every leg names one.
+    that ends in ``-latest`` is whichever image GitHub currently maps it to, and an
+    event is "path-filtered" when the workflow limits it to some files, whether it is a
+    push or a pull request. The Python versions close the phrase only when every leg
+    names one.
     """
     if not observations:
         return None
@@ -802,8 +848,8 @@ def evidence_phrase(observations: Sequence[Observation]) -> str | None:
                     item.path_filtered for item in seen if item.event == event
                 )
                 words.append(
-                    "path-filtered pull request"
-                    if event == "pull_request" and filtered
+                    f"path-filtered {_EVENT_WORDS[event]}"
+                    if filtered
                     else _EVENT_WORDS[event]
                 )
             detail = ", ".join(words)
@@ -1109,32 +1155,23 @@ def host_clause(env: Any) -> str:
     return f"{clause} with {_join(installed)} installed" if installed else clause
 
 
-def _builtin_available(routes: Any, availability: Any) -> frozenset[str]:
-    """The built-in scanners the shared reader says an environment runs."""
-    return frozenset(
-        row.scanner
-        for row in availability.rows
-        if row.builtin and row.status is routes.Status.AVAILABLE
-    )
-
-
-def _differs_by_machine(
-    routes: Any, env: Any, availability: Any, registers: Any
-) -> bool:
-    """Whether the shared reader gives another built-in scanner set on another machine.
+def _differs_by_machine(routes: Any, env: Any, cell: str, registers: Any) -> bool:
+    """Whether the shared reader renders another scanner-set cell on another machine.
 
     The reader is asked about every operating system and CPU it knows, with the same
-    provision, so this module keeps no rule about which scanner runs where.
+    provision, so this module keeps no rule about which scanner runs where. What is
+    compared is the rendered cell, the count a reader of the table sees: another
+    scanner can be missing on another machine and leave the count where it was, and a
+    cell that names a machine must have a count that depends on the machine.
     """
     from automated_security_helper.base.scanner_operational_facets import PLATFORMS_ALL
 
-    here = _builtin_available(routes, availability)
     for pair in PLATFORMS_ALL:
         os_name, arch = pair.split("/")
         if (os_name, arch) == (env.os, env.arch):
             continue
         other = routes.scanners_for(replace(env, os=os_name, arch=arch), registers)
-        if _builtin_available(routes, other) != here:
+        if routes.scanner_set_cell(other) != cell:
             return True
     return False
 
@@ -1195,7 +1232,7 @@ def _scanner_cells(value: str, registers: Any) -> tuple[str, str, Any]:
         availability = routes.scanners_for(env, registers)
         cell = routes.scanner_set_cell(availability)
         names = routes.scanner_names(availability)
-        if _differs_by_machine(routes, env, availability, registers):
+        if _differs_by_machine(routes, env, cell, registers):
             cell = f"{cell} {host_clause(env)}"
         names_differ = _names_differ_by_machine(routes, env, names, registers)
     except routes.RouteError as error:
@@ -1210,9 +1247,18 @@ def _scanner_cells(value: str, registers: Any) -> tuple[str, str, Any]:
 
 
 def _expect_nix_cdk(availability: Any) -> None:
-    """The Nix sentence about the cdk extra holds only while the reader says so too."""
+    """The Nix sentence about the cdk extra holds only while the reader says so too.
+
+    The reader says so when it gives cdk-nag as missing, with a reason that names the
+    cdk extra. A row that reads available, or gives no reason, no longer says it.
+    """
+    routes = _routes()
     rows = [row for row in availability.rows if row.scanner == "cdk-nag"]
-    if len(rows) != 1 or "cdk extra" not in rows[0].reason:
+    if (
+        len(rows) != 1
+        or rows[0].status is not routes.Status.MISSING
+        or "cdk extra" not in (rows[0].reason or "")
+    ):
         raise ModelError(
             "run mode 'nix': the reader no longer says that cdk-nag needs the cdk "
             "extra there, so the needs cell that says it is stale; read the reader's "
@@ -1253,7 +1299,7 @@ def _read_mode_inputs(root: Path, regs: Any | None) -> list[ModeInput]:
         where = _checked(root, facts.where, f"run-modes row {value} (where it runs)")
         needs = _checked(root, facts.needs, f"run-modes row {value} (what it needs)")
         if value == "container":
-            needs = [_container_needs(root, needs[0])]
+            needs = [_container_needs(root, needs[0]), *needs[1:]]
         texts[value] = ("; ".join(where), "; ".join(needs))
     registers = regs if regs is not None else _registers()
     inputs = []
@@ -1923,8 +1969,9 @@ WRAPPER_COLUMNS = (
 
 WRAPPER_INTRO = (
     "One row for every way the repository starts a scan from a shell: the entry script, "
-    "its POSIX shell helper, and the PowerShell helper, whose PowerShell 7 and Windows "
-    "PowerShell 5.1 branches differ. A row is tested when a scan job runs it."
+    "its POSIX shell helper, and the PowerShell helper, whose PowerShell 7.3 and later, "
+    "PowerShell 7.0 to 7.2 and Windows PowerShell 5.1 branches differ. A row is tested "
+    "when a scan job runs it."
 )
 
 
@@ -2090,6 +2137,31 @@ def _read_backend_inputs(root: Path) -> list[BackendInput]:
             f"the sandbox backends {undeclared} have no declared requirement in "
             "_BACKEND_FACTS; declare what each needs in the change that adds it"
         )
+    for label, declared in (
+        ("_BACKEND_FACTS", _BACKEND_FACTS),
+        ("_BACKEND_BINDINGS", _BACKEND_BINDINGS),
+        ("_SOCKET_FILTER_BACKENDS", _SOCKET_FILTER_BACKENDS),
+        ("_NO_SOCKET_FILTER_BACKENDS", _NO_SOCKET_FILTER_BACKENDS),
+    ):
+        stale = sorted(name for name in declared if name not in modes)
+        if stale:
+            raise ModelError(
+                f"{label} declares the sandbox backends {stale}, which no sandbox "
+                "mode selects any more; drop their entries"
+            )
+    unclassified = [
+        name
+        for name in modes
+        if "linux" in tables[name].platforms
+        and name not in _SOCKET_FILTER_BACKENDS | _NO_SOCKET_FILTER_BACKENDS
+    ]
+    if unclassified:
+        raise ModelError(
+            f"the Linux sandbox backends {unclassified} are in neither "
+            "_SOCKET_FILTER_BACKENDS nor _NO_SOCKET_FILTER_BACKENDS, so the table "
+            "cannot say whether the architectures of the socket filter apply to "
+            "them; classify each in the change that adds it"
+        )
     for name, order in backends.AUTO_ORDER.items():
         unknown = [member for member in order if member not in tables]
         if unknown:
@@ -2106,7 +2178,7 @@ def _read_backend_inputs(root: Path) -> list[BackendInput]:
         if name == "landlock":
             needs = (
                 f"Landlock ABI {backends.MIN_LANDLOCK_ABI} or newer ({texts[0]}), "
-                f"{texts[1]}"
+                f"{_join(texts[1:])}"
             )
         else:
             needs = " and ".join(texts)
@@ -2120,7 +2192,9 @@ def _read_backend_inputs(root: Path) -> list[BackendInput]:
             BackendInput(
                 name=name,
                 platforms=platforms,
-                architectures=arches if "linux" in platforms and arch_facts else (),
+                architectures=(
+                    arches if name in _SOCKET_FILTER_BACKENDS and arch_facts else ()
+                ),
                 needs=needs,
                 auto=tuple(
                     f"{places.index(name) + 1} of {len(places)} on "
@@ -2338,7 +2412,7 @@ def _check_hook_totality(
                     f"the hook {hook_id!r} is declared a twin, but {PRE_COMMIT_SH} runs "
                     "it, so it is not one"
                 )
-            _check_twin(hook_id, check, hooks)
+            _check_twin(hook_id, check, hooks, ran)
     unknown = sorted(ran - set(hook_ids))
     if unknown:
         raise ModelError(
@@ -2351,8 +2425,16 @@ def _check_hook_totality(
         )
 
 
+#: The keys of a hook that its twin may differ in: the id a configuration names and the
+#: words a person reads. Every other key changes what pre-commit runs, or when it does.
+_TWIN_FREE_KEYS = frozenset({"id", "name", "description"})
+
+
 def _check_twin(
-    hook_id: str, check: _HookCheck, hooks: Mapping[str, Mapping[str, Any]]
+    hook_id: str,
+    check: _HookCheck,
+    hooks: Mapping[str, Mapping[str, Any]],
+    ran: set[str],
 ) -> None:
     original = hooks.get(check.twin_of or "")
     if original is None:
@@ -2360,14 +2442,15 @@ def _check_twin(
             f"the hook {hook_id!r} is declared the twin of {check.twin_of!r}, which "
             f"{HOOKS} does not define"
         )
-    for key in (
-        "entry",
-        "language",
-        "additional_dependencies",
-        "pass_filenames",
-        "args",
-    ):
-        if hooks[hook_id].get(key) != original.get(key):
+    if check.twin_of not in ran:
+        raise ModelError(
+            f"the hook {hook_id!r} is declared the twin of {check.twin_of!r}, but "
+            f"{PRE_COMMIT_SH} does not run {check.twin_of!r}, so the check runs "
+            "neither of them"
+        )
+    twin = hooks[hook_id]
+    for key in sorted((set(twin) | set(original)) - _TWIN_FREE_KEYS):
+        if twin.get(key) != original.get(key):
             raise ModelError(
                 f"the hook {hook_id!r} is declared the twin of {check.twin_of!r}, but "
                 f"their {key} differ in {HOOKS}, so the check that runs only "
@@ -2419,11 +2502,9 @@ def _read_hook_inputs(
                 "nothing the host must provide for it"
             )
         texts = _checked(root, group, f"pre-commit-hooks (needs in mode {mode})")
-        needs_by_mode[mode] = (
-            _container_needs(root, texts[0])
-            if mode == "container"
-            else "; ".join(texts)
-        )
+        if mode == "container":
+            texts = [_container_needs(root, texts[0]), *texts[1:]]
+        needs_by_mode[mode] = "; ".join(texts)
     for hook_id, check in _HOOK_CHECKS.items():
         _checked(root, check.facts, f"pre-commit-hooks row {hook_id} (the check)")
     found = read_workflows(root) if workflows is None else workflows
@@ -2590,8 +2671,9 @@ _STATE_NOTES = {
     "tested on <runner label>": (
         "a workflow job runs it. The cell names each runner label, the events that "
         "start the job and the workflow. A label that ends in -latest names whichever "
-        "image GitHub currently maps it to, and a pull request marked path-filtered "
-        "starts the job only when the pull request changes a file the workflow lists. "
+        "image GitHub currently maps it to, and a push or a pull request marked "
+        "path-filtered starts the job only when the change touches a file the "
+        "workflow's path filter admits. "
         "A closing `with Python` names the interpreter versions of the legs."
     ),
     UNTESTED: "the code or the file declares it, and no workflow job runs it.",
