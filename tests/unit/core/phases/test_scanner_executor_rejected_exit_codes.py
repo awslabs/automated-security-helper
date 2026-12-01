@@ -505,8 +505,10 @@ class TestTheRunnersOwnFailureIsAnError:
 
     @staticmethod
     def _broken_runner(command, **kwargs):
-        # The results file the command would have produced, then the failure.
-        Path(command[4]).write_text(json.dumps(_sarif([])), encoding="utf-8")
+        # The results file the scanner's tool command would have produced, then the
+        # failure. Any other command line gets the failure alone.
+        if TOOL_SOURCE in command:
+            Path(command[4]).write_text(json.dumps(_sarif([])), encoding="utf-8")
         raise RuntimeError("the runner could not read its own output")
 
     def test_the_row_is_error_even_with_a_results_file_in_place(

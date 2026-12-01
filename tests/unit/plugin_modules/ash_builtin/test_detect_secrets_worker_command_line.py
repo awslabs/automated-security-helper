@@ -77,13 +77,14 @@ def test_the_worker_command_holds_the_arguments_after_the_interpreter(tmp_path):
 
 def _worker_stand_in(starts):
     """A process runner that plays the worker's part: it keeps each command line it
-    is given in ``starts`` and writes an empty result at the path the line ends
-    with."""
+    is given in ``starts``. For the worker's own command line it also writes an
+    empty result at the path the line ends with; for any other it writes nothing."""
 
     def record(*, command, **_kwargs):
         starts.append(list(command))
-        # What the worker does on success, so the scan reads a result back.
-        Path(command[-1]).write_text("[]", encoding="utf-8")
+        if WORKER_MODULE in command:
+            # What the worker does on success, so the scan reads a result back.
+            Path(command[-1]).write_text("[]", encoding="utf-8")
         return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
 
     return record

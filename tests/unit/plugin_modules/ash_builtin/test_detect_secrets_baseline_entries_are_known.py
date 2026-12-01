@@ -454,13 +454,19 @@ def test_a_repository_baseline_is_scanned_and_only_its_hash_echoes_are_dropped(
     assert _findings(report) == [(".secrets.baseline", 2), (".secrets.baseline", 3)]
 
 
+# The module the scanner starts its worker with.
+WORKER_MODULE = "automated_security_helper.utils.detect_secrets_worker"
+
+
 def _worker_stand_in(requests: list[dict]):
-    """A process runner that plays the worker's part: it keeps the request the
-    scanner wrote in ``requests`` and writes an empty result."""
+    """A process runner that plays the worker's part. For the worker's own command
+    line it keeps the request the scanner wrote in ``requests`` and writes an empty
+    result; for any other command line it reads and writes nothing."""
 
     def record(*, command, **_kwargs):
-        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
-        Path(command[-1]).write_text("[]", encoding="utf-8")
+        if WORKER_MODULE in command:
+            requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
+            Path(command[-1]).write_text("[]", encoding="utf-8")
         return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
 
     return record
