@@ -52,6 +52,8 @@ from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner
     SnykCodeScannerConfig,
     tree_exclusion_files,
 )
+from automated_security_helper.utils import scan_output_dirs
+from automated_security_helper.utils.scan_output_dirs import GitIndexAnswer
 
 pytestmark = pytest.mark.unit
 
@@ -574,3 +576,88 @@ def test_under_ignore_suppressions_a_converted_file_under_an_ignore_path_is_not_
     given = _given_to_snyk(context, tested, target_type="converted")
 
     assert "archive/vendor/m.js" not in given, given
+
+
+# --- an earlier run's output directory that git cannot speak for ----------------------
+
+
+class TestAnEarlierRunsOutputDirectory:
+    """An earlier run's ``.ash/ash_output`` that ASH scans, not names, is not sent.
+
+    ASH leaves such a directory out of the scan set only when git lists the index of
+    a repository above it (``scan_output_dirs.classified_output_dirs``). Elsewhere it
+    scans it, with a warning, so its files are in the scan set and in the copy snyk is
+    given, and snyk uploads what it reads. The run is refused before the copy is made
+    (``_refuse_upload_of_earlier_output``), as ggshield's is. What git says is
+    replaced here: ``_outside_a_checkout`` answers as for a directory in no
+    repository.
+    """
+
+    @pytest.fixture
+    def context(self, tmp_path) -> PluginContext:
+        """A source file, and an earlier run's output directory left in the tree
+        holding one report; this run's output directory is outside the tree."""
+        context = _context(tmp_path)
+        _write(context.source_dir, "app.js")
+        _write(context.source_dir, ".ash/ash_output/reports/x.json", '{"runs": []}\n')
+        return context
+
+    @staticmethod
+    def _outside_a_checkout(monkeypatch) -> None:
+        monkeypatch.setattr(
+            scan_output_dirs,
+            "git_index_below",
+            lambda directory, *, values=(): GitIndexAnswer(Path(directory)),
+        )
+
+    def test_an_earlier_runs_output_outside_a_checkout_is_refused_before_the_copy(
+        self, context, tested, monkeypatch
+    ):
+        self._outside_a_checkout(monkeypatch)
+
+        with pytest.raises(ScannerError) as raised:
+            _scan(context)
+
+        message = str(raised.value)
+        assert ".ash/ash_output" in message
+        assert "holds an earlier ASH run's output" in message
+        assert "sends every file it reads to Snyk" in message
+        assert tested.get("runs", 0) == 0
+
+    def test_control_an_ignore_file_that_leaves_the_directory_out_does_not_refuse(
+        self, context, tested, monkeypatch
+    ):
+        """The files to send hold none under it, so there is nothing to refuse."""
+        self._outside_a_checkout(monkeypatch)
+        _write(context.source_dir, ".gitignore", ".ash/\n")
+
+        _scan(context)
+
+        assert tested["runs"] == 1
+        assert tested["files"] == [".gitignore", "app.js"], tested
+
+    def test_control_a_file_under_an_ignore_path_is_not_counted(
+        self, context, monkeypatch
+    ):
+        """The copy leaves a file under an ignore path out, so it is not one that
+        would be sent.
+
+        Calls ``_stage_source`` itself: ``scan()`` refuses a tree that holds such a
+        file before it gets there (``_refuse_ignored_files``), with a message of its
+        own.
+        """
+        self._outside_a_checkout(monkeypatch)
+        scanner = SnykCodeScanner(context=context, config=SnykCodeScannerConfig())
+        ignored = [IgnorePathWithReason(path=".ash/ash_output/", reason="earlier run")]
+
+        with contextlib.ExitStack() as cleanup:
+            staged = scanner._stage_source(context.source_dir, ignored, cleanup)
+
+            assert staged is not None
+            copied = sorted(
+                path.relative_to(staged).as_posix()
+                for path in staged.rglob("*")
+                if path.is_file()
+            )
+
+        assert copied == ["app.js"], copied
