@@ -3769,7 +3769,7 @@ def merge_command(
     # After the merged results file exists, as a scan records after its own
     # results file is saved (core/orchestrator): the record says a run
     # completed, and here is where one has.
-    _record_merge_history(merged, output_dir_path)
+    _record_merge_history(merged, output_dir_path, trusted_config, overrides)
 
     report_sarif_after = report_sarif_identity(output_dir_path)
     exit_code = _merged_exit_code(
@@ -4092,26 +4092,131 @@ def _resolve_require_scanner_completion(
     return True
 
 
-def _record_merge_history(merged: AshAggregatedResults, output_dir: Path) -> None:
+#: The settings of ``global_settings.history`` the merge reads, as
+#: ``--config-overrides`` spells them.
+_HISTORY_ENABLED = ("global_settings", "history", "enabled")
+_HISTORY_KEEP_RUNS = ("global_settings", "history", "keep_runs")
+
+
+def _overrides_name(overrides: Sequence[str], setting: Tuple[str, ...]) -> bool:
+    """Whether an override writes ``setting``, or a section that holds it.
+
+    The key is read as ``--config-overrides`` applies it: without a trailing
+    ``+``, and with ``-`` and ``_`` spelling the same name.
+    """
+    for override in overrides:
+        key = override.partition("=")[0].removesuffix("+")
+        parts = tuple(part.strip().replace("-", "_") for part in key.split("."))
+        if parts == setting[: len(parts)]:
+            return True
+    return False
+
+
+def _history_section(config: Any) -> Any:
+    """``global_settings.history`` of ``config``, or None when it holds none."""
+    return getattr(getattr(config, "global_settings", None), "history", None)
+
+
+def _warn_on_history_settings(
+    trusted_config: AshConfig,
+    enabled: bool,
+    recorded_keep: int,
+    keep: int,
+    config_overrides: Sequence[str],
+) -> None:
+    """Name what ``--config`` writes for the history that the merge does not apply.
+
+    ``enabled`` is whether the merge records its run, ``recorded_keep`` the
+    ``keep_runs`` the shards recorded and ``keep`` the one the merge prunes to
+    (:func:`_record_merge_history`). What ``--config`` writes is what its history
+    section has set. A value it writes for ``enabled`` that differs from the merge's,
+    or for ``keep_runs`` below it, is named with the ``--config-overrides`` that
+    applies it, unless an override names that setting: the operator then chose its
+    value. A retention above the shards' own is named with the override that gives
+    theirs. The lines are redacted with what the operator's config read from the
+    environment, as the other lines about ``--config`` are.
+    """
+    section = _history_section(trusted_config)
+    written = {
+        name: getattr(section, name, None)
+        for name in getattr(section, "model_fields_set", ())
+    }
+    messages: List[str] = []
+    key = ".".join(_HISTORY_ENABLED)
+    if (
+        "enabled" in written
+        and written["enabled"] is not enabled
+        and not _overrides_name(config_overrides, _HISTORY_ENABLED)
+    ):
+        value = written["enabled"]
+        messages.append(
+            f"ash merge's --config sets {key} to {_shown_setting(value)}, and the "
+            f"shards recorded {_shown_setting(enabled)}. Whether the merge records "
+            "its run follows the shards' own configuration, so their value applies. "
+            f"To apply yours, pass {_override_suggestion(key, value)}."
+        )
+    key = ".".join(_HISTORY_KEEP_RUNS)
+    if enabled:
+        if (
+            "keep_runs" in written
+            and written["keep_runs"] < keep
+            and not _overrides_name(config_overrides, _HISTORY_KEEP_RUNS)
+        ):
+            value = written["keep_runs"]
+            messages.append(
+                f"ash merge's --config sets {key} to {_shown_setting(value)}, and "
+                f"the shards recorded {_shown_setting(recorded_keep)}. The merge "
+                "keeps the larger of the two, so theirs applies. To apply yours, "
+                f"pass {_override_suggestion(key, value)}."
+            )
+        if keep > recorded_keep:
+            messages.append(
+                f"ash merge keeps {keep} run records in its history, not the "
+                f"{recorded_keep} the shards recorded in {key}. A scanned "
+                "repository's configuration does not decide what pruning removes "
+                "from the merge's --output-dir. To keep "
+                f"{recorded_keep}, pass {_override_suggestion(key, recorded_keep)}."
+            )
+    values = config_environment_values(trusted_config)
+    for message in messages:
+        ASH_LOGGER.warning(text_without_values(message, values))
+
+
+def _record_merge_history(
+    merged: AshAggregatedResults,
+    output_dir: Path,
+    trusted_config: AshConfig,
+    config_overrides: Sequence[str],
+) -> None:
     """Append the merged run to the output directory's history when the config asks.
 
     The scan's mechanism, applied to the merge's own run
-    (``core/orchestrator._record_history`` is the scan-side twin; both call
-    ``scan_history.record_run_if_enabled``):
+    (``core/orchestrator._record_history`` is the scan-side twin; both record
+    through ``scan_history``):
 
-    * The gate is ``global_settings.history`` read from the merge's config of
-      record -- the shards' recorded configuration with ``--config-overrides``
+    * The gate is ``global_settings.history.enabled`` read from the merge's config
+      of record -- the shards' recorded configuration with ``--config-overrides``
       applied, never a config file discovered on this host -- for the reason the
       verdict reads it: the collector job need not have the source tree checked
       out, and the config that asked for a history is the one the shards
       scanned under, resolved at scan time with the scan's own precedence. The
       operator's knob at the merge is ``--config-overrides
       global_settings.history.enabled=...``; ``--config`` does not flip it, as
-      it replaces only what a shard's recorded config cannot choose.
+      it replaces only what a shard's recorded config cannot choose. A value it
+      writes for the setting that differs is named at warning, with the override
+      that applies it.
+    * Retention is the exception. ``keep_runs`` bounds what pruning deletes from
+      the operator's ``--output-dir``, a collector directory that outlives the
+      scans of many trees, so the configuration of a scanned tree, recorded in
+      the shards, cannot shorten it. The merge prunes to the larger of the
+      shards' ``keep_runs`` and the operator base's (``--config``, else the
+      default), unless ``--config-overrides`` names ``keep_runs``, and names each
+      way the two differ at warning, with the override that applies the other
+      value (:func:`_warn_on_history_settings`).
     * The owning output directory is the merge's own ``--output-dir``, where the
-      merged results file was just written, so ``ash trend --history`` over a
-      reused collector output directory reads the merged series beside the file
-      each record describes.
+      merged results file was just written, so ``ash results trend --history``
+      over a reused collector output directory reads the merged series beside the
+      file each record describes.
     * One record per merge: the merged report is one run under its own
       ``report_id`` (:func:`_union_report_id`, deterministic over the same
       shards), so a re-merge of the same shards replaces its record rather than
@@ -4120,11 +4225,35 @@ def _record_merge_history(merged: AshAggregatedResults, output_dir: Path) -> Non
 
     Never raises: recording logs its own failures (utils/scan_history), and a
     merge that produced its results file must not fail for its history.
-    """
-    from automated_security_helper.utils.scan_history import record_run_if_enabled
 
-    global_settings = getattr(merged.ash_config, "global_settings", None)
-    record_run_if_enabled(getattr(global_settings, "history", None), merged, output_dir)
+    Args:
+        merged: The merged results, whose config is the recorded one.
+        output_dir: The merge's own ``--output-dir``.
+        trusted_config: The operator's base, without ``config_overrides``.
+        config_overrides: ``--config-overrides``, already on the recorded config.
+    """
+    from automated_security_helper.utils.scan_history import (
+        history_enabled,
+        history_keep_runs,
+        record_run,
+    )
+
+    recorded = _history_section(merged.ash_config)
+    enabled = history_enabled(recorded)
+    recorded_keep = history_keep_runs(recorded)
+    keep = recorded_keep
+    if not _overrides_name(config_overrides, _HISTORY_KEEP_RUNS):
+        keep = max(keep, history_keep_runs(_history_section(trusted_config)))
+    try:
+        _warn_on_history_settings(
+            trusted_config, enabled, recorded_keep, keep, config_overrides
+        )
+    except Exception as exc:  # noqa: BLE001 -- a merge never fails for its history
+        ASH_LOGGER.debug(
+            f"Could not check the history settings: {exc}", extra=NO_MARKUP
+        )
+    if enabled:
+        record_run(merged, output_dir, keep)
 
 
 def _merged_exit_code(

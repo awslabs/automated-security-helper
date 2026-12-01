@@ -90,6 +90,15 @@ recording on at the merge alone, pass
 `--config-overrides global_settings.history.enabled=true`. A sharded CI therefore keeps
 its history in the merge job's output directory.
 
+The merge keeps at least as many records as its own configuration asks for. It prunes to
+the larger of the shards' `keep_runs` and its own, which is the `keep_runs` that `--config`
+sets, or 50 when it sets none, so a configuration committed to a scanned repository cannot
+shorten the history in the merge job's output directory. To keep fewer, pass
+`--config-overrides global_settings.history.keep_runs=10`: an override that names
+`keep_runs` decides it alone. A history setting in `--config` that the merge does not
+apply is named in a warning, with the `--config-overrides` that applies it. A retention
+above the one the shards recorded is named too, with the override that gives theirs.
+
 ### How long records are kept {#retention}
 
 Each time ASH writes a record, it prunes `history/` to the newest `keep_runs` records

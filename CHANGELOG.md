@@ -129,6 +129,15 @@
   of the same shards replaces its record rather than adding a second run, and
   the warning a non-recorded run logs now says where a sharded CI's history
   comes from.
+  The merge prunes that history to the larger of the shards' `keep_runs` and the
+  `keep_runs` of the file `--config` or `ASH_CONFIG` names, or the default of 50 when
+  neither names one, so neither a `keep_runs` the shards recorded nor one in a config
+  file in the directory the merge runs in can shorten the history in the merge's
+  `--output-dir`. A `--config-overrides` entry that names
+  `global_settings.history.keep_runs`, or a section that holds it, turns that floor off.
+  A history setting of that file that the merge does not apply, and a retention above
+  the one the shards recorded, are each named in a warning with the `--config-overrides`
+  entry that applies the other value, unless an override already names that setting.
 - **npm-audit findings are located at the lockfile they were audited from**
   (`deploy/cdk/package-lock.json`, say), not at the installed package's
   `node_modules/<package>/package.json`. A path-scoped suppression for an npm-audit
