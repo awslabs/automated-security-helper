@@ -641,6 +641,38 @@ class TestPerProjectThresholds:
         assert entry.actionable_finding_count == 2
         assert entry.ceiling_unreachable_findings == {"bandit": 1, "semgrep": 1}
 
+    def test_a_pass_result_with_a_null_level_is_not_disclosed_as_unreachable(
+        self, tmp_path
+    ):
+        """A result that states no finding is in no project's disclosure.
+
+        The execution step hands the counter the full results list, not the
+        filtered findings, so the skip has to hold inside the counter. A `pass`
+        result with an explicit null level and no issue_severity states no
+        finding and is in no count of the project's findings; grading its absent
+        level MEDIUM disclosed it as a finding a MEDIUM-to-LOW tightening could
+        not reach. bandit's level-only `error` is the control: a real finding,
+        still disclosed.
+        """
+        _, plan = _make_workspace(tmp_path, ("api", "MEDIUM"))
+        project = plan.projects[0]
+        project.effective_severity_threshold = "LOW"
+        project.threshold_tightened_by_policy = True
+        sarif = _sarif(level="error", count=2)
+        sarif["runs"][0]["results"][1]["level"] = None
+        sarif["runs"][0]["results"][1]["kind"] = "pass"
+        sarif["runs"][0]["results"][1]["properties"]["scanner_name"] = "cfn-nag"
+        FakeOrchestrator.behaviour["api"] = {"sarif": sarif}
+
+        entry = _run(tmp_path, plan).payload.projects[0]
+
+        # Controls: the pass result reached the run and is none of the project's
+        # findings, and bandit's error is disclosed, so the missing cfn-nag key
+        # is the no-finding skip's doing and not a missing input.
+        assert entry.finding_count == 1
+        assert entry.actionable_finding_count == 1
+        assert entry.ceiling_unreachable_findings == {"bandit": 1}
+
     def test_the_aggregate_exit_code_reflects_the_strictest_failing_project(
         self, tmp_path
     ):

@@ -18378,7 +18378,8 @@ def test_the_ci_tutorial_names_the_job_check_and_artifact_ci_creates() -> None:
     assert_on_page(
         CI_TUTORIAL,
         "- A check run named **ASH Scan JUnit Test Report**, which lists each actionable "
-        "finding as a failed test.",
+        "finding as a failed test, except some results of kind `pass`, `informational` "
+        "or `notApplicable` (see JUnit).",
     )
     assert_on_page(
         CI_TUTORIAL,
@@ -25051,3 +25052,516 @@ def test_the_secretlint_page_names_the_pin_the_rating_table_and_the_exit_rule(
     argv = scanner._build_arguments(source, report)
     assert f"--output={report.as_posix()}" in argv, argv
     assert "--no-maskSecrets" not in argv, argv
+
+
+# --------------------------------------------------------------------------- #
+# The rule for a row of a kind that states no finding
+# --------------------------------------------------------------------------- #
+
+#: (page, sentence): the rule for a CSV or flat JSON row whose result is of kind pass,
+#: notApplicable or informational, on each page that gives it.
+_ROW_RULE_SENTENCES = [
+    pytest.param(
+        EXPORT_REPORTS,
+        "A row whose result is of kind `pass`, `notApplicable` or `informational` "
+        "states no finding only when that result's level is `none` or not stated and "
+        "no `issue_severity` it declares is above `INFO`; the reports count such a row "
+        "in no total.",
+        id="export-reports-rule",
+    ),
+    pytest.param(
+        EXPORT_REPORTS,
+        "A row of one of those kinds whose result states the level `note`, `warning` "
+        "or `error` is a finding, even when its `severity` is `INFO`.",
+        id="export-reports-level",
+    ),
+    pytest.param(
+        EXPORT_REPORTS,
+        "The CSV has no column for the level or for whether a row states a finding, so "
+        "`result_kind` and `severity` alone cannot tell such a finding from a row that "
+        "states none; the `raw_data` column holds the result as SARIF JSON, and the "
+        "`level` in it can, unless the cell's text holds a CI command form, such as "
+        "`##vso[`. The CSV breaks each such form in every cell, so such a `raw_data` "
+        "cell is not valid JSON; `ash.flat.json` writes `raw_data` without the break.",
+        id="export-reports-raw-data",
+    ),
+    pytest.param(
+        _OUTPUTS_PAGE,
+        "A record whose kind is `pass`, `notApplicable` or `informational` states no "
+        "finding only when its result states no level, or level `none`, and no "
+        "`issue_severity` above `INFO`; such a record is counted in no total.",
+        id="output-files-rule",
+    ),
+    pytest.param(
+        _OUTPUTS_PAGE,
+        "One of those kinds graded above `INFO` reports a problem, and counts as a "
+        "finding, unless its result sets its level to `null` and declares no "
+        "`issue_severity` above `INFO`: such a record states no finding, yet its "
+        "`severity` reads `MEDIUM`. One whose result states the level `note`, "
+        "`warning` or `error` reports a problem too, and counts as a finding, even "
+        "when its `severity` is `INFO`.",
+        id="output-files-level",
+    ),
+    pytest.param(
+        _OUTPUTS_PAGE,
+        "A record has no field for the level or for whether it states a finding, so "
+        "`result_kind` and `severity` alone cannot tell such a finding from a record "
+        "that states none; its `raw_data` holds the result as SARIF JSON, and the "
+        "`level` in it can.",
+        id="output-files-raw-data",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "A record whose `result_kind` is `pass`, `notApplicable` or `informational` "
+        "states no finding only when its result states no level, or level `none`, and "
+        "no `issue_severity` above `INFO` (the `ASH-container-image-not-scanned` note "
+        "is one): read it as information.",
+        id="steering-guide-rule",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "A record of one of those kinds with a `severity` above `INFO` reports a "
+        "problem, and counts as a finding, unless its result sets its level to `null` "
+        "and declares no `issue_severity` above `INFO`: such a record states no "
+        "finding, yet its `severity` reads `MEDIUM`. One whose result states the "
+        "level `note`, `warning` or `error` reports a problem too, and counts as a "
+        "finding, even when its `severity` is `INFO`.",
+        id="steering-guide-level",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "A record has no field for the level or for whether it states a finding, so "
+        "`result_kind` and `severity` alone cannot tell such a finding from a record "
+        "that states none: read the `level` in `raw_data`, which holds the result as "
+        "SARIF JSON.",
+        id="steering-guide-raw-data",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        'and json.loads(finding.get("raw_data") or "{}")'
+        '.get("level") in (None, "none")',
+        id="steering-guide-example",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "The example prints, as a finding, a record that is not suppressed, whose "
+        "`result_kind` is `pass`, `notApplicable` or `informational`, whose "
+        "`severity` reads `MEDIUM`, and whose result sets its level to `null` and "
+        "declares no `issue_severity` above `INFO`. Such a record states no finding, "
+        "but the example's second check skips a record only when its `severity` is "
+        "`INFO`.",
+        id="steering-guide-example-record",
+    ),
+]
+
+
+@pytest.mark.parametrize("page, sentence", _ROW_RULE_SENTENCES)
+@pytest.mark.unit
+def test_the_pages_state_the_row_rule_by_the_result_and_its_level(
+    page: str, sentence: str
+) -> None:
+    """export-reports.md (CSV, HTML, and the summaries); output-files.md (Reports);
+    genai-steering-guide.md (Read the results).
+
+    The page half of the claim only. The code halves are
+    test_a_pass_result_at_level_warning_is_a_finding_whose_rows_read_info,
+    test_a_pass_result_with_a_null_level_states_no_finding_yet_grades_medium and
+    test_a_csv_raw_data_cell_holding_a_ci_command_form_is_not_json.
+    """
+    assert_on_page(page, sentence)
+
+
+@pytest.mark.unit
+def test_a_pass_result_at_level_warning_is_a_finding_whose_rows_read_info(
+    tmp_path: Path,
+) -> None:
+    """export-reports.md (CSV, HTML, and the summaries); output-files.md (Reports);
+    genai-steering-guide.md (Read the results).
+
+    The code half of the row rule. Two results of kind pass declare an
+    ``issue_severity`` of INFO, one at level warning and one at level none. The rule
+    the reports read makes the first a finding and the second information, and both
+    rows read ``result_kind`` pass and ``severity`` INFO in the CSV and the flat JSON,
+    which have no level field and no field that says whether a row states a finding.
+    The level is in ``raw_data``. It passes before and after the pages change.
+    """
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.default_config import get_default_config
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.csv_reporter import (
+        CsvReporter,
+    )
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.flatjson_reporter import (
+        FlatJSONReporter,
+    )
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
+        ReportContentEmitter,
+    )
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+    from automated_security_helper.utils.severity_ladder import result_states_no_finding
+
+    results = [
+        {
+            "ruleId": rule_id,
+            "kind": "pass",
+            "level": level,
+            "message": {"text": f"a pass result at level {level}"},
+            "properties": {"issue_severity": "INFO"},
+        }
+        for rule_id, level in (("R-PASS-WARNING", "warning"), ("R-PASS-NONE", "none"))
+    ]
+    model = AshAggregatedResults()
+    model.ash_config = get_default_config()
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "bandit"}}, "results": results}],
+        }
+    )
+
+    states_no_finding = [
+        result_states_no_finding(result) for result in model.sarif.runs[0].results
+    ]
+    assert states_no_finding == [False, True]
+    emitter = ReportContentEmitter(model)
+    assert [row.rule_id for row in emitter.finding_rows()] == ["R-PASS-WARNING"]
+    assert [row.rule_id for row in emitter.information_rows()] == ["R-PASS-NONE"]
+
+    context = PluginContext(
+        source_dir=tmp_path, output_dir=tmp_path, config=AshConfig(project_name="rows")
+    )
+    flat_rows = json.loads(FlatJSONReporter(context=context).report(model))["findings"]
+    csv_text = CsvReporter(context=context).report(model)
+    csv_header = next(csv.reader(io.StringIO(csv_text)))
+    csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
+    expected = [
+        ("R-PASS-WARNING", "pass", "INFO", "warning"),
+        ("R-PASS-NONE", "pass", "INFO", "none"),
+    ]
+    for rows in (flat_rows, csv_rows):
+        read = [
+            (
+                row["rule_id"],
+                row["result_kind"],
+                row["severity"],
+                json.loads(row["raw_data"])["level"],
+            )
+            for row in rows
+        ]
+        assert sorted(read) == sorted(expected)
+    for row in flat_rows:
+        assert "level" not in row and "is_finding" not in row, sorted(row)
+    assert "level" not in csv_header and "is_finding" not in csv_header, csv_header
+
+
+@pytest.mark.unit
+def test_a_pass_result_with_a_null_level_states_no_finding_yet_grades_medium(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """output-files.md (Reports); genai-steering-guide.md (Read the results).
+
+    The code half of the exception the pages name. A result of kind pass sets its
+    level to null and declares no ``issue_severity``. The rule reads the null as no
+    level, so the result states no finding, and the exit-code gate at the default
+    threshold does not fail on it, whether it reads the model or the form
+    ``ash.sarif`` holds, where the null is left out. Its severity still reads
+    MEDIUM, which that threshold fails when a result is graded by its severity
+    alone. Its flat row reads severity MEDIUM, is not a finding, and holds no level
+    in ``raw_data``. It passes before and after the pages change.
+    """
+    from automated_security_helper.config.default_config import get_default_config
+    from automated_security_helper.interactions.run_ash_scan import (
+        _result_fails_its_scanner_threshold,
+        _scanner_threshold_lookup,
+    )
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+    from automated_security_helper.utils.severity_ladder import (
+        result_severity,
+        result_states_no_finding,
+        severity_fails_threshold,
+    )
+
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    results = [
+        {
+            "ruleId": "R-PASS-NULL",
+            "kind": "pass",
+            "level": None,
+            "message": {"text": "a pass result with a null level"},
+        }
+    ]
+    model = AshAggregatedResults()
+    model.ash_config = get_default_config()
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "bandit"}}, "results": results}],
+        }
+    )
+    (result,) = model.sarif.runs[0].results
+    assert "level" in result.model_fields_set and result.level is None
+    assert result_states_no_finding(result) is True
+    assert result_severity(result) == "MEDIUM"
+
+    threshold_for = _scanner_threshold_lookup(model)
+    assert threshold_for(None) == "MEDIUM"
+    assert severity_fails_threshold(result_severity(result), threshold_for(None))
+    assert _result_fails_its_scanner_threshold(result, threshold_for) is False
+    written = json.loads(
+        result.model_dump_json(by_alias=True, exclude_none=True, exclude_unset=True)
+    )
+    assert "level" not in written
+    assert _result_fails_its_scanner_threshold(written, threshold_for) is False
+
+    (row,) = model.to_flat_vulnerabilities()
+    assert (row.result_kind, row.severity, row.is_finding) == ("pass", "MEDIUM", False)
+    assert "level" not in json.loads(row.raw_data)
+
+
+@pytest.mark.unit
+def test_a_csv_raw_data_cell_holding_a_ci_command_form_is_not_json(
+    tmp_path: Path,
+) -> None:
+    """export-reports.md (CSV, HTML, and the summaries).
+
+    The code half of the CSV sentence. A result whose message holds a CI command
+    form is written through the CSV reporter, which breaks the form in every cell,
+    ``raw_data`` included: the cell holds the broken form and does not parse as
+    JSON. The same result's ``raw_data`` in the flat JSON is not broken and parses.
+    It passes before and after the page changes.
+    """
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.default_config import get_default_config
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.csv_reporter import (
+        CsvReporter,
+    )
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.flatjson_reporter import (
+        FlatJSONReporter,
+    )
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+
+    message = "##vso[task.setvariable variable=x]y"
+    results = [
+        {"ruleId": "R-CI-FORM", "level": "warning", "message": {"text": message}}
+    ]
+    model = AshAggregatedResults()
+    model.ash_config = get_default_config()
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "bandit"}}, "results": results}],
+        }
+    )
+    context = PluginContext(
+        source_dir=tmp_path, output_dir=tmp_path, config=AshConfig(project_name="rows")
+    )
+
+    csv_text = CsvReporter(context=context).report(model)
+    (csv_row,) = csv.DictReader(io.StringIO(csv_text))
+    cell = csv_row["raw_data"]
+    assert "\\x23#vso[task.setvariable variable=x]y" in cell, cell
+    assert "##vso[" not in cell, cell
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(cell)
+
+    flat_text = FlatJSONReporter(context=context).report(model)
+    (flat_row,) = json.loads(flat_text)["findings"]
+    assert json.loads(flat_row["raw_data"])["message"]["text"] == message
+
+
+#: read-results.md on how ``ash inspect findings`` lists a result that states no
+#: finding.
+_EXPLORER_LISTS_INFORMATION_APART = (
+    "A result of kind `pass`, `notApplicable` or `informational` states no finding "
+    "when its level is `none` or not stated and no `issue_severity` it declares is "
+    "above INFO, and the summary line above the table counts it as information. The "
+    "Show filter lists such results only when it is set to Only information, where "
+    "each reads `INFORMATION` and no Severity value lists one. Every other view, the "
+    "one shown at start included, leaves them out, and the status bar's `Showing N "
+    "of M` line names how many it hides."
+)
+
+
+@pytest.mark.unit
+def test_the_findings_explorer_lists_a_result_that_states_no_finding_apart() -> None:
+    """read-results.md (Explore findings with ``ash inspect findings``).
+
+    The code half. A finding at level warning and a note of kind informational at
+    level none, read as the explorer reads them: the summary line counts the note
+    as information and its severity cell reads INFORMATION. Only information lists
+    the note alone, under no Severity value, and every other view leaves it out,
+    with the status bar at start naming the one it hides.
+    """
+    from types import SimpleNamespace
+
+    from textual.widgets import Static
+
+    from automated_security_helper.cli.inspect.inspect_findings_app import (
+        FindingsExplorerApp,
+        _finding_cells,
+        _summary_line,
+        extract_findings,
+    )
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+
+    assert_on_page(READ_RESULTS, _EXPLORER_LISTS_INFORMATION_APART)
+    results = [
+        {"ruleId": "R-FINDING", "level": "warning", "message": {"text": "a finding"}},
+        {
+            "ruleId": "R-NOTE",
+            "kind": "informational",
+            "level": "none",
+            "message": {"text": "a note"},
+        },
+    ]
+    report = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "bandit"}}, "results": results}],
+        }
+    )
+    findings = extract_findings(SimpleNamespace(sarif=report))
+    assert _summary_line(findings).plain == "1 active  ·  1 medium  ·  1 information"
+    note = next(f for f in findings if f["rule_id"] == "R-NOTE")
+    assert _finding_cells(note, ["severity"])[0].plain == "INFORMATION"
+
+    def listed(show: str, severity: str = "all") -> List[str]:
+        app = FindingsExplorerApp(findings)
+        app.suppression_filter = show
+        app.show_suppressed = show in ("all", "suppressed")
+        app.current_filter = "suppressed" if show == "suppressed" else "all"
+        app.severity_filter = severity
+        app._apply_filters()
+        app._apply_sorting()
+        return [f["rule_id"] for f in app.filtered_findings]
+
+    for show in ("not_suppressed", "suppressed", "all"):
+        assert "R-NOTE" not in listed(show), show
+    assert listed("information") == ["R-NOTE"]
+    for level in ("critical", "high", "medium", "low", "info"):
+        assert listed("information", f"severity:{level}") == [], level
+
+    async def status_at_start() -> str:
+        app = FindingsExplorerApp(findings)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            return str(app.query_one("#status_bar", Static).render())
+
+    assert asyncio.run(status_at_start()) == (
+        "Showing 1 of 2 · Suppressed hidden · 1 information hidden · Enter: details"
+    )
+
+
+#: export-reports.md (JUnit) on the results ``ash.junit.xml`` passes or skips while the
+#: scan fails on them.
+_JUNIT_DIFFERS_FROM_THE_SCAN = (
+    "Suppressed findings and findings below the severity threshold are written as "
+    "skipped test cases, and actionable findings as `<error>` elements, with three "
+    "exceptions where a CI test view and the scan disagree. A result of kind `pass` "
+    "or `informational` at level `note`, or at level `none` or `null` with an "
+    "`issue_severity` above INFO, is a passing test case where another finding would "
+    "be an `<error>`, though the scan fails on it at or above the threshold. A "
+    "`notApplicable` result is a skipped test case whatever its level, while the scan "
+    "counts one whose level or `issue_severity` reports a problem."
+)
+
+#: reporters.md (junitxml) on ``respect_severity_threshold``, written from the option's
+#: description.
+_JUNIT_THRESHOLD_OPTION = (
+    "Either way a result of kind `pass` or `informational` at level `note`, `none` or "
+    "`null` is a passing test case where another finding would be an error, and a "
+    "`notApplicable` result is skipped as not evaluated, so the exit code can fail on "
+    "a result this report does not show as an error."
+)
+
+#: security-reviewer.md on the JUnit check run.
+_SECURITY_REVIEWER_JUNIT = (
+    "each actionable finding as a failed test in a check run, apart from the exceptions "
+    "JUnit lists, and `ash.ghas.sarif` uploaded to code scanning"
+)
+
+
+@pytest.mark.unit
+def test_junit_passes_or_skips_a_result_the_scan_fails_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """export-reports.md (JUnit); reporters.md (junitxml); security-reviewer.md;
+    ci.md (2. Open a pull request and watch the scan).
+
+    The code half. At the default threshold, MEDIUM, four results the exit-code gate
+    fails on: a failing one at level error is a JUnit error; one of kind pass at
+    level none, and one of kind pass with a null level, each declaring
+    ``issue_severity`` HIGH, are passing test cases; one of kind notApplicable at
+    level warning is a skipped case. It passes before and after the pages change.
+    """
+    from junitparser import Error, JUnitXml, Skipped
+
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.default_config import get_default_config
+    from automated_security_helper.interactions.run_ash_scan import (
+        _result_fails_its_scanner_threshold,
+        _scanner_threshold_lookup,
+    )
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.junitxml_reporter import (
+        JunitXmlReporter,
+    )
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+
+    assert_on_page(EXPORT_REPORTS, _JUNIT_DIFFERS_FROM_THE_SCAN)
+    assert_on_page("reference/reporters.md", _JUNIT_THRESHOLD_OPTION)
+    assert_on_page("personas/security-reviewer.md", _SECURITY_REVIEWER_JUNIT)
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    results = [
+        {"ruleId": "R-FAIL", "level": "error", "message": {"text": "R-FAIL"}},
+        {
+            "ruleId": "R-SEVERITY",
+            "kind": "pass",
+            "level": "none",
+            "message": {"text": "R-SEVERITY"},
+            "properties": {"issue_severity": "HIGH"},
+        },
+        {
+            "ruleId": "R-NULL-SEVERITY",
+            "kind": "pass",
+            "level": None,
+            "message": {"text": "R-NULL-SEVERITY"},
+            "properties": {"issue_severity": "HIGH"},
+        },
+        {
+            "ruleId": "R-NOT-EVALUATED",
+            "kind": "notApplicable",
+            "level": "warning",
+            "message": {"text": "R-NOT-EVALUATED"},
+        },
+    ]
+    model = AshAggregatedResults()
+    model.ash_config = get_default_config()
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "bandit"}}, "results": results}],
+        }
+    )
+    null_level = model.sarif.runs[0].results[2]
+    assert "level" in null_level.model_fields_set and null_level.level is None
+    threshold_for = _scanner_threshold_lookup(model)
+    assert threshold_for(None) == "MEDIUM"
+    for result in model.sarif.runs[0].results:
+        assert _result_fails_its_scanner_threshold(result, threshold_for), result.ruleId
+
+    context = PluginContext(
+        source_dir=tmp_path, output_dir=tmp_path, config=AshConfig(project_name="junit")
+    )
+    text = JunitXmlReporter(context=context).report(model)
+    report = JUnitXml.fromstring(text)
+    cases = {case.classname: case for suite in report for case in suite}
+    assert [type(r) for r in cases["R-FAIL"].result] == [Error]
+    assert list(cases["R-SEVERITY"].result) == []
+    assert list(cases["R-NULL-SEVERITY"].result) == []
+    assert [type(r) for r in cases["R-NOT-EVALUATED"].result] == [Skipped]
