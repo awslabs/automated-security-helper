@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from automated_security_helper.config.path_trust import in_scanned_tree
+from automated_security_helper.core.exceptions import ScannerError
 from tests.utils.helpers import importing_this_checkout
 from automated_security_helper.utils.tool_config_dir import (
     active_tool_config_dir,
@@ -108,6 +109,40 @@ def test_a_name_that_is_not_a_file_name_is_refused(tree, name: str) -> None:
     with tool_config_scope(_context(tree.source, tree.inside)):
         with pytest.raises(ValueError):
             write_tool_config(name, "{}\n")
+
+
+@pytest.mark.parametrize(
+    ("errors", "lone"), [("strict", chr(0xDCFF)), ("surrogateescape", chr(0xD800))]
+)
+@pytest.mark.unit
+def test_text_with_no_utf8_form_is_refused_before_a_file_is_made(
+    tree, errors: str, lone: str
+) -> None:
+    """A value read from the environment holds each byte it cannot decode as a
+    lone surrogate, which has no UTF-8 form: ``surrogateescape`` carries back only
+    U+DC80 to U+DCFF. Writing it was a ``UnicodeEncodeError``, raised after the file
+    had been created. It is refused as a config file that is not UTF-8 is
+    (``config/tool_config_trust``): by name, quoting none of the text, and before
+    the run's directory or the file is made."""
+    with tool_config_scope(_context(tree.source, tree.inside)):
+        with pytest.raises(ScannerError, match="not UTF-8") as refused:
+            write_tool_config("env-config.toml", f"title = '{lone}'\n", errors=errors)
+        message = str(refused.value)
+        assert "env-config.toml" in message
+        assert "title" not in message
+        assert active_tool_config_dir() is None
+
+
+@pytest.mark.unit
+def test_bytes_read_with_surrogateescape_come_out_as_they_were(tree) -> None:
+    """The control for the refusal above: cfn-guard's copies of the operator's rules
+    are text read with ``surrogateescape`` and written back with it, so a byte that
+    is not UTF-8 comes out as the byte it was."""
+    with tool_config_scope(_context(tree.source, tree.inside)):
+        written = write_tool_config(
+            "rules.guard", f"a{chr(0xDCFF)}b\n", errors="surrogateescape"
+        )
+        assert written.read_bytes() == b"a\xffb\n"
 
 
 @pytest.mark.unit

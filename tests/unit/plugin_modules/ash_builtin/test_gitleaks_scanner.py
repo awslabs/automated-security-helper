@@ -49,7 +49,11 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.gitleaks_scan
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.config_trust import record_provenance
-from automated_security_helper.utils.tool_config_dir import TOOL_CONFIG_DIR_PREFIX
+from automated_security_helper.utils.tool_config_dir import (
+    TOOL_CONFIG_DIR_PREFIX,
+    active_tool_config_dir,
+    tool_config_scope,
+)
 from automated_security_helper.utils.sarif_utils import (
     apply_suppressions_to_sarif,
     get_severity_metrics_from_sarif,
@@ -2912,3 +2916,40 @@ def test_a_refusal_names_the_option_it_came_from_as_it_always_has():
     assert str(refused.value).startswith(
         "scanners.gitleaks.options.config_file sets [extend] path = 'common.toml', "
     )
+
+
+# --- config text with no UTF-8 form -------------------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the environment holds bytes only here")
+@pytest.mark.unit
+def test_a_config_variable_with_no_utf8_form_is_refused_before_a_file_is_made(
+    tmp_path, monkeypatch
+):
+    """``GITLEAKS_CONFIG_TOML="$(cat latin1-rules.toml)"`` on a UTF-8 locale: Python
+    reads each byte it cannot decode as a lone surrogate. tomllib accepts one in a
+    string, so the text passes the check of its ``[extend]`` path, and ASH cannot
+    write it for gitleaks as UTF-8. That was a ``UnicodeEncodeError`` out of
+    ``_build_arguments``, raised after the file had been created. The same bytes in
+    a config file are refused as not UTF-8, and so is this text, with no file made."""
+    text = f"title = 'caf{chr(0xDCE9)}'\n"
+    scanner = _extend_scanner(tmp_path, monkeypatch, "env_toml", text)
+    with tool_config_scope(scanner.context):
+        with pytest.raises(ScannerError, match="not UTF-8"):
+            scanner._build_arguments(scanner.context.source_dir, tmp_path / "o.sarif")
+        made = active_tool_config_dir()
+        assert made is not None
+        assert not list(made.rglob("ash-gitleaks-env-config.toml"))
+
+
+@pytest.mark.unit
+def test_a_config_variable_with_non_ascii_text_is_written_for_gitleaks_as_utf8(
+    tmp_path, monkeypatch
+):
+    """The control: text with a character that has a UTF-8 form is not refused, and
+    the file gitleaks is given holds its UTF-8 bytes."""
+    text = f"title = 'caf{chr(0xE9)}'\n"
+    scanner = _extend_scanner(tmp_path, monkeypatch, "env_toml", text)
+    source = scanner.context.source_dir
+    passed = _passed_config(scanner._build_arguments(source, tmp_path / "o.sarif"))
+    assert passed.read_bytes() == text.encode("utf-8")
