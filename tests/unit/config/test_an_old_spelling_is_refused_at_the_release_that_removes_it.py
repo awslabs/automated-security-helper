@@ -552,10 +552,10 @@ def test_a_371_shaped_stored_config_keeps_applying_at_the_removal_release(
 ) -> None:
     """A config 3.7.1 stored spells every entry's expiry ``expiration``, a null one
     included; at the removal release each entry keeps its expiry and applies."""
-    from automated_security_helper.config import spellings
+    from automated_security_helper.models import spelling_table
 
     running(REMOVAL_RELEASE)
-    (row,) = [r for r in spellings.ROWS if r.canonical == "expires"]
+    (row,) = [r for r in spelling_table.ROWS if r.canonical == "expires"]
     assert row.status() == "removed"
     stored = {
         "project_name": "stored",
@@ -614,6 +614,7 @@ def test_a_removed_rows_refusal_names_no_command_while_none_is_registered(
     removal release carries the removal message and no command sentence."""
     from automated_security_helper.config import spellings
     from automated_security_helper.config import command_names
+    from automated_security_helper.models import spelling_table
 
     monkeypatch.setattr(command_names, "CONFIG_UPGRADE", None, raising=False)
     running(REMOVAL_RELEASE)
@@ -626,7 +627,7 @@ def test_a_removed_rows_refusal_names_no_command_while_none_is_registered(
     assert REMOVAL in message
     assert "rewrite this file" not in message
     assert "Edit this key by hand" not in message
-    (row,) = [r for r in spellings.ROWS if r.canonical == "expires"]
+    (row,) = [r for r in spelling_table.ROWS if r.canonical == "expires"]
     assert spellings.removal_message(row, "expiration") == REMOVAL
 
 
@@ -682,8 +683,9 @@ def test_the_removal_message_ends_with_the_registrys_sentence(monkeypatch) -> No
     command is registered, and the registered command's sentence once one is."""
     from automated_security_helper.config import spellings
     from automated_security_helper.config import command_names
+    from automated_security_helper.models import spelling_table
 
-    (row,) = [r for r in spellings.ROWS if r.canonical == "expires"]
+    (row,) = [r for r in spelling_table.ROWS if r.canonical == "expires"]
 
     monkeypatch.setattr(command_names, "CONFIG_UPGRADE", None)
     assert command_names.rewrite_sentence() == ""
