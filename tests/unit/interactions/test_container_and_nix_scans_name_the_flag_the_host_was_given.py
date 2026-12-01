@@ -52,7 +52,6 @@ from typer.testing import CliRunner
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.cli.main import app
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core import scanner_selection
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
 from automated_security_helper.core.enums import ExecutionPhase, RunMode
 from automated_security_helper.core.exceptions import ScannerSelectionError
@@ -850,7 +849,10 @@ def test_a_marker_is_read_as_the_rest_of_ash_reads_it(
     tmp_path, monkeypatch, inside, spelling
 ):
     """Control: ``yes``, ``true`` and ``1`` in any case say a host started the scan, as
-    they do wherever else ASH reads these two variables."""
+    they do wherever else ASH reads these two variables. The Nix name is the
+    launcher's own constant: the selection spells it out (it cannot import the Nix
+    runner, which imports it), so a launcher that renamed its variable alone fails
+    here."""
     monkeypatch.setenv(INSIDE[inside][0], spelling)
     monkeypatch.setenv(OUTER_SELECTION_FLAG, "--only-scanners")
     opts = ras.ScanOptions(
@@ -860,9 +862,3 @@ def test_a_marker_is_read_as_the_rest_of_ash_reads_it(
     )
 
     assert ras._selection_origin(opts) == "cli-only"
-
-
-def test_the_host_scan_markers_are_the_ones_the_image_and_the_nix_launcher_set():
-    """The selection reads the markers by name and cannot import the Nix runner, which
-    imports it; this keeps the two spellings one."""
-    assert scanner_selection.HOST_SCAN_MARKERS == (IN_CONTAINER, nix.ASH_IN_NIX_ENV_VAR)

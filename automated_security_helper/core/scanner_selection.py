@@ -28,7 +28,7 @@ unloaded (see tests/unit/models/test_forward_ref_resolves_in_any_import_order.py
 import json
 import os
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Literal, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Literal, Optional, Sequence
 
 from automated_security_helper.core.exceptions import (
     ASHConfigValidationError,
@@ -230,22 +230,24 @@ _ORIGIN_OF_FLAG: Dict[str, SelectionOrigin] = {
 }
 
 
-#: The variables that say a scan runs for a host. The ASH image sets the first for
-#: every scan it runs (its Dockerfile's ``ENV ASH_IN_CONTAINER="YES"``), and the Nix
-#: launcher sets the second for the scan it starts in its shell
-#: (``interactions.run_ash_nix.ASH_IN_NIX_ENV_VAR``, spelled out here because that
-#: module imports this one). :data:`OUTER_SELECTION_FLAG_ENV` is read only beside one
-#: of them, set the way ASH reads either variable everywhere else: ``yes``, ``true``
-#: or ``1``, in any case.
-HOST_SCAN_MARKERS: Tuple[str, ...] = ("ASH_IN_CONTAINER", "ASH_IN_NIX")
+#: What an environment variable that says a scan runs for a host must read, in upper
+#: case, to count: the words ASH reads as "on" for these variables everywhere else.
+_HOST_MARKER_ON = ("YES", "1", "TRUE")
 
 
 def _started_by_a_host() -> bool:
-    """Whether this scan runs inside a container or a Nix shell that a host started."""
-    return any(
-        os.environ.get(name, "NO").upper() in ("YES", "1", "TRUE")
-        for name in HOST_SCAN_MARKERS
-    )
+    """Whether this scan runs inside a container or a Nix shell that a host started.
+
+    The ASH image sets ``ASH_IN_CONTAINER`` for every scan it runs (its Dockerfile's
+    ``ENV ASH_IN_CONTAINER="YES"``). The Nix launcher sets ``ASH_IN_NIX`` for the scan
+    it starts in its shell. Each counts when it reads ``yes``, ``true`` or ``1``, in
+    any case. Both names are read as literals, which is how the environment-variable
+    reference and the container's exclusion set see them, and the Nix name is spelled
+    out because ``interactions.run_ash_nix``, which defines it, imports this module.
+    """
+    in_container = os.environ.get("ASH_IN_CONTAINER", "NO").upper()
+    in_nix = os.environ.get("ASH_IN_NIX", "NO").upper()
+    return in_container in _HOST_MARKER_ON or in_nix in _HOST_MARKER_ON
 
 
 def outer_selection_flag(
@@ -270,7 +272,7 @@ def scan_selection_origin(
     """The origin a CLI scan's SKIPPED rows and refusals name its selection by.
 
     :func:`cli_selection_origin`, unless the scan runs for a host, in a container
-    or a Nix shell (:data:`HOST_SCAN_MARKERS`), that was given these additive names
+    or a Nix shell (:func:`_started_by_a_host`), that was given these additive names
     under another flag and named it in :data:`OUTER_SELECTION_FLAG_ENV`. Only the
     wording follows that flag: a scan given ``--only-scanners``, or no inclusion
     flag, keeps its own origin, and a value that names no flag is ignored. A scan
