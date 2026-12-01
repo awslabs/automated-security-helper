@@ -17,6 +17,11 @@ A pin that is a member of the extra must also belong to a scanner whose tier is
 ``alpha``. Promoting a scanner is a one-line tier edit in ``alpha.py``, so a promoted
 scanner turns this gate red until its pin leaves the extra.
 
+The gate reads every scanner the alpha module declares, whatever its tier, and so do
+the pin sweeps in ``test_register_bindings.py`` (``python_scanner_names``): a promoted
+scanner stays in both lists with exactly one pin, excluded from the extra, and a state
+one file accepts the other accepts.
+
 The gate is one function, :func:`problems`, run over the real manifests (all green) and
 over planted facts (each defect flagged, each clean sibling, differing only in the flagged
 property, accepted). A gate that has only ever read green data could be flagging nothing.
@@ -567,6 +572,20 @@ def test_the_gate_reads_the_bound_the_installer_derives() -> None:
     assert problems(beside_a_stale_row, _TOOLS) == []
     found = problems(behind_only_stale_rows, _TOOLS)
     assert any("has no compat row" in problem for problem in found), found
+
+
+@pytest.mark.parametrize("tier", list(PluginTier), ids=lambda tier: tier.value)
+def test_the_gate_requires_one_pin_at_every_tier(tier: PluginTier) -> None:
+    """One rule for both files: the alpha module's Python scanners are read whatever
+    their tier (``python_scanner_names`` in ``test_register_bindings.py``), so a
+    promoted scanner keeps exactly one pin, excluded from the extra. An excluded pin is
+    sound at every tier, and no pin and a second pin are flagged at every tier."""
+    two_pins = (_held(), _held(distribution="other-tool"))
+
+    assert problems(_facts(tier=tier, pins=(_held(),)), _TOOLS) == []
+    for pins in ((), two_pins):
+        found = problems(_facts(tier=tier, pins=pins), _TOOLS)
+        assert any("exactly one PyPI pin" in each for each in found), (tier, found)
 
 
 # ---------------------------------------------------------------------------

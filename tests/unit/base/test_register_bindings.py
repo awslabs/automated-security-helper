@@ -23,6 +23,7 @@ import importlib
 import inspect
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock
 
@@ -35,7 +36,7 @@ from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.base.plugin_manifest import PluginTier
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.core import enums
-from automated_security_helper.plugin_manifests import scanner_manifests
+from automated_security_helper.plugin_manifests import alpha, scanner_manifests
 from automated_security_helper.utils import tool_downloads as td
 from automated_security_helper.utils.install_providers import INSTALL_PROVIDERS
 from tests.utils.planted_host import plant_host
@@ -113,22 +114,56 @@ _PIN_RUNTIME = {
 }
 
 
-def _alpha_python_scanners() -> list[str]:
-    alpha = {m.name for m in scanner_manifests() if m.tier is PluginTier.ALPHA}
+def python_scanner_names(manifests, facets_by_name) -> list[str]:
+    """The scanners the pin sweeps read: the ones in *manifests* (the alpha module's)
+    whose tool is a PyPI distribution, whatever their tier.
+
+    Promoting a scanner is a one-line tier edit in ``alpha.py``. Its manifest stays
+    where it is and its pin stays, excluded from the alpha extra, so the tier is not
+    read here: a promoted scanner is still swept, with exactly one pin. The admission
+    gate (``test_alpha_extra_totality.py``) reads the same list the same way, so a
+    state one file accepts the other accepts.
+    """
     return sorted(
-        name
-        for name, facets in _facets_by_name().items()
-        if name in alpha and facets.runtime.kind in _PIN_RUNTIME
+        manifest.name
+        for manifest in manifests
+        if manifest.name in facets_by_name
+        and facets_by_name[manifest.name].runtime.kind in _PIN_RUNTIME
     )
 
 
-_ALPHA_PYTHON = _alpha_python_scanners()
+_ALPHA_PYTHON = python_scanner_names(alpha.MANIFESTS, _facets_by_name())
 
 
 def test_the_pin_sweep_covers_the_two_alpha_python_scanners() -> None:
-    """A sweep over an empty list would pass whatever the register held."""
+    """A sweep over an empty or shrunken list would pass whatever the register held.
+    The two are a floor, not an equality, as the admission gate's list is: admitting a
+    Python scanner adds a name to the list, and promoting one keeps its name in it."""
     assert not _REMAINING_LOAD_ERRORS, _REMAINING_LOAD_ERRORS
-    assert _ALPHA_PYTHON == ["ferret-scan", "guarddog"]
+    assert {"ferret-scan", "guarddog"} <= set(_ALPHA_PYTHON), _ALPHA_PYTHON
+
+
+def _planted_scanner(kind: opsf.RuntimeKind) -> SimpleNamespace:
+    """What the sweep reads of a scanner's facets: the kind of its runtime."""
+    return SimpleNamespace(runtime=SimpleNamespace(kind=kind))
+
+
+@pytest.mark.parametrize("tier", list(PluginTier), ids=lambda tier: tier.value)
+def test_the_pin_sweep_list_does_not_depend_on_the_tier(tier: PluginTier) -> None:
+    """Promoting a scanner is a tier edit that leaves its manifest in the alpha module
+    and its pin in the register, excluded from the extra. The sweeps read the Python
+    scanners that module declares at every tier, as the admission gate does, so a
+    promoted scanner is still swept. A scanner whose tool is not a PyPI distribution,
+    and one with no facets, are left out at every tier."""
+    facets = {
+        "planted-uv": _planted_scanner(opsf.RuntimeKind.UV_PYTHON),
+        "planted-pypi": _planted_scanner(opsf.RuntimeKind.PYPI_PACKAGE),
+        "planted-binary": _planted_scanner(opsf.RuntimeKind.PINNED_BINARY),
+    }
+    names = ("planted-uv", "planted-pypi", "planted-binary", "planted-bare")
+    manifests = [SimpleNamespace(name=name, tier=tier) for name in names]
+
+    assert python_scanner_names(manifests, facets) == ["planted-pypi", "planted-uv"]
 
 
 @pytest.mark.parametrize("name", _ALPHA_PYTHON)
