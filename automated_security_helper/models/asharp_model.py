@@ -465,6 +465,11 @@ class InputNotScanned(RecordModel):
 #: ``warning_of_dropped_keys`` logs per results file.
 _DROPPED_RECORD_KEYS = "dropped_record_keys"
 
+#: The validation-context key under which a read counts the support-notice entries it
+#: left out because this version of ASH cannot read them (a notice, a fact or an
+#: upgrade path), for the one warning ``warning_of_dropped_keys`` logs per results file.
+_LEFT_OUT_SUPPORT_NOTICE_ENTRIES = "left_out_support_notice_entries"
+
 
 def _count_dropped_record_keys(
     model: type[BaseModel], data: Any, info: ValidationInfo
@@ -1364,6 +1369,80 @@ class SupportNotice(StrippedRecordModel):
         return value
 
 
+def _support_notice_this_version_reads(
+    entry: Mapping[str, Any],
+) -> tuple[SupportNotice | None, int]:
+    """*entry*, a notice as a results file records it, read as far as this version of
+    ASH can, and how many parts of it were left out to read it.
+
+    A fact whose name this version does not declare and an upgrade path it cannot read
+    are each left out of the notice, one part each, so a notice a later ASH wrote with
+    a fact or a path kind this version lacks still tells what it can. A notice that
+    does not validate even then (a level, a behavior or a moment this version lacks, a
+    missing key, a text that holds a path) is left out whole, and counts as one. Nothing
+    the entry said is quoted anywhere: the values come from the file.
+    """
+    fields = dict(entry)
+    left_out = 0
+    facts = fields.get("facts")
+    if isinstance(facts, Mapping):
+        declared = {
+            name: token for name, token in facts.items() if name in _SUPPORT_FACT_NAMES
+        }
+        if len(declared) != len(facts):
+            left_out += len(facts) - len(declared)
+            fields["facts"] = declared
+    paths = fields.get("paths")
+    if isinstance(paths, list):
+        readable: list[UpgradePathNotice] = []
+        for path in paths:
+            try:
+                readable.append(UpgradePathNotice.model_validate(path))
+            except ValidationError:
+                left_out += 1
+        if len(readable) != len(paths):
+            fields["paths"] = readable
+    try:
+        return SupportNotice.model_validate(fields), left_out
+    except ValidationError:
+        return None, 1
+
+
+def _support_notices_this_version_reads(
+    entries: Sequence[Any],
+) -> tuple[list[Any], int]:
+    """The entries of a results file's ``support_notices`` that this version of ASH
+    reads, and how many entries or parts of one it left out.
+
+    Only a record is read here. A notice ASH built was validated when it was built,
+    and a value that is no record at all (a number, a string) is the field's own
+    refusal to make, so both go on to the field's validation as they are.
+    """
+    readable: list[Any] = []
+    left_out = 0
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            readable.append(entry)
+            continue
+        notice, count = _support_notice_this_version_reads(entry)
+        left_out += count
+        if notice is not None:
+            readable.append(notice)
+    return readable, left_out
+
+
+def _left_out_entries_text(count: int, source: str | Path | None = None) -> str:
+    """The one line that says how many support-notice entries a read left out, and from
+    which file when the read knows it. It names no id and no value: they come from the
+    file. The path in it is raw, so the caller shows the line as one."""
+    noun = "entry" if count == 1 else "entries"
+    where = f" from '{source}'" if source is not None else ""
+    return (
+        f"Left out {count} support notice {noun} that this version of ASH cannot "
+        f"read{where}, and read the rest"
+    )
+
+
 def _joined(items: Sequence[str]) -> str:
     """``items`` as a phrase: one alone, two joined by "and", more as a list."""
     if len(items) <= 2:
@@ -1422,10 +1501,17 @@ def _agreed_support_notice(
         f"paths.{path_id}" for path_id in sorted(set.union(*offered) - common)
     )
     if left_out:
+        # The notice id and the path ids come from the runs' results files, which
+        # another ASH version or anyone else wrote: shown as one line, so a newline in
+        # one cannot start a log line of its own (a CI runner reads a line that begins
+        # with "::" as a command).
         ASH_LOGGER.warning(
-            f"Support notice '{first.id}' was recorded by {_joined(runs)}, and they "
-            "did not read it alike. The combined record leaves out "
-            f"{_joined(left_out)}, so it holds only what every one of them recorded.",
+            shown_on_one_line(
+                f"Support notice '{first.id}' was recorded by {_joined(runs)}, and "
+                "they did not read it alike. The combined record leaves out "
+                f"{_joined(left_out)}, so it holds only what every one of them "
+                "recorded."
+            ),
             extra=NO_MARKUP,
         )
     return first.model_copy(update=update, deep=True)
@@ -2887,6 +2973,7 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
         _DROPPED_RECORD_KEYS: 0,
         _DROPPED_SUPPORT_NOTICES: 0,
         _DROPPED_SUPPORT_FACTS: 0,
+        _LEFT_OUT_SUPPORT_NOTICE_ENTRIES: 0,
     }
     yield context
     dropped: List[str] = []
@@ -2911,6 +2998,12 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     if dropped:
         ASH_LOGGER.warning(
             shown_on_one_line(f"Dropped {_joined(dropped)} from '{source}'")
+        )
+    left_out = context[_LEFT_OUT_SUPPORT_NOTICE_ENTRIES]
+    if left_out:
+        ASH_LOGGER.warning(
+            shown_on_one_line(_left_out_entries_text(left_out, source)),
+            extra=NO_MARKUP,
         )
 
 

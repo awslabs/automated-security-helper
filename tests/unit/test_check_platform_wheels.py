@@ -359,8 +359,12 @@ def _pin(register, name, *, spec="==1.0.0", extra="", reason=None, until="", **m
             reason=register.ExclusionReason(reason),
             detail="planted",
             measured="planted",
-            until=until,
         )
+        # ``until`` is set after the exclusion is built, on purpose: the register's
+        # class refuses a cooldown ``until`` that is not an ISO 8601 date, and these
+        # tests plant such a value to show how the cooldown report reads or refuses
+        # whatever a table holds.
+        object.__setattr__(excluded, "until", until)
     return register.PypiPin(
         distribution=name,
         specifier=spec,

@@ -1521,7 +1521,11 @@ def _docs_checks():
             raise RuntimeError(f"cannot load {DOCS_CHECKS}")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
         _docs_checks_module = module
     return _docs_checks_module
 
@@ -1671,7 +1675,11 @@ def _journey_pages():
                 raise RuntimeError(f"cannot load {JOURNEY_PAGES}")
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
-            spec.loader.exec_module(module)
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop(name, None)
+                raise
             _journey_pages_module = module
     return _journey_pages_module
 
@@ -1715,7 +1723,11 @@ def _support_matrices():
                 raise RuntimeError(f"cannot load {SUPPORT_MATRICES}")
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
-            spec.loader.exec_module(module)
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop(name, None)
+                raise
             _support_matrices_module = module
     return _support_matrices_module
 

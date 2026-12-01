@@ -45,7 +45,7 @@ from automated_security_helper.core.enums import OfflineStrategy, ScannerToolTyp
 from automated_security_helper.utils import content_databases as cdb
 from automated_security_helper.utils import tool_downloads
 from automated_security_helper.utils.scanner_names import SCANNER_TOOL_TYPES
-from tests.unit.base.test_image_register import dockerfile_stages
+from tests.utils.dockerfile_stages import dockerfile_stages
 from tests.utils.scanner_enumeration import load_scanner_universe
 
 pytestmark = pytest.mark.unit
@@ -1285,8 +1285,8 @@ def test_a_release_asset_note_is_the_comment_above_its_version_argument(
 
 
 #: The stage the pinned tools are installed in. ``ci`` and ``non-root`` are built on
-#: it. ``uv-reqs`` builds the wheel and installs only uv, so a tool installed in that
-#: stage is not in the image.
+#: it (the image register's tests pin that). ``uv-reqs`` builds the wheel and installs
+#: only uv, so a tool installed in that stage is not in the image.
 _TOOL_STAGE = "core"
 
 
@@ -1320,20 +1320,6 @@ def test_the_install_reader_has_controls_for_a_comment_and_for_another_stage() -
     assert stage_installs(planted, "builder", "only-in-builder")
     assert not stage_installs(planted, "builder", "syft")
     assert not stage_installs(planted, "missing", "syft")
-
-
-def test_ci_and_non_root_are_built_on_the_stage_that_installs_the_tools() -> None:
-    built_on = {
-        name.lower(): base
-        for base, name in re.findall(
-            r"^FROM\s+(?:--\S+\s+)*(\S+)\s+AS\s+(\S+)\s*$",
-            _DOCKERFILE_TEXT,
-            flags=re.IGNORECASE | re.MULTILINE,
-        )
-    }
-
-    assert built_on["ci"] == _TOOL_STAGE
-    assert built_on["non-root"] == _TOOL_STAGE
 
 
 @pytest.mark.parametrize("cls", SCANNER_CLASSES, ids=lambda c: c.__name__)

@@ -107,16 +107,13 @@ def test_recorded_notices_are_read_back_equal():
         pytest.param("unsupported", id="a string"),
         pytest.param({"id": CPU_ID}, id="a record"),
         pytest.param([1], id="a number"),
-        pytest.param([{"id": CPU_ID}], id="a record missing keys"),
-        pytest.param(
-            [{**cpu_notice().model_dump(mode="json"), "level": "supported"}],
-            id="a level that is no notice",
-        ),
     ],
 )
 def test_a_results_file_with_a_malformed_value_is_refused(value):
-    """A list of whole notices is the only answer the field takes; an extra key took
-    any of these."""
+    """A list of records is the only answer the field takes; an extra key took any of
+    these. A list entry that is a record this version cannot read is left out and
+    counted instead of refused, and the file loads
+    (test_support_notices_survive_a_word_this_version_lacks.py)."""
     with pytest.raises(ValidationError):
         ReportMetadata.model_validate({"support_notices": value})
 

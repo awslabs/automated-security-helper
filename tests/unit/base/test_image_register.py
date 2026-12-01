@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.dockerfile_stages import dockerfile_stage_bases, dockerfile_stages
+
 pytestmark = pytest.mark.unit
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -49,44 +51,10 @@ def _ir():
 # ---------------------------------------------------------------------------
 
 
-_FROM = re.compile(r"^\s*FROM\b", flags=re.IGNORECASE)
-_STAGE_NAME = re.compile(r"[a-z][a-z0-9_.-]*")
-
-
-def _stage_key(line: str, index: int) -> str:
-    """What a ``FROM [--flag=value ...] image [AS name]`` line files its stage under:
-    the name, folded to lower case as the builder folds it, or the position when the
-    stage has none, which is how ``COPY --from=<n>`` refers to it."""
-    if line.rstrip().endswith("\\"):
-        raise ValueError(
-            f"cannot name the stage of a FROM line that continues: {line!r}"
-        )
-    words = [word for word in line.split()[1:] if not word.startswith("--")]
-    if len(words) == 1:
-        return str(index)
-    if len(words) == 3 and words[1].lower() == "as":
-        name = words[2].lower()
-        if _STAGE_NAME.fullmatch(name):
-            return name
-    raise ValueError(f"cannot name the stage of {line!r}")
-
-
-def dockerfile_stages(text: str) -> dict[str, str]:
-    """``{stage name: the stage's lines}`` in file order. A commented-out FROM is not
-    a stage, lines before the first FROM (the global ARGs) belong to none, and a FROM
-    line the reader cannot name is refused, because its lines would be read as the
-    stage before it."""
-    stages: dict[str, list[str]] = {}
-    current = None
-    for line in text.splitlines():
-        if _FROM.match(line):
-            current = _stage_key(line, len(stages))
-            if current in stages:
-                raise ValueError(f"the stage {current!r} is named twice")
-            stages[current] = []
-        elif current is not None:
-            stages[current].append(line)
-    return {name: "\n".join(lines) for name, lines in stages.items()}
+# The reader is tests/utils/dockerfile_stages.py, which every test that reads one stage
+# of the Dockerfile shares. Each control below plants an input the reader must take, or
+# leave alone, beside a sibling that differs in the one property flagged, so a pass
+# cannot mean the reader takes everything or nothing.
 
 
 def test_the_stage_reader_has_a_positive_and_a_negative_control() -> None:
@@ -155,6 +123,131 @@ def test_the_stage_reader_refuses_a_from_line_it_cannot_name(line: str) -> None:
 def test_the_stage_reader_refuses_a_stage_named_twice() -> None:
     with pytest.raises(ValueError, match="named twice"):
         dockerfile_stages("FROM a AS one\nRUN true\nFROM b AS ONE\n")
+
+
+def test_the_stage_reader_leaves_a_heredoc_body_alone() -> None:
+    """The body of a here-document belongs to the instruction that opens it, so a body
+    line that starts with ``from``, or reads like a stage line, is not an instruction.
+    The line after the closing word is one again, and ``<<-`` lets the closing line
+    start with tabs."""
+    planted = (
+        "FROM base AS first\n"
+        "RUN python3 - <<'PY'\n"
+        "from pathlib import Path\n"
+        "FROM image AS phantom\n"
+        "print(Path.cwd())\n"
+        "PY\n"
+        "COPY <<EOF /note\n"
+        "from the note\n"
+        "EOF\n"
+        "FROM first AS second\n"
+        "RUN <<-END\n"
+        "\tfrom here import there\n"
+        "\tEND\n"
+        "ONBUILD RUN cat <<EOF\n"
+        "FROM image AS other\n"
+        "EOF\n"
+        "FROM second AS third\n"
+    )
+
+    stages = dockerfile_stages(planted)
+
+    assert list(stages) == ["first", "second", "third"]
+    assert "from pathlib import Path" in stages["first"]
+    assert "FROM image AS phantom" in stages["first"]
+    assert "from here import there" in stages["second"]
+    assert "FROM image AS other" in stages["second"]
+    assert stages["third"] == ""
+
+
+def test_the_stage_reader_leaves_a_continued_line_alone() -> None:
+    """A line the builder joins to the instruction above it is not an instruction, even
+    when it starts with ``from``. A blank line or a comment line between the parts is
+    skipped, and a commented-out line that ends in a backslash continues nothing, so
+    the stage line after it is still a stage."""
+    planted = (
+        "FROM base AS first\n"
+        'RUN python3 -c "\\\n'
+        "from pathlib import Path; \\\n"
+        'print(Path.cwd())"\n'
+        "RUN x=1; \\\n"
+        "    from=$x; \\\n"
+        "# a comment between the parts\n"
+        "\n"
+        "    FROM image AS phantom; \\\n"
+        "    true\n"
+        "# RUN a commented-out line that ends in a backslash \\\n"
+        "FROM first AS second\n"
+    )
+
+    stages = dockerfile_stages(planted)
+
+    assert list(stages) == ["first", "second"]
+    assert "from pathlib import Path; \\" in stages["first"]
+    assert "    from=$x; \\" in stages["first"]
+    assert "    FROM image AS phantom; \\" in stages["first"]
+    assert stages["second"] == ""
+
+
+_UNCLOSED = {
+    "the closing line never comes": "RUN cat <<EOF\nbody\n",
+    "a different closing line": "RUN cat <<EOF\nbody\nEND\n",
+    "a tab closes only a dash marker": "RUN cat <<EOF\nbody\n\tEOF\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(_UNCLOSED))
+def test_the_stage_reader_refuses_a_heredoc_that_never_closes(case: str) -> None:
+    """A body with no closing line would take every later stage for lines of its own,
+    and the rows that read a stage by name would read none. The refusal names the
+    marker word."""
+    planted = f"FROM base AS first\n{_UNCLOSED[case]}FROM first AS second\n"
+
+    with pytest.raises(ValueError, match="here-document 'EOF' is never closed"):
+        dockerfile_stages(planted)
+
+
+_NOT_A_HEREDOC = {
+    "an arithmetic shift": "RUN echo $((1<<3))",
+    "a shift in a quoted program": "RUN python3 -c 'print(1 << 3)'",
+    "a marker inside double quotes": 'RUN echo "cat <<EOF"',
+    "a marker in the exec form": 'RUN ["sh", "-c", "cat <<EOF"]',
+    "a here-string": "RUN cat <<<word",
+    "an instruction that takes no here-document": "LABEL note <<EOF",
+}
+
+
+@pytest.mark.parametrize("case", sorted(_NOT_A_HEREDOC))
+def test_the_stage_reader_leaves_other_shell_text_alone(case: str) -> None:
+    """A ``<<`` that does not open a here-document must not start a body, or the stage
+    line after it would be read as one of its lines."""
+    planted = f"FROM base AS first\n{_NOT_A_HEREDOC[case]}\nFROM first AS second\n"
+
+    assert list(dockerfile_stages(planted)) == ["first", "second"]
+
+
+def test_the_stage_reader_names_the_base_of_each_stage() -> None:
+    """The base is what the line says whatever flags come before it, and it is read for
+    the same stages the bodies are, so a spelling cannot be a stage to one reading and
+    not to the other."""
+    planted = (
+        "ARG BASE_IMAGE=x\n"
+        "FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS Core\n"
+        "FROM --platform=$TARGETPLATFORM core AS ci\n"
+        "# FROM core AS commented\n"
+        "  from CI as non-root\n"
+        "FROM scratch\n"
+    )
+
+    bases = dockerfile_stage_bases(planted)
+
+    assert bases == {
+        "core": "${BASE_IMAGE}",
+        "ci": "core",
+        "non-root": "CI",
+        "3": "scratch",
+    }
+    assert list(dockerfile_stages(planted)) == list(bases)
 
 
 def _comment_run(lines: list[str], note: tuple[str, ...]) -> bool:
@@ -263,6 +356,20 @@ def test_the_stage_names_are_the_dockerfiles_stage_names() -> None:
     assert [stage.name for stage in ir.IMAGE_STAGES] == list(
         dockerfile_stages(_DOCKERFILE)
     )
+
+
+def test_ci_and_non_root_are_built_on_the_core_stage() -> None:
+    """The register names ``core`` alone for a tool both final images carry (crane is
+    installed there and nowhere else), and the tests that read the Dockerfile look for
+    a variable or a pinned tool in ``core`` only. Both hold because ``ci`` and
+    ``non-root`` start from ``core``, and ``core`` does not start from ``uv-reqs``,
+    which builds the wheel and installs only uv."""
+    built_on = dockerfile_stage_bases(_DOCKERFILE)
+
+    # The builder matches a base against the stage names in any case.
+    assert built_on["ci"].lower() == "core"
+    assert built_on["non-root"].lower() == "core"
+    assert built_on["core"].lower() != "uv-reqs"
 
 
 def test_only_the_stage_that_names_the_pins_directory_inline_is_marked() -> None:
