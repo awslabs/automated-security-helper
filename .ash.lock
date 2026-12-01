@@ -106,7 +106,7 @@
           "symbol": "_is_own_interpreter_pip_install"
         }
       ],
-      "sha256": "d977eda1ae50ef48b076ed7d700a2aeef0116bc1b5c973ace1e8b35f300a03f4"
+      "sha256": "bfc16e73124cd4042d0626c6b8d49f091fd282675f03d80a1bc32c6a9e442c4e"
     },
     "automated_security_helper/utils/package_manager_child.py": {
       "created": "2026-11-25T17:03:13Z",

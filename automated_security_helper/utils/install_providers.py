@@ -38,12 +38,14 @@ Three kinds of command are never rebuilt from the name of their tool, because no
 an install of that tool. A plugin's own command (``CommandKind.CUSTOM``) is run as
 declared by ``custom`` and by no other provider, a pinned release download ASH built
 (``CommandKind.RELEASE_DOWNLOAD``, a tool's binary or a rules bundle) by
-``release-download``, and a ``uv`` command this parser does not understand
-(``CommandKind.OPAQUE``) by ``uv``. A package manager or nix that carries the tool does
-not carry the command, and a rebuild by one of them is an install of something else
-under the same name, counted as the install the command stood for. The one exception is
-nix for a tool whose flake pins the same release assets as its pinned binary download
-(opengrep's): its nix row says so, and nix then installs the same build.
+``release-download``, and a command this parser does not understand
+(``CommandKind.OPAQUE``: a ``uv tool install`` it cannot parse) by the provider that
+declared it. A package manager or nix that carries the tool does not carry the command,
+and a rebuild by one of them is an install of something else under the same name,
+counted as the install the command stood for. nix is no exception for a pinned
+download: it installs a tool only into the Nix store, where this install does not look
+for it, so nix is skipped with a reason that names ``--mode nix``, which scans with the
+flake's build, and ``release-download``, which installs ASH's own copy.
 :func:`route_install` keeps that rule once, above the providers, and skips every other
 provider for such a command without asking its builder. The command a plugin declares
 when it cannot install its tool (``CommandKind.REFUSAL``) installs nothing, so the
@@ -1099,43 +1101,22 @@ def candidate_order(
 
 
 #: The kinds of declared command that exactly one provider runs, and that provider.
-#: A plugin's own command is ``custom``'s to run as declared, a pinned release
-#: download ASH built is ``release-download``'s, and a ``uv`` command this parser does
-#: not understand is ``uv``'s. None is an install of its tool by another provider: a
-#: package manager or nix that carries the tool does not carry the command, so a
-#: rebuild by one of them installs something else and counts it as the install the
-#: command stood for. One exception: nix serves a tool's pinned binary download when
-#: the tool's nix row says the flake pins those bytes (``_only_the_owner_runs``). A kind
-#: that is not here is rebuilt by any provider that can carry its tool, except
-#: ``CommandKind.REFUSAL``: it installs nothing, so ``route_install`` serves it as
-#: declared, before any builder runs.
+#: A plugin's own command is ``custom``'s to run as declared, and a pinned release
+#: download ASH built is ``release-download``'s. Neither is an install of its tool by
+#: another provider: a package manager or nix that carries the tool does not carry the
+#: command, so a rebuild by one of them installs something else and counts it as the
+#: install the command stood for. nix is no exception for a pinned download: it
+#: installs a tool only into the Nix store, where this install does not look for it.
+#: Two kinds are not here, and are not rebuilt either. ``CommandKind.OPAQUE``, a
+#: command this parser does not understand, has no owner by kind: it is run as declared
+#: by the provider that declared it (``InstallRequest.native_provider``), as
+#: ``_only_the_owner_runs`` reads. ``CommandKind.REFUSAL`` installs nothing, so
+#: ``route_install`` serves it as declared, before any builder runs. Every other kind
+#: is rebuilt by any provider that can carry its tool.
 _KIND_OWNERS: Mapping[CommandKind, str] = {
     CommandKind.CUSTOM: "custom",
     CommandKind.RELEASE_DOWNLOAD: "release-download",
-    CommandKind.OPAQUE: "uv",
 }
-
-
-def _is_pinned_tool_download(request: InstallRequest) -> bool:
-    """Whether ``request`` is ASH's pinned download of a tool's binary.
-
-    The pinned rules bundle and the url download are release downloads too, but no
-    facet row pins their assets, so only this one can be served by a provider whose row
-    says it pins the same bytes.
-    """
-    from automated_security_helper.utils.download_utils import (
-        _PINNED_TOOL_INSTALL_SCRIPT,
-        _PINNED_TOOL_INSTALL_SCRIPT_NO_INHERIT,
-    )
-
-    argv = request.argv
-    return (
-        request.kind == CommandKind.RELEASE_DOWNLOAD
-        and len(argv) == 7
-        and argv[1] == "-c"
-        and argv[2]
-        in (_PINNED_TOOL_INSTALL_SCRIPT, _PINNED_TOOL_INSTALL_SCRIPT_NO_INHERIT)
-    )
 
 
 def _only_the_owner_runs(
@@ -1143,20 +1124,20 @@ def _only_the_owner_runs(
 ) -> Optional[Refusal]:
     """The refusal ``provider`` owes a command that another provider alone runs.
 
-    None for the owner itself, for every kind that has no owner, and for nix serving
-    a tool's pinned binary download when ``row``, the tool's nix row, says the flake
-    pins those bytes (``EcosystemPackage.serves_pinned_download``): nix then installs
-    the same build, not something else under its name.
+    None for the owner itself and for every kind that has no owner. The owner of a
+    command this parser does not understand (``CommandKind.OPAQUE``) is the provider it
+    was declared for, ``request.native_provider``; the owner of any other kind is the
+    one ``_KIND_OWNERS`` names. ``row`` is the tool's row in ``provider``'s ecosystem.
+    nix, with a row, says what is true of a pinned download: it installs a tool only
+    into the Nix store, where this install does not look for it, and ``--mode nix`` is
+    how to scan with the flake's build.
     """
-    owner = _KIND_OWNERS.get(request.kind)
+    owner = (
+        request.native_provider
+        if request.kind == CommandKind.OPAQUE
+        else _KIND_OWNERS.get(request.kind)
+    )
     if owner is None or owner == provider:
-        return None
-    if (
-        provider == NixProvider.name
-        and row is not None
-        and row.serves_pinned_download
-        and _is_pinned_tool_download(request)
-    ):
         return None
     if request.kind == CommandKind.CUSTOM:
         return Refusal(
@@ -1168,9 +1149,18 @@ def _only_the_owner_runs(
     if request.kind == CommandKind.OPAQUE:
         return Refusal(
             provider,
-            Capability.PYTHON_TOOL_INSTALLS,
-            "the declared command is a uv command ASH does not parse, so it runs only "
-            f"as declared; list {owner} to run it",
+            Capability.CUSTOM_COMMANDS,
+            "the declared command is one ASH does not parse, so it runs only as "
+            f"declared; list {owner} to run it",
+        )
+    if provider == NixProvider.name and row is not None:
+        return Refusal(
+            provider,
+            Capability.RELEASE_DOWNLOADS,
+            "the declared command is a pinned release download ASH built, and nix "
+            "installs a tool only into the Nix store, where this install does not "
+            "look for it; run ASH with --mode nix to scan with the flake's build, or "
+            f"list {owner} to install ASH's own copy",
         )
     return Refusal(
         provider,
@@ -1195,9 +1185,10 @@ def route_install(
     request is never handed to a provider outside the candidate list.
 
     Two rules are kept here, once, and no builder carries a copy of them. A command
-    that only one provider runs (``_KIND_OWNERS``) is skipped for every other provider
-    without asking its builder, except nix for a tool's pinned binary download its nix
-    row says the flake pins. The command that only refuses
+    that only one provider runs (``_KIND_OWNERS``, or for a command this parser does
+    not understand, the provider that declared it) is skipped for every other provider
+    without asking its builder, and nix is skipped for a pinned download with a reason
+    that names ``--mode nix``. The command that only refuses
     (``CommandKind.REFUSAL``) is served at once, as declared, by the first provider
     in the list: it installs nothing, so every provider serves it alike, and the run
     fails with the reason the plugin declared it with.

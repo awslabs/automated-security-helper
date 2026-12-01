@@ -51,16 +51,17 @@
 - **`ash dependencies install --providers` no longer lets another provider stand in
   for a command it does not carry.** A plugin's own shell or download command runs
   only under `custom`, a pinned download ASH built only under `release-download`, and a
-  `uv` command ASH does not parse only under `uv`: every other listed provider is
-  skipped for them with its reason, and none rebuilds one from the name of its tool.
-  Before, Homebrew, nix, apt and the other package managers installed their own
-  package of the tool in their place and the run exited 0. A run that lists only
-  providers that skip a command now exits 1; list `release-download` for a pinned
-  download, `custom` for a plugin's own command, or `uv` for a `uv` command. nix
-  still serves opengrep's pinned download, because the flake pins the same release
-  assets. The command a plugin declares when it cannot install its tool runs as
-  declared under whichever provider is listed first and fails the run with the
-  reason it gives.
+  command ASH does not parse only under the provider that declared it: every other
+  listed provider is skipped for them with its reason, and none rebuilds one from the
+  name of its tool. Before, Homebrew, nix, apt and the other package managers installed
+  their own package of the tool in their place and the run exited 0. A run that lists
+  only providers that skip a command now exits 1; list `release-download` for a pinned
+  download, `custom` for a plugin's own command, or the declaring provider for a
+  command ASH does not parse. nix installs a tool only into the Nix store, so it skips
+  a pinned download with a reason that names `--mode nix`, which scans with the flake's
+  build, and `release-download`. The command a plugin declares when it cannot install
+  its tool runs as declared under whichever provider is listed first and fails the run
+  with the reason it gives.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run

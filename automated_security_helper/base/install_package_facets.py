@@ -21,8 +21,6 @@ What a row is:
   system package manager installs the version it carries, not the range the plugin
   declares (distro packages lag), and a Nix row installs what the flake pins. A row
   never hides that; a command built from a row says so.
-- ``serves_pinned_download``, on a Nix row, says the flake pins the same release assets
-  as the tool's pinned download; see ``EcosystemPackage``.
 
 What a row is not: a promise the package exists at every version, or on every
 platform. A package name that does not resolve fails the install command loudly, and
@@ -71,18 +69,11 @@ DEFAULT_PREFERENCE: Tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class EcosystemPackage:
-    """One tool's package in one ecosystem.
-
-    ``serves_pinned_download`` is set on a Nix row whose flake pins the tool's own
-    release assets at the digests and version ``utils/tool_downloads.py`` pins, so nix
-    installs the same build as the pinned download and may serve it
-    (``route_install``). A test that reads both pins keeps each such row true.
-    """
+    """One tool's package in one ecosystem."""
 
     ecosystem: str
     package: str
     caveat: Optional[str] = None
-    serves_pinned_download: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,21 +91,12 @@ class InstallPackageFacet:
         return None
 
 
-def _facet(
-    tool: str, *, brew: bool, nix: bool, nix_serves_pinned_download: bool = False
-) -> InstallPackageFacet:
+def _facet(tool: str, *, brew: bool, nix: bool) -> InstallPackageFacet:
     rows = []
     if brew:
         rows.append(EcosystemPackage("brew", tool, _BREW_CAVEAT))
     if nix:
-        rows.append(
-            EcosystemPackage(
-                "nix",
-                NIX_FLAKE_OUTPUT,
-                _NIX_CAVEAT,
-                serves_pinned_download=nix_serves_pinned_download,
-            )
-        )
+        rows.append(EcosystemPackage("nix", NIX_FLAKE_OUTPUT, _NIX_CAVEAT))
     return InstallPackageFacet(
         tool=tool, rows=tuple(rows), preference=DEFAULT_PREFERENCE
     )
@@ -124,9 +106,6 @@ def _facet(
 #: .json on 2026-11-25: 200 for every name below with ``brew=True``, 404 for
 #: cfn-guard, opengrep and cfn-nag, which therefore have no brew row) and that the
 #: repository flake's ``ash-scanners`` output carries (``flake.nix``, ``scannersFor``).
-#: opengrep's nix row serves its pinned download: nix/opengrep.nix pins its four
-#: release assets at the digests and version tool_downloads.py pins
-#: (``TestNixPinsTheSameBytes``).
 INSTALL_PACKAGE_FACETS: Mapping[str, InstallPackageFacet] = {
     f.tool: f
     for f in (
@@ -141,7 +120,7 @@ INSTALL_PACKAGE_FACETS: Mapping[str, InstallPackageFacet] = {
         _facet("gitleaks", brew=True, nix=True),
         _facet("grype", brew=True, nix=True),
         _facet("hadolint", brew=True, nix=True),
-        _facet("opengrep", brew=False, nix=True, nix_serves_pinned_download=True),
+        _facet("opengrep", brew=False, nix=True),
         _facet("semgrep", brew=True, nix=True),
         _facet("syft", brew=True, nix=True),
         _facet("trivy", brew=True, nix=True),
