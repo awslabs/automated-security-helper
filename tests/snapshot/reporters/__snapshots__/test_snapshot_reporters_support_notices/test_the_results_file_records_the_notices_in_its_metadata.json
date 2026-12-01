@@ -49,27 +49,31 @@
       },
       "raised": "start",
       "docs": "how-to/supported-configurations.md#host-cpu-below-polars-runtime",
+      "docs_url": "https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#host-cpu-below-polars-runtime",
       "paths": [
         {
           "id": "polars-compat-runtime",
           "group": "this-machine",
           "kind": "same-os",
           "summary": "Add polars' compatibility runtime (its rtcompat extra) to ASH's environment, at the polars version ASH uses.",
-          "docs": "how-to/supported-configurations.md#polars-compat-runtime"
+          "docs": "how-to/supported-configurations.md#polars-compat-runtime",
+          "docs_url": "https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#polars-compat-runtime"
         },
         {
           "id": "arm64-host",
           "group": "elsewhere",
           "kind": "other-host",
           "summary": "Run ASH on an arm64 machine: Linux on arm64 or a Mac with Apple silicon.",
-          "docs": "how-to/supported-configurations.md#arm64-host"
+          "docs": "how-to/supported-configurations.md#arm64-host",
+          "docs_url": "https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#arm64-host"
         },
         {
           "id": "ci-runner",
           "group": "elsewhere",
           "kind": "ci-runner",
           "summary": "Run the scan in CI on a hosted runner; ASH's reusable GitHub workflow runs on ubuntu-latest by default.",
-          "docs": "how-to/supported-configurations.md#ci-runner"
+          "docs": "how-to/supported-configurations.md#ci-runner",
+          "docs_url": "https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#ci-runner"
         }
       ]
     },
@@ -89,13 +93,15 @@
       },
       "raised": "decision",
       "docs": "how-to/supported-configurations.md#host-sandbox-landlock-below-6",
+      "docs_url": "https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#host-sandbox-landlock-below-6",
       "paths": [
         {
           "id": "newer-kernel-landlock",
           "group": "this-machine",
           "kind": "same-os",
           "summary": "Use a Linux kernel whose Landlock ABI is 6 or later, or the bwrap backend.",
-          "docs": "how-to/supported-configurations.md#newer-kernel-landlock"
+          "docs": "how-to/supported-configurations.md#newer-kernel-landlock",
+          "docs_url": "https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#newer-kernel-landlock"
         }
       ]
     },
@@ -113,6 +119,7 @@
       },
       "raised": "decision",
       "docs": "how-to/supported-configurations.md#scanner-guarddog-sandbox-replaced",
+      "docs_url": "https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#scanner-guarddog-sandbox-replaced",
       "paths": []
     }
   ]

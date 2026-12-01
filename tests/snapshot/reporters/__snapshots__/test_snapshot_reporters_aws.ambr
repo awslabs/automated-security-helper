@@ -3106,6 +3106,7 @@
                     'behavior': 'continues',
                     'dimension': 'cpu',
                     'docs': 'how-to/supported-configurations.md#host-cpu-below-polars-runtime',
+                    'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#host-cpu-below-polars-runtime',
                     'facts': dict({
                       'arch': 'amd64',
                       'cpu_level': 'compat-only',
@@ -3118,6 +3119,7 @@
                     'paths': list([
                       dict({
                         'docs': 'how-to/supported-configurations.md#polars-compat-runtime',
+                        'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#polars-compat-runtime',
                         'group': 'this-machine',
                         'id': 'polars-compat-runtime',
                         'kind': 'same-os',
@@ -3125,6 +3127,7 @@
                       }),
                       dict({
                         'docs': 'how-to/supported-configurations.md#arm64-host',
+                        'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#arm64-host',
                         'group': 'elsewhere',
                         'id': 'arm64-host',
                         'kind': 'other-host',
@@ -3132,6 +3135,7 @@
                       }),
                       dict({
                         'docs': 'how-to/supported-configurations.md#ci-runner',
+                        'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#ci-runner',
                         'group': 'elsewhere',
                         'id': 'ci-runner',
                         'kind': 'ci-runner',
@@ -3146,6 +3150,7 @@
                     'behavior': 'continues',
                     'dimension': 'sandbox',
                     'docs': 'how-to/supported-configurations.md#host-sandbox-landlock-below-6',
+                    'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#host-sandbox-landlock-below-6',
                     'facts': dict({
                       'sandbox_backend': 'landlock',
                       'sandbox_loss': 'landlock-below-6',
@@ -3158,6 +3163,7 @@
                     'paths': list([
                       dict({
                         'docs': 'how-to/supported-configurations.md#newer-kernel-landlock',
+                        'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#newer-kernel-landlock',
                         'group': 'this-machine',
                         'id': 'newer-kernel-landlock',
                         'kind': 'same-os',
@@ -3172,6 +3178,7 @@
                     'behavior': 'continues',
                     'dimension': 'tool sandbox',
                     'docs': 'how-to/supported-configurations.md#scanner-guarddog-sandbox-replaced',
+                    'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#scanner-guarddog-sandbox-replaced',
                     'facts': dict({
                       'tool_sandbox': 'replaced',
                     }),
@@ -4977,6 +4984,7 @@
                 'behavior': 'continues',
                 'dimension': 'cpu',
                 'docs': 'how-to/supported-configurations.md#host-cpu-below-polars-runtime',
+                'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#host-cpu-below-polars-runtime',
                 'facts': dict({
                   'arch': 'amd64',
                   'cpu_level': 'compat-only',
@@ -4989,6 +4997,7 @@
                 'paths': list([
                   dict({
                     'docs': 'how-to/supported-configurations.md#polars-compat-runtime',
+                    'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#polars-compat-runtime',
                     'group': 'this-machine',
                     'id': 'polars-compat-runtime',
                     'kind': 'same-os',
@@ -4996,6 +5005,7 @@
                   }),
                   dict({
                     'docs': 'how-to/supported-configurations.md#arm64-host',
+                    'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#arm64-host',
                     'group': 'elsewhere',
                     'id': 'arm64-host',
                     'kind': 'other-host',
@@ -5003,6 +5013,7 @@
                   }),
                   dict({
                     'docs': 'how-to/supported-configurations.md#ci-runner',
+                    'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#ci-runner',
                     'group': 'elsewhere',
                     'id': 'ci-runner',
                     'kind': 'ci-runner',
@@ -5017,6 +5028,7 @@
                 'behavior': 'continues',
                 'dimension': 'sandbox',
                 'docs': 'how-to/supported-configurations.md#host-sandbox-landlock-below-6',
+                'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#host-sandbox-landlock-below-6',
                 'facts': dict({
                   'sandbox_backend': 'landlock',
                   'sandbox_loss': 'landlock-below-6',
@@ -5029,6 +5041,7 @@
                 'paths': list([
                   dict({
                     'docs': 'how-to/supported-configurations.md#newer-kernel-landlock',
+                    'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#newer-kernel-landlock',
                     'group': 'this-machine',
                     'id': 'newer-kernel-landlock',
                     'kind': 'same-os',
@@ -5043,6 +5056,7 @@
                 'behavior': 'continues',
                 'dimension': 'tool sandbox',
                 'docs': 'how-to/supported-configurations.md#scanner-guarddog-sandbox-replaced',
+                'docs_url': 'https://awslabs.github.io/automated-security-helper/how-to/supported-configurations/#scanner-guarddog-sandbox-replaced',
                 'facts': dict({
                   'tool_sandbox': 'replaced',
                 }),

@@ -13,7 +13,9 @@ They are written out, and not built from the support register, so what a snapsho
 report prints does not move when the register's sentences do. The polars version in
 ``CPU_FOUND`` and the architecture among the facts are literals for the same reason:
 they are what a notice recorded, and they do not follow the polars installed here or
-the machine the tests run on.
+the machine the tests run on. ``docs_url`` is the address of the section ``docs`` names
+on the documentation site (``DOCS_URL_PAGE``), as a run of this version records it, so
+a snapshot of a notice shows what a reader of the results file gets.
 
 Each constructor returns a new notice that shares no object with any other, because
 tests change the notices they are given. The processor row is written with every path
@@ -30,12 +32,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from automated_security_helper.core.constants import ASH_DOCS_URL
 from automated_security_helper.models.asharp_model import (
     SupportNotice,
     UpgradePathNotice,
 )
 
 DOCS_PAGE = "how-to/supported-configurations.md"
+#: Where the documentation site serves ``DOCS_PAGE``, which the ``docs_url`` of a
+#: notice and of an upgrade path names a section of.
+DOCS_URL_PAGE = f"{ASH_DOCS_URL}/how-to/supported-configurations/"
 
 CPU_ID = "host.cpu.below-polars-runtime"
 SANDBOX_ID = "host.sandbox.landlock-below-6"
@@ -104,6 +110,7 @@ def upgrade_path(
         "kind": kind,
         "summary": summary,
         "docs": f"{DOCS_PAGE}#{path_id}",
+        "docs_url": f"{DOCS_URL_PAGE}#{path_id}",
     }
     fields.update(changes)
     return UpgradePathNotice(**fields)
@@ -129,6 +136,7 @@ def cpu_notice() -> SupportNotice:
         },
         "raised": "start",
         "docs": f"{DOCS_PAGE}#host-cpu-below-polars-runtime",
+        "docs_url": f"{DOCS_URL_PAGE}#host-cpu-below-polars-runtime",
         "paths": [
             upgrade_path(COMPAT_RUNTIME_ID, "same-os", COMPAT_RUNTIME_SUMMARY),
             upgrade_path(X86_HOST_ID, "other-host", X86_HOST_SUMMARY),
@@ -159,6 +167,7 @@ def sandbox_notice() -> SupportNotice:
         },
         "raised": "decision",
         "docs": f"{DOCS_PAGE}#host-sandbox-landlock-below-6",
+        "docs_url": f"{DOCS_URL_PAGE}#host-sandbox-landlock-below-6",
         "paths": [
             upgrade_path(NEWER_KERNEL_ID, "same-os", NEWER_KERNEL_SUMMARY),
             upgrade_path(BUBBLEWRAP_ID, "same-os", BUBBLEWRAP_SUMMARY),
@@ -184,6 +193,7 @@ def polyfill_notice() -> SupportNotice:
         "facts": {"tool_sandbox": "replaced"},
         "raised": "decision",
         "docs": f"{DOCS_PAGE}#scanner-guarddog-sandbox-replaced",
+        "docs_url": f"{DOCS_URL_PAGE}#scanner-guarddog-sandbox-replaced",
     }
     return SupportNotice.model_validate(fields)
 

@@ -51,9 +51,10 @@ NOTICE_KEYS = [
     "facts",
     "raised",
     "docs",
+    "docs_url",
     "paths",
 ]
-PATH_KEYS = ["id", "group", "kind", "summary", "docs"]
+PATH_KEYS = ["id", "group", "kind", "summary", "docs", "docs_url"]
 
 
 def test_the_field_is_declared_with_no_value_by_default():

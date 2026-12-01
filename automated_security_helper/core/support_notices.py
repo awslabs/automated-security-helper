@@ -616,8 +616,10 @@ class SupportNoticeSink:
     def records(self) -> list[SupportNotice]:
         """The notices for the results, in the order raised, as the model holds them.
 
-        A row that says ``results=False`` is left out. The model refuses a record whose
-        text names a path on this machine, and that refusal is raised here.
+        A row that says ``results=False`` is left out. Each notice and each upgrade
+        path carries the address of its documentation section (``docs_url``), built
+        with the link the CLI prints. The model refuses a record whose text names a
+        path on this machine, and that refusal is raised here.
         """
         from automated_security_helper.models.asharp_model import (
             SupportFactNameText,
@@ -650,6 +652,7 @@ class SupportNoticeSink:
                     ),
                     raised=cast(SupportRaisedText, entry.raised),
                     docs=row.docs,
+                    docs_url=docs_url(row.docs),
                     paths=[
                         UpgradePathNotice(
                             id=path.id,
@@ -657,6 +660,7 @@ class SupportNoticeSink:
                             kind=path.kind.value,
                             summary=path.summary,
                             docs=path.docs,
+                            docs_url=docs_url(path.docs),
                         )
                         for path in entry.evaluation.paths
                     ],

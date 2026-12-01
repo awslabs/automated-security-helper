@@ -11,7 +11,8 @@ holds when it is imported, and a results file has to load without that, because
 held equal here. A member added to or taken out of one of the register's enums, or a
 fact added to or taken out of its ``FIELDS``, and not mirrored in the model, fails the
 first group of tests; a row the register declares that the model could not hold fails
-the second.
+the second, which also holds the address a notice records for its documentation
+section (``docs_url``) to the register's page at the row's own section.
 
 The register's ``Notify.MATRIX`` and ``SupportLevel.SUPPORTED`` are the two members a
 notice never has: a matrix-only row is shown in the matrices and on the docs page and
@@ -32,6 +33,7 @@ from automated_security_helper.base.support_register import (
     PathKind,
     SupportLevel,
 )
+from automated_security_helper.core.constants import ASH_DOCS_URL
 from automated_security_helper.models.asharp_model import (
     SupportNotice,
     UpgradePathNotice,
@@ -172,6 +174,19 @@ class TestTheFactNamesAreTheRegistersFields:
         assert _name_drift(names, FIELDS) != NO_DRIFT
 
 
+def _address_of(docs: str) -> str:
+    """The address of the section a register reference names, on the docs site.
+
+    ``how-to/supported-configurations.md#host-cpu`` is the section ``host-cpu`` of the
+    page the site serves at ``<site>/how-to/supported-configurations/``. It is spelled
+    here and not taken from ``core.support_notices.docs_url``, so the address a notice
+    records is held to the page the register names, not to the function that builds it.
+    """
+    page, _, anchor = docs.partition("#")
+    site_page = page.removesuffix(".md")
+    return f"{ASH_DOCS_URL}/{site_page}/#{anchor}"
+
+
 def _rows_that_raise_a_notice():
     return [
         row
@@ -199,11 +214,15 @@ class TestEveryRowTheRegisterRaisesBuildsANotice:
         assert notice.level == row.level.value
         assert notice.behavior == row.behavior.value
         assert notice.raised == row.notify.value
+        assert notice.docs == row.docs
+        assert notice.docs_url == _address_of(row.docs)
         assert [path.id for path in notice.paths] == list(row.paths)
         for path in notice.paths:
             declared = REGISTER.path(path.id)
             assert path.kind == declared.kind.value
             assert (path.group == "this-machine") == declared.kind.here
+            assert path.docs == declared.docs
+            assert path.docs_url == _address_of(declared.docs)
 
     def test_every_path_kind_the_register_offers_is_held(self):
         used = {
