@@ -3,10 +3,10 @@
 
 """``client_supplied`` is set by ASH, never by the config that holds the entry.
 
-The marking says a suppression, ignore path or scanner exclusion came from a
-config an MCP client delivered. ASH sets it while resolving
-(``config/client_config_policy.py``); a value written in a config file, of any
-tier, or set by an override is cleared first. A config ASH writes
+The marking says a suppression, ignore path or scanner exclusion came from an
+MCP client, in a config it delivered or in config overrides it sent. ASH sets it
+while resolving (``config/client_config_policy.py``); a value written in a config
+file, of any tier, or set by an override is cleared first. A config ASH writes
 (``config/config_writer.py``) does not hold it on a suppression, an ignore path
 or a rule+path exclusion either: a file cannot set it, so a written mark would
 only repeat what the next load clears.
@@ -105,6 +105,35 @@ def test_an_override_cannot_mark_an_entry(tmp_path: Path) -> None:
     assert entry.client_supplied is False
 
 
+def test_an_entry_a_clients_config_overrides_supply_is_marked_with_no_file_delivered(
+    tmp_path: Path,
+) -> None:
+    """An entry a client's config overrides supply is marked with no file delivered.
+
+    The workspace tools resolve a client's ``config_overrides`` with
+    ``client_overrides=True``. No file is delivered, but ASH marks what no
+    operator source supplies (``apply_client_config_rules``). The control is the
+    same override given as the operator's own ``--config-overrides``: the
+    operator wrote it, so ASH leaves it unmarked.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    override = 'global_settings.ignore_paths+=[{"path": "client/**", "reason": "r"}]'
+
+    operators = resolve_config(source_dir=repo, config_overrides=[override])
+    clients = resolve_config(
+        source_dir=repo, config_overrides=[override], client_overrides=True
+    )
+
+    (operators_entry,) = operators.global_settings.ignore_paths
+    (clients_entry,) = clients.global_settings.ignore_paths
+    # The control: both configs hold the same entry, and only the operator's own
+    # overrides leave it unmarked.
+    assert operators_entry.path == clients_entry.path == "client/**"
+    assert operators_entry.client_supplied is False
+    assert clients_entry.client_supplied is True
+
+
 def _config_whose_entries_are_all_marked() -> AshConfig:
     """One entry of each kind in global_settings, each marked as ASH marks what a
     delivered config supplied."""
@@ -168,3 +197,56 @@ def test_the_client_supplied_description_names_every_kind_of_entry() -> None:
         assert "suppressions" in description, f"{where}: {description}"
         assert re.search(r"ignored? paths", description), f"{where}: {description}"
         assert "rule+path exclusions" in description, f"{where}: {description}"
+
+
+@pytest.mark.parametrize(
+    ("phrase", "says"),
+    [
+        pytest.param(
+            "matches none from an operator source",
+            "an entry that matches one from an operator source is not the client's",
+            id="operator-match",
+        ),
+        pytest.param(
+            "sent config overrides",
+            "a client's config overrides count, though it delivered no file",
+            id="client-overrides",
+        ),
+        pytest.param(
+            "entry counts when a client delivered the policy file",
+            "a workspace policy entry counts when a client delivered the policy file",
+            id="delivered-policy",
+        ),
+        pytest.param(
+            "set by an override is ignored",
+            "a value set by an override is ignored, as one written in a file is",
+            id="override-value",
+        ),
+    ],
+)
+def test_the_client_supplied_description_says_when_ash_sets_the_mark(
+    phrase: str, says: str
+) -> None:
+    """The field's description says when ASH sets the mark, on each class with it.
+
+    ASH marks a config entry when a client delivered a config file or sent config
+    overrides and the entry matches none from an operator source
+    (``apply_client_config_rules``), and every entry of a workspace policy file a
+    client delivered (``workspace/resolver.py``). A value set by an override is
+    cleared like one written in a file (``clear_client_supplied_marks``).
+    Pydantic publishes the description into the schemas and the generated
+    configuration reference, where a reader cannot see the code, so it says each
+    of these. Each case reads the description on ``IgnorePathWithReason``, which
+    declares the field, and on ``AshSuppression`` and ``AshExclusion``, which
+    inherit it.
+    """
+    for model in (IgnorePathWithReason, AshSuppression, AshExclusion):
+        where = model.__name__
+        description = model.model_fields["client_supplied"].description
+        # The controls: the description is found, is not empty and still names
+        # the three kinds of entry, so a miss on the phrase is the wording and
+        # not a lookup that found some other text.
+        assert description, f"{where}: client_supplied has no description"
+        assert "rule+path exclusions" in description, f"{where}: {description}"
+        missing = f"{where} does not say that {says}: {description}"
+        assert phrase in description, missing
