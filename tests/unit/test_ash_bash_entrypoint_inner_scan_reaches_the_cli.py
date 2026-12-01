@@ -70,14 +70,8 @@ def runner(tmp_path):
 
 @pytest.fixture
 def container(tmp_path, monkeypatch):
-    """Stands in for the container: ``/src`` and ``/out`` are temporary directories,
-    the working directory is the source one, and no ASH_* variable of the host is set,
-    so the only ones the CLI reads are the ones the entrypoint handed over."""
-    for name in list(os.environ):
-        if name.startswith("ASH_"):
-            monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("COLUMNS", "400")
-    monkeypatch.setenv("NO_COLOR", "1")
+    """Stands in for the container: ``/src`` and ``/out`` are temporary directories and
+    the working directory is the source one."""
     mounted_source = tmp_path / "mounted-src"
     mounted_output = tmp_path / "mounted-out"
     mounted_source.mkdir()
@@ -121,6 +115,18 @@ def _variables_given_to_the_container(run_argv):
     )
 
 
+def _in_the_container(**variables):
+    """The environment of a CLI run that has the given ASH_* variables and no other:
+    the host's are unset for that run only, because the entrypoint's child, started
+    from the same environment, needs them."""
+    return {
+        **{name: None for name in os.environ if name.startswith("ASH_")},
+        "COLUMNS": "400",
+        "NO_COLOR": "1",
+        **variables,
+    }
+
+
 def _scan_inside(run_argv, container):
     """Runs the CLI as the container would: the inner argument list as it is, the
     source and output variables as they are, the mounts' paths replaced by the stand-in
@@ -128,11 +134,13 @@ def _scan_inside(run_argv, container):
     inner = run_argv[run_argv.index(IMAGE) + 1 :]
     assert inner[0] == "ash", inner
     given = _variables_given_to_the_container(run_argv)
-    environment = {
-        name: str(container[given[name]])
-        for name in ("ASH_SOURCE_DIR", "ASH_OUTPUT_DIR")
-        if name in given
-    }
+    environment = _in_the_container(
+        **{
+            name: str(container[given[name]])
+            for name in ("ASH_SOURCE_DIR", "ASH_OUTPUT_DIR")
+            if name in given
+        }
+    )
     words = [str(container[word]) if word in container else word for word in inner[1:]]
     with patch("automated_security_helper.cli.scan.run_ash_scan") as scan:
         result = CliRunner().invoke(app, words, env=environment)
@@ -199,7 +207,7 @@ def test_the_cli_does_refuse_an_image_beside_the_variable(container):
         result = CliRunner().invoke(
             app,
             ["scan", "fs", "--sandbox", "off", "--image", IMAGE_REF],
-            env={"ASH_SOURCE_DIR": str(container["/src"])},
+            env=_in_the_container(ASH_SOURCE_DIR=str(container["/src"])),
         )
 
     assert VARIABLE_REFUSAL in result.output, result.output
