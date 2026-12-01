@@ -1223,13 +1223,18 @@ _WHAT_THE_LIST_DECIDES = (
     "`sandbox` and `ash_plugin_modules` that includes a tighter one. A field your list "
     "does not name keeps the rule it has under the default list: delivered "
     "suppressions, ignore paths and exclusions are applied and marked as "
-    "client-supplied, and a delivered `sandbox` section or module list may restrict "
-    "the server's settings but not widen them. Whatever your list says, a delivered "
-    "config that asks for more `sandbox` access or more plugin modules than the "
-    "server's is refused. The three entries in the example above are enough on their "
-    "own, because a list of your own is added to the default list and they name the "
-    "three fields."
+    "client-supplied, a delivered `sandbox` section may restrict the server's "
+    "settings but not widen them, and a delivered module list may add only the "
+    "modules the `ash_plugin_modules` item above allows. Whatever your list says, a "
+    "delivered config that asks for more `sandbox` access than the server's, or for "
+    "a plugin module that item keeps out, is refused. To refuse every module list "
+    "other than the server's, name `/ash_plugin_modules` in your list. The three "
+    "entries in the example above are enough on their own, because a list of your "
+    "own is added to the default list and they name the three fields."
 )
+#: A plugin module ASH ships that sends nothing off the host. The trust rule admits it
+#: into a delivered list whether or not the server's own list names it.
+_GUARDDOG_MODULE = "automated_security_helper.plugin_modules.ash_guarddog_plugins"
 
 
 @pytest.mark.unit
@@ -1251,11 +1256,14 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     an entry written at a field, above it or inside it names it, the default entries
     among them when the operator writes them into the list. A field no entry names
     keeps its rule under the default list: its suppressions, ignore paths and
-    exclusions are applied and marked, and a ``sandbox`` or module request beyond the
-    server's is refused. A field an entry names is refused for any value but the
-    server's, a tighter ``sandbox`` value included. The refusal of more sandbox access
-    or more plugin modules does not depend on the list (``_widenings``, which
-    ``client_file_denials`` always runs).
+    exclusions are applied and marked, a ``sandbox`` request beyond the server's is
+    refused, and a module list adds only the modules ``plugin_module_trust`` admits
+    (an ASH plugin module that sends nothing off the host is accepted; an off-host
+    package the server's list does not name, and a module that cannot be imported, are
+    refused). A field an entry names is refused for any value but the server's, a
+    tighter ``sandbox`` value or module list included. The refusal of more sandbox
+    access, or of a module ``plugin_module_trust`` keeps out, does not depend on the
+    list (``_widenings``, which ``client_file_denials`` always runs).
 
     The page's recipe is the full default list followed by three entries, one for each
     of suppressions, ignore paths and exclusions. The three alone are enough, since a
@@ -1269,6 +1277,10 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
         ALWAYS_DENIED_PATHS,
         AshConfig,
         RuntimeOverridesConfig,
+    )
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+        off_host_package,
     )
 
     assert_on_page(MCP_SERVER, _A_LIST_OF_THE_SERVERS_OWN)
@@ -1344,6 +1356,12 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     inside = ccp.exempt_paths(ccp.policy_of(server(denied_paths=["/sandbox/mode"])))
     assert "/sandbox" not in inside and "/sandbox/**" not in inside
     assert "/ash_plugin_modules" in inside
+    # An entry at the module list names it, as an entry inside the sandbox names that.
+    named = ccp.exempt_paths(
+        ccp.policy_of(server(denied_paths=["/ash_plugin_modules"]))
+    )
+    assert "/ash_plugin_modules" not in named and "/ash_plugin_modules/**" not in named
+    assert "/sandbox" in named
     exempt = ccp.exempt_paths(ccp.policy_of(server(**recipe)))
     assert not [
         path
@@ -1409,29 +1427,57 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     ):
         assert refused_for_field("exclusions", exclusion, **overrides), overrides
 
-    # A request beyond the server's sandbox or modules is refused whatever the list
-    # says, and a tighter sandbox is refused only where the list names the field.
+    # A sandbox request beyond the server's, and a module the trust rule keeps out, are
+    # refused whatever the list says. A module the rule admits is accepted unless the
+    # list names the field, and a tighter sandbox is refused only where the list names
+    # it.
     widening = {"sandbox": {"extra_read_paths": ["/etc"]}}
     module = {"ash_plugin_modules": ["no_such_mod_9q"]}
+    admitted = {"ash_plugin_modules": [_GUARDDOG_MODULE]}
     tighter = {"sandbox": {"network_scanners": []}}
+    # The control module is one of ASH's own that sends nothing off the host, and the
+    # server's list (empty here) does not name it.
+    assert off_host_package(_GUARDDOG_MODULE) is None
+    assert _GUARDDOG_MODULE not in server().ash_plugin_modules
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
     for overrides in ({}, added, replaced, {"denied_paths": ["/sandbox"]}):
         assert "sandbox.extra_read_paths" in refused_for(widening, **overrides)
     for overrides in ({}, added, replaced):
         assert "ash_plugin_modules" in refused_for(module, **overrides)
+        # Each off-host package, which the server's list does not name, is refused.
+        for package in OFF_HOST_PLUGIN_SENDS:
+            keys = refused_for({"ash_plugin_modules": [package]}, **overrides)
+            assert "ash_plugin_modules" in keys, (package, overrides)
+        # The module the rule admits asks for nothing beyond it.
+        keys = refused_for(admitted, **overrides)
+        assert "ash_plugin_modules" not in keys, (overrides, keys)
+    # A list that names the field refuses any list but the server's, this one too.
+    assert "ash_plugin_modules" in refused_for(
+        admitted, denied_paths=["/ash_plugin_modules"]
+    )
     assert refused_for(tighter) == []
     assert refused_for(tighter, **added) == []
     assert "sandbox.network_scanners" in refused_for(tighter, denied_paths=["/sandbox"])
 
 
 _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED = (
-    "Sandbox settings and plugin modules may restrict the server's own but not widen "
-    "them: a delivered file whose own `sandbox` section gives a scanner a network the "
-    "server's config does not, or lists an `extra_read_paths`, `read_path_scanners`, "
-    "`env_scanners` or `environment` entry that the server's config lacks, or sets a "
-    "sandbox mode other than the server's when the server's mode is not `off`, or "
-    "whose own `ash_plugin_modules` list loads a module the table above keeps out, is "
-    "refused the same way. A repository file that asks for the same things is not "
-    "refused: ASH drops them, logs a warning that names the file, and runs the scan."
+    "Sandbox settings may restrict the server's own but not widen them, and a "
+    "delivered module list may add only what the table above allows: a delivered "
+    "file whose own `sandbox` section gives a scanner a network the server's config "
+    "does not, or lists an `extra_read_paths`, `read_path_scanners`, `env_scanners` "
+    "or `environment` entry that the server's config lacks, or sets a sandbox mode "
+    "other than the server's when the server's mode is not `off`, or whose own "
+    "`ash_plugin_modules` list loads a module the table above keeps out, is refused "
+    "the same way. A repository file that asks for the same things is not refused: "
+    "ASH drops them, logs a warning that names the file, and runs the scan."
+)
+_THE_DEFAULT_LIST_ON_SANDBOX_AND_MODULES = (
+    "Under the default `denied_paths`, a delivered config's sandbox settings may "
+    "restrict the server's own but not widen them, and its plugin module list may add "
+    "only the modules the last item below allows. A file whose own `sandbox` section "
+    "or `ash_plugin_modules` list asks for more in one of these ways is refused with "
+    "`config_field_denied`, naming the setting; an equal or tighter sandbox value, and "
+    "a module list that adds only what that item allows, scans:"
 )
 _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE = (
     "Under the MCP server's default policy, a delivered file whose own `sandbox` "
@@ -1455,9 +1501,9 @@ _THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE = (
 def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_dropped(
     tmp_path: Path,
 ) -> None:
-    """trust-model.md (When a lower tier sets something it may not), sandbox.md
-    (Grants, and who may make them) and troubleshoot.md (A setting in the repository's
-    config file is ignored).
+    """trust-model.md (When a lower tier sets something it may not), mcp-server.md
+    (What a delivered config cannot set), sandbox.md (Grants, and who may make them)
+    and troubleshoot.md (A setting in the repository's config file is ignored).
 
     ``client_file_denials`` always runs the restrict-only check (``_widenings``). A
     delivered file whose own ``sandbox`` section asks for any of the five grants
@@ -1466,7 +1512,8 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
     checks keep out, is refused with the setting named. None of these is dropped from
     it. The server here sets a sandbox mode and a ``network_scanners`` list of its
     own, so every request below is beyond its settings. The controls are a request for
-    no more than the server gives and a file that asks for nothing.
+    no more than the server gives, a file that asks for nothing, and a module list
+    that adds an ASH plugin module the trust rule admits, which scans.
 
     A repository file that asks for the same things is not refused: ASH drops the
     grants and the modules, logs a warning that names the file, and runs the scan.
@@ -1477,8 +1524,12 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
     """
     from automated_security_helper.config import client_config_policy as ccp
     from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+    )
 
     assert_on_page(TRUST_MODEL, _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED)
+    assert_on_page(MCP_SERVER, _THE_DEFAULT_LIST_ON_SANDBOX_AND_MODULES)
     assert_on_page(SANDBOX, _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE)
     assert_on_page(TROUBLESHOOT, _THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE)
 
@@ -1530,6 +1581,12 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
     assert refused_for({"sandbox": {"network_scanners": []}}) == []
     assert refused_for({"sandbox": {"network_scanners": ["bandit"]}}) == []
     assert refused_for({"project_name": "delivered"}) == []
+    # A module the rule admits, which the server's config does not name, scans, and
+    # each off-host package the rule keeps out is refused with the setting named.
+    assert refused_for({"ash_plugin_modules": [_GUARDDOG_MODULE]}) == []
+    for package in OFF_HOST_PLUGIN_SENDS:
+        found = refused_for({"ash_plugin_modules": [package]})
+        assert found == ["ash_plugin_modules"], (package, found)
 
 
 @pytest.mark.unit
@@ -4292,6 +4349,13 @@ _RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED = [
         id="set-the-gate-ignore-suppressions",
     ),
     pytest.param(
+        RUN_IN_A_CONTAINER,
+        "`--ignore-suppressions` reaches the scan inside and works there as in a local "
+        "scan: it lifts suppressions, ignore paths, and rule+path exclusions for every "
+        "scanner, and ASH's own output directory stays out of the results",
+        id="run-in-a-container-flag-lifts",
+    ),
+    pytest.param(
         "concepts/suppressions.md",
         "In a CLI scan, a repository's own suppressions, ignore paths, rule+path "
         "exclusions, and inline suppressions apply the same way yours do, which matters "
@@ -4312,7 +4376,8 @@ def test_the_pages_that_list_what_is_marked_or_lifted_name_rule_path_exclusions(
     (the ``client_supplied`` flag in ``ash_config``, and the table of the SARIF
     suppressions a client's entries make), suppress-findings.md (See every finding),
     trust-model.md (What the trust model does not protect against), set-the-gate.md
-    (Who can change the gate) and suppressions.md (Client-supplied entries).
+    (Who can change the gate), run-in-a-container.md (Mounts and network) and
+    suppressions.md (Client-supplied entries).
 
     Every cell names the rule+path exclusions (``global_settings.exclusions``) beside
     the suppressions and the ignore paths where its page lists what the client mark
@@ -4606,8 +4671,8 @@ def test_ignore_suppressions_reaches_the_scan_inside_the_container(
     assert_on_page(
         RUN_IN_A_CONTAINER,
         "`--ignore-suppressions` reaches the scan inside and works there as in a local "
-        "scan: it lifts suppressions and ignore paths for every scanner, and ASH's own "
-        "output directory stays out of the results",
+        "scan: it lifts suppressions, ignore paths, and rule+path exclusions for every "
+        "scanner, and ASH's own output directory stays out of the results",
     )
 
     finding = _bandit_finding("B602", "app.py")

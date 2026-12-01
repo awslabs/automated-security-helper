@@ -742,3 +742,72 @@ class TestTheToolDescriptionsNameEveryCoverageKey:
             assert _unnamed(describing(others), keys) == [removed]
         first = keys[0]
         assert _unnamed(f"`{first}_x` and {first}", [first]) == [first]
+
+
+def _bullet(description: str, key: str) -> str:
+    """The text of the ``- key:`` bullet of *description*, on one line.
+
+    The bullet runs from its label to the next bullet, or to the end of the
+    description, with each run of whitespace read as one space. Empty when
+    *description* has no such bullet.
+    """
+    found = re.search(
+        rf"^[ \t]*- {re.escape(key)}:(?P<text>.*?)(?=^[ \t]*- |\Z)",
+        description,
+        re.MULTILINE | re.DOTALL,
+    )
+    return " ".join(found.group("text").split()) if found else ""
+
+
+class TestTheDroppedModulesBulletSaysWhatARecordMeans:
+    """get_scan_progress lists a ``dropped_plugin_modules`` record for a plugin module
+    ASH dropped, or for the module that defines a plugin class ASH left out. The
+    scan's own messages and the results schema say the plugins of a recorded module
+    may not have run: ``run_ash_scan`` keeps a submodule of a package the operator
+    names in the record although the package's own import can run its plugins. So the
+    description may not say that they did not run.
+
+    The bullet is read from the description the server serves, and only that bullet:
+    other bullets say "did not run" of scanners and converters.
+    """
+
+    @pytest.mark.asyncio
+    async def test_the_bullet_says_the_plugins_may_not_have_run(self):
+        description = await _served_description("get_scan_progress")
+        bullet = _bullet(description, "dropped_plugin_modules")
+
+        # Control: the bullet was found, and it is this key's own.
+        assert "`module`" in bullet and "`reason`" in bullet, (
+            "get_scan_progress's description has no dropped_plugin_modules bullet "
+            f"that names `module` and `reason`: {bullet!r}"
+        )
+
+        assert "may not have run" in bullet, (
+            "the dropped_plugin_modules bullet does not say that the plugins of a "
+            f"recorded module may not have run: {bullet!r}"
+        )
+        assert "did not run" not in bullet, (
+            "the dropped_plugin_modules bullet says the plugins did not run, which "
+            f"a record cannot show: {bullet!r}"
+        )
+
+    def test_the_check_fails_for_a_bullet_that_says_they_did_not_run(self):
+        """Control: the reader returns the bullet as it read when it said the
+        plugins did not run, and stops at the next bullet, so the two checks above
+        are the ones that fail on it."""
+        old = (
+            "  - could_not_stop: Each scanner whose tool ASH could not stop.\n"
+            "  - dropped_plugin_modules: Present only when ASH left plugins of a\n"
+            "    plugin module out of the scan, one record each with `module` and\n"
+            "    `reason`. Those plugins did not run.\n"
+            "  - finished_scanners / total_scanners: How many scanners ended.\n"
+        )
+
+        bullet = _bullet(old, "dropped_plugin_modules")
+
+        assert bullet == (
+            "Present only when ASH left plugins of a plugin module out of the scan, "
+            "one record each with `module` and `reason`. Those plugins did not run."
+        )
+        assert "did not run" in bullet and "may not have run" not in bullet
+        assert _bullet(old, "no_such_key") == ""
