@@ -13,7 +13,8 @@ writes the report and answers with the exit code. The test of what becomes of go
 stderr replaces only the call that would start gosec, so ``_run_subprocess`` and
 ``_process_command_response`` run as they do in a scan. No test needs gosec or the Go
 toolchain, so all of them run on every platform, except that a class whose tests make
-symlinks is skipped on a host that cannot make one.
+symlinks is skipped on a host that cannot make one, and the ``pkg/trailing.`` row of
+``TestLinks`` is skipped on Windows, which cannot create a name that ends in a dot.
 """
 
 from __future__ import annotations

@@ -44,8 +44,9 @@ fail the scan, and gosec's map of the errors it recorded is written to
 `gosec.golang-errors.json` beside the report, which the message names. `go env -w`
 settings are not read, so a `GOMODCACHE` or `GOPATH` set only that way has to be set
 in the environment, and a `go` line newer than the installed Go needs that Go
-installed. A `go.work` in a directory above the scanned tree is not used: when the
-tree has no `go.work` of its own, ASH runs the `go` command with `GOWORK=off`.
+installed. In a run without `--sandbox`, a `go.work` in a directory above the scanned
+tree is not used: when the tree has no `go.work` of its own, ASH runs the `go` command
+with `GOWORK=off`.
 
 ## Configuration
 
