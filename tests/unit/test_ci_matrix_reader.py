@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import ast
 import copy
-import functools
 import importlib.util
 import sys
 from collections.abc import Iterable
@@ -745,10 +744,10 @@ def _uses_of(path: Path, root: Path) -> str:
     return "./" + path.relative_to(root).as_posix()
 
 
-@functools.cache
 def _repository_sites(root: Path) -> dict[str, Any]:
     """The calls each workflow file of the checkout at ``root`` receives, from the
-    reader's call_sites over every workflow file there, read once for the checkout."""
+    reader's call_sites over every workflow file there. It reads the tree as it is when
+    it is asked, so a tree that is rewritten and asked again is read again."""
     workflows = {
         _uses_of(path, root): ci.load_workflow(path)
         for path in _workflow_files(root / ".github" / "workflows")
@@ -756,24 +755,33 @@ def _repository_sites(root: Path) -> dict[str, Any]:
     return ci.call_sites(workflows)
 
 
-def _check_file(path: Path, root: Path = REPO_ROOT) -> set[str]:
+def _check_file(path: Path, sites: dict[str, Any], root: Path = REPO_ROOT) -> set[str]:
     """The check of one workflow file as the test of the real workflows runs it: the
-    labels the file names, read with the workflows it calls and the calls it gets."""
+    labels the file names, read with the workflows it calls and the calls it gets in
+    ``sites``, the calls of every workflow file of the checkout (_repository_sites)."""
     workflow = ci.load_workflow(path)
     return ci.check_runner_labels(
         workflow,
         called=_called(workflow, root),
-        sites=_repository_sites(root)[_uses_of(path, root)],
+        sites=sites[_uses_of(path, root)],
     )
 
 
 def _check_repository(root: Path) -> dict[str, set[str]]:
     """The labels each workflow file of the checkout at ``root`` names, by file name,
-    from _check_file run on each file in turn."""
+    from _check_file run on each file in turn, with the calls read once for the run."""
+    sites = _repository_sites(root)
     return {
-        path.name: _check_file(path, root)
+        path.name: _check_file(path, sites, root)
         for path in _workflow_files(root / ".github" / "workflows")
     }
+
+
+@pytest.fixture(scope="module")
+def checkout_sites() -> dict[str, Any]:
+    """The calls each workflow file of this checkout receives, read once for the
+    module. A workflow that cannot be read stops this read, and the error names it."""
+    return _repository_sites(REPO_ROOT)
 
 
 class TestRunnerLabels:
@@ -1051,15 +1059,15 @@ class TestRunnerLabels:
         }
 
     @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
-    def test_every_label_a_workflow_names_is_in_the_table(self, path):
-        assert _check_file(path) <= set(ci.RUNNER_LABELS)
+    def test_every_label_a_workflow_names_is_in_the_table(self, path, checkout_sites):
+        assert _check_file(path, checkout_sites) <= set(ci.RUNNER_LABELS)
 
-    def test_the_workflows_were_actually_read(self):
+    def test_the_workflows_were_actually_read(self, checkout_sites):
         """The denominator for the test above: it read many workflows and many labels."""
         assert len(WORKFLOW_FILES) >= 20, WORKFLOW_FILES
         seen: set[str] = set()
         for path in WORKFLOW_FILES:
-            seen |= _check_file(path)
+            seen |= _check_file(path, checkout_sites)
         assert {
             "ubuntu-latest",
             "ubuntu-24.04-arm",
@@ -1673,111 +1681,170 @@ THIS_FILE = Path(__file__).resolve().relative_to(REPO_ROOT).as_posix()
 
 
 #: The spellings by which a module names the reader: its file, the module name the
-#: shared helper registers it under, and the helper's two constants that hold them.
+#: shared helper registers it under, the module name the file has when it is imported
+#: from the scripts directory, and the helper's two constants that hold the first two.
 READER_FILE = "_ci_matrix.py"
 READER_NAME = "_ash_ci_matrix"
+READER_MODULE = "_ci_matrix"
 HELPER_CONSTANTS = frozenset({"CI_MATRIX_NAME", "CI_MATRIX_PATH"})
 
-#: The function a loader calls, and what the scan reads of a module's bytes before it
-#: parses the module: that function's name, and ``ci_matrix`` in any case, which every
-#: spelling above holds (``_ci_matrix.py``, ``_ash_ci_matrix``, ``CI_MATRIX_NAME``).
-LOADER_FUNCTION = "spec_from_file_location"
-LOADER_BYTES = LOADER_FUNCTION.encode()
+#: The functions a module loads another module with: from a file, with a file loader,
+#: by running a file, and by name. The scan reads the bytes of a module before it
+#: parses the module: ``ci_matrix`` in any case, which every spelling above holds
+#: (``_ci_matrix.py``, ``_ash_ci_matrix``, ``CI_MATRIX_NAME``), and the name of one of
+#: these functions or an ``import``.
+LOADER_FUNCTIONS = frozenset(
+    {"spec_from_file_location", "SourceFileLoader", "run_path", "import_module"}
+)
+LOADER_BYTES = (*(name.encode() for name in sorted(LOADER_FUNCTIONS)), b"import")
 READER_BYTES = b"ci_matrix"
 
 
-def _docstring_values(tree: ast.AST) -> set[int]:
-    """The ids of the string nodes that are a docstring: prose, never a name."""
-    found: set[int] = set()
+def _is_the_module(dotted: str) -> bool:
+    """Whether the dotted module name ``dotted`` ends in the reader's own name."""
+    return dotted.rsplit(".", 1)[-1] == READER_MODULE
+
+
+def _is_the_reader(value: str) -> bool:
+    """Whether the string ``value`` spells the reader: its file name, a path that ends
+    in it, the module name the helper registers it under, or its module name as an
+    import writes it (``_ci_matrix``, ``scripts._ci_matrix``)."""
+    return (
+        value in (READER_FILE, READER_NAME)
+        or value.endswith("/" + READER_FILE)
+        or _is_the_module(value)
+    )
+
+
+def _is_a_spelling(part: ast.AST, aliases: set[str]) -> bool:
+    """Whether the node ``part`` is one spelling of the reader: a string that spells it,
+    a constant of the shared helper read as an attribute, or a name of ``aliases``."""
+    if isinstance(part, ast.Constant):
+        return isinstance(part.value, str) and _is_the_reader(part.value)
+    if isinstance(part, ast.Attribute):
+        return part.attr in HELPER_CONSTANTS
+    return isinstance(part, ast.Name) and part.id in aliases
+
+
+def _names_the_reader(node: ast.AST, aliases: set[str]) -> bool:
+    """Whether the expression ``node`` names the reader: any part of it is a spelling
+    of it (_is_a_spelling)."""
+    return any(_is_a_spelling(part, aliases) for part in ast.walk(node))
+
+
+def _reader_aliases(tree: ast.AST) -> set[str]:
+    """The bare names a module uses for the reader: the helper's constants as it imports
+    them, under their own names or others, and each name it sets from an expression that
+    names the reader (``READER = ROOT / "scripts" / "_ci_matrix.py"``). A name set from
+    another such name is one too, so the names are widened until no assignment adds
+    one."""
+    aliases: set[str] = set()
+    assigned: list[tuple[str, ast.AST]] = []
     for node in ast.walk(tree):
-        if isinstance(
-            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-        ):
-            first = node.body[0] if node.body else None
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
-                found.add(id(first.value))
-    return found
-
-
-def _names_the_reader(tree: ast.AST) -> bool:
-    """Whether a module names the reader outside its docstrings: by its file name or its
-    module name as a string, or by a constant of the shared helper, imported under its
-    name or another, or read as an attribute of the helper."""
-    prose = _docstring_values(tree)
-
-    def names_it(node: ast.AST) -> bool:
-        if isinstance(node, ast.Constant):
-            return (
-                isinstance(node.value, str)
-                and id(node) not in prose
-                and (
-                    node.value == READER_NAME
-                    or node.value == READER_FILE
-                    or node.value.endswith("/" + READER_FILE)
-                )
-            )
         if isinstance(node, ast.ImportFrom):
-            return any(alias.name in HELPER_CONSTANTS for alias in node.names)
-        return isinstance(node, ast.Attribute) and node.attr in HELPER_CONSTANTS
-
-    return any(names_it(node) for node in ast.walk(tree))
+            aliases.update(
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name in HELPER_CONSTANTS
+            )
+        elif isinstance(node, ast.Assign):
+            assigned.extend(
+                (target.id, node.value)
+                for target in node.targets
+                if isinstance(target, ast.Name)
+            )
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and node.value is not None
+            and isinstance(node.target, ast.Name)
+        ):
+            assigned.append((node.target.id, node.value))
+    widened = True
+    while widened:
+        widened = False
+        for name, value in assigned:
+            if name not in aliases and _names_the_reader(value, aliases):
+                aliases.add(name)
+                widened = True
+    return aliases
 
 
 def _loader_names(tree: ast.AST) -> set[str]:
-    """The bare names a module calls ``spec_from_file_location`` by: its own, and the
-    name it imports it as."""
-    names = {LOADER_FUNCTION}
+    """The bare names a module calls a loader by: the loaders' own names, and the names
+    it imports them as."""
+    names = set(LOADER_FUNCTIONS)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             names.update(
                 alias.asname or alias.name
                 for alias in node.names
-                if alias.name == LOADER_FUNCTION
+                if alias.name in LOADER_FUNCTIONS
             )
     return names
 
 
-def _own_loader_lines(source: bytes | str, filename: str) -> list[int]:
-    """The lines where a test module loads the reader with its own loader.
+def _calls_a_loader(node: ast.Call, bare: set[str]) -> bool:
+    """Whether the call ``node`` is one of LOADER_FUNCTIONS: the function's name as an
+    attribute, or the bare name the module calls it by."""
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr in LOADER_FUNCTIONS
+    return isinstance(node.func, ast.Name) and node.func.id in bare
 
-    A module has one when it calls ``spec_from_file_location`` and also names the
-    reader, outside a docstring, as _names_the_reader reads it: the reader's file name
-    or its module name as a string, or a constant of the helper that holds one. The
-    call is the function's name as an attribute, or the bare name it is imported as.
-    Its calls are the lines. The call need not hold the name: a loader that takes the
-    path or the name from a constant, as ``MODULE`` or ``name`` here, is still one.
-    ``filename`` names the module in a SyntaxError.
+
+def _imports_the_reader(node: ast.AST) -> bool:
+    """Whether the statement ``node`` imports the reader by its module name:
+    ``import _ci_matrix``, ``import scripts._ci_matrix``, ``from scripts import
+    _ci_matrix`` or ``from scripts._ci_matrix import cells``."""
+    if isinstance(node, ast.Import):
+        return any(_is_the_module(alias.name) for alias in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return _is_the_module(node.module or "") or any(
+            alias.name == READER_MODULE for alias in node.names
+        )
+    return False
+
+
+def _own_loader_lines(source: bytes | str, filename: str) -> list[int]:
+    """The lines where a test module loads the reader with a loader of its own.
+
+    A module has one when it calls one of LOADER_FUNCTIONS and gives the call the
+    reader: an argument of the call, positional or by keyword, names it
+    (_names_the_reader), by a string that spells it, by a constant of the helper, or by
+    a name the module sets from an expression that does (_reader_aliases). The call is
+    the function's name as an attribute, or the bare name it is imported as. A module
+    that names the reader elsewhere and loads another script is not found. An import of
+    the reader's module name loads it too (_imports_the_reader). The lines are those of
+    the calls and the imports. ``filename`` names the module in a SyntaxError.
     """
     tree = ast.parse(source, filename=filename)
-    if not _names_the_reader(tree):
-        return []
+    aliases = _reader_aliases(tree)
     bare = _loader_names(tree)
-    return sorted(
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and (
-            node.func.attr == LOADER_FUNCTION
-            if isinstance(node.func, ast.Attribute)
-            else isinstance(node.func, ast.Name) and node.func.id in bare
-        )
-    )
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if _imports_the_reader(node):
+            found.add(node.lineno)
+        elif isinstance(node, ast.Call) and _calls_a_loader(node, bare):
+            arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+            if any(_names_the_reader(argument, aliases) for argument in arguments):
+                found.add(node.lineno)
+    return sorted(found)
 
 
 def _own_loaders(root: Path, modules: Iterable[Path]) -> dict[str, list[int]]:
     """The modules among ``modules`` that load the reader with their own loader, by
-    path below ``root``, each with the lines of its loader calls.
+    path below ``root``, each with the lines of its loader calls and imports.
 
     The loader helper and this file are not read. A module whose bytes name no loader
-    or no reader is not parsed, so a fixture that is not Python does not stop the scan
-    until it names both."""
+    and no import, or no reader, is not parsed, so a fixture that is not Python does not
+    stop the scan until it names the reader and a loader."""
     found: dict[str, list[int]] = {}
     for path in modules:
         name = path.relative_to(root).as_posix()
         if name in (LOADER_HELPER, THIS_FILE):
             continue
         data = path.read_bytes()
-        if LOADER_BYTES not in data or READER_BYTES not in data.lower():
+        names_a_loader = any(word in data for word in LOADER_BYTES)
+        if not (names_a_loader and READER_BYTES in data.lower()):
             continue
         lines = _own_loader_lines(data, name)
         if lines:
@@ -1812,8 +1879,9 @@ def _plant(root: Path, sources: dict[str, str]) -> list[Path]:
     return paths
 
 
-#: Test modules that load the reader with a loader of their own, by the shape of it.
-#: They are parsed and never run, so ROOT and where name nothing.
+#: Test modules that load the reader with a loader of their own, or import it by its
+#: module name, by the shape of it. They are parsed and never run, so ROOT and where
+#: name nothing.
 PLANTED_LOADERS = {
     "path_in_the_call": (
         "import importlib.util\n"
@@ -1871,11 +1939,34 @@ PLANTED_LOADERS = {
         "from importlib.util import spec_from_file_location as find_spec\n"
         "spec = find_spec('_ash_ci_matrix', where)\n"
     ),
+    "a_name_set_from_the_helpers_constant": (
+        "import importlib.util\n"
+        "from tests.utils.ci_matrix_loader import CI_MATRIX_PATH\n"
+        "where = CI_MATRIX_PATH\n"
+        "spec = importlib.util.spec_from_file_location('reader', where)\n"
+    ),
+    "sys_path_then_an_import": (
+        "import sys\nsys.path.insert(0, str(ROOT / 'scripts'))\nimport _ci_matrix\n"
+    ),
+    "an_import_from_the_scripts_directory": "from scripts import _ci_matrix\n",
+    "an_import_of_a_name_from_its_module": "from scripts._ci_matrix import cells\n",
+    "an_import_by_name": (
+        "import importlib\nreader = importlib.import_module('scripts._ci_matrix')\n"
+    ),
+    "a_file_loader": (
+        "from importlib.machinery import SourceFileLoader\n"
+        "loader = SourceFileLoader('reader', ROOT / 'scripts' / '_ci_matrix.py')\n"
+        "module = loader.load_module()\n"
+    ),
+    "a_run_of_the_file": (
+        "import runpy\nnamespace = runpy.run_path('scripts/_ci_matrix.py')\n"
+    ),
 }
 
 #: Test modules that do not load the reader by themselves: two that load another
 #: script (one calls the function by another name), two that use the helper (one reads
-#: its constant), and two that only name the reader in prose.
+#: its constant), two that only name the reader in prose, and two that name the reader
+#: or the helper's constant outside any loader call and load another script.
 PLANTED_FINE = {
     "loads_another_script": (
         "import importlib.util\n"
@@ -1907,6 +1998,18 @@ PLANTED_FINE = {
         "    '''Loads scripts/_ci_matrix.py.'''\n"
         "    return importlib.util.spec_from_file_location('other', where)\n"
     ),
+    "names_the_reader_and_loads_another_script": (
+        "import importlib.util\n"
+        "import sys\n"
+        "sys.modules.pop('_ash_ci_matrix', None)\n"
+        "spec = importlib.util.spec_from_file_location('other', where)\n"
+    ),
+    "imports_the_helpers_name_and_loads_another_script": (
+        "import importlib.util\n"
+        "from tests.utils.ci_matrix_loader import CI_MATRIX_NAME\n"
+        "assert CI_MATRIX_NAME\n"
+        "spec = importlib.util.spec_from_file_location(name, ROOT / relative)\n"
+    ),
 }
 
 
@@ -1917,7 +2020,12 @@ def checkout_loaders() -> dict[str, list[int]]:
 
 
 class TestTheByPathLoader:
-    """tests/utils/ci_matrix_loader.py is the one place a test loads the reader."""
+    """tests/utils/ci_matrix_loader.py is the one place a test loads the reader.
+
+    The scan below holds that to the loads it reads: a call of spec_from_file_location,
+    SourceFileLoader, runpy.run_path or import_module that is given the reader, and an
+    import of its module name. A load by another route, such as an exec of its source,
+    is not read."""
 
     def test_a_module_that_fails_to_load_is_not_left_in_sys_modules(self, tmp_path):
         from tests.utils.ci_matrix_loader import load_by_path
