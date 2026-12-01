@@ -52,6 +52,7 @@ from typer.testing import CliRunner
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.cli.main import app
 from automated_security_helper.config.default_config import get_default_config
+from automated_security_helper.core import scanner_selection
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
 from automated_security_helper.core.enums import ExecutionPhase, RunMode
 from automated_security_helper.core.exceptions import ScannerSelectionError
@@ -81,15 +82,25 @@ MARKER = "--require-scanner-selection"
 #: The inclusion flags a scan inside can be handed.
 SELECTION_FLAGS = ("--scanners", "--only-scanners", "--add-scanners")
 
+#: The variables that say a scan runs for a host: the image sets the first for every
+#: scan it runs (its Dockerfile's ENV), and the Nix launcher sets the second for the
+#: scan inside its shell. A scan reads ``ASH_OUTER_SELECTION_FLAG`` only when one is
+#: set, so each replay below sets the one its host sets.
+IN_CONTAINER = "ASH_IN_CONTAINER"
+INSIDE: Dict[str, Tuple[str, str]] = {
+    "a-container": (IN_CONTAINER, "YES"),
+    "a-nix-shell": (nix.ASH_IN_NIX_ENV_VAR, "1"),
+}
+
 #: What the host sets for the scan inside to run at all, which a replay in this
-#: process cannot take and no selection reads.
+#: process cannot take and no selection reads. ``ASH_IN_NIX`` is not here: the scan
+#: inside reads the flag only beside it, so the shell's replay takes it.
 _PLUMBING = frozenset(
     {
         "ASH_ACTUAL_SOURCE_DIR",
         "ASH_ACTUAL_OUTPUT_DIR",
         "ASH_ALLOW_IN_TREE_TOOLS",
         "ASH_DEBUG",
-        "ASH_IN_NIX",
         "ASH_NIX_OUTER_PYTHONPATH",
         "ASH_OFFLINE",
         "ASH_OUTER_RUN_ID",
@@ -178,7 +189,12 @@ def _here(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
-    for name in ("ASH_CONFIG", "ASH_SCANNERS", OUTER_SELECTION_FLAG):
+    for name in (
+        "ASH_CONFIG",
+        "ASH_SCANNERS",
+        OUTER_SELECTION_FLAG,
+        *(name for name, _value in INSIDE.values()),
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -300,6 +316,8 @@ def _crossed_into_the_container(run: List[str]) -> _Crossed:
         name, _, value = run[i + 1].partition("=")
         if name.startswith("ASH_") and name not in _PLUMBING:
             environment[name] = value
+    # Not handed by an option: the image sets it for every scan it runs.
+    environment[IN_CONTAINER] = "YES"
     return _Crossed(argv=run[start + 1 :], environment=environment)
 
 
@@ -679,9 +697,14 @@ def test_the_skipped_row_inside_names_the_flag_the_host_was_given(
         pytest.param({}, "--only-scanners", "cli", id="control-no-inclusion-flag"),
     ],
 )
+@pytest.mark.parametrize("inside", sorted(INSIDE))
 def test_the_scan_inside_names_the_flag_it_is_handed(
-    tmp_path, monkeypatch, lists, handed, origin
+    tmp_path, monkeypatch, inside, lists, handed, origin
 ):
+    """Inside a container and inside a Nix shell, the two places a host starts a scan
+    and hands it the flag."""
+    name, value = INSIDE[inside]
+    monkeypatch.setenv(name, value)
     if handed is not None:
         monkeypatch.setenv(OUTER_SELECTION_FLAG, handed)
     opts = ras.ScanOptions(
@@ -713,11 +736,12 @@ def test_the_flag_handed_over_changes_no_scanner_the_scan_selects(
     config = _operator_config(tmp_path)
     lists = {"add_scanners": ["checkov"], "exclude_scanners": []}
 
-    plain = _phase_calls(tmp_path / "plain", monkeypatch, {}, (), config, **lists)
+    inside = {IN_CONTAINER: "YES"}
+    plain = _phase_calls(tmp_path / "plain", monkeypatch, inside, (), config, **lists)
     named = _phase_calls(
         tmp_path / "named",
         monkeypatch,
-        {OUTER_SELECTION_FLAG: handed},
+        {**inside, OUTER_SELECTION_FLAG: handed},
         (),
         config,
         **lists,
@@ -726,3 +750,119 @@ def test_the_flag_handed_over_changes_no_scanner_the_scan_selects(
     assert len(plain) == 1 and len(named) == 1, (plain, named)
     for key in ("enabled_scanners", "excluded_scanners"):
         assert named[0].get(key) == plain[0].get(key), key
+
+
+# ---------------------------------------------------------------------------
+# A scan no host started reads no flag from its environment
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("lists", "handed", "origin"),
+    [
+        pytest.param(
+            {"scanners": ["checkov"]},
+            "--only-scanners",
+            "cli",
+            id="folded-names-beside-a-left-over-only-scanners",
+        ),
+        pytest.param(
+            {"scanners": ["checkov"]},
+            "--add-scanners",
+            "cli",
+            id="folded-names-beside-a-left-over-add-scanners",
+        ),
+        pytest.param(
+            {"add_scanners": ["checkov"]},
+            "--scanners",
+            "cli-add",
+            id="added-names-beside-a-left-over-scanners",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "markers",
+    [
+        pytest.param({}, id="no-marker"),
+        pytest.param({IN_CONTAINER: "NO"}, id="a-container-marker-that-says-no"),
+        pytest.param({nix.ASH_IN_NIX_ENV_VAR: "0"}, id="a-nix-marker-that-says-no"),
+        pytest.param({IN_CONTAINER: ""}, id="an-empty-container-marker"),
+    ],
+)
+def test_a_scan_no_host_started_ignores_a_flag_left_in_its_environment(
+    tmp_path, monkeypatch, markers, lists, handed, origin
+):
+    """The variable is the host's note to the scan it starts. An operator's shell or a
+    CI job can hold one (an export, a value copied from a log), and a scan that no
+    host started names the flag it was given, as it did before the variable existed."""
+    for name, value in markers.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(OUTER_SELECTION_FLAG, handed)
+    opts = ras.ScanOptions(
+        source_dir=tmp_path / "src", output_dir=tmp_path / "out", **lists
+    )
+
+    assert ras._selection_origin(opts) == origin
+
+
+@pytest.mark.parametrize(
+    ("spelling", "left_over", "named"),
+    [
+        pytest.param(
+            "add-scanners",
+            "--scanners",
+            "--add-scanners",
+            id="add-scanners-beside-a-left-over-scanners",
+        ),
+        pytest.param(
+            "scanners",
+            "--add-scanners",
+            "--scanners",
+            id="scanners-beside-a-left-over-add-scanners",
+        ),
+        pytest.param(
+            "scanners",
+            "--only-scanners",
+            "--scanners",
+            id="scanners-beside-a-left-over-only-scanners",
+        ),
+    ],
+)
+def test_a_local_scan_names_its_own_flag_whatever_the_operators_shell_exports(
+    tmp_path, monkeypatch, spelling, left_over, named
+):
+    """The whole local command, ``ash scan fs src`` with an inclusion flag, under an
+    exported ``ASH_OUTER_SELECTION_FLAG`` naming another one: the SKIPPED reason and
+    both refusals the scan phase is handed name the flag the operator typed."""
+    monkeypatch.setenv(OUTER_SELECTION_FLAG, left_over)
+    spy = _PhaseSpy()
+
+    with patch.object(ScanPhase, "_execute_phase", spy.as_method()):
+        result = _invoke(monkeypatch, spelling, "local", None)
+
+    origins = [call.get("selection_origin") for call in spy.calls]
+    _assert_names(origins, named, result.output)
+
+
+@pytest.mark.parametrize("inside", sorted(INSIDE))
+@pytest.mark.parametrize("spelling", ["yes", "True", "1"])
+def test_a_marker_is_read_as_the_rest_of_ash_reads_it(
+    tmp_path, monkeypatch, inside, spelling
+):
+    """Control: ``yes``, ``true`` and ``1`` in any case say a host started the scan, as
+    they do wherever else ASH reads these two variables."""
+    monkeypatch.setenv(INSIDE[inside][0], spelling)
+    monkeypatch.setenv(OUTER_SELECTION_FLAG, "--only-scanners")
+    opts = ras.ScanOptions(
+        source_dir=tmp_path / "src",
+        output_dir=tmp_path / "out",
+        scanners=["checkov"],
+    )
+
+    assert ras._selection_origin(opts) == "cli-only"
+
+
+def test_the_host_scan_markers_are_the_ones_the_image_and_the_nix_launcher_set():
+    """The selection reads the markers by name and cannot import the Nix runner, which
+    imports it; this keeps the two spellings one."""
+    assert scanner_selection.HOST_SCAN_MARKERS == (IN_CONTAINER, nix.ASH_IN_NIX_ENV_VAR)

@@ -41,7 +41,12 @@ import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
-from automated_security_helper.core.enums import ExecutionPhase, ExecutionStrategy
+from automated_security_helper.core.enums import (
+    AshLogLevel,
+    ExecutionPhase,
+    ExecutionStrategy,
+    ExportFormat,
+)
 from automated_security_helper.interactions.run_ash_container import (
     _assemble_run_command,
 )
@@ -245,6 +250,96 @@ class TestRunCommandAssembly:
             existing_results=(out / "ash_aggregated_results.json").as_posix(),
         )
         assert "--use-existing" in command[command.index("fs") :]
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            pytest.param(
+                {"scanners": ["bandit"], "add_scanners": ["semgrep"]},
+                id="legacy-and-added-names",
+            ),
+            pytest.param({"only_scanners": ["checkov"]}, id="only-names"),
+        ],
+    )
+    def test_the_workspace_subject_reads_every_option_the_container_is_given(
+        self, tmp_path, monkeypatch, selection
+    ):
+        """The tests above spell the command out; this one hands it to the command that
+        runs inside the container, so an option the subject does not take is an error
+        here and not a container that ends in a usage error after the image was built.
+        Every option the command can carry is set, no shard among them: the host
+        refuses a shard for a workspace before it builds a command
+        (test_a_workspace_scan_refuses_a_shard_in_every_mode.py), and the subject has
+        no such option. The saved results, which are set, are left out of the command
+        by the builder."""
+        import typer
+
+        from automated_security_helper.cli.main import app
+
+        monkeypatch.delenv("ASH_CONFIG", raising=False)
+        monkeypatch.delenv("ASH_SCANNERS", raising=False)
+        out = tmp_path / "out"
+        policy = tmp_path / "policy.yaml"
+        policy.write_text("{}\n", encoding="utf-8")
+        operator = tmp_path.parent / f"{tmp_path.name}-operator"
+        operator.mkdir()
+        config = operator / "ash.yaml"
+        config.write_text("project_name: t\n", encoding="utf-8")
+        command = _run_command(
+            tmp_path,
+            out,
+            workspace_relative_file="dev.code-workspace",
+            workspace_config=policy.as_posix(),
+            allow_missing_projects=True,
+            config=config.as_posix(),
+            config_overrides=["a=1", "b=2"],
+            existing_results=(out / "ash_aggregated_results.json").as_posix(),
+            ash_plugin_modules=["a_plugin.module"],
+            exclude_scanners=["grype"],
+            output_formats=[ExportFormat.SARIF],
+            phases=[ExecutionPhase.SCAN, ExecutionPhase.REPORT],
+            strategy=ExecutionStrategy.SEQUENTIAL,
+            quiet=True,
+            verbose=True,
+            debug=True,
+            simple=True,
+            log_level=AshLogLevel.ERROR,
+            python_based_plugins_only=True,
+            cleanup=True,
+            inspect=True,
+            fail_on_findings=True,
+            fail_on_incomplete_scanners=True,
+            ignore_suppressions=True,
+            min_severity="HIGH",
+            require_scanner_selection="a-config-file",
+            **selection,
+        )
+
+        index = command.index("workspace")
+        assert command[index - 1 : index + 2] == [
+            "scan",
+            "workspace",
+            "/src/dev.code-workspace",
+        ]
+        assert "--use-existing" not in command
+        assert "--shard-index" not in command and "--shard-count" not in command
+        subject = typer.main.get_command(app).commands["scan"].commands["workspace"]
+        parsed = subject.make_context(
+            "workspace", command[index + 1 :], resilient_parsing=False
+        ).params
+
+        assert parsed["file"] == "/src/dev.code-workspace"
+        assert parsed["output_dir"] == "/out"
+        assert parsed["allow_missing_projects"] is True
+        assert (
+            parsed["workspace_config"]
+            == command[command.index("--workspace-config") + 1]
+        )
+        assert list(parsed["config_overrides"]) == ["a=1", "b=2"]
+        assert list(parsed["exclude_scanners"]) == ["grype"]
+        assert parsed["quiet"] is True
+        assert parsed["fail_on_incomplete_scanners"] is True
+        assert "shard_index" not in parsed and "shard_count" not in parsed
 
 
 class TestOutsideRootIsRefusedBeforeAnyContainerStarts:

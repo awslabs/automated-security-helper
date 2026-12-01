@@ -8,11 +8,15 @@ workspace scan) whatever spelling started it, and an ASH before 3.9 has neither:
 command line rejects the subject with a usage error, after the whole image was built
 for it. A ``--ash-revision-to-install`` shaped like a release tag before v3.9.0 tells
 the host so before anything is built, so the scan is refused then, with exit 3 and the
-pin named, and no runner command is started. A build that runs no scan (``--no-run``,
-``ash container build --no-run``) takes any revision, and ``--no-build`` installs
-none, so neither is refused. A branch, a full commit id, ``LOCAL`` and a version
-without the ``v`` of a release tag are not judged: only their build says which ASH
-they hold.
+pin named, and no runner command is started. So is a bare major version such as
+``v3``, the retired floating tag of that release line, which reads as the first release
+of its line: ``v3`` and ``v2`` are refused and ``v4`` is not. The container module
+refuses the same pin to a caller that does not come through the scan command, and the
+message names ``--no-run``, the way to build the pinned image without a scan. A build
+that runs no scan (``--no-run``, ``ash container build --no-run``) takes any revision,
+and ``--no-build`` installs none, so neither is refused. A branch, a full commit id,
+``LOCAL`` and a version without the ``v`` of a release tag are not judged: only their
+build says which ASH they hold.
 
 An image built from such a revision that rejects the command still ends at the usage
 error of the scan inside (exit 2 with no results file, reported as exit 3). That
@@ -35,6 +39,7 @@ from automated_security_helper.cli.scan_group import ScanTyperGroup
 from automated_security_helper.core.enums import RunMode
 from automated_security_helper.interactions import run_ash_container as rac
 from automated_security_helper.interactions import run_ash_scan as ras
+from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.subprocess_utils import create_completed_process
 from automated_security_helper.workspace.plan import WorkspacePlan
 
@@ -69,7 +74,8 @@ def _refusal(revision: str) -> str:
         f"--ash-revision-to-install {revision} installs an ASH older than 3.9, which "
         "cannot run the command this ASH starts in the container: `ash scan fs`, or "
         "`ash scan workspace` for a workspace scan. Leave the option out to build the "
-        "image from this ASH, or pin a revision from this ASH's release line."
+        "image from this ASH, pin a revision from this ASH's release line, or add "
+        "--no-run to build the pinned image without scanning in it."
     )
 
 
@@ -145,6 +151,9 @@ def commands(monkeypatch, tmp_path) -> List[List[str]]:
     assets.mkdir()
     (assets / "Dockerfile").write_text("FROM scratch AS non-root\n", encoding="utf-8")
     monkeypatch.setattr(rac, "ASH_ASSETS_DIR", assets)
+    # Not the host's: a non-root stage built as UID 0 is refused before the build.
+    monkeypatch.setattr(subprocess_utils, "get_host_uid", lambda: 1000)
+    monkeypatch.setattr(subprocess_utils, "get_host_gid", lambda: 1000)
     monkeypatch.setattr(rac, "_runner_supports_buildx", lambda _runner: False)
     monkeypatch.setattr(rac, "run_cmd_direct", record)
     return seen
@@ -157,6 +166,8 @@ def commands(monkeypatch, tmp_path) -> List[List[str]]:
         pytest.param("v3.8.0", id="v3.8.0"),
         pytest.param("v3.0.0-beta", id="a-pre-release-of-an-older-line"),
         pytest.param("v2.0.0", id="an-older-major"),
+        pytest.param("v3", id="the-retired-floating-major-tag"),
+        pytest.param("v2", id="an-older-floating-major-tag"),
     ],
 )
 def test_a_scan_pinned_to_a_release_tag_before_3_9_is_refused_before_the_build(
@@ -191,12 +202,17 @@ def test_a_scan_pinned_to_v3_8_0_starts_no_runner_command(commands):
         pytest.param("release/v3.8.0", id="a-branch-whose-name-holds-a-tag"),
         pytest.param("3.8.0", id="a-version-without-the-v"),
         pytest.param(COMMIT, id="a-full-commit-id"),
+        pytest.param("v4", id="a-later-floating-major-tag"),
+        pytest.param("v10", id="a-floating-major-tag-compared-as-a-number"),
+        pytest.param("v" + "9" * 5000, id="a-number-too-long-to-be-a-tag"),
     ],
 )
 def test_any_other_revision_goes_on_to_the_build(revision, container_calls):
-    """Control: only a release tag before v3.9.0 is judged. A tag is compared as
-    numbers, a pre-release keeps the line of its release, and neither a name that
-    only holds a tag nor a version without the ``v`` of ASH's release tags is one."""
+    """Control: only a release tag before v3.9.0, or the floating major tag of an
+    earlier line, is judged. A tag is compared as numbers, a pre-release keeps the
+    line of its release, and neither a name that only holds a tag nor a version
+    without the ``v`` of ASH's release tags is one. A number too long to be read as
+    a version is not judged either, and does not stop the scan with a traceback."""
     result = _invoke(*_SCAN_FS, "--ash-revision-to-install", revision)
 
     [call] = container_calls
@@ -299,6 +315,97 @@ def test_a_workspace_scan_pinned_before_3_9_is_refused_too(
     assert ended.value.code == 3
     assert container_calls == [], "the scan went on to build the image and run it"
     assert _refusal("v3.8.0") in _words(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    ("revision", "line"),
+    [
+        pytest.param("v3.9.0", (3, 9), id="a-release-tag"),
+        pytest.param("v3.10.2", (3, 10), id="a-minor-compared-as-a-number"),
+        pytest.param("v3.9.0-rc1", (3, 9), id="a-pre-release-keeps-its-release-line"),
+        pytest.param("v3", (3, 0), id="the-retired-floating-major-tag"),
+        pytest.param("v2", (2, 0), id="an-older-floating-major-tag"),
+        pytest.param("v4", (4, 0), id="a-later-floating-major-tag"),
+        pytest.param("v10", (10, 0), id="a-floating-major-tag-compared-as-a-number"),
+        pytest.param("3", None, id="a-major-without-the-v"),
+        pytest.param("v", None, id="a-v-alone"),
+        pytest.param("v3x", None, id="a-major-and-a-suffix"),
+        pytest.param("v3.x", None, id="a-major-and-a-word"),
+        pytest.param("main", None, id="a-branch"),
+        pytest.param("LOCAL", None, id="LOCAL"),
+        pytest.param(COMMIT, None, id="a-full-commit-id"),
+        pytest.param("v12345", None, id="a-major-of-five-digits"),
+        pytest.param("v" + "9" * 5000, None, id="a-number-too-long-to-be-a-tag"),
+    ],
+)
+def test_the_release_line_a_revision_names(revision, line):
+    """The line a pin is judged by: a release tag's own, and for a bare major version
+    the first release of that line. Anything else names none, and is not judged."""
+    assert rac._release_line(revision) == line
+
+
+@pytest.mark.parametrize(
+    ("build", "run", "revision", "refused"),
+    [
+        pytest.param(True, True, "v3.8.0", True, id="a-build-that-scans"),
+        pytest.param(True, True, "v3", True, id="a-floating-major-before-the-line"),
+        pytest.param(True, False, "v3.8.0", False, id="a-build-with-no-run"),
+        pytest.param(False, True, "v3.8.0", False, id="a-run-with-no-build"),
+        pytest.param(True, True, "v3.9.0", False, id="the-first-release-with-subjects"),
+        pytest.param(True, True, "v4", False, id="a-later-floating-major"),
+        pytest.param(True, True, None, False, id="no-pin"),
+    ],
+)
+def test_the_revision_refusal_judges_only_a_build_that_scans(
+    build, run, revision, refused
+):
+    refusal = rac.container_revision_refusal(
+        build=build, run=run, ash_revision_to_install=revision
+    )
+
+    if not refused:
+        assert refusal is None
+        return
+    assert refusal is not None
+    code, message = refusal
+    assert code == 3
+    assert message == _refusal(revision)
+    assert "--no-run" in message
+
+
+def test_a_container_run_pinned_before_3_9_is_refused_by_the_container_module(
+    commands, capsys
+):
+    """A caller that reaches the container module without the scan command (a library
+    call, a tool that starts the container itself) is refused the way the scan
+    command is: nothing is built, and the result says no container was started."""
+    result = rac.run_ash_container(
+        source_dir="src",
+        output_dir="out",
+        build=True,
+        run=True,
+        ash_revision_to_install="v3.8.0",
+    )
+
+    assert result.returncode == 3
+    assert rac.container_was_started(result) is False
+    assert commands == [], "a runner command was started for a pin that cannot scan"
+    assert _refusal("v3.8.0") in _words(capsys.readouterr().out)
+
+
+def test_a_container_build_pinned_before_3_9_with_no_run_is_taken_by_the_module(
+    commands, capsys
+):
+    """Control: ``run=False`` builds the image and starts nothing in it, so the pin is
+    taken and the one runner command is the build."""
+    result = rac.run_ash_container(
+        build=True, run=False, ash_revision_to_install="v3.8.0"
+    )
+
+    assert result.returncode == 0
+    assert rac.container_was_started(result) is True
+    assert len(commands) == 1 and "build" in commands[0], commands
+    assert "installs an ASH older than" not in _words(capsys.readouterr().out)
 
 
 #: The command the stand-in container was given: the subject an ASH before 3.9
