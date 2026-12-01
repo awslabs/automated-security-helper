@@ -1303,13 +1303,17 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         # apply it to the copy). The refusal below and the copy loop both read this
         # list, so the refusal counts what the loop copies, and they cannot disagree.
         # The switch is read from the config at the call, the shape every scan-set
-        # consumer passes (tests/unit/utils/test_scan_set_ignore_file_switch.py).
+        # consumer passes (tests/unit/utils/test_scan_set_ignore_file_switch.py reads
+        # the call's own argument, so a local name does not stand in for it). The copy
+        # loop reads it again below, for the .gitignore it skips.
         honor_gitignore = honors_ignore_files(getattr(self.context, "config", None))
         listed = list(
             scan_set(
                 source=str(root),
                 output=str(context_output_dir),
-                honor_ignore_files=honor_gitignore,
+                honor_ignore_files=honors_ignore_files(
+                    getattr(self.context, "config", None)
+                ),
                 run_id=getattr(self.context, "run_id", None),
                 workspace_output_dir=getattr(
                     self.context, "workspace_output_dir", None

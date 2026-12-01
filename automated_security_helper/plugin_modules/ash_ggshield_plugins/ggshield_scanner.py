@@ -55,6 +55,9 @@ ggshield skipping ``.git`` or a link by its own defaults.
 * Whole run: the files of the run's scan set, so a file that a ``.gitignore`` or
   ``.ignore`` file leaves out is not copied. An entry of the recorded list that is
   not a file below the source, once it is resolved, is dropped (``_scan_set_names``).
+  An entry that ASH cannot inspect (its link check or its resolve fails, with a
+  permission error, say) is not dropped: ASH cannot tell what it names, so it is
+  recorded as not evaluated, which makes the row ``ERROR`` naming it.
 * ``--mode precommit --staged``: the staged files the scan set keeps, and no
   other. The copy holds the working-tree copy of each staged file the scan set
   keeps. Under the pre-commit framework, which stashes unstaged changes around the
@@ -73,7 +76,9 @@ ggshield skipping ``.git`` or a link by its own defaults.
   link), ggshield is not started and the row is graded SKIPPED, as snyk-code's is.
   A file that was refused or could not be copied is another case: when none could
   be copied the run is refused, naming the cause, since a partial scan must not
-  read as a complete one.
+  read as a complete one. So is a scan set entry that could not be inspected: when
+  no file is left to send and at least one entry could not be inspected, the run is
+  refused, naming the number of entries, and the row is not graded SKIPPED.
 * The copy is made in the scanner run's own directory (``utils/tool_config_dir``),
   which the sandbox lets ggshield read and which is removed when the run ends. The
   run is refused when that directory is inside the scanned tree or the output
@@ -340,6 +345,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     SarifReport,
 )
 from automated_security_helper.utils import link_exclusions
+from automated_security_helper.utils.display_text import escape_controls
 from automated_security_helper.utils.link_exclusions import (
     link_refusal_text,
     links_leaving_target,
@@ -936,7 +942,8 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
 
         ggshield walks the converted target itself. A source target is given a copy
         of the files ASH may send, and a run with none of them is graded SKIPPED by
-        ``scan``, which records its own reason for it.
+        ``scan``, which records its own reason for it, unless a scan set entry could
+        not be inspected: that run is refused (``_files_to_send``).
         """
         return None
 
@@ -1166,7 +1173,7 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             arguments.append(f"--exclude={pattern}")
         return arguments
 
-    def _scan_set_names(self, root: Path) -> Set[str]:
+    def _scan_set_names(self, root: Path) -> Tuple[Set[str], int]:
         """The files of the run's scan set below ``root``, as ``/``-joined names below it.
 
         The list is read as the template reads it for a staged scope
@@ -1176,14 +1183,28 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         a checkout reached through a link is read as the same tree. An entry that is
         not a file of the tree is dropped, and so is not copied: one outside it (the
         recorded list is read back as it was written, and a lexical comparison read
-        ``../outside`` as below the root), one that ``os.path.relpath`` cannot make
-        relative (another drive on Windows, an empty name) and one that cannot be
-        resolved.
+        ``../outside`` as below the root) and one that ``os.path.relpath`` cannot make
+        relative (another drive on Windows, an empty name). Neither is a file ASH could
+        send, so neither is recorded.
 
         An entry that is itself a link is left out before it is resolved: resolving it
         names the file it leads to, and that file is copied under its own name only when
         the scan set keeps it, so a link to a file an ignore file leaves out does not
         carry that file into the copy.
+
+        An entry that cannot be inspected is another case: its link check or its resolve
+        raised an ``OSError`` (a permission error, say) or a ``RuntimeError`` (a link
+        loop, on the Pythons that raise it from ``resolve``). The scan set says ASH
+        scans it and ASH could not tell what it names, so it is not dropped unseen: it
+        is recorded as not evaluated, under the name it would have had below the
+        source, which makes the row ``ERROR`` naming it. It is counted apart from the
+        entries that are dropped.
+
+        Returns:
+            The names of the files of the tree that the scan set holds, and the number
+            of entries that could not be inspected. A run left with no file and at
+            least one such entry did not find an empty scan set, and ``_files_to_send``
+            refuses it.
 
         Raises:
             ScanSetUnreadableError: The list could not be read or built. ggshield is not
@@ -1196,26 +1217,46 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         resolved_root = Path(root).resolve()
         names: Set[str] = set()
         dropped = 0
+        uninspected = 0
         for entry in scan_set_of(self.context):
+            relative: Optional[str] = None
             try:
-                rebased = resolved_source / os.path.relpath(entry, source_text)
+                relative = os.path.relpath(entry, source_text)
+                rebased = resolved_source / relative
                 if rebased.is_symlink():
                     # Resolving a link would name the file it leads to, which is
                     # sent under its own name only when the scan set keeps it.
                     continue
                 resolved = rebased.resolve()
                 names.add(resolved.relative_to(resolved_root).as_posix())
-            except (ValueError, OSError, RuntimeError):
-                # RuntimeError: a link loop, on the Pythons that raise it from
-                # ``resolve``. No file of the tree sits at such a name.
+            except ValueError:
+                # Not a file of the tree: outside the root, on another drive, or no
+                # name at all. ASH has no file to send under such a name, so nothing
+                # is recorded for it.
                 dropped += 1
+            except (OSError, RuntimeError):
+                # RuntimeError: a link loop, on the Pythons that raise it from
+                # ``resolve``. The scan set says ASH scans this entry and ASH could
+                # not tell what it is, so it is recorded and not dropped. Only when
+                # ``os.path.relpath`` itself failed is there no name to record.
+                if relative is None:
+                    dropped += 1
+                else:
+                    uninspected += 1
+                    self.record_unevaluated_target(Path(relative).as_posix())
         if dropped:
             self._plugin_log(
                 "Not copied: scan set entries that are not files below the scanned "
                 f"directory ({dropped}).",
                 level=logging.DEBUG,
             )
-        return names
+        if uninspected:
+            self._plugin_log(
+                "Not copied: scan set entries that could not be inspected, each "
+                f"recorded as not evaluated ({uninspected}).",
+                level=logging.WARNING,
+            )
+        return names, uninspected
 
     def _files_to_send(
         self, target: Path, target_type: TargetType
@@ -1235,27 +1276,41 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         * otherwise the files of the scan set.
 
         The list can be empty: nothing is left to send, and the run is graded SKIPPED
-        (``scan``).
+        (``scan``), unless a scan set entry could not be inspected
+        (``_scan_set_names``). The list is then empty because ASH could not tell what
+        the entry is, and not because the scan set held no file, so the run is refused.
 
         Raises:
             ScanSetUnreadableError: The scan set could not be read.
+            ScannerError: No file is left to send and at least one entry of the scan
+                set could not be inspected. ggshield is not started, and the run is
+                not graded SKIPPED as one that held no file is.
         """
         if target_type != TargetType.SOURCE:
             return None
         root = Path(target)
         staged = self._staged_scope_paths(root, target_type)
-        allowed = self._scan_set_names(root)
-        if staged is not None:
+        allowed, uninspected = self._scan_set_names(root)
+        if staged is None:
+            names = sorted(allowed)
+        else:
             # The template drops a staged file the scan set leaves out, but reads a scan
             # set it cannot read as leaving nothing out. The list is read here too, and
             # a list that cannot be read refuses the run, so no staged file is given
             # on a guess about what ASH was told to leave out.
-            return sorted(
+            names = sorted(
                 name
                 for name in (path.relative_to(root).as_posix() for path in staged)
                 if name in allowed
             )
-        return sorted(allowed)
+        if not names and uninspected:
+            noun = "entry" if uninspected == 1 else "entries"
+            raise ScannerError(
+                f"Not running ggshield on {escape_controls(root.as_posix())}: "
+                f"{uninspected} scan set {noun} could not be inspected and no file is "
+                "left to send (ggshield was not started)."
+            )
+        return names
 
     def _make_copy_root(self, target: Path) -> Path:
         """A new empty directory for the copy, held for this run, outside the tree.
@@ -1491,7 +1546,8 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         the template wraps whatever it is given into a failure. ``_nothing_to_send``
         tells ``scan`` that this one is not: nothing was evaluated and no file failed to
         be, so the row is SKIPPED with this reason, as snyk-code's is for the same case.
-        A run in which a file was refused or could not be copied never gets here.
+        A run in which a file was refused or could not be copied, or a scan set entry
+        could not be inspected, never gets here.
         """
         reason = (
             f"{self.__class__.__name__} was skipped: no file is left to send, because "

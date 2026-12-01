@@ -28,7 +28,7 @@ export GITGUARDIAN_API_KEY=<your key>
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_ggshield_plugins --config-overrides 'scanners.ggshield.enabled=true'
 ```
 
-Without `GITGUARDIAN_API_KEY` the scanner is reported as unavailable, with a message naming the variable. ASH does not read the credentials `ggshield auth login` stores. Under `ASH_OFFLINE` the scanner is skipped. ASH refuses to run it when ASH's own output directory is inside the scanned tree, when `global_settings.ignore_paths` is set (also under `--ignore-suppressions`), or when the files to send hold a file under an earlier run's `.ash/ash_output` that ASH scans, because ggshield would upload those files. For a source target ggshield is always given a copy of the files ASH may send, never the tree itself.
+Without `GITGUARDIAN_API_KEY` the scanner is reported as unavailable, with a message naming the variable. ASH does not read the credentials `ggshield auth login` stores. Under `ASH_OFFLINE` the scanner is skipped. ASH refuses to run it when ASH's own output directory is inside the scanned tree, when `global_settings.ignore_paths` is set (also under `--ignore-suppressions`), or when the files to send hold a file under an earlier run's `.ash/ash_output` that ASH scans, or a file that git does not list as committed under one that git names, because ggshield would upload those files. For a source target ggshield is always given a copy of the files ASH may send, never the tree itself.
 
 ## Installing the tool
 
