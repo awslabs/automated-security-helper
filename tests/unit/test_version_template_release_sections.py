@@ -341,6 +341,19 @@ PRE_COMMIT_SPANS = [
         "an image you prepared |",
         id="the-cost-beside-a-ci-scan",
     ),
+    pytest.param(
+        "| Scanners | The five in [What the hook runs](#behavior), plus any you add "
+        "with `--scanners` | Every scanner your configuration enables, including the "
+        "ones precommit mode leaves out, such as semgrep, opengrep, grype, trivy, and "
+        "gitleaks |",
+        "| Scanners | The five in [What the hook runs](#behavior), plus any you add "
+        "with `--add-scanners` or `precommit.add_scanners`; `--only-scanners` or "
+        "`precommit.only_scanners` replaces them with the ones it names ([Choosing "
+        "the scanners](#scanner-selection)) | Every scanner your configuration "
+        "enables, including the ones precommit mode leaves out, such as semgrep, "
+        "opengrep, grype, trivy, and gitleaks |",
+        id="the-scanners-beside-a-ci-scan",
+    ),
 ]
 
 

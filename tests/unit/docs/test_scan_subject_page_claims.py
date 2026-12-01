@@ -20,9 +20,11 @@ What is pinned:
   scan, which ``ash scan fs`` refuses; what ``ash scan workspace`` refuses; and the
   workspace file that the page's example names.
 - how-to/migrate-to-scan-subjects.md: the workspace scan without its subject, the three
-  variables that name what a scan scans, the ``--scanners`` row, what that row says
-  ``--add-scanners`` adds to, and the command a container scan gives its image whatever
-  spelling started it, with the pin a scan refuses for it.
+  variables that name what a scan scans, the ``--scanners`` row, which moves it to
+  ``--add-scanners`` because ``--only-scanners`` would replace the default set, what
+  that row says ``--add-scanners`` adds to and ``--only-scanners`` refuses to be
+  combined with, and the command a container scan gives its image whatever spelling
+  started it, with the pin a scan refuses for it.
 """
 
 from __future__ import annotations
@@ -106,8 +108,9 @@ _THE_DIRECTORY_AND_THE_WORKSPACE = (
     "not read the variable)"
 )
 _THE_WORKSPACE_SUBJECT_REFUSES = (
-    "`ash scan workspace` also exits 5 when it is given no file, or an option it does "
-    "not define, such as `--source-dir` or a shard option."
+    "`ash scan workspace` also exits 5 when it is given no file and `ASH_WORKSPACE` is "
+    "not set, or an option it does not define, such as `--source-dir` or a shard "
+    "option."
 )
 
 #: migrate-to-scan-subjects.md: the workspace scan, and the deprecated forms of it.
@@ -141,16 +144,23 @@ _THE_VARIABLES_ARE_TOLD = (
 #: in `--mode precommit` or as the operator's `default_scanners.only`; elsewhere the
 #: names the flag gives are the whole selection.
 _THE_ADD_SCANNERS_SENTENCE = (
-    "`--only-scanners` states the whole selection. `--add-scanners` adds scanners to "
-    "the default set of `--mode precommit`, or to the operator's "
-    "`default_scanners.only`; with neither, the scanners it names are the whole "
-    "selection."
+    "`--add-scanners` selects what `--scanners` did: it adds scanners to the default "
+    "set of `--mode precommit`, or to the operator's `default_scanners.only`; with "
+    "neither, the scanners it names are the whole selection."
+)
+#: migrate-to-scan-subjects.md: what `--only-scanners` does instead.
+_THE_ONLY_SCANNERS_SENTENCE = (
+    "`--only-scanners` states the whole selection instead: it replaces that default "
+    "set and `default_scanners.only`, and it cannot be combined with "
+    "`--add-scanners`, `--scanners` or `ASH_SCANNERS`."
 )
 #: migrate-to-scan-subjects.md: `--scanners`, whose line names no removal release.
 _THE_SCANNERS_ROW = (
     "| `ash scan fs --scanners bandit,semgrep` | "
-    "`ash scan fs --only-scanners bandit,semgrep` | "
+    "`ash scan fs --add-scanners bandit,semgrep` | "
     + _THE_ADD_SCANNERS_SENTENCE
+    + " "
+    + _THE_ONLY_SCANNERS_SENTENCE
     + " `ASH_SCANNERS` is deprecated with `--scanners`. `--scanners` keeps its behavior "
     "and prints one `DeprecationWarning:` line that names no removal release. |"
 )
@@ -526,7 +536,9 @@ def test_the_workspace_subject_takes_no_directory(tmp_path, monkeypatch):
     """exit-codes.md (`ash scan`, code 0; Workspace mode, codes 4 and 5).
 
     ``ash scan workspace`` refuses ``--source-dir``, a shard option and a missing file
-    with 5. It does not read ``ASH_SOURCE_DIR``, so a dry run with the variable set
+    with 5, unless ``ASH_WORKSPACE`` names the file: then the scan runs, as the
+    migration page says it still does, and prints the deprecation line for the
+    variable. It does not read ``ASH_SOURCE_DIR``, so a dry run with that variable set
     still exits 0, while the deprecated ``--workspace`` refuses the same variable with 4.
     """
     assert_on_page(EXIT_CODES, _A_WORKSPACE_DRY_RUN_EXITS_0)
@@ -540,6 +552,8 @@ def test_the_workspace_subject_takes_no_directory(tmp_path, monkeypatch):
     monkeypatch.setenv("ASH_SOURCE_DIR", str(tmp_path))
     dry_run = _invoke(["scan", "workspace", str(workspace), "--dry-run"])
     deprecated = _invoke(["scan", "--workspace", str(workspace), "--dry-run"])
+    monkeypatch.setenv("ASH_WORKSPACE", str(workspace))
+    from_the_variable = _invoke(["scan", "workspace", "--dry-run"])
 
     assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
     assert "--source-dir" in _one_line(refused.output), refused.output
@@ -550,6 +564,13 @@ def test_the_workspace_subject_takes_no_directory(tmp_path, monkeypatch):
     assert dry_run.exit_code == WorkspaceExitCode.SUCCESS, dry_run.output
     assert deprecated.exit_code == WorkspaceExitCode.WORKSPACE_ERROR, deprecated.output
     assert "ASH_SOURCE_DIR" in deprecated.output, deprecated.output
+    # With ASH_WORKSPACE exported the file is the variable's, so no file is no error.
+    assert from_the_variable.exit_code == WorkspaceExitCode.SUCCESS, (
+        from_the_variable.output
+    )
+    assert any(
+        "ASH_WORKSPACE" in line for line in _deprecation_lines(from_the_variable.stderr)
+    ), from_the_variable.stderr
 
 
 @pytest.mark.parametrize(
@@ -748,6 +769,80 @@ def test_add_scanners_adds_to_a_default_set_and_is_the_whole_selection_without_o
     assert set(precommit["enabled_scanners"]) == {"grype", *PRECOMMIT_MODE_SCANNERS}
 
     assert_on_page(MIGRATE, _THE_ADD_SCANNERS_SENTENCE)
+
+
+def test_the_row_moves_scanners_to_add_scanners_and_only_scanners_replaces_the_set(
+    tmp_path, monkeypatch
+):
+    """migrate-to-scan-subjects.md (the ``--scanners`` row, its new spelling).
+
+    ``--add-scanners`` selects what ``--scanners`` did, in precommit mode and beside
+    the operator's ``default_scanners.only``. ``--only-scanners`` replaces both, so a
+    hook moved from ``--scanners semgrep`` to ``--only-scanners semgrep`` stopped
+    running the other five scanners without a word. ``--only-scanners`` is refused
+    beside either additive spelling and beside ``ASH_SCANNERS``. The commands run
+    before the page is read, so a red at the page is the page's alone.
+    """
+    from automated_security_helper.interactions.run_ash_scan import (
+        PRECOMMIT_MODE_SCANNERS,
+    )
+
+    handed = {
+        flag: _selection_handed_to_the_orchestrator(
+            monkeypatch,
+            tmp_path / flag.lstrip("-"),
+            "--mode",
+            "precommit",
+            flag,
+            "semgrep",
+        )
+        for flag in ("--scanners", "--add-scanners", "--only-scanners")
+    }
+    with_the_default_set = {"semgrep", *PRECOMMIT_MODE_SCANNERS}
+    assert set(handed["--scanners"]["enabled_scanners"]) == with_the_default_set
+    assert set(handed["--add-scanners"]["enabled_scanners"]) == with_the_default_set
+    assert list(handed["--only-scanners"]["enabled_scanners"]) == ["semgrep"]
+    # Beside the operator's default_scanners.only, which the orchestrator folds in
+    # after the CLI hands over its layers.
+    operator_only = ["checkov"]
+    beside_it = {
+        flag: handed[flag]["selection_layers"].fold(operator_only, []).names
+        for flag in handed
+    }
+    assert set(beside_it["--scanners"]) == {"semgrep", "checkov"}, beside_it
+    assert set(beside_it["--add-scanners"]) == {"semgrep", "checkov"}, beside_it
+    assert beside_it["--only-scanners"] == ["semgrep"], beside_it
+
+    source = tmp_path / "refused-src"
+    source.mkdir()
+    for extra, environment in (
+        (("--add-scanners", "grype"), {}),
+        (("--scanners", "grype"), {}),
+        ((), {"ASH_SCANNERS": "grype"}),
+    ):
+        with monkeypatch.context() as scoped:
+            for name, value in environment.items():
+                scoped.setenv(name, value)
+            with patch(ORCHESTRATOR_CREATE, side_effect=RuntimeError("stop")) as create:
+                refused = _invoke(
+                    [
+                        "scan",
+                        "fs",
+                        str(source),
+                        "--output-dir",
+                        str(tmp_path / "refused-out"),
+                        "--no-progress",
+                        "--only-scanners",
+                        "bandit",
+                        *extra,
+                    ]
+                )
+        assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
+        assert create.call_count == 0, refused.output
+
+    assert_on_page(MIGRATE, _THE_ADD_SCANNERS_SENTENCE)
+    assert_on_page(MIGRATE, _THE_ONLY_SCANNERS_SENTENCE)
+    assert_on_page(MIGRATE, _THE_SCANNERS_ROW)
 
 
 @pytest.mark.parametrize(

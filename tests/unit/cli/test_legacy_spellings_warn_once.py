@@ -1050,6 +1050,76 @@ def test_a_root_option_a_subject_refuses_is_sent_where_it_runs_without_a_warning
     )
 
 
+@pytest.mark.parametrize(
+    ("words", "subject"),
+    [
+        pytest.param(["fs", "src"], "fs", id="the-directory-subject"),
+        pytest.param(
+            ["workspace", "w.code-workspace"], "workspace", id="the-workspace"
+        ),
+        pytest.param(["--mode", "local", "fs", "src"], "fs", id="after-an-option"),
+        pytest.param(["src"], None, id="no-subject"),
+        pytest.param([], None, id="nothing-after-scan"),
+    ],
+)
+def test_the_scan_group_hands_back_the_subject_it_resolved_with_the_command(
+    words, subject
+):
+    """The options given before ``scan`` are judged against the command that owns them
+    and named by the subject the words name, which the group says in so many words:
+    ``None`` for the form with no subject, where the legacy command runs. Nothing
+    compares one command with another to tell the two apart."""
+    from click import Context
+
+    group = _ROOT.commands["scan"]
+    ctx = Context(group, info_name="scan")
+
+    command, named = group.forwarding_target(ctx, words)
+
+    assert named == subject, (command, named)
+    assert command is (
+        group.commands[subject] if subject else group.legacy_command()
+    ), command
+
+
+def test_the_refusal_names_the_subject_even_when_the_group_has_no_legacy_command(
+    monkeypatch, tmp_path, isolated
+):
+    """``legacy_command`` falls back to ``fs`` when the scan group registers no legacy
+    command, so the command an explicit ``fs`` resolves to is the command the
+    subject-less form runs. With the subject after an option, the refusal of a root
+    option ``fs`` does not take then named ``ash scan``, the form with no subject,
+    where the reader typed ``ash scan --mode local fs``."""
+    from automated_security_helper.cli import scan_group
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    group_init = scan_group.ScanTyperGroup.__init__
+
+    def init_without_a_legacy_command(self, *args, **kwargs):
+        group_init(self, *args, **kwargs)
+        self._legacy = None
+
+    monkeypatch.setattr(
+        scan_group.ScanTyperGroup, "__init__", init_without_a_legacy_command
+    )
+
+    refused = _invoke(
+        [
+            "--workspace-config",
+            str(tmp_path / "policy.yaml"),
+            "scan",
+            "--mode",
+            "local",
+            "fs",
+            "src",
+        ]
+    )
+
+    text = _one_line(refused.output)
+    assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
+    assert "'ash scan fs' does not take --workspace-config" in text, text
+
+
 #: The hidden options of the root that ``ash results report`` does not take. Container
 #: mode passes each to the scan inside the container, and their own refusals tell the
 #: reader to leave them out.

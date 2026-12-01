@@ -25,9 +25,10 @@ What each page has pinned, and where a claim on it is not:
   suppression fields the page tells an agent to record. Not pinned: anything AI-DLC
   itself does (its commands are that project's).
 - express-mode: the idle default and its two settings, the options of ``ash express``
-  and of ``ash scan``, the private socket directory, the environment the daemon keeps
-  and the one marker a request drops. Not pinned: forking, the handshake and the
-  fallback, which need a running daemon.
+  and of ``ash scan``, the private socket directory, the environment the daemon keeps,
+  the one marker a request drops, and where an internal error is named (while the
+  client runs) and where it is not (before the client starts). Not pinned: forking,
+  the handshake and the other fallbacks, which need a running daemon.
 - integrations: what each pre-commit hook runs, the sixteen agent platforms and their
   directories, ``ash-mode`` of the reusable workflow, the three ways to name plugin
   modules, and the AWS reporters the page lists.
@@ -43,6 +44,8 @@ import json
 import os
 import re
 import stat
+import sys
+import types
 from pathlib import Path
 from typing import Dict, List
 
@@ -619,6 +622,80 @@ def test_the_daemon_keeps_the_environment_the_page_lists_and_a_request_drops_one
     scrubbed = runtime.scrubbed_daemon_environment({**kept, **dropped})
     assert scrubbed == kept
     assert runtime.REQUEST_ENV_DENYLIST == frozenset({"ASH_EXPRESS_CHILD"})
+
+
+def test_an_internal_error_is_named_while_the_client_runs_and_not_before_it(
+    monkeypatch, capsys
+):
+    """express-mode.md (Use it; When it falls back cold).
+
+    An ``AttributeError``, ``TypeError``, ``NameError`` or ``AssertionError`` raised
+    while the express client runs is named on stderr on every run, ``--express`` or
+    not, and the scan runs cold. The entrypoint that imports the client answers any
+    exception from the import itself with a cold run and no word, so a failure that
+    stops the client before it starts is silent. The page says the first and the
+    second, not that every internal error is named.
+    """
+    assert_on_page(
+        EXPRESS_PAGE,
+        "the scan silently runs cold (an internal error raised while the express "
+        "client runs is the one exception; see [When it falls back cold](#fallback)).",
+    )
+    assert_on_page(
+        EXPRESS_PAGE,
+        "The one fallback that is reported on every run, with or without `--express`, "
+        "is a defect in ASH's own express code that shows while the client runs: an "
+        "internal error (an `AttributeError`, `TypeError`, `NameError` or "
+        "`AssertionError`) raised there prints one line on stderr naming it as a bug "
+        "in ASH express mode, and the scan still runs cold.",
+    )
+    assert_on_page(
+        EXPRESS_PAGE,
+        "A failure that stops the client before it starts, such as importing the "
+        "express module from a broken install, is not reported: the scan runs cold and "
+        "nothing is printed, even with `--express`.",
+    )
+    from automated_security_helper.cli import entrypoint
+    from automated_security_helper.core import cancellation
+    from automated_security_helper.express import client
+
+    for error in (AttributeError, TypeError, NameError, AssertionError):
+
+        def broken(*_args, _error=error, **_kwargs):
+            raise _error("boom")
+
+        monkeypatch.setattr(client, "_delegated_exit_code", broken)
+        assert client.delegated_exit_code(["scan", "fs", "."], environ={}) is None
+        err = capsys.readouterr().err
+        assert f"internal error ({error.__name__}: boom)" in err, err
+        assert "This is a bug in ASH express mode." in err, err
+
+    class _ABrokenClient(types.ModuleType):
+        """A client that fails on import: any name read from it is a NameError."""
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            raise NameError(name)
+
+    reached: List[bool] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "automated_security_helper.express.client",
+        _ABrokenClient("automated_security_helper.express.client"),
+    )
+    monkeypatch.setattr(cancellation, "install_sigterm_shutdown", lambda: None)
+    monkeypatch.setattr(cancellation, "install_sigint_shutdown", lambda: None)
+    monkeypatch.setattr(
+        "automated_security_helper.cli.main.run_app", lambda: reached.append(True)
+    )
+    monkeypatch.setattr(sys, "argv", ["ash", "scan", "fs", ".", "--express"])
+    capsys.readouterr()
+
+    entrypoint.main()
+
+    assert reached == [True], "the scan did not run cold"
+    assert capsys.readouterr().err == ""
 
 
 # --------------------------------------------------------------------------- #
