@@ -91,9 +91,19 @@ refused archive leaves the destination as it was.
    counts and the central directory's size and offset, as its marker (0xFFFF for a
    count, 0xFFFFFFFF for the size and the offset) or as the value the zip64 end
    record gives, the two forms writers write; one that states anything else is
-   refused, since a reader of the end record alone, as ``zipimport`` before the
-   releases that read the zip64 record is, is handed another directory than the one
-   the scan reads.
+   refused, since readers differ in which of the two records they believe. OpenJDK's
+   ``ZipFile`` reads the directory the end record alone describes when a stated value
+   is neither the marker nor the zip64 value, where zipfile reads the zip64 end
+   record's. ``zipimport`` before 3.13 never reads the zip64 records, or the counts: it
+   starts the directory at the end record less the size the end record states, and
+   takes the difference between that and the offset for bytes before the archive.
+   Given a marker it refuses the archive. Given the real size and offset it starts 76
+   bytes into the real directory, the length of the zip64 end record and its locator,
+   and lists the entries that begin there, which zipfile reads as the end of the entry
+   before or as its comment. An archive that states the size and the offset as values
+   is therefore refused when a central directory entry begins at that byte, since that
+   reader lists an entry the scan never read; bytes there that are no entry list
+   nothing.
    A local header that gives another name (the bytes, or the UTF-8 flag that says how
    they are decoded), compression method, data descriptor flag, CRC-32 or size than
    its central directory entry is refused too, since a reader of the local headers
@@ -287,8 +297,9 @@ _METHOD_NAMES = {
 #: date, CRC-32, compressed size, size, name length and extra field length.
 _LOCAL_HEADER = struct.Struct("<4s5H3L2H")
 _LOCAL_HEADER_SIGNATURE = b"PK\x03\x04"
-#: A central directory entry is 46 bytes before its name, and gives the lengths of its
-#: name, extra field and comment at its 28th byte.
+#: A central directory entry begins with its signature, is 46 bytes before its name, and
+#: gives the lengths of its name, extra field and comment at its 28th byte.
+_CENTRAL_ENTRY_SIGNATURE = b"PK\x01\x02"
 _CENTRAL_ENTRY_SIZE = 46
 _CENTRAL_ENTRY_LENGTHS = struct.Struct("<3H")
 _CENTRAL_ENTRY_LENGTHS_AT = 28
@@ -601,8 +612,10 @@ def _refuse_anything_but_one_zip(
 
     The end record has to end the file with its comment; the central directory has to
     be where the end record (or the zip64 end record) says, as many entries as it
-    counts, none running past it; and the members' local records have to fill the file
-    from byte 0 to the central directory, each local header agreeing with the entry
+    counts, none running past it; where the end record of a zip64 archive states the
+    directory's size and offset as values, no entry may begin where a reader of the end
+    record alone starts the directory; and the members' local records have to fill the
+    file from byte 0 to the central directory, each local header agreeing with the entry
     that lists it (:func:`_local_records`). zipfile opened the archive, so the records
     it read are there to be found the way it found them.
 
@@ -631,8 +644,9 @@ def _refuse_anything_but_one_zip(
     zip64 = _zip64_end_record(handle, end)
     if zip64 is not None:
         # The end record states each of its values as the marker or as the zip64
-        # end record's value, the two forms writers write; a reader of the end
-        # record alone reads another directory when it states anything else.
+        # end record's value, the two forms writers write. A value that is neither
+        # makes OpenJDK's ZipFile read the directory the end record alone describes,
+        # where zipfile reads the zip64 end record's.
         if on_this_disk not in (_ZIP64_COUNT_MARKER, zip64[6]):
             raise _not_a_zip(
                 f"the archive's end record counts {on_this_disk} members on this "
@@ -655,6 +669,27 @@ def _refuse_anything_but_one_zip(
                 f"{directory_offset}, and its zip64 end record places it at byte "
                 f"{zip64[9]}"
             )
+        # Stated as values, which are the zip64 end record's, the size and the offset
+        # start a reader that goes by the end record alone, as zipimport before 3.13
+        # does, at the end record less the size: the length of the zip64 end record and
+        # its locator past where the directory begins. It lists the entries that begin
+        # there, and bytes that are no entry list nothing. zipfile reads those bytes as
+        # part of an entry, its comment for one, so an entry planted there is one that
+        # reader lists and zipfile does not. A marker makes that reader refuse the
+        # archive.
+        if _ZIP64_SIZE_MARKER not in (directory_size, directory_offset):
+            start = end - directory_size
+            if (
+                _read_at(handle, start, len(_CENTRAL_ENTRY_SIGNATURE))
+                == _CENTRAL_ENTRY_SIGNATURE
+            ):
+                raise _not_a_zip(
+                    "the archive's end record states its central directory's size and "
+                    "offset as values, which start a reader of the end record alone at "
+                    f"byte {start}, {start - directory_offset} bytes into the directory "
+                    "its zip64 end record gives, and a central directory entry begins "
+                    "there"
+                )
         on_this_disk, in_all, directory_size, directory_offset = zip64[6:10]
     # zipfile puts the central directory where it lies, before the end records, and
     # takes any difference from where the end record says for bytes the zip was
