@@ -689,6 +689,36 @@ CALLEE_REQUIRING_A_RUNNER = CALLEE.replace(
     "        default: ubuntu-latest\n", "        required: true\n"
 )
 
+#: What the check names the refusal of a runs-on input in a workflow that runs on
+#: another event as well as on a call.
+MIXED_SHAPE = "a runs-on input in a workflow with an event besides workflow_call"
+
+#: Events a reusable workflow can run on besides workflow_call, each as the lines it
+#: adds to the ``on:`` mapping. A run of any of them has no caller, so ``inputs.runner``
+#: there is a dispatch input, or empty.
+OTHER_EVENTS = [
+    pytest.param("  workflow_dispatch: {}\n", id="workflow_dispatch"),
+    pytest.param(
+        "  workflow_dispatch:\n"
+        "    inputs:\n"
+        "      runner:\n"
+        "        type: string\n"
+        "        default: plan9\n",
+        id="workflow_dispatch_with_a_runner_input_of_its_own",
+    ),
+    pytest.param("  push:\n    branches: [main]\n", id="push"),
+    pytest.param("  pull_request: {}\n", id="pull_request"),
+    pytest.param("  schedule:\n    - cron: '0 6 * * 1'\n", id="schedule"),
+]
+
+
+def _also_on(callee: str, events: str) -> str:
+    """``callee`` with ``events``, lines of its ``on:`` mapping, written before its
+    workflow_call."""
+    head = "on:\n  workflow_call:\n"
+    assert callee.startswith(head), callee
+    return callee.replace(head, f"on:\n{events}  workflow_call:\n", 1)
+
 
 def _caller(with_text: str = "") -> dict[str, Any]:
     """A workflow whose job ``call`` calls CALLEE, with the ``with:`` block it is given."""
@@ -1094,8 +1124,9 @@ class TestACallToAReusableWorkflow:
 
     def test_a_required_input_is_read_from_the_calls_of_the_workflow(self):
         """A required input with no default is the label each call passes. The workflow
-        is accepted with its calls, and refused without them as an input with no default
-        is when it is not required. The check of each call reads what it passes."""
+        is accepted with its calls, and refused when they are not given, as an input
+        with no default is when it is not required. The check of each call reads what
+        it passes."""
         callee = ci.parse_workflow(CALLEE_REQUIRING_A_RUNNER)
         job = callee["jobs"]["work"]
         ok = _caller("    with:\n      runner: macos-15\n")
@@ -1237,14 +1268,25 @@ def _repository(
 NO_WITH = _calling("")
 PASSES_THE_RUNNER = _calling(PASSES_A_LABEL)
 
+#: A call of the callee as another repository publishes it: the job's ``uses:`` names a
+#: repository and a ref, so it is no ``./`` call of this one.
+CALLING_A_PUBLISHED_COPY = (
+    "on: push\n"
+    "jobs:\n"
+    "  published:\n"
+    "    uses: octo/repo/.github/workflows/callee.yml@v1\n"
+)
+
 
 class TestARequiredRunnerInputIsTheCallers:
     """A runs-on that reads an input its workflow declares required, with no default,
-    has the label each call of the workflow passes. The workflow is accepted when every
-    call in the repository passes it, and refused when one call leaves the input out
-    and when no call reaches the workflow. Each case builds a repository in a temporary
-    tree and runs the check of each of its workflow files, as the check of this
-    repository's own workflows does."""
+    has the label each call of the workflow passes, in a workflow whose one event is
+    workflow_call. The workflow is accepted when every call in the repository passes
+    it, and refused when one call leaves the input out. With no call in the repository
+    it is accepted with no label: its callers are in other repositories, GitHub refuses
+    a call there that leaves a required input out, and the label is theirs. Each case
+    builds a repository in a temporary tree and runs the check of each of its workflow
+    files, as the check of this repository's own workflows does."""
 
     @pytest.mark.parametrize(
         "callers, first, absent",
@@ -1312,18 +1354,38 @@ class TestARequiredRunnerInputIsTheCallers:
             assert absent not in message
 
     @pytest.mark.parametrize(
-        "callers",
-        [{}, {"plain.yml": PLAIN_WORKFLOW}],
-        ids=["no_other_workflow", "a_workflow_that_calls_nothing"],
+        "callers, labels",
+        [
+            pytest.param({}, {}, id="no_other_workflow"),
+            pytest.param(
+                {"plain.yml": PLAIN_WORKFLOW},
+                {"plain.yml": {"ubuntu-latest"}},
+                id="a_workflow_that_calls_nothing",
+            ),
+            pytest.param(
+                {"docs.yml": CALLING_A_PUBLISHED_COPY},
+                {"docs.yml": set()},
+                id="a_call_to_a_published_copy_of_it",
+            ),
+        ],
     )
-    def test_a_workflow_no_call_reaches_is_refused(self, tmp_path, callers):
+    def test_a_workflow_no_call_reaches_is_accepted_with_no_label(
+        self, tmp_path, callers, labels
+    ):
+        """The repository publishes it to others, whose calls GitHub holds to the
+        required input, and the label is the caller's, not this repository's to read."""
         _repository(tmp_path, callers)
-        with pytest.raises(ci.UnsupportedExpression) as caught:
-            _check_repository(tmp_path)
-        shape = "a required runs-on input in a workflow that no call reaches"
-        assert caught.value.shape == shape
-        assert CALLEE_USES in str(caught.value)
-        assert "inputs.runner" in str(caught.value)
+        assert _check_repository(tmp_path) == {"callee.yml": set(), **labels}
+
+    def test_the_reader_names_no_label_for_a_workflow_no_call_reaches(self):
+        callee = ci.parse_workflow(CALLEE_REQUIRING_A_RUNNER)
+        sites = ci.call_sites({CALLEE_USES: callee})[CALLEE_USES]
+        assert sites.calls == ()
+        assert ci.check_runner_labels(callee, sites=sites) == set()
+        assert ci.runs_on_labels(callee["jobs"]["work"], callee, sites) == set()
+        # The control: with the calls not given, the input has no default to read.
+        with pytest.raises(ci.UnsupportedExpression, match="no string default"):
+            ci.check_runner_labels(callee)
 
     def test_every_call_passing_a_known_label_is_accepted(self, tmp_path):
         callers = {
@@ -1355,6 +1417,104 @@ class TestARequiredRunnerInputIsTheCallers:
         assert "required: true" in callee
         _repository(tmp_path, {}, callee=callee)
         assert _check_repository(tmp_path) == {"callee.yml": {"ubuntu-latest"}}
+
+
+class TestAWorkflowThatRunsWithNoCaller:
+    """A workflow whose one event is workflow_call runs only when a workflow calls it,
+    so the label each call passes, or the default of its input, is the label it runs
+    on. A workflow that another event runs as well, a dispatch, a push or a schedule,
+    also runs with no caller. There ``inputs.<name>`` is a dispatch input, which the
+    check does not read, or empty, so no call's label and no ``workflow_call`` default
+    is the label of that run, and an input its runs-on reads is refused whatever the
+    calls pass."""
+
+    @pytest.mark.parametrize("events", OTHER_EVENTS)
+    def test_a_required_input_every_local_call_passes_is_refused(
+        self, tmp_path, events
+    ):
+        text = _also_on(CALLEE_REQUIRING_A_RUNNER, events)
+        callee = ci.parse_workflow(text)
+        ok = _caller("    with:\n      runner: macos-15\n")
+        sites = ci.call_sites({CALLEE_USES: callee, CALLER_USES: ok})[CALLEE_USES]
+        assert sites.calls, "every call passes the input"
+        for given in (sites, None):
+            with pytest.raises(ci.UnsupportedExpression) as caught:
+                ci.check_runner_labels(callee, sites=given)
+            assert caught.value.shape == MIXED_SHAPE
+        # The same through a repository, as the check of the real workflows runs it.
+        _repository(tmp_path, {"a.yml": PASSES_THE_RUNNER}, callee=text)
+        with pytest.raises(ci.UnsupportedExpression) as caught:
+            _check_repository(tmp_path)
+        assert caught.value.shape == MIXED_SHAPE
+        assert "inputs.runner" in str(caught.value)
+
+    def test_the_order_of_the_events_does_not_matter(self):
+        text = CALLEE_REQUIRING_A_RUNNER.replace(
+            "jobs:\n", "  push:\n    branches: [main]\njobs:\n", 1
+        )
+        callee = ci.parse_workflow(text)
+        assert list(ci.triggers(callee)) == ["workflow_call", "push"]
+        ok = _caller("    with:\n      runner: macos-15\n")
+        sites = ci.call_sites({CALLEE_USES: callee, CALLER_USES: ok})[CALLEE_USES]
+        assert sites.calls, "every call passes the input"
+        with pytest.raises(ci.UnsupportedExpression) as caught:
+            ci.check_runner_labels(callee, sites=sites)
+        assert caught.value.shape == MIXED_SHAPE
+
+    @pytest.mark.parametrize("events", OTHER_EVENTS)
+    def test_a_default_is_not_the_label_of_a_run_that_no_call_made(self, events):
+        """The default is the value of a call that leaves the input out."""
+        callee = ci.parse_workflow(_also_on(CALLEE, events))
+        job = callee["jobs"]["work"]
+        runner = callee["on"]["workflow_call"]["inputs"]["runner"]
+        assert runner["default"] == "ubuntu-latest"
+        with pytest.raises(ci.UnsupportedExpression) as caught:
+            ci.check_runner_labels(callee)
+        assert caught.value.shape == MIXED_SHAPE
+        with pytest.raises(ci.UnsupportedExpression) as caught:
+            ci.runs_on_labels(job, callee)
+        assert caught.value.shape == MIXED_SHAPE
+        with pytest.raises(ci.UnsupportedExpression) as caught:
+            ci.runs_on(job, {}, callee)
+        assert caught.value.shape == MIXED_SHAPE
+        # The control: with workflow_call alone, the default is the label.
+        alone = ci.parse_workflow(CALLEE)
+        assert ci.check_runner_labels(alone) == {"ubuntu-latest"}
+        assert ci.runs_on(alone["jobs"]["work"], {}, alone) == "ubuntu-latest"
+
+    @pytest.mark.parametrize("events", OTHER_EVENTS)
+    def test_a_runs_on_that_reads_no_input_is_read_as_before(self, events):
+        literal = CALLEE.replace("${{ inputs.runner }}", "ubuntu-latest")
+        assert "runs-on: ubuntu-latest" in literal
+        ok = ci.parse_workflow(_also_on(literal, events))
+        assert ci.check_runner_labels(ok) == {"ubuntu-latest"}
+        odd = literal.replace("runs-on: ubuntu-latest", "runs-on: plan9")
+        with pytest.raises(ci.UnknownRunnerLabel, match="plan9"):
+            ci.check_runner_labels(ci.parse_workflow(_also_on(odd, events)))
+
+    @pytest.mark.parametrize("events", OTHER_EVENTS)
+    def test_a_label_a_call_passes_is_still_read_at_the_call(self, events):
+        callee = ci.parse_workflow(_also_on(CALLEE_REQUIRING_A_RUNNER, events))
+        called = {CALLEE_USES: callee}
+        ok = _caller("    with:\n      runner: macos-15\n")
+        assert ci.check_runner_labels(ok, called=called) == {"macos-15"}
+        bad = _caller("    with:\n      runner: plan9\n")
+        with pytest.raises(ci.UnknownRunnerLabel, match="plan9"):
+            ci.check_runner_labels(bad, called=called)
+
+    def test_an_input_only_a_dispatch_declares_is_still_an_input_with_no_default(self):
+        header = (
+            "on:\n"
+            "  workflow_dispatch:\n"
+            "    inputs:\n"
+            "      runner:\n"
+            "        type: string\n"
+            "        default: ubuntu-latest\n"
+        )
+        workflow = _planted("    runs-on: ${{ inputs.runner }}\n", header)
+        with pytest.raises(ci.UnsupportedExpression) as caught:
+            ci.check_runner_labels(workflow)
+        assert caught.value.shape == "a runs-on input with no string default"
 
 
 class TestTheCallsOfAWorkflow:
