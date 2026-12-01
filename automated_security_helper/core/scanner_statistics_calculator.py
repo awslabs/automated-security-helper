@@ -754,6 +754,29 @@ class ScannerStatisticsCalculator:
             )
             if left_out or booleans:
                 return True
+            if ScannerStatisticsCalculator._summary_count_unread(counts):
+                return True
+        return False
+
+    @staticmethod
+    def _summary_count_unread(counts: Dict[Any, Any]) -> bool:
+        """True when a summary key of *counts* (``total``, ``actionable``) holds a
+        value that does not read as a count.
+
+        ``_read_dict_counts`` passes over a summary key: it is no bucket and adds
+        nothing to the counts. But a count the report declares and the reader
+        cannot take is not one it recorded, so an object whose only count is such
+        a key says nothing the gate can be judged on, and a recorded failure must
+        stand over it. The value is read as a bucket's is, by the one reading
+        (``_read_dict_counts``): a non-negative whole number (``"2"`` and ``2.0``
+        read as 2), never a boolean.
+        """
+        for name in _SEVERITY_SUMMARY_KEYS.intersection(counts):
+            _, left_out, _, booleans = ScannerStatisticsCalculator._read_dict_counts(
+                {SEVERITY_COUNT_FIELDS[0]: counts[name]}
+            )
+            if left_out or booleans:
+                return True
         return False
 
     @staticmethod

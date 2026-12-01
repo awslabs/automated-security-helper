@@ -6984,6 +6984,26 @@ def _readable_result_qualifies(
         return True
 
 
+def _threshold_sets_it_aside(result, threshold_for, run) -> bool:
+    """Whether the gate of the scanner that reported *result* is read and does
+    not fail it.
+
+    A result with no suppression in effect whose ``suppressions`` value is not
+    read as written cannot be judged as a whole. Its own scanner's threshold
+    still answers whether it is actionable: one that does not fail it makes it
+    non-actionable whether or not the suppression was meant to hide it, as it
+    does for a result whose suppressions are read (the judged arm reads the
+    threshold first). A threshold that cannot be read, for any reason (the
+    lookup raised, or the severity it is compared with cannot be read), sets
+    nothing aside: the result counts, as a threshold that cannot be read counts
+    as failing.
+    """
+    try:
+        return not _result_fails_its_scanner_threshold(result, threshold_for, run)
+    except Exception:  # noqa: BLE001 - any error: the threshold cannot be read
+        return False
+
+
 def _gating_actionable_count(
     results: AshAggregatedResults,
     opts: ScanOptions,
@@ -7158,6 +7178,9 @@ def _gating_actionable_count(
                     # read. False for a result whose reading raised and for one
                     # whose suppressions value is not read as written.
                     judged = True
+                    # Whether reading the result raised, as against its
+                    # suppressions value not being read as written with no error.
+                    reading_raised = False
                     try:
                         # A suppression hides the result only when it is in
                         # effect: one whose state is rejected or underReview
@@ -7194,12 +7217,20 @@ def _gating_actionable_count(
                                 _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
                                 >= min_sev_rank
                             )
-                    except (AttributeError, TypeError, KeyError, ValueError):
-                        # What a malformed mapping raises.
+                    except Exception:  # noqa: BLE001 - any error: it cannot be judged
+                        # What a malformed mapping raises, and any other error a
+                        # reader of it raises (a threshold lookup that fails, say).
+                        # Left to the handler of the whole report, one such error
+                        # would give the count back to the model's, below what the
+                        # report holds, and adding a well-formed result could lower
+                        # it. The result is not judged as a whole, and the walk
+                        # goes on.
                         judged = False
+                        reading_raised = True
                     if not judged:
                         # The result cannot be judged as a whole, so it counts
-                        # as one finding: it is never dropped. Where its own
+                        # as one finding, unless its own scanner's threshold is
+                        # read and does not fail it (below). Where its own
                         # severity can still be read, that severity judges it:
                         # it qualifies when it meets the minimum and fails its
                         # scanner's threshold, and otherwise the model's own
@@ -7208,6 +7239,17 @@ def _gating_actionable_count(
                         invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
                         )
+                        # A result whose suppressions value is not read as
+                        # written, with no error raised, is set aside when its
+                        # own scanner's threshold is read and does not fail it:
+                        # it is not actionable whether or not the suppression
+                        # was meant to hide it, and it is named above. A result
+                        # whose reading raised counts, and so does one whose
+                        # threshold cannot be read.
+                        if not reading_raised and _threshold_sets_it_aside(
+                            r, threshold_for, sarif_run
+                        ):
+                            continue
                         unreadable += 1
                         sarif_active += 1
                         own_severity_qualifies = _readable_result_qualifies(
