@@ -377,4 +377,10 @@ def test_every_private_attribute_of_the_plugin_base_is_on_one_side_of_the_line()
         "when a run records it, or to _LEFT_AS_THE_RUN_LEFT_THEM with the reason"
     )
     assert not restored & set(_LEFT_AS_THE_RUN_LEFT_THEM)
+    # The other direction: a name listed here that the plugin base no longer has
+    # would say a retired attribute is left as the run left it.
+    assert set(_LEFT_AS_THE_RUN_LEFT_THEM) <= private, (
+        f"drop {sorted(set(_LEFT_AS_THE_RUN_LEFT_THEM) - private)} from "
+        "_LEFT_AS_THE_RUN_LEFT_THEM: not a private attribute of the plugin base"
+    )
     assert "_plugin_log_lines" in restored
