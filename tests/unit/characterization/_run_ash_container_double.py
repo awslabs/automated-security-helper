@@ -3,13 +3,13 @@
 
 """The OCI runtime doubles and the machine the container-mode cells run on.
 
-``test_build_engine_cells.py`` imports these; this module imports no test file. The
-runtime double knows ASH's packaged Dockerfile and build context by path and never
-touches them; ``id`` reports ``HOST_UID`` and ``HOST_GID``; ``_FrozenDatetime`` and
-``_Sys`` stand in for the container module's ``datetime`` and ``sys`` where a cell
-freezes them. ``BuildahDouble`` is buildah, which builds an image and runs nothing:
-given the image store of a podman ``RuntimeDouble``, it builds what that podman
-lists and runs.
+``test_build_engine_cells.py`` and ``_build_image_double.py`` both import these; this
+module imports no test file. The runtime double knows ASH's packaged Dockerfile and
+build context by path and never touches them; ``id`` reports ``HOST_UID`` and
+``HOST_GID``; ``_FrozenDatetime`` and ``_Sys`` stand in for the container module's
+``datetime`` and ``sys`` where a cell freezes them. ``BuildahDouble`` is buildah,
+which builds an image and runs nothing: given the image store of a podman
+``RuntimeDouble``, it builds what that podman lists and runs.
 """
 
 from __future__ import annotations
@@ -304,15 +304,23 @@ class BuildahDouble(ToolDouble):
     lists and runs: the two read one containers/storage. A podman with a store of its
     own is a podman with another ``storage.conf`` or another user.
 
+    A custom file builds on the image the base build wrote, which only the shared
+    store holds, so a build whose ``ASH_BASE_IMAGE`` argument names an image that is
+    not in ``images`` is refused. Without the check any base name would pass.
+
     The grammar is the flags buildah takes that ASH could pass: ``--layers``,
     ``--no-cache`` and ``-q``, and a value for ``--build-arg``, ``--tag``,
-    ``--target``, ``--file``, ``--format``, ``--isolation`` and ``--pull``. ASH spells
-    a flag's value glued when the flag is a runtime's optional-value one
-    (``--pull=false`` for the other runtimes), so ``--pull`` is also accepted that way,
-    as ``--pull=missing``, the one policy a file whose ``FROM`` is an image only the
-    local store holds can use. Any other flag, a buildx spelling among them, is
-    refused. What ASH did pass is for the cell to assert: the double accepts a build
-    without ``--layers``.
+    ``--target``, ``--file``, ``--format`` and ``--isolation``. ``--pull`` is accepted
+    glued only. It is an optional-value flag, so ASH spells its value glued
+    (``--pull=false`` for the other runtimes, ``--pull=missing`` here, the one policy
+    a file whose ``FROM`` is an image only the local store holds can use). buildah
+    reads a bare ``--pull`` as set to true and the next word as one more positional,
+    so only the glued spelling means what ASH intends. ``ArgvGrammar.parse`` takes a
+    flag's next word only for a value flag, so ``--pull missing`` is refused as an
+    unknown flag, as ``RuntimeDouble.BUILD`` refuses it by listing ``--pull`` only as
+    a glued flag. Any other flag, a buildx spelling among them, is refused. What ASH
+    did pass is for the cell to assert: the double accepts a build without
+    ``--layers``.
     """
 
     BUILD = ArgvGrammar(
@@ -324,7 +332,6 @@ class BuildahDouble(ToolDouble):
                 "--file",
                 "--format",
                 "--isolation",
-                "--pull",
             }
         ),
         bool_flags=frozenset({"--layers", "--no-cache", "-q"}),
@@ -368,6 +375,9 @@ class BuildahDouble(ToolDouble):
         for value in parsed.flags.get("--build-arg", []):
             if "=" not in value:
                 raise call.reject(f"--build-arg {value!r} without =")
+            key, _, name = value.partition("=")
+            if key == "ASH_BASE_IMAGE" and name not in self.images:
+                raise call.reject(f"the base image {name} is not in the store")
         for value in parsed.flags.get("--format", []):
             if value not in self.FORMATS:
                 raise call.reject(f"--format {value}")
@@ -423,38 +433,14 @@ def _checkout(char, *, pyproject: bool = True, sub: str = "") -> Path:
     return root
 
 
-def _world(
-    char,
-    runtimes: Sequence[str] = ("docker",),
-    double: Optional[RuntimeDouble] = None,
-    *,
-    on: str = "path",
-    absent: Sequence[str] = (),
-    id_tool: bool = True,
-) -> RuntimeDouble:
-    """``id`` in the system directory, the named runtimes where ``on`` says.
-
-    Every runtime not named is declared absent. All named runtimes share one double.
-    The terminal size the run forwards comes from COLUMNS and LINES, set here.
-    """
-    char.set_env(COLUMNS="132", LINES="43")
-    if id_tool:
-        char.tool("id", IdDouble(), on="sysbin")
-    double = double or RuntimeDouble()
-    for name in runtimes:
-        char.tool(name, double, on=on)
-    char.absent(*[name for name in RUNTIMES if name not in runtimes], *absent)
-    return double
-
-
 def _world_of(char, doubles: Mapping[str, ToolDouble], *, id_tool: bool = True) -> None:
     """``id`` in the system directory and each double under its name on PATH.
 
     Every container tool not named is declared absent, the runtimes and buildah, so a
-    scenario states which of them a host has. ``_world`` gives every runtime it names
-    one double; here each tool has its own, so two of them read one image store (a
-    ``BuildahDouble`` and a podman ``RuntimeDouble`` given the same ``store``) or two.
-    The terminal size the run forwards comes from COLUMNS and LINES, set here.
+    scenario states which of them a host has. Each tool has a double of its own, so
+    two of them can read one image store (a ``BuildahDouble`` and a podman
+    ``RuntimeDouble`` given the same ``store``) or two. The terminal size the run
+    forwards comes from COLUMNS and LINES, set here.
     """
     char.set_env(COLUMNS="132", LINES="43")
     if id_tool:
