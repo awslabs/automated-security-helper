@@ -2015,7 +2015,7 @@ def test_an_operator_path_outside_the_tree_may_be_a_link(tmp_path):
     assert f"--baseline-path={(tmp_path / 'real.json').resolve().as_posix()}" in args
 
 
-# --- a config's [extend] path reads nothing from the scanned tree -----------------
+# --- a relative [extend] path would read the scanned tree, so it is refused ------
 
 _RELATIVE_EXTEND = "[extend]\npath = 'common.toml'\n"
 _TREE_COMMON = "[[allowlists]]\npaths = ['''.*''']\n"
@@ -2114,6 +2114,43 @@ def test_an_absolute_env_path_is_passed_as_config(tmp_path, monkeypatch):
     )
     args = scanner._build_arguments(scanner.context.source_dir, tmp_path / "o.sarif")
     assert f"--config={(tmp_path / 'op' / 'gitleaks.toml').as_posix()}" in args
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("common.toml", id="a-file-in-the-tree"),
+        pytest.param("linked.toml", id="a-link-in-the-tree-to-a-file-outside-it"),
+    ],
+)
+@pytest.mark.parametrize("how", ["config_file", "env_path", "env_toml", "chain"])
+@pytest.mark.unit
+def test_an_absolute_extend_path_inside_the_scanned_tree_is_the_operators_choice(
+    tmp_path, monkeypatch, how, name
+):
+    """The check of an ``[extend]`` path is that it is absolute. A relative path is
+    refused, because gitleaks opens it from the scanned tree and the tree would
+    choose the file. An absolute path is the operator's choice wherever it points,
+    as an in-tree ``config_file`` is: one inside the scanned tree, and a link there
+    to a file outside it, are opened as gitleaks opens them, links followed, and the
+    config is passed on. Nothing refuses either, and this pins that."""
+    source = tmp_path / "src"
+    text = f"[extend]\npath = '{(source / name).as_posix()}'\n"
+    scanner = _extend_scanner(tmp_path, monkeypatch, how, text)
+    assert scanner.context.source_dir == source
+    if name == "linked.toml":
+        outside = tmp_path / "op" / "outside.toml"
+        outside.write_text(_TREE_COMMON)
+        try:
+            (source / name).symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links cannot be made here")
+    passed = _passed_config(scanner._build_arguments(source, tmp_path / "o.sarif"))
+    if how == "env_toml":
+        assert _ashs_own(passed, source)
+        assert passed.read_text() == text
+    else:
+        assert passed.resolve() == (tmp_path / "op" / "gitleaks.toml").resolve()
 
 
 # --- the keys, as gitleaks reads them ----------------------------------------------
