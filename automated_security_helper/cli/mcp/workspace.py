@@ -995,7 +995,9 @@ def _gate_client_overrides(
             ignored.append(key)
             continue
         kept.append(str(override))
-    after = apply_config_overrides(base, kept)
+    # The overrides are the client's: checking them for a removed spelling reads
+    # no scanner's plugin section, so no plugin module is imported for them.
+    after = apply_config_overrides(base, kept, known_plugins=False)
     apply_runtime_override(base, after, allowlist=allowlist)
     # Said only once the call is accepted: a refused call ignored nothing.
     for key in ignored:

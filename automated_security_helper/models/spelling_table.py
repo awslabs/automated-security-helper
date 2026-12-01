@@ -42,9 +42,10 @@ class SpellingRow:
 
     #: Only key renames exist so far; a later kind adds a value to this literal.
     kind: Literal["key"]
-    #: The dotted path of the model whose field was renamed. A subclass of the
-    #: model holds the row too. A path rather than the class: the models import
-    #: this module to declare their fields, so the class cannot be named here.
+    #: The dotted path of the model whose field was renamed, ``module.qualname`` as
+    #: the class names itself. A subclass of the model holds the row too. A path
+    #: rather than the class: the models import this module to declare their
+    #: fields, so the class cannot be named here.
     model: str
     #: The spelling now written: the field's name, and the first of its choices.
     canonical: str
@@ -216,11 +217,18 @@ def _row_index() -> _RowIndex:
 
 
 def rows_for(model: type[BaseModel]) -> Tuple[SpellingRow, ...]:
-    """The rows whose model is ``model`` or one of its base classes."""
+    """The rows whose model is ``model`` or one of its base classes.
+
+    A row's path is compared with the name (``module.qualname``) of each class
+    ``model`` derives from, and no row's model is imported to answer. A validator
+    asks this while a model is built, so a row naming a module that has not
+    loaded yet, or one that cannot load, leaves the question as it was.
+    """
     index = _row_index()
     found = index.rows_by_model.get(model)
     if found is None:
-        found = tuple(row for row in index.rows if issubclass(model, row_model(row)))
+        names = {f"{base.__module__}.{base.__qualname__}" for base in model.__mro__}
+        found = tuple(row for row in index.rows if row.model in names)
         index.rows_by_model[model] = found
     return found
 

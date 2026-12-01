@@ -40,10 +40,13 @@ plugin's segment, under another spelling of a section's name. A message names th
 key as the file wrote it. A plugin's section that the configuration does not
 declare is walked only for a scanner ASH ships whose manifest gives it no typed
 section, read as that scanner's own config class (:func:`field_at`,
-:func:`entry_places`). Any other (no shipped manifest, an off-host package, classes
-that do not import or disagree, a key with a type word or other punctuation) is not
-walked: an old spelling in it is not respelled, said or refused here, the plugin's
-model renames it (silently from the removal release), and lint does not report it.
+:func:`entry_places`), and only by a reader that may import the scanner's plugin
+module: the loader's fold and lint may, a denial does not unless it is asked to
+(:func:`refuse_removed_spellings`). Any other (no shipped manifest, an off-host
+package, classes that do not import or disagree, a module that raises as it imports,
+a key with a type word or other punctuation) is not walked: an old spelling in it is
+not respelled, said or refused here, the plugin's model renames it (silently from
+the removal release), and lint does not report it.
 
 No message here carries a value. A value can be read from the environment, so
 every message names files, places in the document, and keys.
@@ -96,6 +99,7 @@ from automated_security_helper.models.spelling_table import (
     rows_for as rows_for,
     running_version as running_version,
 )
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 
 #: The key a config file holds its ``patch`` operations under
 #: (``config_sources.PATCH_KEY``, which imports this module and so cannot be read
@@ -314,8 +318,9 @@ def _known_plugin_field(name: str) -> Optional[_Field]:
 
     The section is read as the scanner's own config class: the one model its
     ``config`` names whose ``options`` are the manifest's options model. Found once
-    for each name, a failure too. Reading it imports the scanner's plugin module,
-    which registers the scanner there. The registration enables nothing: a scan
+    for each name, a failure too, whatever the module raises as it imports. Reading
+    it imports the scanner's plugin module, which registers the scanner there. The
+    registration enables nothing: a scan
     (``plugins.loader.scan_plugin_filter``) and ``ash dependencies install`` both
     leave the scanner out unless the configuration names its module in
     ``ash_plugin_modules``.
@@ -336,12 +341,22 @@ def _read_known_plugin_field(name: str) -> Optional[_Field]:
     manifest = manifest_for(name)
     if manifest is None or manifest.config_section is not None:
         return None
-    if off_host_package(manifest.plugin_module) is not None:
-        return None
+    # The plugin's own code runs as its module imports, and it can raise anything:
+    # a missing data file, a model declared wrongly, a source that does not parse.
+    # The section is best effort, so whatever the import raises leaves it unread,
+    # and the debug line names the kind of failure alone, since the text of one can
+    # quote a path or a value.
     try:
+        if off_host_package(manifest.plugin_module) is not None:
+            return None
         options = resolve_ref(manifest.options_model)
         scanner = resolve_ref(manifest.entry_points.scanner)
-    except (ValueError, ImportError, AttributeError):
+    except Exception as error:  # noqa: BLE001 -- whatever a plugin's own code raises
+        ASH_LOGGER.debug(
+            f"The config section of the scanner {name} was not read: "
+            f"{type(error).__name__}",
+            extra=NO_MARKUP,
+        )
         return None
     scanner_fields = getattr(scanner, "model_fields", None)
     config = scanner_fields.get("config") if isinstance(scanner_fields, dict) else None
@@ -634,6 +649,11 @@ class _Fold:
     check it. Unchecked, it renames and nothing else, keeping the canonical key
     where both are written: the view of a file as it was written (its
     environment references) pairs with the folded data key for key.
+
+    The walk reads the section of a shipped scanner that has no typed one (the
+    scanner's own config class) when ``known_plugins`` is set, which imports the
+    scanner's plugin module. A walk that must import no plugin leaves it off, and
+    then does not walk such a section.
     """
 
     def __init__(
@@ -643,12 +663,14 @@ class _Fold:
         version: Optional[str] = None,
         removal_only: bool = False,
         by_hand: bool = False,
+        known_plugins: bool = True,
     ) -> None:
         self.root = root
         self.source = source
         self.version = version
         self.removal_only = removal_only
         self.by_hand = by_hand
+        self.known_plugins = known_plugins
         self.lines: Dict[Tuple[str, str, str], str] = {}
         #: Each lone old key renamed, with the mapping that holds it.
         self.renamed: List[KeySpelling] = []
@@ -690,7 +712,7 @@ class _Fold:
         updated: Optional[Dict[Any, Any]] = None
         for key, value in folded.items():
             found = (
-                field_at(model, key, known_plugins=True)
+                field_at(model, key, known_plugins=self.known_plugins)
                 if isinstance(key, str)
                 else None
             )
@@ -838,7 +860,7 @@ class _Fold:
         self, shape: Shape, segment: str, place: str
     ) -> Tuple[str, Optional[Shape]]:
         if shape.kind == "model":
-            found = field_at(shape.model, segment, known_plugins=True)
+            found = field_at(shape.model, segment, known_plugins=self.known_plugins)
             if found is None:
                 return segment, None
             field, matched = found
@@ -917,6 +939,7 @@ def refuse_removed_spellings(
     *,
     model: Optional[type[BaseModel]] = None,
     version: Optional[str] = None,
+    known_plugins: bool = False,
 ) -> None:
     """Raise :class:`SpellingRefused` when ``document`` writes the old spelling of
     a row removed at ``version`` (the running release when None): as a key, in a
@@ -929,12 +952,18 @@ def refuse_removed_spellings(
     only checks. ``document`` is not changed and the reader goes on with it as it
     is, so nothing is said for a spelling that is still live, and a document that
     writes both spellings is left to the models, which refuse it.
+
+    A check is a denial and imports no plugin: the section of a shipped scanner
+    that has no typed one is not walked, so a client's document never makes the
+    process import that scanner's module. A reader whose document is the
+    operator's own, and that wants the section checked, passes ``known_plugins``.
     """
     _Fold(
         model if model is not None else _root_model(),
         source,
         version,
         removal_only=True,
+        known_plugins=known_plugins,
     ).document(document)
 
 

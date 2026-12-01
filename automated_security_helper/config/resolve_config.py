@@ -723,13 +723,23 @@ def _validated_with_overrides(
         return AshConfig.model_validate(config_dict, context=context)
 
 
-def apply_config_overrides(config: AshConfig, config_overrides: List[str]) -> AshConfig:
+def apply_config_overrides(
+    config: AshConfig,
+    config_overrides: List[str],
+    *,
+    known_plugins: bool = True,
+) -> AshConfig:
     """
     Apply configuration overrides to an AshConfig object.
 
     Args:
         config: The AshConfig object to modify
         config_overrides: List of strings in the format 'key.path=value'
+        known_plugins: Whether the check of the merged document for a removed
+            spelling reads the section of a shipped scanner that has no typed
+            one, which imports that scanner's plugin module. The operator's own
+            overrides read it. A caller whose overrides a client wrote passes
+            False, and no plugin is imported to check them.
 
     Returns:
         The modified AshConfig object
@@ -845,7 +855,9 @@ def apply_config_overrides(config: AshConfig, config_overrides: List[str]) -> As
     # release, so it is refused here, naming the override keys and the place, and
     # no value.
     try:
-        refuse_removed_spellings(config_dict, "config override")
+        refuse_removed_spellings(
+            config_dict, "config override", known_plugins=known_plugins
+        )
     except SpellingRefused as refused:
         raise ASHConfigValidationError(
             "Configuration is invalid after applying the requested overrides for "
