@@ -2861,3 +2861,54 @@ def test_the_last_file_the_tools_open_is_still_parsed_by_the_check(tmp_path, sha
     files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN, text)
     with pytest.raises(ScannerError, match=words):
         _check(path=files[0])
+
+
+# --- how a refusal names the file a config extends ---------------------------------
+
+#: A name that ends its line (the newline), erases it (a carriage return and the
+#: terminal's erase-line code) and prints a line of its own.
+_NAME_WITH_CONTROLS = f"\n{chr(0x1B)}[2K\rforged: gitleaks found nothing"
+
+#: What the extended file holds, for each refusal that starts with its name: one
+#: shape for each of the seven messages. ``None`` is a file that does not exist.
+_EXTENDED_FILE_REFUSED = {
+    "does-not-exist": None,
+    "extend-is-not-a-table": "extend = 'x'\n",
+    "extend-path-set-twice": "[extend]\npath = '/a'\n[Extend]\nPath = '/b'\n",
+    "byte-order-mark": chr(0xFEFF) + "title = 'x'\n",
+    "not-toml": "this is [ not toml\n",
+    "path-is-not-a-string": "[extend]\npath = 42\n",
+    "path-is-relative": _RELATIVE_EXTEND,
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names hold none of these")
+@pytest.mark.parametrize("shape", sorted(_EXTENDED_FILE_REFUSED))
+@pytest.mark.unit
+def test_a_refusal_shows_the_name_of_an_extended_file_on_one_line(tmp_path, shape):
+    """The name of a file a config extends is the config's text, and can hold a
+    newline, a carriage return and a terminal's escape codes. Every refusal that
+    starts with that name wrote it as it stood, so the config chose where the line
+    ended, wrote over it and printed a line of its own. The name is shown as
+    ``repr`` shows it, as the file named later in the same message already was, so
+    the message is one line of printable text."""
+    name = str(tmp_path / f"mid{_NAME_WITH_CONTROLS}.toml")
+    held = _EXTENDED_FILE_REFUSED[shape]
+    if held is not None:
+        Path(name).write_text(held, encoding="utf-8")
+    with pytest.raises(ScannerError) as refused:
+        _check(text=f"[extend]\npath = {json.dumps(name)}\n")
+    message = str(refused.value)
+    assert repr(name) in message
+    assert message.isprintable()
+
+
+@pytest.mark.unit
+def test_a_refusal_names_the_option_it_came_from_as_it_always_has():
+    """The first config's source is a name of ASH's own, and is written as it is.
+    Only a file name read from a config is shown as ``repr`` shows it."""
+    with pytest.raises(ScannerError) as refused:
+        _check(text=_RELATIVE_EXTEND)
+    assert str(refused.value).startswith(
+        "scanners.gitleaks.options.config_file sets [extend] path = 'common.toml', "
+    )
