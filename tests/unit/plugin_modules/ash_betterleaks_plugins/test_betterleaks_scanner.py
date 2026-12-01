@@ -1231,7 +1231,8 @@ def test_a_file_a_config_betterleaks_does_not_read_extends_is_checked_past_the_m
     )
     with pytest.raises(ScannerError, match=_RELATIVE_REFUSAL) as refused:
         scanner._build_arguments(tree, tmp_path / "o.sarif")
-    assert f"{mid.as_posix()} sets [extend] path = 'common.toml'" in str(refused.value)
+    named = repr(mid.as_posix())
+    assert f"{named} sets [extend] path = 'common.toml'" in str(refused.value)
 
 
 #: The variables that name a file, each set below to a relative path.
@@ -1315,7 +1316,7 @@ def test_a_file_a_config_extends_is_read_as_the_config_is(tmp_path, read_by_tool
         tool_config_trust.refuse_relative_extend_path(
             "Betterleaks", "GITLEAKS_CONFIG_TOML", text=text, read_by_tool=read_by_tool
         )
-    named = repr(str(extended)) if read_by_tool else f"{extended.as_posix()} sets"
+    named = repr(str(extended)) if read_by_tool else f"{extended.as_posix()!r} sets"
     assert named in str(refused.value)
 
 

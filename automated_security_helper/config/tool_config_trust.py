@@ -1340,8 +1340,10 @@ def refuse_relative_extend_path(
 
     Args:
         tool: The tool's name, for the message.
-        source: Where the config came from (an option or variable name, or the
-            path of the extended file), for the message.
+        source: Where the config came from, for the message: an option or variable
+            name of ASH's own, or, for a file the config extends, that file's name
+            as ``repr`` shows it. The name is the config's text and can hold a
+            newline or a terminal's escape code.
         text: The config's text, when the operator gave text.
         path: The config file, when the operator gave a file.
         read_by_tool: Whether the tool reads this config. False for a config that
@@ -1411,10 +1413,13 @@ def refuse_relative_extend_path(
             "directory, the scanned tree, so the scanned repository would supply "
             f"that file. Use an absolute path to the file; {tool} is not run."
         )
-    # The tool opens the file a config extends only when it reads the config.
+    # The tool opens the file a config extends only when it reads the config. The
+    # file's name is the config's own text, so the next level is given it as repr
+    # shows it: a newline, a carriage return or a terminal's escape code in it cannot
+    # end, overwrite or add to the line of a refusal that starts with it.
     refuse_relative_extend_path(
         tool,
-        extended,
+        repr(extended),
         path=Path(extended),
         read_by_tool=read_by_tool,
         _depth=_depth + 1,
