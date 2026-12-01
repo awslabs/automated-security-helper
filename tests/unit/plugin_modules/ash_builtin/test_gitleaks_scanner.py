@@ -49,7 +49,11 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.gitleaks_scan
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.config_trust import record_provenance
-from automated_security_helper.utils.tool_config_dir import TOOL_CONFIG_DIR_PREFIX
+from automated_security_helper.utils.tool_config_dir import (
+    TOOL_CONFIG_DIR_PREFIX,
+    active_tool_config_dir,
+    tool_config_scope,
+)
 from automated_security_helper.utils.sarif_utils import (
     apply_suppressions_to_sarif,
     get_severity_metrics_from_sarif,
@@ -2011,7 +2015,7 @@ def test_an_operator_path_outside_the_tree_may_be_a_link(tmp_path):
     assert f"--baseline-path={(tmp_path / 'real.json').resolve().as_posix()}" in args
 
 
-# --- a config's [extend] path reads nothing from the scanned tree -----------------
+# --- a relative [extend] path would read the scanned tree, so it is refused ------
 
 _RELATIVE_EXTEND = "[extend]\npath = 'common.toml'\n"
 _TREE_COMMON = "[[allowlists]]\npaths = ['''.*''']\n"
@@ -2110,6 +2114,43 @@ def test_an_absolute_env_path_is_passed_as_config(tmp_path, monkeypatch):
     )
     args = scanner._build_arguments(scanner.context.source_dir, tmp_path / "o.sarif")
     assert f"--config={(tmp_path / 'op' / 'gitleaks.toml').as_posix()}" in args
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("common.toml", id="a-file-in-the-tree"),
+        pytest.param("linked.toml", id="a-link-in-the-tree-to-a-file-outside-it"),
+    ],
+)
+@pytest.mark.parametrize("how", ["config_file", "env_path", "env_toml", "chain"])
+@pytest.mark.unit
+def test_an_absolute_extend_path_inside_the_scanned_tree_is_the_operators_choice(
+    tmp_path, monkeypatch, how, name
+):
+    """The check of an ``[extend]`` path is that it is absolute. A relative path is
+    refused, because gitleaks opens it from the scanned tree and the tree would
+    choose the file. An absolute path is the operator's choice wherever it points,
+    as an in-tree ``config_file`` is: one inside the scanned tree, and a link there
+    to a file outside it, are opened as gitleaks opens them, links followed, and the
+    config is passed on. Nothing refuses either, and this pins that."""
+    source = tmp_path / "src"
+    text = f"[extend]\npath = '{(source / name).as_posix()}'\n"
+    scanner = _extend_scanner(tmp_path, monkeypatch, how, text)
+    assert scanner.context.source_dir == source
+    if name == "linked.toml":
+        outside = tmp_path / "op" / "outside.toml"
+        outside.write_text(_TREE_COMMON)
+        try:
+            (source / name).symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links cannot be made here")
+    passed = _passed_config(scanner._build_arguments(source, tmp_path / "o.sarif"))
+    if how == "env_toml":
+        assert _ashs_own(passed, source)
+        assert passed.read_text() == text
+    else:
+        assert passed.resolve() == (tmp_path / "op" / "gitleaks.toml").resolve()
 
 
 # --- the keys, as gitleaks reads them ----------------------------------------------
@@ -2751,3 +2792,201 @@ def test_a_config_variable_naming_no_file_is_refused_before_gitleaks_runs(
     (tmp_path / "op" / "gitleaks.toml").unlink()
     with pytest.raises(ScannerError, match="could not be read"):
         scanner._build_arguments(scanner.context.source_dir, tmp_path / "o.sarif")
+
+
+# --- how far ASH follows a config's [extend] chain ---------------------------------
+
+#: The config and the files it extends that gitleaks and betterleaks open. They follow
+#: ``EXTEND_DEPTH_LIMIT`` ``[extend]`` files from the config they are given and open
+#: no more.
+_FILES_THE_TOOLS_OPEN = tool_config_trust.EXTEND_DEPTH_LIMIT + 1
+
+
+def _extend_chain(tmp_path: Path, files: int, last: str) -> list:
+    """``files`` configs, each extending the next by absolute path, the last holding
+    ``last``. The first is the config the tools are given."""
+    paths = [tmp_path / f"c{number}.toml" for number in range(files)]
+    for here, there in zip(paths, paths[1:]):
+        here.write_text(f"[extend]\npath = '{there.as_posix()}'\n", encoding="utf-8")
+    paths[-1].write_text(last, encoding="utf-8")
+    return paths
+
+
+def _opened_by_the_check(monkeypatch) -> list:
+    """The files the check opens, in order: a list that fills as the check runs."""
+    opened: list = []
+    real = tool_config_trust._read_tool_config
+
+    def recording(tool, source, path):
+        opened.append(Path(path))
+        return real(tool, source, path)
+
+    monkeypatch.setattr(tool_config_trust, "_read_tool_config", recording)
+    return opened
+
+
+#: What the last file the tools open may hold in its ``[extend]``. They parse that
+#: file and follow none of its ``[extend]``, so none of these opens a file from the
+#: scanned tree.
+_NEVER_FOLLOWED = {
+    "a-relative-path": "[extend]\npath = 'common.toml'\n",
+    "a-path-that-is-not-a-string": "[extend]\npath = 42\n",
+    "an-extend-that-is-not-a-table": "extend = 'common.toml'\n",
+    "two-extend-paths": "[extend]\npath = 'a.toml'\n[Extend]\nPath = 'b.toml'\n",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_NEVER_FOLLOWED))
+@pytest.mark.unit
+def test_the_extend_of_the_last_file_the_tools_open_is_not_checked(
+    tmp_path, monkeypatch, shape
+):
+    """gitleaks and betterleaks open the config and follow ``EXTEND_DEPTH_LIMIT``
+    ``[extend]`` files from it. They parse the last of those and follow none of its
+    own ``[extend]``, so nothing it holds there opens a file from the scanned tree.
+    The check refused a chain the tools load, because it read that ``[extend]``
+    before it tested the depth, one file deeper than the tools go. Every file the
+    tools open is opened here, and no other."""
+    opened = _opened_by_the_check(monkeypatch)
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN, _NEVER_FOLLOWED[shape])
+    _check(path=files[0])
+    assert opened == files
+
+
+@pytest.mark.unit
+def test_the_extend_of_the_last_file_the_tools_follow_from_is_checked(tmp_path):
+    """The control, one file in: the tools follow the ``[extend]`` of this file to
+    the last file they open, so a relative path in it is refused."""
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN - 1, _RELATIVE_EXTEND)
+    with pytest.raises(ScannerError, match=_RELATIVE_REFUSAL):
+        _check(path=files[0])
+
+
+@pytest.mark.unit
+def test_a_chain_past_the_limit_is_opened_only_that_deep(tmp_path, monkeypatch):
+    """A file one past the last the tools open is never opened, so its absence is not
+    refused either: the check opens the config and ``EXTEND_DEPTH_LIMIT`` files."""
+    opened = _opened_by_the_check(monkeypatch)
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN + 1, "title = 'past'\n")
+    files[-1].unlink()
+    _check(path=files[0])
+    assert opened == files[:_FILES_THE_TOOLS_OPEN]
+
+
+@pytest.mark.unit
+def test_a_config_that_extends_itself_is_opened_to_the_limit(tmp_path, monkeypatch):
+    """The tools stop at their depth limit and load a config that extends itself, and
+    so does the check: it opens the file as many times as the tools do and ends
+    there, with no error from the walk."""
+    config = tmp_path / "loop.toml"
+    config.write_text(f"[extend]\npath = '{config.as_posix()}'\n", encoding="utf-8")
+    opened = _opened_by_the_check(monkeypatch)
+    _check(path=config)
+    assert opened == [config] * _FILES_THE_TOOLS_OPEN
+
+
+#: Two things the tools do to the last file they open, whatever its ``[extend]``
+#: holds: parse it, and stop at a byte order mark. The check of it goes on.
+_STILL_CHECKED_AT_THE_LIMIT = {
+    "not-toml": ("this is [ not toml\n", "could not be parsed"),
+    "a-byte-order-mark": (chr(0xFEFF) + "title = 'x'\n", "byte order mark"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_STILL_CHECKED_AT_THE_LIMIT))
+@pytest.mark.unit
+def test_the_last_file_the_tools_open_is_still_parsed_by_the_check(tmp_path, shape):
+    """The control for a depth test placed too early: the file at the limit is read
+    and parsed, and refused when the tools would not read it."""
+    text, words = _STILL_CHECKED_AT_THE_LIMIT[shape]
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN, text)
+    with pytest.raises(ScannerError, match=words):
+        _check(path=files[0])
+
+
+# --- how a refusal names the file a config extends ---------------------------------
+
+#: A name that ends its line (the newline), erases it (a carriage return and the
+#: terminal's erase-line code) and prints a line of its own.
+_NAME_WITH_CONTROLS = f"\n{chr(0x1B)}[2K\rforged: gitleaks found nothing"
+
+#: What the extended file holds, for each refusal that starts with its name: one
+#: shape for each of the seven messages. ``None`` is a file that does not exist.
+_EXTENDED_FILE_REFUSED = {
+    "does-not-exist": None,
+    "extend-is-not-a-table": "extend = 'x'\n",
+    "extend-path-set-twice": "[extend]\npath = '/a'\n[Extend]\nPath = '/b'\n",
+    "byte-order-mark": chr(0xFEFF) + "title = 'x'\n",
+    "not-toml": "this is [ not toml\n",
+    "path-is-not-a-string": "[extend]\npath = 42\n",
+    "path-is-relative": _RELATIVE_EXTEND,
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names hold none of these")
+@pytest.mark.parametrize("shape", sorted(_EXTENDED_FILE_REFUSED))
+@pytest.mark.unit
+def test_a_refusal_shows_the_name_of_an_extended_file_on_one_line(tmp_path, shape):
+    """The name of a file a config extends is the config's text, and can hold a
+    newline, a carriage return and a terminal's escape codes. Every refusal that
+    starts with that name wrote it as it stood, so the config chose where the line
+    ended, wrote over it and printed a line of its own. The name is shown as
+    ``repr`` shows it, as the file named later in the same message already was, so
+    the message is one line of printable text."""
+    name = str(tmp_path / f"mid{_NAME_WITH_CONTROLS}.toml")
+    held = _EXTENDED_FILE_REFUSED[shape]
+    if held is not None:
+        Path(name).write_text(held, encoding="utf-8")
+    with pytest.raises(ScannerError) as refused:
+        _check(text=f"[extend]\npath = {json.dumps(name)}\n")
+    message = str(refused.value)
+    assert repr(name) in message
+    assert message.isprintable()
+
+
+@pytest.mark.unit
+def test_a_refusal_names_the_option_it_came_from_as_it_always_has():
+    """The first config's source is a name of ASH's own, and is written as it is.
+    Only a file name read from a config is shown as ``repr`` shows it."""
+    with pytest.raises(ScannerError) as refused:
+        _check(text=_RELATIVE_EXTEND)
+    assert str(refused.value).startswith(
+        "scanners.gitleaks.options.config_file sets [extend] path = 'common.toml', "
+    )
+
+
+# --- config text with no UTF-8 form -------------------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the environment holds bytes only here")
+@pytest.mark.unit
+def test_a_config_variable_with_no_utf8_form_is_refused_before_a_file_is_made(
+    tmp_path, monkeypatch
+):
+    """``GITLEAKS_CONFIG_TOML="$(cat latin1-rules.toml)"`` on a UTF-8 locale: Python
+    reads each byte it cannot decode as a lone surrogate. tomllib accepts one in a
+    string, so the text passes the check of its ``[extend]`` path, and ASH cannot
+    write it for gitleaks as UTF-8. That was a ``UnicodeEncodeError`` out of
+    ``_build_arguments``, raised after the file had been created. The same bytes in
+    a config file are refused as not UTF-8, and so is this text, with no file made."""
+    text = f"title = 'caf{chr(0xDCE9)}'\n"
+    scanner = _extend_scanner(tmp_path, monkeypatch, "env_toml", text)
+    with tool_config_scope(scanner.context):
+        with pytest.raises(ScannerError, match="not UTF-8"):
+            scanner._build_arguments(scanner.context.source_dir, tmp_path / "o.sarif")
+        made = active_tool_config_dir()
+        assert made is not None
+        assert not list(made.rglob("ash-gitleaks-env-config.toml"))
+
+
+@pytest.mark.unit
+def test_a_config_variable_with_non_ascii_text_is_written_for_gitleaks_as_utf8(
+    tmp_path, monkeypatch
+):
+    """The control: text with a character that has a UTF-8 form is not refused, and
+    the file gitleaks is given holds its UTF-8 bytes."""
+    text = f"title = 'caf{chr(0xE9)}'\n"
+    scanner = _extend_scanner(tmp_path, monkeypatch, "env_toml", text)
+    source = scanner.context.source_dir
+    passed = _passed_config(scanner._build_arguments(source, tmp_path / "o.sarif"))
+    assert passed.read_bytes() == text.encode("utf-8")

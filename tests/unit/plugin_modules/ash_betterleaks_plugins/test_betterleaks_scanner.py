@@ -854,7 +854,7 @@ class TestPinnedRelease:
         )
 
 
-# --- a config's [extend] path reads nothing from the scanned tree -----------------
+# --- a relative [extend] path would read the scanned tree, so it is refused ------
 
 _RELATIVE_EXTEND = "[extend]\npath = 'common.toml'\n"
 _TREE_COMMON = "[[allowlists]]\npaths = ['''.*''']\n"
@@ -919,6 +919,44 @@ def test_an_absolute_extend_path_builds_an_argv(tree, tmp_path, monkeypatch, how
     absolute = f"[extend]\npath = '{common.as_posix()}'\n"
     scanner = _extend_scanner(tree, tmp_path, monkeypatch, how, absolute)
     common.write_text(_TREE_COMMON)
+    args = scanner._build_arguments(tree, tmp_path / "o.sarif")
+    configs = [a for a in args if a.startswith("--config")]
+    if how in ("config_file", "chain"):
+        operator = (tmp_path / "op" / "betterleaks.toml").resolve()
+        assert configs == [f"--config={operator.as_posix()}"]
+    else:
+        assert configs == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("common.toml", id="a-file-in-the-tree"),
+        pytest.param("linked.toml", id="a-link-in-the-tree-to-a-file-outside-it"),
+    ],
+)
+@pytest.mark.parametrize("how", _EXTEND_SOURCES)
+def test_an_absolute_extend_path_inside_the_scanned_tree_is_the_operators_choice(
+    tree, tmp_path, monkeypatch, how, name
+):
+    """The check of an ``[extend]`` path is that it is absolute. A relative path is
+    refused, because Betterleaks opens it from the scanned tree and the tree would
+    choose the file. An absolute path is the operator's choice wherever it points,
+    as an in-tree ``config_file`` is: one inside the scanned tree, and a link there
+    to a file outside it, are opened as Betterleaks opens them, links followed, and
+    the config is passed on or left to Betterleaks as for any absolute path. Nothing
+    refuses either, and this pins that."""
+    inside = tree / name
+    scanner = _extend_scanner(
+        tree, tmp_path, monkeypatch, how, f"[extend]\npath = '{inside.as_posix()}'\n"
+    )
+    if name == "linked.toml":
+        outside = tmp_path / "op" / "outside.toml"
+        outside.write_text(_TREE_COMMON)
+        try:
+            inside.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links cannot be made here")
     args = scanner._build_arguments(tree, tmp_path / "o.sarif")
     configs = [a for a in args if a.startswith("--config")]
     if how in ("config_file", "chain"):
@@ -1193,7 +1231,8 @@ def test_a_file_a_config_betterleaks_does_not_read_extends_is_checked_past_the_m
     )
     with pytest.raises(ScannerError, match=_RELATIVE_REFUSAL) as refused:
         scanner._build_arguments(tree, tmp_path / "o.sarif")
-    assert f"{mid.as_posix()} sets [extend] path = 'common.toml'" in str(refused.value)
+    named = repr(mid.as_posix())
+    assert f"{named} sets [extend] path = 'common.toml'" in str(refused.value)
 
 
 #: The variables that name a file, each set below to a relative path.
@@ -1277,7 +1316,7 @@ def test_a_file_a_config_extends_is_read_as_the_config_is(tmp_path, read_by_tool
         tool_config_trust.refuse_relative_extend_path(
             "Betterleaks", "GITLEAKS_CONFIG_TOML", text=text, read_by_tool=read_by_tool
         )
-    named = repr(str(extended)) if read_by_tool else f"{extended.as_posix()} sets"
+    named = repr(str(extended)) if read_by_tool else f"{extended.as_posix()!r} sets"
     assert named in str(refused.value)
 
 

@@ -24,8 +24,11 @@ from types import SimpleNamespace
 import pytest
 
 from automated_security_helper.config.path_trust import in_scanned_tree
+from automated_security_helper.config.tool_config_trust import empty_tool_config
+from automated_security_helper.core.exceptions import ScannerError
 from tests.utils.helpers import importing_this_checkout
 from automated_security_helper.utils.tool_config_dir import (
+    ToolConfigTextNotUtf8Error,
     active_tool_config_dir,
     make_tool_config_directory,
     tool_config_scope,
@@ -108,6 +111,60 @@ def test_a_name_that_is_not_a_file_name_is_refused(tree, name: str) -> None:
     with tool_config_scope(_context(tree.source, tree.inside)):
         with pytest.raises(ValueError):
             write_tool_config(name, "{}\n")
+
+
+@pytest.mark.parametrize(
+    ("errors", "lone"), [("strict", chr(0xDCFF)), ("surrogateescape", chr(0xD800))]
+)
+@pytest.mark.unit
+def test_text_with_no_utf8_form_is_refused_before_a_file_is_made(
+    tree, errors: str, lone: str
+) -> None:
+    """A value read from the environment holds each byte it cannot decode as a
+    lone surrogate, which has no UTF-8 form: ``surrogateescape`` carries back only
+    U+DC80 to U+DCFF. Writing it was a ``UnicodeEncodeError``, raised after the file
+    had been created. It is refused by name, quoting none of the text, and before
+    the run's directory or the file is made."""
+    with tool_config_scope(_context(tree.source, tree.inside)):
+        with pytest.raises(ToolConfigTextNotUtf8Error, match="not UTF-8") as refused:
+            write_tool_config("env-config.toml", f"title = '{lone}'\n", errors=errors)
+        message = str(refused.value)
+        assert "env-config.toml" in message
+        assert "title" not in message
+        assert active_tool_config_dir() is None
+
+
+@pytest.mark.unit
+def test_the_config_layer_refuses_text_with_no_utf8_form_as_a_scanner_error(
+    tree,
+) -> None:
+    """What the scanners call is ``empty_tool_config``: it raises the writer's
+    refusal again as the ``ScannerError`` a scanner run fails with, as a config file
+    that is not UTF-8 is refused (``config/tool_config_trust``). Same message, and
+    still nothing made. ``utils`` is below ``core`` in the layer order, so the
+    writer cannot raise a ``ScannerError`` itself."""
+    context = _context(tree.source, tree.inside)
+    with tool_config_scope(context):
+        with pytest.raises(ScannerError, match="not UTF-8") as refused:
+            empty_tool_config(
+                "env-config.toml", f"title = '{chr(0xDCFF)}'\n", context=context
+            )
+        message = str(refused.value)
+        assert "env-config.toml" in message
+        assert "title" not in message
+        assert active_tool_config_dir() is None
+
+
+@pytest.mark.unit
+def test_bytes_read_with_surrogateescape_come_out_as_they_were(tree) -> None:
+    """The control for the refusal above: cfn-guard's copies of the operator's rules
+    are text read with ``surrogateescape`` and written back with it, so a byte that
+    is not UTF-8 comes out as the byte it was."""
+    with tool_config_scope(_context(tree.source, tree.inside)):
+        written = write_tool_config(
+            "rules.guard", f"a{chr(0xDCFF)}b\n", errors="surrogateescape"
+        )
+        assert written.read_bytes() == b"a\xffb\n"
 
 
 @pytest.mark.unit
