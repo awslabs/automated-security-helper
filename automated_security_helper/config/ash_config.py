@@ -3404,11 +3404,19 @@ class AshConfig(RedactedSection):
         )
         yield from recorded.items()
 
-    def get_plugin_config(
+    def get_plugin_section(
         self,
         plugin_type: PluginKind | str,
         plugin_name: str,
-    ):
+    ) -> Tuple[Optional[str], Any]:
+        """The key of the section read as *plugin_name*'s, and that section.
+
+        ``get_plugin_config`` returns the section alone; a caller that also
+        needs to know where the section sits (the confinement steps name the
+        place of the value they copy from the trusted base) takes the key from
+        the same lookup, so the two cannot disagree. ``(None, None)`` when no
+        section is read, as for an unknown kind.
+        """
         # An unknown kind has no section and reads as no config.
         kind = PluginKind.coerce(plugin_type)
         match kind:
@@ -3420,7 +3428,7 @@ class AshConfig(RedactedSection):
                 item_dict = self.converters.model_dump(by_alias=True)
             case _:
                 item_dict = {}
-        return plugin_section_lookup(
+        return plugin_section_read(
             item_dict,
             plugin_type,
             plugin_name,
@@ -3429,6 +3437,13 @@ class AshConfig(RedactedSection):
                 plugin_type, read, ignored
             ),
         )
+
+    def get_plugin_config(
+        self,
+        plugin_type: PluginKind | str,
+        plugin_name: str,
+    ):
+        return self.get_plugin_section(plugin_type, plugin_name)[1]
 
     def _warn_of_a_shared_name(
         self, plugin_type: str, read: str, ignored: List[str]
@@ -3568,13 +3583,36 @@ def plugin_section_lookup(
     """The section of *item_dict* read as *plugin_name*'s, exactly as
     ``AshConfig.get_plugin_config`` reads its own segment's dump.
 
-    A module function, because two readers answer this lookup: the resolved
-    configuration, and the operator chain-files view ``resolve_config`` builds
-    from a merged dump that is deliberately not validated into a model. One
-    function keeps the two readers one, and the view never borrows an
-    AshConfig method over a stand-in ``self``, which would break on any
-    attribute that method grows to read. *environment_values* redacts the
+    The section alone: ``plugin_section_read`` also says which key it read, and
+    this is its second element. The arguments are that function's.
+    """
+    return plugin_section_read(
+        item_dict, plugin_type, plugin_name, environment_values, on_shared_name
+    )[1]
+
+
+def plugin_section_read(
+    item_dict: dict,
+    plugin_type: str,
+    plugin_name: str,
+    environment_values,
+    on_shared_name: Optional[Callable[[str, List[str]], None]] = None,
+) -> Tuple[Optional[str], Any]:
+    """The key of *item_dict* read as *plugin_name*'s, and the section under it.
+
+    ``(None, None)`` when no key is read. A module function, because two readers
+    answer this lookup: the resolved configuration, and the operator chain-files
+    view ``resolve_config`` builds from a merged dump that is deliberately not
+    validated into a model. One function keeps the two readers one, and the view
+    never borrows an AshConfig method over a stand-in ``self``, which would break
+    on any attribute that method grows to read. *environment_values* redacts the
     found-section debug line, as the configuration's own values do.
+
+    A caller that needs the place of the section as well as its content (the
+    confinement steps in ``config/tool_config_trust.py``, which name the place
+    of the value they copy from the trusted base) takes both from this one
+    result, and never works the key out again with a second copy of the rule
+    below.
 
     *on_shared_name* is called with the key read and the keys it ignores, when
     there are any: those sections are never read. For a caller that named the key
@@ -3654,7 +3692,7 @@ def plugin_section_lookup(
             extra=NO_MARKUP,
         )
 
-    return found
+    return read_key, found
 
 
 def plugin_section_peers(

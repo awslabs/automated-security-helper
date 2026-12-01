@@ -549,26 +549,17 @@ def _trusted_option(options: Any, name: str) -> Any:
     return options.get(_resolve_dict_key(options, name), _MISSING)
 
 
-#: A place a confinement step gave the trusted base's value: its path in the
-#: configuration's dump, and the path of the trusted base's section option the
-#: value came from (None where the step read no section of the trusted base).
-ConfinedPlace = Tuple[Tuple[str, str, str, str], Optional[Tuple[str, str, str, str]]]
+class ConfinedPlace(NamedTuple):
+    """A place a confinement step gave the trusted base's value.
 
+    ``at_config`` is the place's path in the configuration's dump and
+    ``at_trusted`` the path of the trusted base's section option the value came
+    from (None where the step read no section of the trusted base). A plain
+    2-tuple to every caller that unpacks or compares one.
+    """
 
-def _trusted_key(trusted_config: "AshConfig", segment: str, key: str) -> Optional[str]:
-    """The key of ``trusted_config``'s ``segment`` that ``get_plugin_config(kind, key)``
-    reads: ``key`` when the dump holds it, else the key ``plugin_section_key`` picks
-    for its reduced name, which is how ``plugin_section_lookup`` chooses a section
-    when the caller's own spelling is not a key."""
-    from automated_security_helper.config.ash_config import (
-        plugin_section_key,
-        reduced_plugin_name,
-    )
-
-    keys = list(getattr(trusted_config, segment).model_dump(by_alias=True))
-    if key in keys:
-        return key
-    return plugin_section_key(keys, reduced_plugin_name(key))
+    at_config: Tuple[str, str, str, str]
+    at_trusted: Optional[Tuple[str, str, str, str]]
 
 
 def _confined_place(
@@ -581,14 +572,15 @@ def _confined_place(
     """The place of option *name* in the configuration's section *key*, paired with
     the place of the trusted base's option it was given from.
 
-    *trusted_key* is the section of the trusted base the value was read from
-    (``_trusted_key``), and *trusted_name* the option's name there when the
-    configuration spells it another way (``tool-version`` for ``tool_version``).
+    *trusted_key* is the section of the trusted base the value was read from (the
+    key ``AshConfig.get_plugin_section`` returned with the section), and
+    *trusted_name* the option's name there when the configuration spells it
+    another way (``tool-version`` for ``tool_version``).
     """
     theirs: Optional[Tuple[str, str, str, str]] = None
     if trusted_key is not None:
         theirs = (segment, trusted_key, "options", trusted_name or name)
-    return (segment, key, "options", name), theirs
+    return ConfinedPlace((segment, key, "options", name), theirs)
 
 
 def _or_default(value: Any, default: Any) -> Any:
@@ -686,7 +678,11 @@ def confine_scanner_config_files(
     A plugin scanner's section the file leaves out (or holds without an options
     mapping) is given the trusted base's values for these options, since the
     file replaces the operator's config rather than adding to it. The warning
-    names only an option the file wrote.
+    names every option the file wrote a value of its own for (one other than the
+    option's default, and, for a list, other than what the operator's own appended
+    override added), whether or not that value is the operator's: a warning that
+    appeared only for a value unlike the operator's would tell the file's author
+    whether a guess of it was right.
 
     Returns a ``ConfinedPlace`` for each option the trusted base decided: its
     place in ``config`` (``scanners``, the key of the section that holds it,
@@ -695,10 +691,10 @@ def confine_scanner_config_files(
     trusted base, and every one the file wrote the same value for, so that what
     a caller does with the list (``resolve_config._take_confined_references``
     takes the trusted base's references there) does not depend on whether the
-    file's value equals the trusted one. An option an override set, and a
-    tightening value the file wrote, are not decided by the trusted base and
-    are not in it, nor are the detect-secrets entries ``_confine_settings_files``
-    drops.
+    file's value equals the trusted one. An option an override the trusted base
+    could not take set, and a tightening value the file wrote, are not decided
+    by the trusted base and are not in it, nor are the detect-secrets entries
+    ``_confine_settings_files`` drops.
 
     An override the trusted base cannot take (``replay_overrides_onto``) leaves
     the value it set on the resolved config alone, at the one section it
@@ -756,11 +752,12 @@ def confine_scanner_config_files(
     decided: List[ConfinedPlace] = []
     extra = getattr(config.scanners, "__pydantic_extra__", None)
     for scanner, option_defaults in _confined_options().items():
-        trusted_section = trusted_config.get_plugin_config(PluginKind.SCANNER, scanner)
+        # The key of the section the lookup read holds the value a place in
+        # ``decided`` was given from; it comes back with the section.
+        trusted_key, trusted_section = trusted_config.get_plugin_section(
+            PluginKind.SCANNER, scanner
+        )
         trusted_options = _options_mapping(trusted_section)
-        # The key of the section the lookup read, which holds the value a place
-        # in ``decided`` was given from.
-        trusted_key = _trusted_key(trusted_config, "scanners", scanner)
         # A plugin scanner's section the config leaves out, or holds with no
         # options mapping, is given the trusted base's confined values whole:
         # a file inside the tree replaces the operator's config, so leaving
@@ -816,18 +813,15 @@ def confine_scanner_config_files(
                 # the file wrote the same one, so the answer to a guess does
                 # not depend on which (the returned list).
                 decided.append(_confined_place("scanners", key, name, trusted_key))
-                if _same_option_value(current, _or_default(wanted, default)):
-                    if written is None and default is not None:
-                        # An explicit null reads as the default here, but the
-                        # plugin would get None; give it the trusted value.
-                        _set(options, name, wanted, default)
-                    continue
                 # Only a value the file wrote is named in the warning: a
                 # built-in scanner's options model reads an unwritten option as
                 # the model's own default (opengrep's config as ``p/ci``), which
                 # is not the file's choice, though it still gives way to the
                 # operator's value. A list that holds only what the operator's
-                # own appended override added is no choice of the file's.
+                # own appended override added is no choice of the file's. The
+                # file's value is named whether or not it is the one the trusted
+                # base holds, so the log does not tell a file that guessed the
+                # operator's value from one that did not.
                 own_items = _with_appended(_MISSING, appended) if appended else None
                 if (
                     wrote
@@ -835,6 +829,12 @@ def confine_scanner_config_files(
                     and not _same_option_value(current, own_items)
                 ):
                     ignored.append(f"scanners.{key}.options.{name}")
+                if _same_option_value(current, _or_default(wanted, default)):
+                    if written is None and default is not None:
+                        # An explicit null reads as the default here, but the
+                        # plugin would get None; give it the trusted value.
+                        _set(options, name, wanted, default)
+                    continue
                 _set(options, name, wanted, default)
     # What _confine_settings_files drops is not in ``decided``: it removes the
     # detect-secrets entries the trusted base lacks and copies none of its values.
@@ -913,8 +913,11 @@ def confine_tool_versions(
     or added by a plugin module, under either spelling of the key, the value
     comes from the trusted base with ``--config-overrides`` replayed; where that
     sets none, the plugin's own default applies. A value equal to the trusted
-    one is kept, so a repository config that repeats the operator's value is
-    unchanged. Each value that is not kept is named in one warning.
+    one is kept, so a repository config that repeats the operator's value ends
+    with it. Every value the config wrote other than the tool's default is named
+    in one warning, the operator's own included: a warning that appeared only for
+    a value unlike the operator's would tell the config's author whether a guess
+    of it was right.
 
     The plugins read the value as before (``_get_tool_version_constraint``),
     so they receive the operator's value or their default, on every route that
@@ -933,7 +936,8 @@ def confine_tool_versions(
     config holds the same value for, so that what a caller does with the list
     (``resolve_config._take_confined_references`` takes the trusted base's
     references there) does not depend on whether the config's value equals the
-    trusted one. A section or option an override set is not in it.
+    trusted one. A section or option an override the trusted base could not take
+    set is not in it.
 
     Args:
         config: The resolved AshConfig, changed in place.
@@ -998,11 +1002,10 @@ def confine_tool_versions(
             if _covered(landings, (segment, key)):
                 continue
             options = _options_of(section)
-            trusted_section = trusted_config.get_plugin_config(kind, key)
+            # The key of the section the lookup read holds the value a place in
+            # ``decided`` was given from; it comes back with the section.
+            trusted_key, trusted_section = trusted_config.get_plugin_section(kind, key)
             trusted_options = _options_mapping(trusted_section)
-            # The key of the section the lookup read, which holds the value a
-            # place in ``decided`` was given from.
-            trusted_key = _trusted_key(trusted_config, segment, key)
             if options is None:
                 # A plugin section with no options mapping (or one that is not
                 # a mapping): the operator's pin still applies, so the mapping
@@ -1067,12 +1070,15 @@ def confine_tool_versions(
                     )
                     written = _get(options, spelling)
                     current = _or_default(written, default)
+                    # Named whether or not the value is the trusted one, so the
+                    # log does not tell a config that guessed the operator's
+                    # value from one that did not.
+                    if not _same_option_value(current, default):
+                        ignored.append(f"{segment}.{key}.options.{name}")
                     if _same_option_value(current, _or_default(wanted, default)):
                         if written is None and default is not None:
                             _set(options, spelling, wanted, default)
                         continue
-                    if not _same_option_value(current, default):
-                        ignored.append(f"{segment}.{key}.options.{name}")
                     _set(options, spelling, wanted, default)
         # A plugin section the trusted base pins that the config does not hold
         # at all: the plugin still runs (its module is loaded whatever the
@@ -1138,6 +1144,15 @@ def _confine_settings_files(
     one outside it is the operator's to name, so an entry the trusted base
     (``--config-overrides`` replayed) does not have is dropped. Entries that
     name one of detect-secrets' own plugins are left alone.
+
+    Named limit: an entry equal to a trusted entry is kept without a word, and a
+    different one is dropped and named, so the warning tells a file that wrote a
+    ``file://`` entry whether it matched one the operator holds. The resolved
+    list carries no per-entry provenance (nothing separates the entry the file
+    wrote from the operator's own override or appended entry), so naming the kept
+    equal entries would blame the file for the operator's. A record of where each
+    entry came from would close it; no review finding covers it, and it is not
+    changed here.
     """
     from automated_security_helper.config.client_scanner_exclusions import (
         _scanner_sections,
