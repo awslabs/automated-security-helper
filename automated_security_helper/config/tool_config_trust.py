@@ -428,6 +428,27 @@ def landings_of(
     return found
 
 
+def landings_of_all(
+    config: "AshConfig", typed: Sequence[str], replayed: Sequence[str]
+) -> List[Landing]:
+    """Where each override of ``replayed`` landed on ``config``, the ones the trusted
+    base took included.
+
+    ``landings_of`` answers for the overrides the base could not take, whose values
+    stay as the operator wrote them. The ones it took are replayed onto the base, so
+    the config and the base hold the same value there; that sameness is also what a
+    file's repeat of the operator's value looks like, and the warning must not blame
+    the file for a place the operator's override set. ``typed`` is the list as the
+    operator wrote it and ``replayed`` the same list after the fold onto the base's
+    section spellings, entry for entry.
+    """
+    every = [
+        DroppedOverride(override.partition("=")[0], "", index)
+        for index, override in enumerate(replayed)
+    ]
+    return landings_of(config, typed, every)
+
+
 def _relation(landing: Landing, segments: Sequence[str]) -> Optional[bool]:
     """How a landing relates to the path ``segments``: None when it is not on it.
 
@@ -726,6 +747,7 @@ def confine_scanner_config_files(
         == "scanners"
     ]
     landings: List[Landing] = []
+    set_by_override: List[Landing] = []
     if scanner_overrides:
         # An override the scan's own apply resolved under the repository's
         # spelling of a section the trusted base spells another way is folded
@@ -743,6 +765,7 @@ def confine_scanner_config_files(
         replay = replay_overrides_onto(trusted_config, scanner_overrides)
         trusted_config = replay.config
         landings = landings_of(config, typed, replay.dropped)
+        set_by_override = landings_of_all(config, typed, scanner_overrides)
         # This step reports every scanners override the base could not take;
         # confine_tool_versions replays the same list and reports only the
         # others, so one dropped override is one warning.
@@ -818,23 +841,29 @@ def confine_scanner_config_files(
                 # the model's own default (opengrep's config as ``p/ci``), which
                 # is not the file's choice, though it still gives way to the
                 # operator's value. A list that holds only what the operator's
-                # own appended override added is no choice of the file's. The
-                # file's value is named whether or not it is the one the trusted
-                # base holds, so the log does not tell a file that guessed the
-                # operator's value from one that did not.
+                # own appended override added is no choice of the file's.
                 own_items = _with_appended(_MISSING, appended) if appended else None
-                if (
+                names_it = (
                     wrote
                     and not _same_option_value(current, default)
                     and not _same_option_value(current, own_items)
-                ):
-                    ignored.append(f"scanners.{key}.options.{name}")
+                )
                 if _same_option_value(current, _or_default(wanted, default)):
+                    # The file's value is the trusted one, and it is named all
+                    # the same, so the log does not tell a file that guessed the
+                    # operator's value from one that did not. Not where an
+                    # override of the operator's set this place: that override
+                    # replaced whatever the file held, so the value is the
+                    # operator's own and naming it would blame the file.
+                    if names_it and not _covered(set_by_override, path):
+                        ignored.append(f"scanners.{key}.options.{name}")
                     if written is None and default is not None:
                         # An explicit null reads as the default here, but the
                         # plugin would get None; give it the trusted value.
                         _set(options, name, wanted, default)
                     continue
+                if names_it:
+                    ignored.append(f"scanners.{key}.options.{name}")
                 _set(options, name, wanted, default)
     # What _confine_settings_files drops is not in ``decided``: it removes the
     # detect-secrets entries the trusted base lacks and copies none of its values.
@@ -960,6 +989,7 @@ def confine_tool_versions(
         in sections
     ]
     landings: List[Landing] = []
+    set_by_override: List[Landing] = []
     if replayed:
         # The scanners entries are folded onto the trusted base's own section
         # spellings as confine_scanner_config_files folds them; the converters
@@ -976,6 +1006,7 @@ def confine_tool_versions(
         replay = replay_overrides_onto(trusted_config, replayed)
         trusted_config = replay.config
         landings = landings_of(config, typed, replay.dropped)
+        set_by_override = landings_of_all(config, typed, replayed)
         # confine_scanner_config_files replays the scanners entries of this
         # same list and reports the ones the base could not take (both steps
         # run on every route), so only the others are reported here.
@@ -1070,15 +1101,21 @@ def confine_tool_versions(
                     )
                     written = _get(options, spelling)
                     current = _or_default(written, default)
-                    # Named whether or not the value is the trusted one, so the
-                    # log does not tell a config that guessed the operator's
-                    # value from one that did not.
-                    if not _same_option_value(current, default):
-                        ignored.append(f"{segment}.{key}.options.{name}")
+                    names_it = not _same_option_value(current, default)
                     if _same_option_value(current, _or_default(wanted, default)):
+                        # Named all the same, so the log does not tell a config
+                        # that guessed the operator's value from one that did
+                        # not; not where an override of the operator's set this
+                        # place, which replaced whatever the config held there.
+                        if names_it and not _covered(
+                            set_by_override, (segment, key, "options", name)
+                        ):
+                            ignored.append(f"{segment}.{key}.options.{name}")
                         if written is None and default is not None:
                             _set(options, spelling, wanted, default)
                         continue
+                    if names_it:
+                        ignored.append(f"{segment}.{key}.options.{name}")
                     _set(options, spelling, wanted, default)
         # A plugin section the trusted base pins that the config does not hold
         # at all: the plugin still runs (its module is loaded whatever the
