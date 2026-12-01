@@ -2295,10 +2295,10 @@ def test_a_scanners_run_gives_uv_no_bare_uv_python_naming_a_directory_of_the_tre
 ):
     # The plugin's own check (plugin_base._uv_interpreter_inside) leaves out a
     # UV_PYTHON that is a path inside the tree, but a bare name is no path to it.
-    # After the filter, the run's environment passes through
-    # python_child.uv_child_overrides, which names ASH's own interpreter only for a uv
-    # command other than ``uv tool`` that names none. This one is ``uv tool run``, so
-    # uv gets what the filter leaves: no UV_PYTHON at all.
+    # ASH names no interpreter for a ``uv tool run``: UVToolRunner.run_tool adds none,
+    # and python_child.uv_child_overrides, which names ASH's own for a uv command
+    # other than ``uv tool``, is asked about the scanner's own command, which is not
+    # uv. So uv gets what the filter leaves: no UV_PYTHON at all.
     (tree / ".venv" / "bin").mkdir(parents=True)
     monkeypatch.chdir(tree)
     scanner = _bandit(tree, tmp_path)
