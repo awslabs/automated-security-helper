@@ -12,6 +12,7 @@ roots of their own, and the repository top level a scan is bounded by.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 from pathlib import Path
@@ -601,6 +602,126 @@ def test_a_directory_that_cannot_be_listed_is_refused(tmp_path, unlisted):
     assert refusal is not None
     assert f"'{unlisted}'" in refusal
     assert "cannot be listed" in refusal
+
+
+class _EntryWhoseTypeProbeFails:
+    """A directory entry the folder walk cannot type, because the listing gave no
+    type for it and the probe that needs one raises ``error``. ``kind`` says which
+    probes: ``unknown``, all of them; ``own``, the one for the entry itself;
+    ``target``, the one for what a link names (the listing did say it is a link)."""
+
+    name = "github.com"
+
+    def __init__(self, error: OSError, kind: str) -> None:
+        self._error = error
+        self._kind = kind
+
+    def is_symlink(self) -> bool:
+        if self._kind == "unknown":
+            raise self._error
+        return self._kind == "target"
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        if self._kind == "target" and not follow_symlinks:
+            return False
+        raise self._error
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        pytest.param(
+            PermissionError(errno.EACCES, "Permission denied"),
+            "unknown",
+            id="nothing_is_known_of_the_entry",
+        ),
+        pytest.param(
+            PermissionError(errno.EACCES, "Permission denied"),
+            "own",
+            id="the_probe_of_the_entry_itself_fails",
+        ),
+        pytest.param(
+            PermissionError(errno.EACCES, "Permission denied"),
+            "target",
+            id="a_link_whose_target_cannot_be_searched",
+        ),
+        pytest.param(
+            OSError(errno.EIO, "Input/output error"),
+            "target",
+            id="a_link_whose_target_cannot_be_read",
+        ),
+    ],
+)
+def test_an_entry_of_the_external_modules_folder_whose_type_cannot_be_read_is_refused(
+    tmp_path, monkeypatch, error, kind
+):
+    # The entry may be a directory, or a link to one, and checkov reaches the
+    # modules below the folder by their paths: the walk cannot pass over what it
+    # cannot type.
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    text = f"the git checkout at {checkout.as_posix()}"
+    (target / ".external_modules").mkdir(parents=True)
+    entry = _EntryWhoseTypeProbeFails(error, kind)
+    monkeypatch.setattr(
+        "automated_security_helper.utils.terraform_module_sources._entries",
+        lambda directory: [entry],
+    )
+    refusal = _refusal(target, checkout, text)
+    assert refusal is not None
+    assert "'.external_modules/github.com': its type cannot be read" in refusal
+    assert f"({error.strerror})" in refusal
+    assert "the external modules folder '.external_modules'" in refusal
+
+
+def test_a_link_below_a_folder_that_cannot_be_searched_is_refused(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root searches any directory")
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    text = f"the git checkout at {checkout.as_posix()}"
+    (checkout / "shared").mkdir(parents=True)
+    folder = target / ".external_modules"
+    folder.mkdir(parents=True)
+    (folder / "github.com").symlink_to(checkout / "shared", target_is_directory=True)
+    # The owner may list a directory it cannot search. The listing says that the
+    # entry is a link and not where it leads, which takes the right to search.
+    folder.chmod(0o444)
+    try:
+        refusal = _refusal(target, checkout, text)
+    finally:
+        folder.chmod(0o755)
+    assert refusal is not None
+    assert "'.external_modules/github.com': its type cannot be read" in refusal
+    assert "(Permission denied)" in refusal
+
+
+@pytest.mark.parametrize(
+    ("files", "links"),
+    [
+        pytest.param([], {"a": "b", "b": "a"}, id="a_loop"),
+        pytest.param(["file"], {"link": "file/below"}, id="a_name_through_a_file"),
+        pytest.param([], {"link": "gone"}, id="a_vanished_target"),
+    ],
+)
+def test_a_link_that_leads_nowhere_below_the_external_modules_folder_is_no_directory(
+    tmp_path, files, links
+):
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    text = f"the git checkout at {checkout.as_posix()}"
+    folder = target / ".external_modules"
+    folder.mkdir(parents=True)
+    for name in files:
+        (folder / name).write_text("", encoding="utf-8")
+    for name, destination in links.items():
+        (folder / name).symlink_to(folder / destination)
+    # No path through such a link resolves, for ASH or for checkov, so there is
+    # nothing below it to read and nothing to refuse.
+    assert _refusal(target, checkout, text) is None
 
 
 def test_a_plan_enrichment_directory_is_read_whatever_the_frameworks_and_skip_values(

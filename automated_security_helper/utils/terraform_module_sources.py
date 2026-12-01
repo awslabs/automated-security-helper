@@ -25,6 +25,7 @@ the repository and refused when it leads outside it.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -70,6 +71,10 @@ _MANAGED_MODULES_VARIABLE = "CHECKOV_EXPERIMENTAL_TERRAFORM_MANAGED_MODULES"
 _EXTERNAL_MODULES_FOLDER = ".external_modules"
 _EXTERNAL_MODULES_VARIABLE = "EXTERNAL_MODULES_DIR"
 _MODULE_WORD = re.compile(r"\bmodule\b")
+#: What ``stat`` reports for a link whose name goes through a file, or round in a
+#: loop. Such a link leads nowhere, and ``Path.is_dir`` reads both as no directory;
+#: any other failure to type an entry is not read that way.
+_LEADS_NOWHERE = (errno.ENOTDIR, errno.ELOOP)
 
 #: A token: its kind (``STRING``, ``HEREDOC``, ``IDENT``, ``NUMBER``, or the
 #: operator or bracket itself) and its text. A string's text is what lies between
@@ -891,19 +896,28 @@ def _listing(directory: str) -> Optional[List[os.DirEntry]]:
 
 
 def _is_directory(entry: os.DirEntry) -> bool:
-    """``entry`` is a directory itself: a link to one does not count."""
-    try:
-        return entry.is_dir(follow_symlinks=False)
-    except OSError:
-        return False
+    """``entry`` is a directory itself: a link to one does not count.
+
+    ``OSError`` when its type cannot be read: the listing gave none, and the
+    directory cannot be searched.
+    """
+    return entry.is_dir(follow_symlinks=False)
 
 
 def _is_directory_link(entry: os.DirEntry) -> bool:
-    """``entry`` is a link to a directory; a link loop or a vanished target is not."""
+    """``entry`` is a link to a directory; a link that leads nowhere is not.
+
+    A loop, a name that goes through a file and a vanished target (which ``entry``
+    itself reads as no directory) lead nowhere: no path through them resolves, for
+    ASH or for checkov, so there is nothing below them to read. ``OSError`` for any
+    other failure to read the type of ``entry``, or of what it names.
+    """
     try:
         return entry.is_symlink() and entry.is_dir()
-    except OSError:
-        return False
+    except OSError as error:
+        if error.errno in _LEADS_NOWHERE:
+            return False
+        raise
 
 
 def _csv(values: Sequence[str]) -> List[str]:
@@ -1114,7 +1128,10 @@ class _Reader:
         leads outside it, and a directory that more than one link reaches is read
         once, by its real path. A directory that cannot be listed is refused:
         checkov reaches the modules below the folder by their paths, which takes only
-        search permission, so ASH cannot tell which files it would read. Each
+        search permission, so ASH cannot tell which files it would read. So is an
+        entry whose type cannot be read, which may be a directory or a link to one;
+        a link that leads nowhere (a loop, a name through a file, a vanished target)
+        is no directory, for nothing below it resolves. Each
         directory is read as a module directory is (its links are judged and its
         Terraform files checked, with the directory as ``current`` and at depth 1),
         whether or not any source names it.
@@ -1134,11 +1151,14 @@ class _Reader:
             below: List[str] = []
             for entry in entries:
                 path = os.path.join(directory, entry.name)
-                if _is_directory(entry):
-                    below.append(path)
-                elif _is_directory_link(entry):
-                    if not _inside(path, self._boundary):
-                        raise self._link_leaves(path, folder)
+                try:
+                    is_directory = _is_directory(entry)
+                    is_link = not is_directory and _is_directory_link(entry)
+                except OSError as error:
+                    raise self._cannot_read_type(path, folder, error) from None
+                if is_link and not _inside(path, self._boundary):
+                    raise self._link_leaves(path, folder)
+                if is_directory or is_link:
                     below.append(path)
             pending.extend(reversed(below))
 
@@ -1172,6 +1192,17 @@ class _Reader:
             "checkov reaches the modules below the external modules folder "
             f"{self._where(folder)} by their paths and reads their Terraform files "
             "with no --skip-path applied, so ASH cannot tell which files it would read."
+        )
+
+    def _cannot_read_type(self, path: str, folder: str, error: OSError) -> _Refused:
+        """The refusal for an entry of ``folder`` whose type cannot be read."""
+        reason = error.strerror or type(error).__name__
+        return _Refused(
+            f"{self._where(path)}: its type cannot be read ({reason}), and checkov "
+            "reaches the modules below the external modules folder "
+            f"{self._where(folder)} by their paths and reads their Terraform files "
+            "with no --skip-path applied, so ASH cannot tell whether it is, or "
+            "leads to, a directory checkov would read."
         )
 
     def scan_directory(self, directory: str, depth: int, via: str) -> None:
@@ -1314,7 +1345,8 @@ def module_source_refusal(
     ``boundary``; one that leads inside ``boundary`` is followed, and a directory
     that more than one link reaches is read once. A directory below the folder that
     cannot be listed is refused, since checkov reaches the modules below it by
-    their paths.
+    their paths. So is an entry below the folder whose type cannot be read: it may
+    be a directory, or a link to one.
 
     ``plan_enrichment_directories`` are the directories checkov's
     ``repo-root-for-plan-enrichment`` option names, as absolute paths (the option is
