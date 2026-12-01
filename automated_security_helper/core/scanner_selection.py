@@ -239,11 +239,14 @@ def _started_by_a_host() -> bool:
     """Whether this scan runs inside a container or a Nix shell that a host started.
 
     The ASH image sets ``ASH_IN_CONTAINER`` for every scan it runs (its Dockerfile's
-    ``ENV ASH_IN_CONTAINER="YES"``). The Nix launcher sets ``ASH_IN_NIX`` for the scan
-    it starts in its shell. Each counts when it reads ``yes``, ``true`` or ``1``, in
-    any case. Both names are read as literals, which is how the environment-variable
-    reference and the container's exclusion set see them, and the Nix name is spelled
-    out because ``interactions.run_ash_nix``, which defines it, imports this module.
+    ``ENV ASH_IN_CONTAINER="YES"``).
+
+    The Nix launcher sets ``ASH_IN_NIX`` for the scan it starts in its shell.
+
+    Each counts when it reads ``yes``, ``true`` or ``1``, in any case. Both names are
+    read as literals, which is how the environment-variable reference and the
+    container's exclusion set see them, and the Nix name is spelled out because
+    ``interactions.run_ash_nix``, which defines it, imports this module.
     """
     in_container = os.environ.get("ASH_IN_CONTAINER", "NO").upper()
     in_nix = os.environ.get("ASH_IN_NIX", "NO").upper()
