@@ -156,9 +156,9 @@ template keeps the spellings it had, and the unit tests hold it to the spellings
 release it pins now.
 
 Most releases leave the spellings alone and need nothing more. The first release that
-reads `ash scan fs`, `ash scan workspace`, `ash results report`, `ash container build`,
-`--only-scanners` and `--add-scanners` is 3.9.0, so its release pull request fails those
-tests until three groups of files use them:
+reads `ash scan fs`, `ash scan workspace`, every command under `ash results`,
+`ash container build`, `--only-scanners` and `--add-scanners` is 3.9.0, so its release
+pull request fails those tests until three groups of files use them:
 
 - `docs/content/index.md`;
 - the two blocks of `docs/content/docs/plugins/alpha/trivy-plugin.md` that install ASH
@@ -282,8 +282,9 @@ number in both places. They differ only on the docs site's `main` version, descr
 below.
 
 A template writes each command as the newest release spells it: `ash scan fs`,
-`ash scan workspace`, `ash results report`, `ash container build` and the options
-`--only-scanners` and `--add-scanners`. A page shows the commands of the release it pins,
+`ash scan workspace`, `ash results report`, `ash results merge`, `ash results inspect`,
+`ash container build` and the options `--only-scanners` and `--add-scanners`. A page
+shows the commands of the release it pins,
 so `render` respells them when it renders a template for a release before 3.9. It writes
 the spellings that release reads into the code of the page, the fenced blocks and the
 inline code spans, and leaves the prose around the code as the template wrote it. A
@@ -338,7 +339,12 @@ deliberately older ones. It keeps a template that exists unless it is run as
 `convert --overwrite`, and even then it replaces one only when the template it writes
 renders back to the page, and never one that holds a release marker: a page holds the text
 of one release only, so the template written from it would lose the others. It names the
-template and the line of its first marker, and the run fails.
+template and the line of its first marker, and the run fails. It does not replace a
+template either when rendering it for the release the page pins writes older spellings
+of its commands: a page for a release before 3.9 holds the older spellings, so the
+template written from it would lose the newer ones. It leaves such a template as it is
+when the template already renders to the page, and when it does not, it names the
+template and the run fails.
 
 `scripts/version_bump.py` and `scripts/build_integration.py` are not part of the release
 process. `version_bump.py set` writes the same version into both `version =` lines of

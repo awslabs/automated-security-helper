@@ -225,24 +225,35 @@ _WORD_GAP = r"""(?:(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*|["'][ \t]*,\s*["'])"""
 # The word after `fs` that is its path argument: a quoted string, a `<placeholder>`, or
 # a word that starts no option (`-`), continues no line (`\`), and is not a shell
 # operator, a comment, the end of a code span or of quoted text, a redirection (`2>&1`),
-# a usage placeholder (`[OPTIONS]`) or an ellipsis (`...`).
+# a usage placeholder (`[OPTIONS]`) or an ellipsis (`...`). The word after `workspace`
+# that is its file reads the same way (_SCAN_WORKSPACE).
 _FS_PATH = (
     r"(?P<path>\"[^\"\n]*\"|'[^'\n]*'|<[A-Za-z][\w-]*>"
     r"|(?!\d+[<>]|\[|\.\.\.)[^\s`'\"\\|;&()<>#-][^\s`'\"|;&()<>]*)"
 )
-# `fs` ends where a word ends; a `.` after it ends a sentence, but `fs.py` is a name.
+# `fs` ends where a word ends; a `.` after it ends a sentence, but `fs.py` is a name. The
+# usage line of the subject, `ash scan fs [OPTIONS] [PATH]`, names the path argument as a
+# placeholder. 3.8's `scan` takes no path argument, so no respelling keeps those words:
+# `fs` stays, and the checks refuse the command, as they refuse `ash scan workspace
+# [OPTIONS] FILE` (_SCAN_WORKSPACE).
 _SCAN_FS = re.compile(
     rf"{_ASH_COMMAND}(?P<before_scan>{_WORD_GAP})scan{_WORD_GAP}fs(?![\w/-])(?!\.\w)"
+    rf"(?!{_WORD_GAP}(?:\[OPTIONS\]{_WORD_GAP})?\[PATH\])"
     rf"(?:(?P<before_path>{_WORD_GAP}){_FS_PATH})?"
 )
 # `ash scan workspace`, as far as the subject: `workspace` ends where a word ends, as `fs`
-# does. An option right after it is not the file. 3.9 lets the file follow the options,
-# but 3.8's `--workspace` takes the next word as its value, so `ash scan workspace
-# --dry-run FILE` has no respelling that keeps its words in place, and it is left for the
-# checks to refuse. The file itself is not part of the match: it stays where it is.
+# does. 3.8's `--workspace` takes the next word as its value, so the subject is
+# respelled only where its file is the next word (_FS_PATH), or where nothing is: at the
+# end of an inline code span, where a sentence names the command. An option after it is
+# not the file (3.9 lets the file follow the options), and neither is a placeholder, an
+# ellipsis, a redirection, a shell operator, the end of a line in a block or the end of a
+# list of arguments. `ash scan workspace --dry-run FILE`, `ash scan workspace 2>&1` and
+# `["ash", "scan", "workspace"]` have no respelling that keeps their words in place, so
+# they are left for the checks to refuse. The file itself is not part of the match: it
+# stays where it is.
 _SCAN_WORKSPACE = re.compile(
     rf"{_ASH_COMMAND}(?P<before_scan>{_WORD_GAP})scan(?P<before_subject>{_WORD_GAP})"
-    rf"workspace(?![\w/-])(?!\.\w)(?!{_WORD_GAP}[-\[])"
+    rf"workspace(?![\w/-])(?!\.\w)(?={_WORD_GAP}{_FS_PATH}|`|\Z)"
 )
 # The verbs of `ash results` that 3.8.0 has as top-level commands. `diff` and `trend` are
 # not here: 3.8.0 has neither (it registers `scan`, `build-image`, `report`, `merge`,
@@ -266,8 +277,15 @@ _CONTAINER_BUILD = re.compile(
 _SCAN_COMMAND = re.compile(rf"{_ASH_COMMAND}{_WORD_GAP}scan(?![\w-]){_SAME_COMMAND}")
 # The flags of 3.9 that name the scanners to run: `--only-scanners` for the whole
 # selection and `--add-scanners` for the scanners added to it. 3.8 has `--scanners` for
-# both, which 3.9 still reads and warns about.
+# both, which 3.9 still reads and warns about. In precommit mode 3.8 runs the five
+# scanners of the mode and every scanner `--scanners` names beside them, where
+# `--only-scanners` replaces the five, so no spelling of 3.8 means the same there:
+# `--only-scanners` stays, for the checks to refuse. `--add-scanners` adds in every mode
+# and is respelled.
 _SCANNER_SELECTION_FLAG = re.compile(r"(?<![\w-])--(?:only|add)-scanners(?![\w-])")
+_PRECOMMIT_MODE = re.compile(
+    rf"""(?<![\w-])--mode(?:=|{_WORD_GAP})["']?precommit(?![\w-])"""
+)
 _RELEASE_NUMBER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?!\d)")
 
 # What the `entry:` of a hook in `.pre-commit-hooks.yaml` runs, as that file ships it
@@ -314,10 +332,23 @@ def _workspace_before_the_subjects(found: "re.Match[str]") -> str:
     scan --workspace FILE``. The words keep the gaps they had, so a command that
     continues on the next line still does, and a list of arguments (``["ash", "scan",
     "workspace", "f.code-workspace"]``) gets the option and its file as two items. With
-    no file after it, as when a sentence names the command, the option is written alone.
+    no file after it, the option is written alone only at the end of an inline code
+    span, where a sentence names the command (_SCAN_WORKSPACE).
     """
     return (
         f"{found['ash']}{found['before_scan']}scan{found['before_subject']}--workspace"
+    )
+
+
+def _scanner_flags_before_the_subjects(command: "re.Match[str]") -> str:
+    """The scanner-selection flags of one `ash scan` command as a release before
+    SUBJECTS_RELEASE spells them: ``--scanners``, the one flag it has for both. In
+    precommit mode ``--only-scanners`` stays as it is (_SCANNER_SELECTION_FLAG).
+    """
+    text = command[0]
+    keep = "--only-scanners" if _PRECOMMIT_MODE.search(text) else None
+    return _SCANNER_SELECTION_FLAG.sub(
+        lambda flag: flag[0] if flag[0] == keep else "--scanners", text
     )
 
 
@@ -333,18 +364,25 @@ def spellings_for_release(text: str, version: str) -> str:
     ``ash results trend`` stay as they are:
     that release has neither command, so there is nothing to write them as. Inside an
     ``ash scan`` command, ``--only-scanners`` and ``--add-scanners`` become
-    ``--scanners``, the one flag that release has for both. The entries of the hooks in
-    ``.pre-commit-hooks.yaml`` (HOOK_ENTRIES_BEFORE_THE_SUBJECTS) become the entries
-    that release ships, whole. Text for SUBJECTS_RELEASE or a later release comes back
-    unchanged, as does text for a version that does not start with a release number (a
-    branch name, a placeholder).
+    ``--scanners``, the one flag that release has for both, except that
+    ``--only-scanners`` stays in precommit mode, where that release's ``--scanners``
+    adds to the five scanners of the mode and does not replace them. The entries of the
+    hooks in ``.pre-commit-hooks.yaml`` (HOOK_ENTRIES_BEFORE_THE_SUBJECTS) become the
+    entries that release ships, whole. Text for SUBJECTS_RELEASE or a later release
+    comes back unchanged, as does text for a version that does not start with a release
+    number (a branch name, a placeholder).
 
     A command is read as a shell writes it, with its words on one line or on lines
     joined by a backslash, and as a list of arguments (``["ash", "scan", "fs", "."]``).
     What follows ``fs`` is its path only when it can be one: not an option, a
-    redirection (``2>&1``), a placeholder such as ``[OPTIONS]``, or ``...``. An option
-    right after ``workspace`` is not rewritten, since 3.8's ``--workspace`` would take
-    it as its value: the command stays as the template has it, for the checks to refuse.
+    redirection (``2>&1``), a placeholder such as ``[OPTIONS]``, or ``...``. ``fs``
+    followed by the ``[PATH]`` placeholder of its usage line (``ash scan fs [OPTIONS]
+    [PATH]``) is not rewritten, since that release's ``scan`` takes no path argument.
+    ``workspace`` is rewritten where its file follows it, or at the end of an inline
+    code span. After it, 3.8's ``--workspace`` would take an option as its value, or
+    would have none when a placeholder, a redirection, a shell operator or the end of a
+    line or of a list of arguments follows: the command stays as the template has it,
+    for the checks to refuse.
 
     Every command in ``text`` is rewritten, so ``text`` is a command or a text made of
     commands (a snippet of the docs site). A document that has prose around its code
@@ -355,9 +393,7 @@ def spellings_for_release(text: str, version: str) -> str:
     text = _swap_hook_entries(text)
     text = _SCAN_FS.sub(_scan_before_the_subjects, text)
     text = _SCAN_WORKSPACE.sub(_workspace_before_the_subjects, text)
-    text = _SCAN_COMMAND.sub(
-        lambda command: _SCANNER_SELECTION_FLAG.sub("--scanners", command[0]), text
-    )
+    text = _SCAN_COMMAND.sub(_scanner_flags_before_the_subjects, text)
     text = _RESULTS_VERB.sub(
         lambda verb: f"{verb['ash']}{verb['blank']}{verb['verb']}", text
     )
@@ -854,12 +890,25 @@ class VersionTemplateManager:
 
         Raises ReleaseSectionError, naming the line, for a template whose release
         sections cannot be read."""
-        rendered = (
+        return markdown_for_release(self._sectioned(content, version), version)
+
+    def _sectioned(self, content: str, version: str) -> str:
+        """``content`` as a render for ``version`` leaves it before the commands in its
+        code are spelled for that release: the release sections ``version`` is not in
+        left out, and both placeholders written as ``version``."""
+        return (
             sections_for_release(content, version)
             .replace(self.version_placeholder, version)
             .replace(self.release_placeholder, version)
         )
-        return markdown_for_release(rendered, version)
+
+    def _respells_for(self, template: str, release: str) -> bool:
+        """Whether a render of ``template`` for ``release`` writes some command in an
+        older spelling than the template holds (markdown_for_release). A page rendered
+        that way holds the older spelling, so a template written from the page holds it
+        too and has lost the newer one."""
+        sectioned = self._sectioned(template, release)
+        return markdown_for_release(sectioned, release) != sectioned
 
     def packaged_release(self) -> str:
         """The current release number: `[tool.commitizen] version` in pyproject.toml.
@@ -972,10 +1021,13 @@ class VersionTemplateManager:
         A doc that pins two releases, that names a placeholder in its text, or that
         holds a spelling its release does not read (a command of a newer ASH on a page
         pinned to an older one) comes back different, and replacing the template with
-        what was written from it would change the next generate. What the check cannot
+        what was written from it would change the next generate. What that check cannot
         see is what a doc never held: a page rendered for a release before 3.9 holds
         that release's spellings, so the template written from it holds them too, and
-        loses the newer ones its predecessor had.
+        loses the newer ones its predecessor had. So a template whose render for the
+        release the doc pins writes older spellings of some of its commands is not
+        replaced either (_respells_for): it is kept, with a note, when it already
+        renders to the doc, and refused when it does not.
 
         A template that holds a release marker is never replaced: a page holds the
         text of one release only (sections_for_release), so the template written from
@@ -987,7 +1039,8 @@ class VersionTemplateManager:
             file_path: Path to the file to convert.
             overwrite: Replace an existing template instead of keeping it, when the
                 template written from the doc renders back to the doc and the
-                existing one holds no release marker.
+                existing one holds no release marker and writes no older spellings
+                of its commands for the release the doc pins.
 
         Returns:
             True if conversion was successful and changes were made. False for a skip
@@ -1001,11 +1054,14 @@ class VersionTemplateManager:
         """convert_to_template, telling a failure from a skip.
 
         DONE when a template was written; SKIPPED for a reason that is not an error (a
-        template kept, no version reference, no change); FAILED for an error, which it
+        template kept, a template that already renders to the page in older spellings of
+        its commands, no version reference, no change); FAILED for an error, which it
         has already printed, a listed page that does not exist included, a template
-        that holds a release marker (_release_marker_line), and a template that
-        ``overwrite`` would have replaced with one that does not render back to the doc
-        (_why_it_does_not_render_back). A template it refuses is left as it was.
+        that holds a release marker (_release_marker_line), a template that renders to
+        something other than the page in older spellings of its commands (_respells_for),
+        and a template that ``overwrite`` would have replaced with one that does not
+        render back to the doc (_why_it_does_not_render_back). A template it refuses is
+        left as it was.
         """
         if not file_path.exists():
             # A listed target with no page is the convert-side twin of a target with no
@@ -1053,6 +1109,24 @@ class VersionTemplateManager:
                         "release only, so a template written from "
                         f"{file_path} would lose the text of every other release. "
                         "Edit the template instead."
+                    )
+                    return FileResult.FAILED
+                pins = self.release_pins(original_content)
+                release = next(iter(pins)) if len(pins) == 1 else None
+                if release is not None and self._respells_for(kept, release):
+                    if self.render(kept, release) == original_content:
+                        print(
+                            f"Template {template_path} already renders to {file_path}; "
+                            f"keeping it ({release} reads older spellings of some of "
+                            "its commands, so a template written from the page would "
+                            "lose the newer ones)"
+                        )
+                        return FileResult.SKIPPED
+                    print(
+                        f"Error: not replacing {template_path}: rendered for "
+                        f"{release}, it writes older spellings of some of its "
+                        f"commands, so a template written from {file_path} would hold "
+                        "those and lose the newer ones. Edit the template instead."
                     )
                     return FileResult.FAILED
                 why_not = self._why_it_does_not_render_back(original_content, content)

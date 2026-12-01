@@ -13,7 +13,9 @@ in the skeleton without touching this module.
 A command can keep parameters out of its skeleton while a document still accepts
 them: it names them in ``skeleton_omits``. The skeleton is the template a document is
 written from, so every key it lists reads as one to fill in, and a deprecated
-parameter is left out so that following the template never reaches it.
+parameter is left out so that following the template never reaches it. The keys a
+refusal lists as valid leave those parameters out as well, so a key picked from that
+list never reaches one either.
 
 Precedence, highest first:
 
@@ -529,7 +531,15 @@ def _validated_values(
                     "any document is opened. Put the flag on the command line.",
                     ctx,
                 )
-            valid = ", ".join(p.name for p in params if p.name)
+            # The command's skeleton_omits are deprecated parameters. A document that
+            # names one is still read, but the keys offered here leave them out, as the
+            # skeleton does, so a key picked from this list never prints a deprecation
+            # line (utils/unknown_keys.py leaves a deprecated alias out of the accepted
+            # keys it lists for a config the same way).
+            omitted = getattr(command, "skeleton_omits", frozenset())
+            valid = ", ".join(
+                p.name for p in params if p.name and p.name not in omitted
+            )
             raise _refused(
                 f"{CLI_JSON_INPUT_FLAG}: unknown key '{key}' in {label}. Valid keys "
                 f"are the parameter names {valid}; each option's long flag "
@@ -631,7 +641,8 @@ class CliJsonInputCommand(TyperCommand):
 
     #: Names of parameters the skeleton does not list although a document may still
     #: set them: the deprecated ones. A subclass names them; ``--help`` still shows each
-    #: parameter, and the keys a refused document is told are valid still include it.
+    #: parameter. The keys a refused document is told are valid leave them out too, as
+    #: the skeleton does, and a document that names one is still read.
     skeleton_omits: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:

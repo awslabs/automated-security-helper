@@ -411,10 +411,22 @@
   around them is the template's. The respelling reads a command continued after a
   backslash or written as a list of arguments, and no longer takes a redirection
   (`2>&1`), a usage placeholder (`[OPTIONS]`) or an ellipsis after `ash scan fs` for a
-  path. `scripts/version_template_manager.py convert --overwrite` replaces a template
+  path. It leaves a command as the template wrote it, for the unit tests to refuse, where
+  that release has no spelling that keeps its words in place: the usage lines
+  `ash scan fs [OPTIONS] [PATH]` and `ash scan fs [PATH]`, since that release's
+  `ash scan` takes no path; `ash scan workspace` with no file after it, as in
+  `ash scan workspace 2>&1` or `["ash", "scan", "workspace"]`, unless it ends an inline
+  code span; and `--only-scanners` in a `--mode precommit` command, since that release's
+  `--scanners` adds to the mode's scanners instead of replacing them, while
+  `--add-scanners` there still becomes `--scanners`.
+  `scripts/version_template_manager.py convert --overwrite` replaces a template
   only with one that renders back to the page it was written from; otherwise it names
   the first differing line or the releases the page pins, fails the run and leaves the
   template.
+  It also keeps a template whose render for the one release the page pins writes older
+  spellings of its commands, since a template written from that page would lose the newer
+  ones: it keeps the template with a note when that render equals the page, and otherwise
+  names the template and fails the run.
 - The help text of `ash container build` lives in `cli/help_text.py`, so
   `cli/container.py` no longer imports the root CLI module (`cli/main.py`). The text is
   unchanged.
@@ -447,10 +459,11 @@
   is a deprecated spelling. `fs` takes every option `ash scan` took except the four
   workspace options, which `workspace` takes. `ash scan --help` shows the help of the
   form with no subject, which takes every option the scan took and ends with the list of
-  subjects. The `--generate-cli-skeleton` template of each subject leaves out the
-  deprecated `source_dir` and `scanners` keys; a `--cli-json-input` document that names
-  either is still read and prints its deprecation line, and the form with no subject
-  keeps its template.
+  subjects. The `--generate-cli-skeleton` template of each subject, and the valid keys its
+  refusal of an unknown `--cli-json-input` key lists, leave out the deprecated
+  `source_dir` and `scanners` keys; a `--cli-json-input` document that names either is
+  still read and prints its deprecation line, and the form with no subject keeps them in
+  both.
 - **`ash scan workspace FILE` scans the projects of a `.code-workspace` file.** It takes
   `--workspace-config`, `--allow-missing-projects` and `--dry-run` beside the options
   every scan takes, and `--changed-files-only` and `--base-ref` (`ASH_CHANGED_FILES_ONLY`

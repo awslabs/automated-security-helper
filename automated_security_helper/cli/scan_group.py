@@ -30,6 +30,8 @@ that reads the zip (``utils/source_archive``) is imported only when one is given
 The skeleton of a subject (``--generate-cli-skeleton``) leaves out the deprecated keys,
 ``source_dir`` and ``scanners``, while a ``--cli-json-input`` document that names one is
 still read, so a document written by filling in the skeleton prints no deprecation line.
+The keys a refusal lists as valid leave them out too, so a key picked from that list
+prints none either.
 """
 
 from __future__ import annotations
@@ -115,12 +117,14 @@ OTHER_SUBJECT_OPTIONS = (
     "git_depth",
 )
 #: The deprecated options a subject still reads from a ``--cli-json-input`` document
-#: and leaves out of its skeleton. The skeleton is the template a document is written
-#: from, so listing one would send whoever fills it in to a key that prints its
-#: deprecation line. ``source_dir`` is the older spelling of the PATH argument and
-#: ``scanners`` of ``--only-scanners`` and ``--add-scanners``. ``--workspace`` is
-#: deprecated too and is no key of either subject: ``fs`` takes none of the workspace
-#: options, and the FILE argument of ``workspace`` is named ``file``.
+#: and leaves out of its skeleton and out of the valid keys a refusal lists. The
+#: skeleton is the template a document is written from, and the refusal's list is
+#: where a mistyped key is corrected from, so listing one would send whoever follows
+#: either to a key that prints its deprecation line. ``source_dir`` is the older
+#: spelling of the PATH argument and ``scanners`` of ``--only-scanners`` and
+#: ``--add-scanners``. ``--workspace`` is deprecated too and is no key of either
+#: subject: ``fs`` takes none of the workspace options, and the FILE argument of
+#: ``workspace`` is named ``file``.
 DEPRECATED_KEYS = frozenset({"source_dir", "scanners"})
 #: The root options a subject's own argument takes the place of: the directory of
 #: ``fs`` and the workspace file of ``workspace``. A refusal that sends one of them to
@@ -812,11 +816,12 @@ _declared(run_ash_scan_without_subject_cli_command, _legacy_signature())
 
 
 class _SubjectCommand(CliJsonInputCommand):
-    """A subject's command: its skeleton leaves out the deprecated keys.
+    """A subject's command: the deprecated keys are left out of what it offers.
 
-    A document that names one is still read, with the deprecation line it always
-    printed. The command of the form with no subject keeps them in its skeleton: that
-    form is the scan as it was, and is deprecated as a whole.
+    Its skeleton and the valid keys a refusal lists leave them out. A document that
+    names one is still read, with the deprecation line it always printed. The command
+    of the form with no subject keeps them in both: that form is the scan as it was,
+    and is deprecated as a whole.
     """
 
     skeleton_omits = DEPRECATED_KEYS
