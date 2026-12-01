@@ -337,7 +337,9 @@ def test_the_community_index_modules_exist() -> None:
 
 def test_the_community_caution_names_the_modules_only_the_operator_loads() -> None:
     """The caution block names the alpha plugin modules that send data off the host, or
-    hold sends that ASH turns off, and says who may load them.
+    hold sends that ASH turns off, and says who may load them and the one exception: a
+    module the operator's own list names, or whose package it names, keeps the file's
+    entry (``trusted_names`` in ``confine_plugin_modules``).
 
     The names are the alpha packages among the off-host table's, which another test
     holds to what the plugins declare (``plugin_module_trust.py``): the packages of the
@@ -356,7 +358,9 @@ def test_the_community_caution_names_the_modules_only_the_operator_loads() -> No
         COMMUNITY_INDEX,
         "Only the operator can load their modules. A config file inside the scanned "
         "tree or a git checkout cannot add them: ASH drops the entry and warns. A "
-        "config an MCP client delivers cannot add them either (Who may load a module).",
+        "config an MCP client delivers cannot add them either (Who may load a "
+        "module). The exception is a module that the operator's own list names, or "
+        "whose package it names: ASH keeps the file's entry for it.",
     )
     named = caution_modules(page_text(COMMUNITY_INDEX))
     table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}

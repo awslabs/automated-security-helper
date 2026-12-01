@@ -1212,6 +1212,8 @@ _THE_RECIPE_ENTRIES = (
     "- /global_settings/suppressions/** - /global_settings/ignore_paths/** - "
     "/global_settings/exclusions/**"
 )
+#: ``{replaces}`` stands for the sentence that says what a delivered config does to the
+#: server's module list (``_a_delivered_config_replaces_the_servers_module_list``).
 _WHAT_THE_LIST_DECIDES = (
     "How a delivered config's suppressions, ignore paths, exclusions "
     "(`global_settings.exclusions`), `sandbox` section and `ash_plugin_modules` list "
@@ -1227,14 +1229,10 @@ _WHAT_THE_LIST_DECIDES = (
     "settings but not widen them, and a delivered module list may add only the "
     "modules the `ash_plugin_modules` item above allows. Whatever your list says, a "
     "delivered config that asks for more `sandbox` access than the server's, or for "
-    "a plugin module that item keeps out, is refused. A delivered module list also "
-    "replaces the server's: a module the server's own list names is then not loaded "
-    "unless the delivered list names it too, except the modules of the AWS, "
-    "Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which "
-    "stay loaded. To refuse every module list other than the server's, name "
-    "`/ash_plugin_modules` in your list. The three entries in the example above are "
-    "enough on their own, because a list of your own is added to the default list and "
-    "they name the three fields."
+    "a plugin module that item keeps out, is refused. {replaces} To refuse every "
+    "module list other than the server's, name `/ash_plugin_modules` in your list. "
+    "The three entries in the example above are enough on their own, because a list "
+    "of your own is added to the default list and they name the three fields."
 )
 #: A plugin module of ASH's whose package is not in ``OFF_HOST_PLUGIN_SENDS``. That is
 #: the rule the tests below drive: the trust rule admits such a module into a delivered
@@ -1243,6 +1241,43 @@ _WHAT_THE_LIST_DECIDES = (
 #: joins the table, because guarddog's ``verify`` downloads the dependencies a scanned
 #: repository names.
 _GUARDDOG_MODULE = "automated_security_helper.plugin_modules.ash_guarddog_plugins"
+
+
+def _the_off_host_package_names(last: str) -> str:
+    """The off-host packages' names, in the order how-to/mcp-server.md lists them.
+
+    They are the values of ``_MCP_DENIED_PLUGIN_NAMES``, which
+    ``test_the_mcp_sentence_names_every_package_of_the_off_host_table`` holds to the
+    off-host table (``plugin_module_trust.OFF_HOST_PLUGIN_SENDS``): a package added to
+    the table fails that test until the dict names it, and the pins built from these
+    names then fail until the page says it. ``last`` is the word before the last name,
+    ``and`` or ``or``.
+    """
+    names = list(_MCP_DENIED_PLUGIN_NAMES.values())
+    return f"{', '.join(names[:-1])} {last} {names[-1]}"
+
+
+def _a_delivered_config_replaces_the_servers_module_list() -> str:
+    """The sentence of how-to/mcp-server.md that says what a delivered config does to
+    the server's module list.
+
+    The page says it twice: after the grants a delivered file may not ask for, and in
+    the section on a list of one's own. The code behind it is
+    ``confine_plugin_modules``: a delivered config holds the modules its own list names,
+    and the server's modules of the off-host packages. It is held by
+    test_a_delivered_module_list_loads_only_what_it_names_and_the_servers_off_host_modules
+    for a config that sets a list and by
+    test_a_delivered_config_with_no_module_list_still_replaces_the_servers for one that
+    sets none.
+    """
+    return (
+        "A delivered config replaces the server's module list, whether or not it sets "
+        "`ash_plugin_modules`: a module the server's own list names is not loaded "
+        "unless the delivered config names it too, except the modules of the "
+        f"{_the_off_host_package_names('and')} plugin packages, which stay loaded. The "
+        "scan's `dropped_plugin_modules` record does not list a module left out this "
+        "way."
+    )
 
 
 @pytest.mark.unit
@@ -1278,13 +1313,15 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     list of the server's own is added to the default. The first two alone are what the
     page gave before, and they leave exclusions applied.
 
-    The page also says that a delivered module list replaces the server's: a module the
-    server's own list names is then not loaded unless the delivered list names it too,
-    except the modules of the AWS, Dependency-Check, ggshield, KICS, Kingfisher and
-    Snyk plugin packages, which stay loaded. The two tests after this one hold the code
-    behind it: a list that leaves out a module of the server's is not refused, and
-    ``confine_plugin_modules`` keeps the server's off-host modules and no other module
-    of its list.
+    The page also says that a delivered config replaces the server's module list,
+    whether or not it sets ``ash_plugin_modules``: a module the server's own list names
+    is not loaded unless the delivered config names it too, except the modules of the
+    AWS, Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which
+    stay loaded; and that ``dropped_plugin_modules`` does not list a module left out
+    this way. The three tests after this one hold the code behind it: a list that
+    leaves out a module of the server's is not refused, ``confine_plugin_modules``
+    keeps the server's off-host modules and no other module of its list, and it does so
+    for a config that sets no list at all.
     """
     from pydantic import ValidationError
 
@@ -1303,7 +1340,8 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     assert_on_page(MCP_SERVER, _WHAT_NO_LIST_LIFTS)
     assert_on_page(MCP_SERVER, _THE_RECIPE_LEAD_IN)
     assert_on_page(MCP_SERVER, _THE_RECIPE_ENTRIES)
-    assert_on_page(MCP_SERVER, _WHAT_THE_LIST_DECIDES)
+    replaces = _a_delivered_config_replaces_the_servers_module_list()
+    assert_on_page(MCP_SERVER, _WHAT_THE_LIST_DECIDES.format(replaces=replaces))
 
     def server(**overrides: Any) -> Any:
         """A trusted config whose ``runtime_overrides`` hold ``overrides``."""
@@ -1484,11 +1522,11 @@ def test_a_delivered_module_list_that_leaves_out_the_servers_modules_is_not_refu
     """mcp-server.md (What a delivered config cannot set, and Refuse delivered
     suppressions too) and trust-model.md (When a lower tier sets something it may not).
 
-    The pages say that a delivered module list replaces the server's, so a module the
-    server's own list names is not loaded unless the delivered list names it too. Under
-    the default ``denied_paths`` that is admitted: ``_widenings`` judges only the
-    entries the delivered file names, and accepts an entry the server's list also
-    names, so a list that leaves out one of the server's modules, or all of them,
+    The pages say that a delivered config replaces the server's module list, so a
+    module the server's own list names is not loaded unless the delivered config names
+    it too. Under the default ``denied_paths`` that is admitted: ``_widenings`` judges
+    only the entries the delivered file names, and accepts an entry the server's list
+    also names, so a list that leaves out one of the server's modules, or all of them,
     scans. The control is a module the trust rule keeps out, which the same list is
     refused for. Which modules the scan then loads is the next test.
     """
@@ -1548,6 +1586,9 @@ def test_a_delivered_module_list_loads_only_what_it_names_and_the_servers_off_ho
     module. The scan then runs ASH's built-in plugins and the plugins of the modules in
     that list (``plugins.loader.scan_plugin_filter``), so a module the delivered list
     leaves out takes no part in it.
+
+    A delivered config that sets no list at all is left holding the same modules, which
+    the next test holds.
     """
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.config.plugin_module_trust import (
@@ -1583,6 +1624,56 @@ def test_a_delivered_module_list_loads_only_what_it_names_and_the_servers_off_ho
         # off-host module comes after it.
         other = loaded_for(server, [_GUARDDOG_MODULE])
         assert other == [_GUARDDOG_MODULE, package], (package, other)
+
+
+@pytest.mark.unit
+def test_a_delivered_config_with_no_module_list_still_replaces_the_servers(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set, and Refuse delivered
+    suppressions too) and trust-model.md (When a lower tier sets something it may not).
+
+    The pages say that a delivered config replaces the server's module list whether or
+    not it sets ``ash_plugin_modules``. The delivered file is the selected config and
+    the field defaults to an empty list (``AshConfig.ash_plugin_modules``), so a config
+    that sets no such key holds none of the modules the server's own list names, as one
+    that sets an empty list does (the test before this one).
+    ``confine_plugin_modules`` adds back only the server's modules of the off-host
+    packages (``OFF_HOST_PLUGIN_SENDS``). A module left out this way is no drop: the
+    record ``AshConfig._dropped_plugin_modules``, which the scan copies into
+    ``dropped_plugin_modules``, stays empty, as the pages say.
+
+    Given a server list that holds a module of an off-host package and another module,
+    a delivered config with no module list is left holding the off-host module alone.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+        confine_plugin_modules,
+    )
+
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
+    for package in OFF_HOST_PLUGIN_SENDS:
+        server = [package, _GUARDDOG_MODULE]
+        # The delivered config sets no ``ash_plugin_modules`` key, so the field holds
+        # its default.
+        config = AshConfig.model_validate({})
+        assert config.ash_plugin_modules == []
+        confine_plugin_modules(
+            config,
+            AshConfig.model_validate({"ash_plugin_modules": server}),
+            [],
+            tmp_path,
+            [tmp_path / "delivered.yaml"],
+            untrusted=True,
+            checkout_membership=False,
+            mixed_membership=False,
+            given_root_membership=False,
+            undecided_membership=False,
+        )
+        # Only the off-host module stays, and nothing is recorded for the other one.
+        assert list(config.ash_plugin_modules) == [package], package
+        assert config._dropped_plugin_modules == [], package
 
 
 @pytest.mark.unit
@@ -1663,21 +1754,30 @@ _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED = (
     "`ash_plugin_modules` list loads a module the table above keeps out, is refused "
     "the same way. A repository file that asks for the same things is not refused: "
     "ASH drops them, logs a warning that names the file, and runs the scan. A "
-    "delivered module list also replaces the server's: a module the server's own "
-    "list names is then not loaded unless the delivered list names it too, except "
-    "the modules of ASH's off-host packages, which stay loaded."
+    "delivered config replaces the server's module list, whether or not it sets "
+    "`ash_plugin_modules`: a module the server's own list names is not loaded unless "
+    "the delivered config names it too, except the modules of ASH's off-host "
+    "packages, which stay loaded. The scan's `dropped_plugin_modules` record does "
+    "not list a module left out this way."
 )
+#: The paragraph that introduces the list of what a delivered file may not ask for.
+#: It says nothing of the server's module list: the sentence that does follows the
+#: list (``_THE_GRANTS_PARAGRAPH``), where "these ways" cannot be read to include it.
 _THE_DEFAULT_LIST_ON_SANDBOX_AND_MODULES = (
     "Under the default `denied_paths`, a delivered config's sandbox settings may "
     "restrict the server's own but not widen them, and its plugin module list may add "
-    "only the modules the last item below allows. A delivered module list also "
-    "replaces the server's: a module the server's own list names is then not loaded "
-    "unless the delivered list names it too, except the modules of the AWS, "
-    "Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which "
-    "stay loaded. A file whose own `sandbox` section or `ash_plugin_modules` list "
-    "asks for more in one of these ways is refused with `config_field_denied`, naming "
-    "the setting; an equal or tighter sandbox value, and a module list that adds only "
-    "what that item allows, scans:"
+    "only the modules the last item below allows. A file whose own `sandbox` section "
+    "or `ash_plugin_modules` list asks for more in one of these ways is refused with "
+    "`config_field_denied`, naming the setting; an equal or tighter sandbox value, and "
+    "a module list that adds only what that item allows, scans:"
+)
+#: The paragraph that follows the list. The sentence about the server's module list
+#: comes right after it.
+_THE_GRANTS_PARAGRAPH = (
+    "Any other sandbox grant a delivered file asks for, such as a `read_path_scanners`, "
+    "`env_scanners` or `environment` entry the server's settings lack, is refused the "
+    "same way, with the setting named; an `environment` entry is named by its variable "
+    "and never by its value."
 )
 _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE = (
     "Under the MCP server's default policy, a delivered file whose own `sandbox` "
@@ -1722,10 +1822,14 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
     plugin-modules case of
     test_every_warning_that_ignores_a_repository_setting_says_how_to_keep_it.
 
-    The trust-model sentence also says that a delivered module list replaces the
-    server's: a module the server's own list names is then not loaded unless the
-    delivered list names it too, except the modules of ASH's off-host packages, which
-    stay loaded. The code half is the two tests after
+    The trust-model sentence also says that a delivered config replaces the server's
+    module list, whether or not it sets ``ash_plugin_modules``: a module the server's
+    own list names is not loaded unless the delivered config names it too, except the
+    modules of ASH's off-host packages, which stay loaded; and that
+    ``dropped_plugin_modules`` does not list a module left out this way. The
+    mcp-server.md sentence says the same after the paragraph on the other sandbox
+    grants, not in the paragraph that introduces the list, so that "one of these ways"
+    cannot be read to include it. The code half is the three tests after
     test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides.
     """
     from automated_security_helper.config import client_config_policy as ccp
@@ -1736,6 +1840,8 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
 
     assert_on_page(TRUST_MODEL, _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED)
     assert_on_page(MCP_SERVER, _THE_DEFAULT_LIST_ON_SANDBOX_AND_MODULES)
+    replaces = _a_delivered_config_replaces_the_servers_module_list()
+    assert_on_page(MCP_SERVER, f"{_THE_GRANTS_PARAGRAPH} {replaces}")
     assert_on_page(SANDBOX, _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE)
     assert_on_page(TROUBLESHOOT, _THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE)
 
@@ -4342,6 +4448,15 @@ _WHICH_ENTRIES_THE_MARK_COVERS = (
     "entry) that the file or the overrides set is marked `client_supplied: true`, "
     "unless it matches an entry from an operator source."
 )
+#: The second sentence of that section: the scanner path exclusions are moved and
+#: marked as the entries are, so they are named by who sets them, as the first sentence
+#: names the entries.
+_THE_SCANNER_EXCLUSIONS_THE_MARK_COVERS = (
+    "Per-scanner path exclusions that the file or the overrides set (bandit "
+    "`excluded_paths`, checkov `skip_path`, semgrep and opengrep `exclude`, syft "
+    "`exclude`, ferret-scan `exclude_patterns`, and guarddog `excluded_paths`) are "
+    "taken out of the scanner's options and handled the same way."
+)
 _WHAT_THE_MARK_CHANGES_FOR_AN_EXCLUSION = (
     "A rule+path exclusion the operator writes drops the finding it matches from the "
     "results; a client-supplied one keeps the finding, marked suppressed."
@@ -4412,6 +4527,7 @@ def test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so(
         _A_DELIVERED_FILES_MCP_SECTION,
         _THE_CLIENT_SUPPLIED_HEADING,
         _WHICH_ENTRIES_THE_MARK_COVERS,
+        _THE_SCANNER_EXCLUSIONS_THE_MARK_COVERS,
         _WHAT_THE_MARK_CHANGES_FOR_AN_EXCLUSION,
         _WHERE_THE_MARK_SHOWS_IN_THE_RESULTS,
     ):
@@ -4478,14 +4594,24 @@ def test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so(
     assert not marked, f"a repository's own entries are marked as a client's: {marked}"
 
 
-#: The sentences of trust-model.md and suppressions.md that say the ``config_overrides``
-#: an MCP client sends mark entries beside a delivered file, and that the
-#: runtime-override policy decides which overrides the server applies.
+#: The sentences of trust-model.md and suppressions.md that say where ASH marks
+#: entries: the MCP-client files, the ``config_overrides`` an MCP client sends, a
+#: workspace policy file, and, in a scan with a delivered file, every entry that no
+#: operator file or server config holds. They also say that the runtime-override policy
+#: decides which overrides the server applies.
 _WHERE_ASH_MARKS_ENTRIES = (
-    "ASH marks entries only in MCP-client files, in the `config_overrides` an MCP "
-    "client sends to the MCP workspace tools, and, in an `ash --workspace` scan, in a "
-    "workspace policy file under the MCP workspace root, whose entries are also "
-    "checked against the runtime-override policy as each project gets them."
+    "ASH marks entries in MCP-client files and in the `config_overrides` an MCP "
+    "client sends to the MCP workspace tools. In an `ash --workspace` scan it also "
+    "marks the entries of a workspace policy file under the MCP workspace root, and "
+    "under a remote MCP caller the entries of every policy file the MCP workspace "
+    "tools use, wherever the file sits; a policy file's entries are also checked "
+    "against the runtime-override policy as each project gets them. Workspace scans "
+    "over MCP says which policy file the MCP workspace tools use. In any scan whose "
+    "config includes a delivered file, ASH marks every entry that matches none in a "
+    "config file of the scan that no client delivered, or in the server's own "
+    "config, so an entry the operator's own `--config-overrides` add is marked too, "
+    "and an ignore path or exclusion it adds keeps its finding as a suppressed "
+    "finding instead of dropping it."
 )
 _THE_POLICY_HOLDS_A_CLIENTS_OVERRIDES = (
     "The server holds an MCP client's `config_overrides` to the runtime-override "
@@ -4498,11 +4624,17 @@ _THE_SUPPRESSIONS_PAGE_ON_WHEN_ENTRIES_ARE_MARKED = (
     "`config_overrides` an MCP client sent to a workspace tool applied to it, each "
     "suppression, ignore path, and rule+path exclusion that the file or the overrides "
     "set is marked `client_supplied`, unless it matches an entry from an operator "
-    "source, and so are scanner exclusions from that file."
+    "source, and so are scanner exclusions that the file or the overrides set."
 )
 _THE_SUPPRESSIONS_PAGE_ON_WHICH_CONFIGS_ARE_MARKED = (
-    "ASH marks entries only in configs an MCP client delivered and in the "
-    "`config_overrides` an MCP client sends to the workspace tools."
+    "ASH marks entries in configs an MCP client delivered and in the "
+    "`config_overrides` an MCP client sends to the workspace tools. In an `ash "
+    "--workspace` scan it also marks the entries of a workspace policy file under the "
+    "MCP workspace root, and under a remote MCP caller the entries of every policy "
+    "file the workspace tools use. In any scan whose config includes a delivered "
+    "file, it marks every entry that matches none in a config file of the scan that "
+    "no client delivered, or in the server's own config, so an entry the operator's "
+    "own `--config-overrides` add is marked too."
 )
 
 
@@ -4530,6 +4662,18 @@ def test_an_entry_a_clients_config_overrides_set_is_marked_where_the_pages_say_s
     test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so. Which
     overrides the server applies at all is held by
     test_the_default_policy_refuses_a_clients_overrides_of_the_three_kinds.
+
+    The pages also say where else the mark is set, and no test here drives those
+    cases; they are read from the code. In an ``ash --workspace`` scan a workspace
+    policy file under the MCP workspace root is the client's, and under a remote caller
+    every policy file the workspace tools use is
+    (``workspace/resolver._apply_workspace_policy``: ``remote_client or
+    config_is_client_supplied(path)``, with ``remote_client=caller_is_remote(...)``
+    passed by both tools). In any scan whose config includes a delivered file, an entry
+    counts as the operator's only when it equals one in a config file of the chain that
+    no client delivered or in the trusted base (``_mark_client_supplied``), and
+    ``resolve_config`` applies the operator's ``--config-overrides`` at load without
+    adding them to either, so an entry they add is marked.
     """
     from automated_security_helper.config.resolve_config import resolve_config
 
@@ -4652,10 +4796,13 @@ def test_the_default_policy_refuses_a_clients_overrides_of_the_three_kinds() -> 
 _RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED = [
     pytest.param(
         "concepts/glossary.md",
-        "The mark ASH puts on a suppression, ignore path, or rule+path exclusion set by "
-        "a config file an MCP client delivered, or by `config_overrides` an MCP client "
-        "sent to a workspace tool, rather than by the operator. Scanner exclusions "
-        "from that file are handled the same way. A client-supplied ignore path or "
+        "The mark ASH puts on a suppression, ignore path, or rule+path exclusion that "
+        "comes from a config file an MCP client delivered, or from `config_overrides` "
+        "an MCP client sent to a workspace tool. In a scan that includes a delivered "
+        "file it also goes on every entry that matches none in a config file that no "
+        "client delivered or in the server's own config, an entry from the operator's "
+        "own `--config-overrides` included. Scanner exclusions that the file or the "
+        "overrides set are handled the same way. A client-supplied ignore path or "
         "exclusion keeps the finding in the results as a suppressed finding instead "
         "of dropping it.",
         id="glossary-client-supplied",
@@ -4685,11 +4832,12 @@ _RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED = [
     ),
     pytest.param(
         "how-to/suppress-findings.md",
-        "When an MCP client delivers the config, its suppressions, ignore paths, "
-        "rule+path exclusions, and scanner exclusions are marked client-supplied in the "
-        "results; see Configuration trust model. ASH applies all of them itself, so in "
-        "a local scan with `--ignore-suppressions` none of them applies, and the "
-        "findings they would have marked are ordinary findings.",
+        "When an MCP client delivers the config, or sends `config_overrides` to a "
+        "workspace tool, the suppressions, ignore paths, rule+path exclusions, and "
+        "scanner exclusions that the file or the overrides set are marked "
+        "client-supplied in the results; see Configuration trust model. ASH applies all "
+        "of them itself, so in a local scan with `--ignore-suppressions` none of them "
+        "applies, and the findings they would have marked are ordinary findings.",
         id="suppress-findings-client-supplied",
     ),
     pytest.param(
@@ -26717,6 +26865,8 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
     checkout. The first is held by
     test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule, the second
     by tests/unit/config/test_plugin_module_trust_words_a_delivered_location_as_delivered.py.
+    Each page names the exception too, in the sentence after the one that says a
+    delivered config is refused whole.
     """
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.config.client_config_policy import (
@@ -26728,7 +26878,8 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
     assert_on_page(
         page,
         "A config an MCP client delivers with such an entry is refused whole under "
-        "the server's default policy (What a delivered config cannot set).",
+        "the server's default policy (What a delivered config cannot set). "
+        f"{_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION}",
     )
 
     # The link, as the page writes it (a wrapped paragraph may break its text), to a
@@ -26929,6 +27080,50 @@ def test_no_off_host_plugin_page_still_says_the_entry_is_only_ignored(
     assert "or one an MCP client delivers, cannot" not in text
 
 
+#: (page, the sentence that says what happens to a config file's entry for a module of
+#: an off-host package, and the sentence after it that names the exception). The five
+#: alpha pages are pinned above; plugins/index.md and the sandbox page carry the rule
+#: and the exception in ``test_the_plugins_overview_names_every_package_a_repo_config_cannot_load``
+#: and ``test_the_sandbox_page_states_the_plugin_module_rule_as_the_code_keeps_it``.
+_OFF_HOST_ENTRY_AND_ITS_EXCEPTION = [
+    pytest.param(
+        AWS_PLUGINS,
+        "Under its default policy, the MCP server refuses a config an MCP client "
+        "delivered whose `ash_plugin_modules` list names it; in any other case it drops "
+        "the entry the same way. "
+        f"{_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION}",
+        id="aws-reporters",
+    ),
+    pytest.param(
+        "how-to/choose-scanners.md",
+        "From any other config file they are ignored with a warning. "
+        f"{_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION}",
+        id="choose-scanners",
+    ),
+]
+
+
+@pytest.mark.parametrize("page, sentence", _OFF_HOST_ENTRY_AND_ITS_EXCEPTION)
+@pytest.mark.unit
+def test_the_pages_that_say_an_off_host_entry_is_dropped_name_the_servers_own_list_as_the_exception(
+    page: str, sentence: str
+) -> None:
+    """plugins/aws.md (Enable) and how-to/choose-scanners.md (Choose the scanners).
+
+    Both pages say that a config file inside a git checkout or the scanned directory
+    has its entry for a module of an off-host package dropped, or ignored with a
+    warning. The sentence after it names the one exception: a module the operator's own
+    list names, or whose package it names, keeps the file's entry.
+
+    The code is the one the other pages' pins hold: ``confine_plugin_modules`` skips an
+    entry the trusted list names and refuses a module of an off-host package only when
+    that list does not name the package (``trusted_names`` in
+    ``config/plugin_module_trust.py``), as ``_widenings`` does for a delivered file
+    (test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule).
+    """
+    assert_on_page(page, sentence)
+
+
 # --------------------------------------------------------------------------- #
 # The pages that list what makes a scan incomplete
 # --------------------------------------------------------------------------- #
@@ -26980,9 +27175,9 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
         SET_THE_GATE,
         "It also exits 1 when no scanner ran, a converter failed, a plugin module "
         "that a config in the scanned tree or a git checkout named was dropped (the "
-        "scan drops it with a warning, and its plugins do not run), or ASH left out "
-        "a plugin class that is, or derives from, a class of a package that sends "
-        "data off the host.",
+        "scan drops it with a warning, and its plugins may not have run), or ASH "
+        "left out a plugin class that is, or derives from, a class of a package that "
+        "sends data off the host.",
         id="set-the-gate-incomplete-section",
     ),
     pytest.param(
@@ -27003,6 +27198,14 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
         "the plugin modules that have plugins ASH left out of the scan, so the "
         "plugins of a recorded module may not have run;",
         id="python-api-attribute",
+    ),
+    pytest.param(
+        PYTHON_API,
+        "ASH also prints its incomplete-scan message, even with `quiet=True`. A "
+        "module that the scan's config does not name is not recorded in "
+        "`incompleteness.dropped_plugin_modules`, which lists what ASH dropped, not "
+        "every module that did not load.",
+        id="python-api-not-every-module",
     ),
     pytest.param(
         STEERING_GUIDE,
@@ -27095,24 +27298,32 @@ def test_the_pages_that_list_what_makes_a_scan_incomplete_name_a_dropped_plugin_
     ``get_scan_progress``, which scripts/generate_mcp_tool_reference.py writes) and
     output-files.md (the fields of ``metadata``).
 
-    Every cell names the dropped plugin module among what makes a scan incomplete. The
-    six that list the causes one by one (the exit-codes row and precedence list, the
-    set-the-gate order table and incomplete-scans section, the python-api outcome table
-    and the steering guide's exit-code table) name both kinds: a plugin module that a
-    config in the scanned tree or a git checkout named and ASH dropped, and a plugin
-    class ASH left out that is, or derives from, a class of a package that sends data
-    off the host. The other cells say that ASH left plugins out of the scan, and the
-    metadata cell names both kinds in its own words.
+    Every cell but ``python-api-not-every-module`` names the dropped plugin module among
+    what makes a scan incomplete. The six that list the causes one by one (the
+    exit-codes row and precedence list, the set-the-gate order table and
+    incomplete-scans section, the python-api outcome table and the steering guide's
+    exit-code table) name both kinds: a plugin module that a config in the scanned tree
+    or a git checkout named and ASH dropped, and a plugin class ASH left out that is,
+    or derives from, a class of a package that sends data off the host. The other cells
+    say that ASH left plugins out of the scan, and the metadata cell names both kinds
+    in its own words.
 
-    The python-api attribute cell says that the plugins of a recorded module may not
-    have run. A drop is cleared only under the module's exact name
-    (``forget_dropped_plugin_modules_the_operator_loads``), so a submodule of a package
-    the operator names stays recorded although the package's own import can run its
-    plugins; ``test_a_submodule_of_a_package_the_operator_names_stays_a_drop`` in
+    The python-api attribute cell and the set-the-gate incomplete-scans cell say that
+    the plugins of a recorded module may not have run. A drop is cleared only under
+    the module's exact name (``forget_dropped_plugin_modules_the_operator_loads``), so
+    a submodule of a package the operator names stays recorded although the package's
+    own import can run its plugins;
+    ``test_a_submodule_of_a_package_the_operator_names_stays_a_drop`` in
     tests/unit/core/phases/test_scan_phase_expected_scanner_roster.py holds that. The
     same words for the MCP progress tool are held by
     ``TestTheDroppedModulesBulletSaysWhatARecordMeans`` in
     tests/unit/cli/mcp/test_incomplete_scan_status.py.
+
+    The ``python-api-not-every-module`` cell says what the record does not hold: a
+    module that the scan's config does not name is not recorded, as when a delivered
+    config replaces the server's module list (how-to/mcp-server.md and
+    concepts/trust-model.md say so, and
+    test_a_delivered_config_with_no_module_list_still_replaces_the_servers holds it).
 
     The python-api outcome table and the steering guide's exit-code table and
     ``incomplete`` row also carry the condition under which each cause makes the scan
