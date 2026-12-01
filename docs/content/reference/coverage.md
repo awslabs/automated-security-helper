@@ -13,14 +13,14 @@ Alpha plugins run only when you load their module with `ash_plugin_modules` or
 
 | What your repository has | Built-in scanners | Alpha plugins |
 |---|---|---|
-| Python code | bandit, semgrep, opengrep | snyk-code |
-| JavaScript and TypeScript code | semgrep, opengrep | snyk-code |
-| Java, Go, Ruby, C#, PHP, and other languages | semgrep, opengrep (as far as their rules cover the language) | gosec (Go only), snyk-code |
+| Python code | bandit, semgrep, opengrep | snyk-code (sends the files to Snyk's service) |
+| JavaScript and TypeScript code | semgrep, opengrep | snyk-code (sends the files to Snyk's service) |
+| Java, Go, Ruby, C#, PHP, and other languages | semgrep, opengrep (as far as their rules cover the language) | dependency-check (Java and .NET archives only), gosec (Go only), snyk-code (sends the files to Snyk's service) |
 | Python dependencies (`requirements.txt`, lockfiles) | grype, trivy, syft | guarddog, trivy-repo |
 | npm, Yarn, and pnpm dependencies | npm-audit, grype, trivy, syft | dependency-check (`package-lock.json`), guarddog, trivy-repo |
 | Other dependency manifests and lockfiles (`go.mod`, `pom.xml`, and the others grype and trivy recognize) | grype, trivy, syft | guarddog, trivy-repo |
 | CloudFormation templates | cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov | kics, trivy-repo |
-| AWS CDK apps | cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov (on the templates `cdk synth` writes to `cdk.out`); bandit, semgrep, opengrep (on the app code; bandit reads only Python) | trivy-repo |
+| AWS CDK apps | cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov (on the templates `cdk synth` writes to `cdk.out`); bandit, semgrep, opengrep (on the app code; bandit reads only Python) | kics, trivy-repo |
 | Terraform | checkov | kics, trivy-repo |
 | Terraform plans as JSON (`terraform show -json`) | checkov | |
 | Terragrunt units (`terragrunt.hcl`) | detect-secrets, gitleaks (secrets only; see below) | |
