@@ -13,11 +13,20 @@ one is dropped.
 A text that holds a path is refused, not rewritten: a notice that quietly changed a
 sentence would hide the writer's mistake from the test that should catch it.
 
+The guard reads a path where a token starts, and a token starts after any character
+that no word and no path is made of, not only after a space. A text read from the
+host can put a path behind a bracket, a quote, an equals sign, a colon, a comma or a
+semicolon as well as behind a space, so each shape is tried after each of those
+characters too, and so is ordinary text that only looks like a path. A guard that
+read a path only at the start of a text, after a space or after an equals sign would
+pass every test that puts a path there and still let a path through behind any other
+character.
+
 The tests are in three groups. A path in any text field of a notice or of an upgrade
-path is refused, whichever kind of path it is (the must-flag side). Ordinary text,
-the register's own sentences among it, is accepted (the must-not-flag side, so a
-guard that refused everything would fail). And a key a record does not declare is not
-kept.
+path is refused, whichever kind of path it is and whatever stands before it (the
+must-flag side). Ordinary text, the register's own sentences among it, is accepted
+(the must-not-flag side, so a guard that refused everything would fail). And a key a
+record does not declare is not kept.
 """
 
 import json
@@ -136,6 +145,91 @@ PLAIN_TEXT = {
     "a unicode escape": f"name {BACKSLASH}u00e9",
 }
 
+#: What a text read from the host can put around a path: the character right before it
+#: and the one that closes it, as in ``(/opt/x/bin/python)`` and
+#: ``--python=/opt/x/bin/python``. None of them needs a space in front of the path: it
+#: starts a token because the character before it is none of a word, a slash, a dot, a
+#: backslash, a tilde or a dash. The word before the colon, the comma and the semicolon
+#: makes each of them read as the label of a value.
+SURROUNDINGS = {
+    "after an opening parenthesis": ("(", ")"),
+    "after an opening bracket": ("[", "]"),
+    "after an opening brace": ("{", "}"),
+    "after a less-than sign": ("<", ">"),
+    "after a greater-than sign": (">", ""),
+    "after an equals sign": ("--python=", ""),
+    "after a single quote": ("'", "'"),
+    "after a double quote": ('"', '"'),
+    "after a backtick": ("`", "`"),
+    "after a colon": ("interpreter:", ""),
+    "after a comma": ("interpreter,", ""),
+    "after a semicolon": ("interpreter;", ""),
+}
+
+#: The shapes tried after each of those characters, by their names in LOCAL_PATHS: a
+#: path from the root, from a home, from a drive or from a drive's own directory, a
+#: share written with forward slashes, with backslashes or with a mix of both, a path
+#: from the root of the current drive, an extended-length path and a file URI. Between
+#: them they use every rule of the guard that starts a path.
+EMBEDDED_SHAPES = (
+    "an absolute path",
+    "a home shorthand",
+    "a drive path",
+    "a drive-relative path",
+    "a network share",
+    "a network share in forward slashes",
+    "a share with a slash and a backslash",
+    "a share with a backslash and a slash",
+    "a share with its backslashes doubled",
+    "a path from the root of the drive",
+    "an extended-length path",
+    "a file URI",
+)
+
+#: Every shape after every character, as the text a field would hold. Two forward
+#: slashes right after a colon are the ``//`` of a URL, and what follows is the URL's,
+#: so a share written with forward slashes is tried after every character but a colon.
+#: Every other shape is no URL and is tried after a colon too.
+EMBEDDED_LOCAL_PATHS = {
+    f"{shape} {where}": before + LOCAL_PATHS[shape] + after
+    for where, (before, after) in SURROUNDINGS.items()
+    for shape in EMBEDDED_SHAPES
+    if not (before.endswith(":") and LOCAL_PATHS[shape].startswith("//"))
+}
+
+#: Text that has the look of a path and is none, by what it is. A guard that took the
+#: first slash, tilde or colon it met after one of those characters for the start of a
+#: path would refuse these.
+LOOKALIKES = {
+    "an os and architecture pair": "windows/arm64",
+    "a ratio": "1/2",
+    "an alternative": "and/or",
+    "a relative path": "./check",
+    "a bare tilde": "~",
+    "a URL": "https://host/path",
+}
+
+#: Each of those after each of the characters above, as the text a field would hold.
+EMBEDDED_LOOKALIKES = {
+    f"{name} {where}": before + text + after
+    for where, (before, after) in SURROUNDINGS.items()
+    for name, text in LOOKALIKES.items()
+}
+
+#: Ordinary text with a character of a path in it and no path: the value after an
+#: equals sign, a version, a package and its version in parentheses, a list of flags
+#: and a file name with no directory. The lookalikes after every character follow.
+EMBEDDED_PLAIN_TEXT = {
+    "a key and its value": "key=value",
+    "a flag and its value": "--python=python3.12",
+    "a version": "1.44.2",
+    "a package and its version in parentheses": "(polars-runtime-32 1.44.2)",
+    "a list of flags": "avx2, bmi2 and fma",
+    "a file name without a directory": "check.py",
+    "a file name that starts with a dot": ".ash.yaml",
+    **EMBEDDED_LOOKALIKES,
+}
+
 
 def _fields_of_a_notice(text: str) -> dict:
     """Each text field of a notice, with ``text`` in it and the rest left right."""
@@ -177,6 +271,33 @@ def test_control_ordinary_text_is_accepted(field, text):
     notice = SupportNotice.model_validate(_fields_of_a_notice(text)[field])
 
     assert notice.id == cpu_notice().id
+
+
+@pytest.mark.parametrize(
+    "embedded", EMBEDDED_LOCAL_PATHS.values(), ids=list(EMBEDDED_LOCAL_PATHS)
+)
+@pytest.mark.parametrize("field", FIELDS)
+def test_an_embedded_local_path_is_refused_in_any_text_field(field, embedded):
+    """A path is refused behind a bracket, a quote, an equals sign, a colon, a comma
+    or a semicolon as it is behind a space, alone in a text and in a sentence."""
+    for text in (embedded, f"ASH found {embedded} on this host."):
+        record = _fields_of_a_notice(text)[field]
+        with pytest.raises(ValidationError) as refused:
+            SupportNotice.model_validate(record)
+        # The refusal names the field and quotes nothing it was given.
+        assert "alice" not in str(refused.value)
+        assert "fileserver" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "plain", EMBEDDED_PLAIN_TEXT.values(), ids=list(EMBEDDED_PLAIN_TEXT)
+)
+@pytest.mark.parametrize("field", ["message", "found", "path summary", "facts value"])
+def test_control_embedded_ordinary_text_is_accepted(field, plain):
+    for text in (plain, f"ASH found {plain} on this host."):
+        notice = SupportNotice.model_validate(_fields_of_a_notice(text)[field])
+
+        assert notice.id == cpu_notice().id
 
 
 def test_control_every_sentence_the_register_declares_is_accepted():

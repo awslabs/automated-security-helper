@@ -1010,11 +1010,13 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: the ``C://`` of ``C://Users/alice`` is a drive and stays in.
 #:
 #: Two separators in a row start a share or a doubled root whatever they are, slash or
-#: backslash in any mix, and however many, unless a colon comes before them: that is
-#: the ``//`` of a URL (``https://host/x``, ``s3://bucket/key``) and what follows it
-#: is the URL's. A protocol-relative URL (``//cdn.example/lib.js``) has the shape of a
-#: share and is refused with the shares. A letter before a colon is a drive only when
-#: it stands alone: the ``u`` that ends ``ubuntu:22.04`` and the ``s`` that ends
+#: backslash in any mix, and however many, unless a colon comes before them and they
+#: are all slashes: that is the ``//`` of a URL (``https://host/x``,
+#: ``s3://bucket/key``) and what follows it is the URL's. A run that holds a
+#: backslash is no URL's, so a colon does not exempt it (``:/\host``, ``:\/host``,
+#: ``:\\\host``). A protocol-relative URL (``//cdn.example/lib.js``) has the shape of
+#: a share and is refused with the shares. A letter before a colon is a drive only
+#: when it stands alone: the ``u`` that ends ``ubuntu:22.04`` and the ``s`` that ends
 #: ``polars:runtime-32`` follow a word character, so no token starts there.
 #:
 #: The drive in an extended-length path follows a backslash, which is never the start
@@ -1033,7 +1035,9 @@ _LOCAL_PATH = re.compile(
     (?<![\w/.\\~-])              # the start of a token
     (?:
         /[\w.~+@%-]              # /home/alice
-      | (?<!:)[/\\]{2,}[\w.?$]   # //server/share, //home/alice, /\server; not https://
+        # Two separators or more: //server/share, //var/log, /\server. After a colon
+        # only a run that holds a backslash matches; a URL's :// is slashes alone.
+      | (?:(?<!:)|(?<=:)(?=[/\\]*\\))[/\\]{2,}[\w.?$]
       | ~(?:[/\\]|[A-Za-z_])     # ~/.cache or ~alice
       | [A-Za-z]:[\\/]           # C:\Users or c:/work
       | [A-Za-z]:[\w.~$%@+-]     # C:Users, relative to the drive's own directory
