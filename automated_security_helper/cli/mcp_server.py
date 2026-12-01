@@ -696,8 +696,15 @@ async def run_ash_scan(
     'incomplete', 'failed' or 'cancelled'. results_available is true for
     'completed' and 'incomplete', the two whose results get_scan_results can
     read. 'incomplete' means the run finished and its results are readable, but
-    one or more selected scanners did not complete: treat it as terminal with
-    partial coverage and read incomplete_scanners for which and why.
+    coverage has a gap: a selected scanner was MISSING or ERROR or lost
+    targets, no scanner reached a verdict, a converter did not run or could not
+    convert some of its inputs, ASH left plugins of a plugin module out of the
+    scan, a rule could not be evaluated, a scanner tool ASH could not stop, or
+    a content database was past its declared age bound. Treat it as terminal
+    with partial coverage and read coverage_complete and the lists beside it in
+    get_scan_progress (incomplete_scanners, no_scanner_ran,
+    incomplete_converters, dropped_plugin_modules, unevaluated_rules,
+    could_not_stop and stale_content_databases) for which and why.
 
     Example usage:
         result = run_ash_scan(source_dir="/path/to/project")
@@ -1578,11 +1585,12 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
           failed, cancelled). `incomplete` is terminal: the run finished and
           produced results, but coverage has a gap -- a selected scanner was
           MISSING or ERROR or lost targets, no scanner reached a verdict, a
-          converter did not run or could not convert some of its inputs, a
-          rule could not be evaluated, or a content
-          database was past its declared age bound. Its
-          findings are real and partial. `failed` means the run crashed or
-          produced no readable results.
+          converter did not run or could not convert some of its inputs, ASH
+          left plugins of a plugin module out of the scan, a rule could not
+          be evaluated, a scanner tool ASH could not stop, or a content
+          database was past its declared age bound. Its findings are real and
+          partial. `failed` means the run crashed or produced no readable
+          results.
         - error_message: Why a `failed` scan failed. For a run ASH refused or
           gave up, "ASH exited with code N: " and the text the CLI shows for
           it, on one line, with terminal controls written as escapes.
@@ -1604,7 +1612,12 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
           something does, None while running and for failed or cancelled scans.
           Reported whatever the completeness gate says, so a scan run with
           `fail_on_incomplete_scanners: false` is `completed` with
-          `coverage_complete: false` when scanners did not run.
+          `coverage_complete: false` when scanners did not run or lost
+          targets, no scanner reached a verdict, a converter did not run or
+          could not convert some of its inputs, or ASH left plugins of a
+          plugin module out of the scan. A rule that could not be evaluated,
+          a scanner tool ASH could not stop and a content database past its
+          declared age bound end the scan `incomplete` whatever the gate says.
         - incomplete_scanners: Each selected scanner that did not complete, as
           `scanner`, `status` (MISSING, ERROR, FAILED for a current scan's
           partial loss whose surviving findings fail the severity gate, FAILED
@@ -1630,6 +1643,14 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
           `scanner`, `built`, `age`, `max_age` and `refresh`. Reported with the
           completeness gate on or off; a scanner listed here only for its
           database is not also in incomplete_scanners.
+        - could_not_stop: Each scanner whose tool ASH could not stop, one
+          record each with `scanner` and `reason`. The tool may still be
+          running and writing into the output directory. Reported with the
+          completeness gate on or off, and for a scan the server stopped
+          (cancelled or timed out) whose stop left a tool running.
+        - dropped_plugin_modules: Present only when ASH left plugins of a
+          plugin module out of the scan, one record each with `module` and
+          `reason`. Those plugins did not run.
         - finished_scanners / total_scanners: How many scanners have ended,
           whatever their status, out of how many are known so far; the first
           reaches the second when every scanner has ended. Use these for a

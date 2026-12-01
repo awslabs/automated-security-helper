@@ -398,10 +398,11 @@ TOOL_NOTES: dict[str, dict] = {
                     "targets), no scanner reached a verdict, a converter did not run or could "
                     "not convert some of its inputs, ASH left plugins of a plugin module "
                     "out of the scan, a rule "
-                    "could not be evaluated, or a content database was past its declared age "
-                    "bound. The findings are real but partial, so read them, and do not report "
-                    "the target as clean. `failed` means the run crashed, left no readable "
-                    "results, or ran past the server's `scan_timeout_seconds`."
+                    "could not be evaluated, a scanner tool ASH could not stop, or a content "
+                    "database was past its declared age bound. The findings are real but "
+                    "partial, so read them, and do not report the target as clean. `failed` "
+                    "means the run crashed, left no readable results, or ran past the server's "
+                    "`scan_timeout_seconds`."
                 ),
                 "text": (
                     "**`incomplete` is terminal, with partial coverage.** The run finished and its "
@@ -409,8 +410,9 @@ TOOL_NOTES: dict[str, dict] = {
                     "targets), no scanner reached a verdict, a converter did not run or could "
                     "not convert some of its inputs, ASH left plugins of a plugin module "
                     "out of the scan, a rule "
-                    "could not be evaluated, or a content database was past its declared age "
-                    "bound. `incomplete_scanners` names each scanner and why, "
+                    "could not be evaluated, a scanner tool ASH could not stop, or a content "
+                    "database was past its declared age bound. `incomplete_scanners` names "
+                    "each scanner and why, "
                     "`dropped_plugin_modules` (present only when ASH left plugins out of "
                     "the scan) each module and why, and `stale_content_databases` each "
                     "stale database. The "
@@ -418,8 +420,12 @@ TOOL_NOTES: dict[str, dict] = {
                     "clean. `failed` means the run crashed, left no readable results, or "
                     "ran past the server's `scan_timeout_seconds`. "
                     "`coverage_complete` is `null` while running and for `failed` or `cancelled`; "
-                    "with `fail_on_incomplete_scanners: false` a scan is `completed` with "
-                    "`coverage_complete: false` when scanners did not run."
+                    "with `fail_on_incomplete_scanners: false`, scanners that did not run or lost "
+                    "targets, no scanner reaching a verdict, a converter that did not run or could "
+                    "not convert some of its inputs, and plugins ASH left out of the scan leave "
+                    "the scan `completed` with `coverage_complete: false`, while a rule that "
+                    "could not be evaluated, a scanner tool ASH could not stop, and a content "
+                    "database past its declared age bound still end it `incomplete`."
                 ),
             },
             (
