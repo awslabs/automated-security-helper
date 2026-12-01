@@ -93,6 +93,7 @@ from tests.utils.helpers import (
     importing_this_checkout,
     module_from_this_checkout,
 )
+from tests.utils.scan_variables import without_scan_variables
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONTENT = REPO_ROOT / "docs" / "content"
@@ -482,9 +483,10 @@ def _shipped_plugin_options(attribute: str) -> Dict[str, Set[str]]:
 
 def _ash_environment(cwd: Path, **env: str) -> Dict[str, str]:
     """The caller's environment with a private home directory under ``cwd``, no
-    network installs, no ``ASH_CONFIG`` or ``ASH_SCANNERS`` (``--add-scanners`` reads
-    no variable, so one the caller exported would add scanners to a run that asked
-    for its own), and ``env`` on top.
+    network installs, none of the variables the scan commands read but ``OCI_RUNNER``
+    (tests/utils/scan_variables.py: the root conftest clears them for the run, and a
+    run of this file against another tree's code cuts that conftest off), no
+    ``ASH_CONFIG``, and ``env`` on top.
 
     uv's cache and tool directories point into the same home, replacing any the
     caller's environment carries (``_private_home`` points those at the fixture
@@ -495,7 +497,7 @@ def _ash_environment(cwd: Path, **env: str) -> Dict[str, str]:
     home = cwd / "home"
     home.mkdir(exist_ok=True)
     environment = {
-        **os.environ,
+        **without_scan_variables(os.environ),
         "HOME": str(home),
         "USERPROFILE": str(home),
         "UV_OFFLINE": "1",
@@ -504,7 +506,6 @@ def _ash_environment(cwd: Path, **env: str) -> Dict[str, str]:
     }
     for name in (
         "ASH_CONFIG",
-        "ASH_SCANNERS",
         "XDG_BIN_HOME",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
@@ -787,6 +788,27 @@ def test_every_child_this_file_captures_as_text_names_its_decode() -> None:
         f"the calls at lines {lines} of this file ask for text and name no "
         'encoding="utf-8", errors="replace"'
     )
+
+
+@pytest.mark.unit
+def test_a_child_ash_is_handed_no_scan_variable_but_the_runtime(tmp_path, monkeypatch):
+    """With every variable the scan commands read exported, a child's environment
+    keeps ``OCI_RUNNER`` and what the caller hands it, and none of the others.
+
+    A run of this file against another tree's code cuts the repository's root
+    conftest off, and that conftest is what clears these variables for a run of the
+    suite, so ``_ash_environment`` clears them from the children it builds.
+    """
+    from tests.utils.scan_variables import scan_command_variables
+
+    for name in scan_command_variables():
+        monkeypatch.setenv(name, "from-the-caller")
+
+    environment = _ash_environment(tmp_path, ASH_CONFIG="given")
+
+    kept = {name for name in scan_command_variables() if name in environment}
+    assert kept == {"ASH_CONFIG", "OCI_RUNNER"}, kept
+    assert environment["ASH_CONFIG"] == "given"
 
 
 # --------------------------------------------------------------------------- #

@@ -630,9 +630,6 @@ def _run_ash(source: Path, output: Path, config: dict, env: dict, *extra: str):
     config_path = source.parent / "ash.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     child_env = checkout_env(env)
-    # A caller's ASH_SCANNERS, the environment variable of the deprecated
-    # --scanners, would reach the scan beside the scanner --add-scanners names.
-    child_env.pop("ASH_SCANNERS", None)
     proc = subprocess.run(  # nosec B603 - starts the real ash CLI under test, fixed argv
         [
             _ash(),

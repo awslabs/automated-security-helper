@@ -277,7 +277,6 @@ class TestRunCommandAssembly:
         from automated_security_helper.cli.main import app
 
         monkeypatch.delenv("ASH_CONFIG", raising=False)
-        monkeypatch.delenv("ASH_SCANNERS", raising=False)
         out = tmp_path / "out"
         policy = tmp_path / "policy.yaml"
         policy.write_text("{}\n", encoding="utf-8")

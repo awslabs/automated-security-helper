@@ -192,9 +192,7 @@ def _cli(cwd: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
         "UV_TOOL_DIR": str(home / ".local" / "share" / "uv" / "tools"),
         "UV_OFFLINE": "1",
     }
-    # A caller's ASH_SCANNERS reaches the scan through the deprecated --scanners
-    # option, and --add-scanners does not override it.
-    inherited = {k: v for k, v in os.environ.items() if k != "ASH_SCANNERS"}
+    inherited = dict(os.environ)
     return subprocess.run(  # nosec B603 - fixed interpreter and arguments
         [
             sys.executable,

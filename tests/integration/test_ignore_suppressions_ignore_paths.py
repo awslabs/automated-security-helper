@@ -98,9 +98,6 @@ def _scan(
     if ignore_suppressions:
         command.append("--ignore-suppressions")
     child_env = checkout_env()
-    # A caller's ASH_SCANNERS, the environment variable of the deprecated
-    # --scanners, would reach the scan beside the scanners --add-scanners names.
-    child_env.pop("ASH_SCANNERS", None)
     proc = subprocess.run(
         command,
         capture_output=True,

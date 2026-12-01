@@ -184,9 +184,6 @@ def runs(tmp_path_factory: pytest.TempPathFactory):
             mp.setenv(name, value)
         mp.delenv("ASH_PROBE_UNSET", raising=False)
         mp.delenv("ASH_CONFIG", raising=False)
-        # A caller's ASH_SCANNERS reaches the scan through the deprecated --scanners
-        # option, and --add-scanners does not override it.
-        mp.delenv("ASH_SCANNERS", raising=False)
         mp.setattr(log, "get_logger", both)
         env = {"COLUMNS": "300"}
         mp.chdir(defaults_root)

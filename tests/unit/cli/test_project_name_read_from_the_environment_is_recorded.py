@@ -158,9 +158,6 @@ def runs(tmp_path_factory):
     env = stand_in.child_aws_env(work, endpoint)
     env.update(ASH_PROBE_VALUE=CANARY, COLUMNS="300")
     env.pop("ASH_CONFIG", None)
-    # A caller's ASH_SCANNERS reaches the scan through the deprecated --scanners
-    # option, and --add-scanners does not override it.
-    env.pop("ASH_SCANNERS", None)
 
     (work / "src").mkdir(parents=True)
     (work / "src" / "app.py").write_text("print('hello')\n", encoding="utf-8")

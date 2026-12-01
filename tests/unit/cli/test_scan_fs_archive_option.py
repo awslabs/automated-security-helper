@@ -555,6 +555,25 @@ def test_a_scope_typed_beside_the_archive_is_refused_naming_the_option(
     assert engine.calls == []
 
 
+@pytest.mark.parametrize("variable", ["ASH_STAGED", "ASH_CHANGED_FILES_ONLY"])
+@pytest.mark.parametrize("value", ["false", "0"])
+def test_a_scope_variable_exported_as_false_leaves_the_archive_scanned(
+    engine, scratch, tmp_path, monkeypatch, variable, value
+):
+    """A variable exported as false asks for no scope, so the archive is extracted and
+    scanned and the variable is not named: the refusal reads the value, not the
+    variable's presence."""
+    monkeypatch.setenv(variable, value)
+    archive = _zip(tmp_path / "source.zip", {"app.py": "x = 1\n"})
+
+    result = _invoke(["scan", "fs", "--archive", str(archive)])
+
+    assert result.exit_code == 0, result.output
+    assert engine.trees == [{"app.py": "x = 1\n"}]
+    assert variable not in _one_line(result.output), result.output
+    assert list(scratch.iterdir()) == []
+
+
 # --------------------------------------------------------------------------- #
 # Only `fs` takes it
 # --------------------------------------------------------------------------- #

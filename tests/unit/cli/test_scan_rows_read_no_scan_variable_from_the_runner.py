@@ -28,10 +28,9 @@ import sys
 from pathlib import Path
 
 import pytest
-import typer.main
 
-from automated_security_helper.cli.main import app
 from tests.utils.helpers import REPO_ROOT, checkout_env
+from tests.utils.scan_variables import scan_command_variables
 
 pytestmark = pytest.mark.integration
 
@@ -77,26 +76,6 @@ _WORKSPACE_ROWS = (
 )
 
 
-def _scan_variables() -> set:
-    """Every environment variable a parameter of a scan command binds: the root's, and
-    those of ``ash scan fs``, ``ash scan workspace`` and the form with no subject."""
-    root = typer.main.get_command(app)
-    scan = root.commands["scan"]
-    names = set()
-    for command in (
-        root,
-        scan.commands["fs"],
-        scan.commands["workspace"],
-        scan.legacy_command(),
-    ):
-        for param in command.params:
-            if isinstance(param.envvar, str):
-                names.add(param.envvar)
-            elif param.envvar:
-                names.update(param.envvar)
-    return names
-
-
 def _run(rows, tmp_path: Path, exported: dict) -> subprocess.CompletedProcess:
     """*rows* in a child pytest of this checkout, with *exported* the only variables of
     a scan in its environment.
@@ -104,7 +83,7 @@ def _run(rows, tmp_path: Path, exported: dict) -> subprocess.CompletedProcess:
     What ties a child to this run goes too: pytest-xdist, pytest-cov and pytest keep
     per-run state in PYTEST_*, COV_CORE_* and COVERAGE_* variables, and tests/conftest.py
     its session directory in ASH_TEST_* ones (tests/unit/test_home_isolation.py)."""
-    scan_variables = _scan_variables()
+    scan_variables = set(scan_command_variables())
     env = {
         key: value
         for key, value in os.environ.items()
@@ -157,7 +136,7 @@ def test_the_variables_named_here_are_variables_a_scan_reads():
         "ASH_SOURCE_DIR",
         "ASH_WORKSPACE_CONFIG",
         "ASH_MODE",
-    } <= _scan_variables()
+    } <= set(scan_command_variables())
 
 
 @pytest.mark.parametrize(

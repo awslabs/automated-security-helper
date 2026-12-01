@@ -55,6 +55,7 @@ from tests.utils.env_assertions import (
     redacted_shown,
 )
 from tests.utils.helpers import get_ash_temp_path, record_run_basetemp
+from tests.utils.scan_variables import AMBIENT_SCAN_VARIABLES
 
 # The hooks that run one shard of the suite under ASH_TEST_SHARD (no-ops without it).
 # Imported by name so pytest registers them as this conftest's own hooks;
@@ -2030,23 +2031,29 @@ def _no_ash_config_from_the_shell():
 
 @pytest.fixture(autouse=True)
 def _no_scan_variable_from_the_shell(request):
-    """Unset every variable the scan commands read for every unit test; a test that
-    needs one sets it itself.
+    """Unset every variable the scan commands read for every unit test, ``OCI_RUNNER``
+    included; a test that needs one sets it itself.
+
+    The run's environment holds none of them but ``OCI_RUNNER`` already, since
+    ``_clear_the_callers_scan_variables`` takes them out when pytest imports this
+    module. This fixture still unsets ``OCI_RUNNER``, which the integration and e2e jobs
+    export on purpose for their container runs, and any variable an earlier test left
+    in ``os.environ`` by writing it there directly.
 
     The root, ``ash scan fs``, ``ash scan workspace`` and the form with no subject read
     an environment variable for each option that has one, and a unit test runs those
-    commands in-process, so a value the developer's shell or a CI job exported reaches
-    it: with ``ASH_STAGED`` or ``ASH_CHANGED_FILES_ONLY`` set, ``ash scan fs --archive``
-    is refused; with ``ASH_SOURCE_DIR``, ``ASH_WORKSPACE_CONFIG`` or ``ASH_MODE`` set,
-    rows that pin no deprecation line or a changed-files scope fail
-    (tests/unit/cli/test_scan_rows_read_no_scan_variable_from_the_runner.py). The
-    names are read from the command tree (tests/utils/scan_variables.py), so a
-    variable an option gains is unset with it. Tests that exercise a variable set it
-    with ``monkeypatch.setenv``, which runs after this fixture.
+    commands in-process, so a value the developer's shell or a CI job exported would
+    reach it: with ``ASH_STAGED`` or ``ASH_CHANGED_FILES_ONLY`` set,
+    ``ash scan fs --archive`` is refused; with ``ASH_SOURCE_DIR``,
+    ``ASH_WORKSPACE_CONFIG`` or ``ASH_MODE`` set, rows that pin no deprecation line or a
+    changed-files scope fail
+    (tests/unit/cli/test_scan_rows_read_no_scan_variable_from_the_runner.py). The names
+    this fixture unsets are read from the command tree (tests/utils/scan_variables.py),
+    so a variable an option gains is unset with it. Tests that exercise a variable set
+    it with ``monkeypatch.setenv``, which runs after this fixture.
 
-    Unit tests only: the integration and e2e jobs export ``OCI_RUNNER`` on purpose,
-    for their container runs. A private ``MonkeyPatch``, for the reason
-    ``_no_ash_config_from_the_shell`` gives.
+    Unit tests only: an integration or e2e test keeps ``OCI_RUNNER``. A private
+    ``MonkeyPatch``, for the reason ``_no_ash_config_from_the_shell`` gives.
     """
     if request.node.get_closest_marker("unit") is None:
         yield
@@ -2641,6 +2648,31 @@ def _clear_the_callers_display_variables() -> None:
         rich_utils.FORCE_TERMINAL = False
 
 
+def _clear_the_callers_scan_variables() -> None:
+    """Take the variables the scan commands read out of the run's environment, all but
+    ``OCI_RUNNER``.
+
+    Every option of the root and of ``ash scan`` has one
+    (tests/utils/scan_variables.py), so a value the developer's shell or a CI job
+    exported changes what a scan selects, scans or refuses in every test that runs one:
+    in-process, in a module-scoped fixture that copies ``os.environ`` (it runs before
+    any function fixture), or in a child an integration or e2e test starts with this
+    environment (the unit fixture leaves those tests alone). So, like the display
+    variables, they are cleared once, here, and every child inherits the run's
+    environment without them. ``OCI_RUNNER`` stays, since the integration and e2e jobs
+    export it on purpose. A test of a variable sets it itself.
+
+    The names are typed out (``AMBIENT_SCAN_VARIABLES``), where the fixture for each
+    unit test reads them from the commands: reading them imports the CLI, which nothing
+    has done yet when pytest imports this module, in the xdist controller too, and the
+    clear comes before any module reads a variable as it is imported.
+    tests/unit/test_scan_variables_are_cleared_for_the_run.py keeps the list equal to
+    what the commands read, and runs a child pytest with every one of them exported.
+    """
+    for name in AMBIENT_SCAN_VARIABLES:
+        os.environ.pop(name, None)
+
+
 # Set up when pytest imports this module.
 #
 # pytest imports tests/conftest.py before any other conftest under tests/, and four of
@@ -2655,7 +2687,8 @@ def _clear_the_callers_display_variables() -> None:
 # finds it another way (tests/utils/real_home_guard.py; pytest_runtest_makereport fails
 # the test). The jsii package cache is set up here too, since anything that boots a jsii
 # kernel has to see JSII_RUNTIME_PACKAGE_CACHE_ROOT first, and the caller's display
-# variables are cleared before any console reads them. pytest_unconfigure undoes the
+# variables are cleared before any console reads them, and its scan variables before
+# any test or child reads them. pytest_unconfigure undoes the
 # home and the temp directory; the atexit calls cover a process that imports this
 # module and exits without it, and do nothing once it has run. It all happens once per
 # process: a second import of this file, under another module name, would otherwise
@@ -2671,6 +2704,7 @@ if os.environ.get(_SET_UP_PID_ENV) != str(os.getpid()):
     )
     _configure_jsii_package_cache()
     _clear_the_callers_display_variables()
+    _clear_the_callers_scan_variables()
     atexit.register(_remove_session_tmpdir)
     atexit.register(_leave_session_home)
 

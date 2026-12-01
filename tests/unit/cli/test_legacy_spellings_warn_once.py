@@ -41,12 +41,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, List
+from typing import Callable, Iterator, List
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -862,7 +863,7 @@ def elsewhere(tmp_path_factory) -> Path:
 
 
 @pytest.fixture
-def scan_stops_at_its_entry(monkeypatch, tmp_path) -> List[dict]:
+def scan_stops_at_its_entry(monkeypatch, tmp_path) -> Iterator[List[dict]]:
     """A scan that makes every check the CLI makes before it scans, then records its
     arguments instead of scanning, and exits 0.
 
@@ -870,8 +871,10 @@ def scan_stops_at_its_entry(monkeypatch, tmp_path) -> List[dict]:
     scan in the default output directory, which ``--use-existing`` reports. The two
     reads of a git repository are answered here: the clone of ``--source-git``, which
     the CLI makes once the request passes its rules, is a directory of the test's own,
-    and ``--staged`` finds one file staged. The variable ``--allow-in-tree-tools`` sets
-    for the process is put back."""
+    and ``--staged`` finds one file staged. The process environment is put back when
+    the test ends, whatever an option wrote to it before the scan: the variable
+    ``--allow-in-tree-tools`` sets, or one that an option the tests are generated
+    from gains."""
     from automated_security_helper.models.asharp_model import AshAggregatedResults
     from automated_security_helper.utils.subprocess_utils import (
         ALLOW_IN_TREE_TOOLS_ENV,
@@ -901,7 +904,8 @@ def scan_stops_at_its_entry(monkeypatch, tmp_path) -> List[dict]:
     # Inside the container the scan does not print its --scanners line.
     monkeypatch.delenv("ASH_IN_CONTAINER", raising=False)
     monkeypatch.setenv(ALLOW_IN_TREE_TOOLS_ENV, "0")
-    return calls
+    with patch.dict(os.environ):
+        yield calls
 
 
 #: The scan a refusal tells the reader to run instead, and what to give it: ``it`` or

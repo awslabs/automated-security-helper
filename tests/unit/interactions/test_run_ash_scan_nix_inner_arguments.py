@@ -187,7 +187,6 @@ def test_the_scan_cli_reads_every_forwarded_option_as_the_builder_spells_it(
     from automated_security_helper.cli.main import app
 
     monkeypatch.delenv("ASH_CONFIG", raising=False)
-    monkeypatch.delenv("ASH_SCANNERS", raising=False)
     opts = _every_option_set(tmp_path)
     argv = ras._nix_inner_argv(opts)
 
@@ -710,7 +709,6 @@ def test_the_workspace_subject_reads_every_option_the_inner_scan_is_given(
     from automated_security_helper.cli.main import app
 
     monkeypatch.delenv("ASH_CONFIG", raising=False)
-    monkeypatch.delenv("ASH_SCANNERS", raising=False)
     plan = SimpleNamespace(
         workspace_file="/ws/dev.code-workspace",
         workspace_config_source="/ws/policy.yaml",
@@ -796,7 +794,6 @@ def test_a_workspace_scan_in_nix_mode_is_asked_to_read_no_saved_results(
     from automated_security_helper.cli.main import app
 
     monkeypatch.delenv("ASH_CONFIG", raising=False)
-    monkeypatch.delenv("ASH_SCANNERS", raising=False)
     out = tmp_path / "out"
     plan = SimpleNamespace(
         workspace_file="/ws/dev.code-workspace", workspace_config_source=None
