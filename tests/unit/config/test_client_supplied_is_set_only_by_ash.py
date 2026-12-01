@@ -14,6 +14,7 @@ only repeat what the next load clears.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, List
 
@@ -26,6 +27,11 @@ from automated_security_helper.config.config_writer import (
     user_config_data,
 )
 from automated_security_helper.config.resolve_config import resolve_config
+from automated_security_helper.models.core import (
+    AshExclusion,
+    AshSuppression,
+    IgnorePathWithReason,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -139,3 +145,26 @@ def test_a_config_ash_writes_leaves_the_mark_off_every_entry(tmp_path: Path) -> 
         assert "client_supplied" not in suppression, form
         # ASH alone sets the mark, and a config file cannot set it.
         assert "client_supplied" not in exclusion, form
+
+
+def test_the_client_supplied_description_names_every_kind_of_entry() -> None:
+    """The field's description names each kind of entry ASH marks.
+
+    ASH marks a suppression, an ignore path and a rule+path exclusion
+    (``_mark_client_supplied``). Pydantic publishes the field's description into
+    the config and results schemas and the generated configuration reference, so
+    a description that names only suppressions and ignore paths reads there as if
+    an exclusion were never marked. ``IgnorePathWithReason`` declares the field,
+    and ``AshSuppression`` and ``AshExclusion`` inherit it.
+    """
+    for model in (IgnorePathWithReason, AshSuppression, AshExclusion):
+        where = model.__name__
+        # The controls: the model carries the field, its description is found and
+        # not empty, and it names the two kinds it already named. A miss on the
+        # third is then the wording, not a lookup that found some other text.
+        assert "client_supplied" in model.model_fields, where
+        description = model.model_fields["client_supplied"].description
+        assert description, f"{where}: client_supplied has no description"
+        assert "suppressions" in description, f"{where}: {description}"
+        assert re.search(r"ignored? paths", description), f"{where}: {description}"
+        assert "rule+path exclusions" in description, f"{where}: {description}"
