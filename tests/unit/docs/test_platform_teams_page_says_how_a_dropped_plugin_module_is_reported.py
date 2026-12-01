@@ -50,7 +50,7 @@ RECORDED_AND_FAILS = (
 #: What the exit-code arm logs for a dropped plugin module, up to the module's name.
 DROPPED_ERROR = (
     "Scan incomplete: ASH left plugins of 1 plugin module(s) out of the scan, so "
-    "those plugins did not run: "
+    "those plugins may not have run: "
 )
 
 
