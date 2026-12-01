@@ -306,12 +306,13 @@ paths, or `dependencies unavailable, so it never ran`.
 }
 ```
 
-### Suppressions and ignore paths in `ash_config`
+### Suppressions, ignore paths, and exclusions in `ash_config` {#suppressions-and-ignore-paths-in-ash_config}
 
-Each entry under `ash_config.global_settings.suppressions` and
-`ash_config.global_settings.ignore_paths` has a `client_supplied` flag. ASH sets it to
-`true` on entries that came from the config file of a tree an MCP client delivered, and
-marks the findings they hide in the SARIF (below). Treat the flag as a label for reading
+Each entry under `ash_config.global_settings.suppressions`,
+`ash_config.global_settings.ignore_paths`, and `ash_config.global_settings.exclusions`
+(the rule+path exclusions) has a `client_supplied` flag. ASH sets it to `true` on
+entries that came from the config file of a tree an MCP client delivered, and marks the
+findings they hide in the SARIF (below). Treat the flag as a label for reading
 results, not as an access control. See
 [Configuration trust model](../concepts/trust-model.md#client-supplied).
 
@@ -418,7 +419,7 @@ A suppressed finding stays in `results` with a `suppressions` entry:
 | A `global_settings.suppressions` entry | `inSource` | `(ASH) Suppressing finding for rule ...` |
 | An inline `ash-ignore` comment | `inSource` | `(ASH inline)` |
 | An entry from the config of a tree an MCP client delivered | `inSource` | `(ASH, client-supplied config)` |
-| An ignore path or scanner exclusion from such a config | `external` | `(ASH, client-supplied config)` |
+| An ignore path, rule+path exclusion, or scanner exclusion from such a config | `external` | `(ASH, client-supplied config)` |
 
 Client-supplied entries also carry `properties.clientSupplied: true`. A finding under
 one of your own `global_settings.ignore_paths` is removed from the results, not

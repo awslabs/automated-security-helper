@@ -48,8 +48,9 @@ The check is keyed on where a file is, not on who calls: a CLI resolve of a file
 under the MCP workspace root is checked too. A file is judged by every path it
 was reached by (``config_sources.ResolvedConfigDocument.names``) and every
 symlink on the way, so a file outside the root that a delivered link reaches is
-checked as a delivered file, and its suppressions, ignore paths and scanner
-exclusions are marked and moved as a delivered file's are.
+checked as a delivered file, and its suppressions, ignore paths, rule+path
+exclusions and scanner exclusions are marked and moved as a delivered file's
+are.
 
 Rejected alternatives
 ---------------------
@@ -794,11 +795,11 @@ def exempt_paths(policy: RuntimeOverridesConfig) -> Tuple[str, ...]:
 
     ``sandbox`` and ``ash_plugin_modules``, which are checked against the trusted
     base instead (``_widenings``), and, with ``HONOR_DELIVERED_SUPPRESSIONS``, the
-    suppressions and ignore paths, which apply marked. Under a default
-    ``denied_paths`` all of them. Under the operator's own list, each that the
-    list itself names (the pointer, an entry above it, or one inside it, such as
-    ``/sandbox/mode``) is decided there instead, for the whole field. Value
-    patterns apply to them either way.
+    suppressions, ignore paths and rule+path exclusions (``SUPPRESSION_PATHS``),
+    which apply marked. Under a default ``denied_paths`` all of them. Under the
+    operator's own list, each that the list itself names (the pointer, an entry
+    above it, or one inside it, such as ``/sandbox/mode``) is decided there
+    instead, for the whole field. Value patterns apply to them either way.
     """
     candidates = RESTRICT_ONLY_PATHS + (
         SUPPRESSION_PATHS if HONOR_DELIVERED_SUPPRESSIONS else ()
@@ -1439,10 +1440,10 @@ def apply_client_config_rules(
 
     Refuses or drops them according to ``DENIED_FIELD_HANDLING``; a refusal names
     the denied fields of every such file. ``rules`` None takes the trusted base's.
-    The suppressions and ignore paths the operator did not supply are marked
-    ``client_supplied``, and the scanner exclusions the operator did not supply
-    are moved out of the scanners' options to be applied to their results instead
-    (``config/client_scanner_exclusions.py``).
+    The suppressions, ignore paths and rule+path exclusions the operator did not
+    supply are marked ``client_supplied``, and the scanner exclusions the operator
+    did not supply are moved out of the scanners' options to be applied to their
+    results instead (``config/client_scanner_exclusions.py``).
     ``scanned_root`` is the tree being scanned (the source directory when None).
     ``all_delivered`` counts every file of the chain as delivered, for a config
     path a client named (``resolve_config``'s ``untrusted_config``), wherever
@@ -1525,12 +1526,12 @@ def clear_client_supplied_marks(config: AshConfig) -> AshConfig:
     """``config`` with every ``client_supplied`` a config file or override set cleared.
 
     Only ASH marks an entry: ``_mark_client_supplied`` sets it, after this, on
-    the suppressions and ignore paths a client's config supplied. A value
-    written in a config file, of any tier, or set by an override is not
-    evidence of where the entry came from, so it is cleared on every
-    suppression and ignore path, including entries in a scanner's own options
-    (bandit's ``excluded_paths``, checkov's ``skip_path``) and in a plugin
-    section kept as plain data.
+    the suppressions, ignore paths and rule+path exclusions a client's config
+    supplied. A value written in a config file, of any tier, or set by an
+    override is not evidence of where the entry came from, so it is cleared on
+    every suppression, ignore path and rule+path exclusion, including entries in
+    a scanner's own options (bandit's ``excluded_paths``, checkov's
+    ``skip_path``) and in a plugin section kept as plain data.
     """
     from pydantic import BaseModel as _Model
 

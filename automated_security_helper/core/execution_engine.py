@@ -1012,8 +1012,8 @@ class ScanExecutionEngine:
         report arm when the run reports, else the scan arm, so a run without a
         report phase writes the same suppressed results a full scan does and
         takes its exit code from them. With --ignore-suppressions the pass lifts
-        suppressions and ignore paths, not the exclusion of ASH's own output
-        directory.
+        suppressions, ignore paths and rule+path exclusions, not the exclusion of
+        ASH's own output directory.
 
         The --changed-files-only narrowing runs AFTER the pass, here, and not
         before it: the pass records which suppressions matched, and a finding
