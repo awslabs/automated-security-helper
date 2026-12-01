@@ -99,16 +99,20 @@ refused archive leaves the destination as it was.
    its central directory entry is refused too, since a reader of the local headers
    would extract that member under another name, or find its data, and the next
    member, elsewhere. Each of these is refused as not a zip.
-   The zip64 locator is judged as the file is opened (``open_zip``), before zipfile
-   reads it: some zipfile releases refuse a locator that misplaces the zip64 end record
-   as they open the archive, in words of their own, and others admit it, so the rule is
-   decided first, and its verdict and words are the same on every Python.
+   The zip64 end record is judged as the file is opened (``open_zip``), before zipfile
+   reads it. Its locator has to place it where it lies, its size field has to give 44
+   (the length of a record with no zip64 extensible data, which is what writers write),
+   and the central directory it gives has to end where it starts. Some zipfile releases
+   refuse an archive that breaks one of these as they open it, in words of their own,
+   and others open it and leave a later rule to refuse it in other words or, for an
+   encrypted member, the encryption rule, as another kind. So the rule is decided first,
+   and its verdict, kind and words are the same on every Python.
 7. Encryption. A member whose data is encrypted is refused, a link included: its data
    cannot be read, so no rule could judge it and no scan read it. The members are
-   checked for it right after they are counted, before any other rule but the zip64
-   locator's reads the file, so an archive that holds one is refused in the same words
-   by both entry points, whatever else it holds but a locator that misplaces the zip64
-   end record.
+   checked for it right after they are counted, before any other rule but the zip64 end
+   record's reads the file, so an archive that holds one is refused in the same words
+   by both entry points, whatever else it holds but a zip64 end record that its locator
+   misplaces or that disagrees with where it lies.
 8. Compression. A member is stored or deflated; one in any other method (bzip2, LZMA,
    Zstandard, and the few others some tools write) is refused whatever size it
    declares, a link included. zipfile gives the decompressor of the first three all the
@@ -172,9 +176,9 @@ cannot be read: ..."), and while it extracts a member, as unreadable with the me
 named ("zip entry '...' cannot be read: ..."). An ``OSError`` is raised as it is, since
 it is a problem with the destination or the disk, and so is a ``MemoryError``, which
 is the process's. What ASH's own code raises is not caught. The check of the zip64
-locator that ``open_zip`` makes before zipfile reads the file (rule 6) is such code: it
-refuses a misplaced record, and anything else it raises, an error of the handle
-included, is raised as it is.
+end record that ``open_zip`` makes before zipfile reads the file (rule 6) is such code:
+it refuses a record that breaks the rule, and anything else it raises, an error of the
+handle included, is raised as it is.
 
 A refusal is a ``SourceArchiveRefused``, a ``ValueError`` whose ``kind``
 (``SourceArchiveRefusal``) names the rule. Import this module where an archive is
@@ -305,6 +309,9 @@ _ZIP64_LOCATOR_SIGNATURE = b"PK\x06\x07"
 #: offset.
 _ZIP64_END_RECORD = struct.Struct("<4sQ2H2L4Q")
 _ZIP64_END_RECORD_SIGNATURE = b"PK\x06\x06"
+#: What a zip64 end record's size field gives when nothing follows its fixed fields (no
+#: zip64 extensible data): the record's length less its signature and that field, 44.
+_ZIP64_END_RECORD_LENGTH = _ZIP64_END_RECORD.size - struct.calcsize("<4sQ")
 #: A data descriptor: its signature, which a writer may leave out, then the CRC-32 and
 #: the compressed size and size, in four bytes each or, for a zip64 member, in eight.
 _DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
@@ -725,11 +732,24 @@ def _zip64_end_record(handle: IO[bytes], end: int) -> Optional[Tuple[int, ...]]:
     record is read where it has to be, never at the offset the locator gives, which the
     archive chooses.
 
+    The record has to agree with where it lies as well, in the two ways those releases
+    check: its size field gives 44, the length of a record with no zip64 extensible
+    data, and the central directory it gives ends where it starts. The releases that
+    validate the record refuse an archive that breaks either as they open it, in
+    "Corrupt zip64 end of central directory record". The releases before them open some
+    of these archives, and a later rule refuses them in other words or, for an encrypted
+    member, the encryption rule does, as another kind. Both are refused here as not a
+    zip, so the verdict, the kind and the words are the same whichever zipfile reads the
+    archive. When both are wrong the size field is the one named.
+
     The words of the refusal: "Zip64 end of central directory record not found" for a
     locator with no whole record before it, and "Corrupt zip64 end of central directory
     locator" for one that places the record past where it lies, as the releases that
     validate the locator say; "N bytes come before the archive" for one that places it
     before, where those releases say "Corrupt zip64 end of central directory record".
+    A record that gives another length says what it gave and that a record with no
+    extensible data gives 44. One whose directory ends elsewhere says where it puts the
+    directory, how long it makes it, where that ends and where the record starts.
     ``open_zip`` asks before zipfile opens the archive
     (:func:`_refuse_a_misplaced_zip64_record`), so these are the words whichever
     zipfile reads it, and rule 6 asks again, for the record's fields.
@@ -750,7 +770,22 @@ def _zip64_end_record(handle: IO[bytes], end: int) -> Optional[Tuple[int, ...]]:
         raise _not_a_zip("Corrupt zip64 end of central directory locator")
     if record_at < lies:
         raise _not_a_zip(f"{lies - record_at} bytes come before the archive")
-    return _ZIP64_END_RECORD.unpack(record)
+    fields = _ZIP64_END_RECORD.unpack(record)
+    length, directory_size, directory_offset = fields[1], fields[8], fields[9]
+    if length != _ZIP64_END_RECORD_LENGTH:
+        raise _not_a_zip(
+            f"the archive's zip64 end record gives its own length as {length} bytes "
+            "after its size field, where a record with no zip64 extensible data gives "
+            f"{_ZIP64_END_RECORD_LENGTH}"
+        )
+    if directory_offset + directory_size != lies:
+        raise _not_a_zip(
+            "the archive's zip64 end record places its central directory at byte "
+            f"{directory_offset} for {directory_size} bytes, so it ends at byte "
+            f"{directory_offset + directory_size}, and the zip64 end record starts at "
+            f"byte {lies}"
+        )
+    return fields
 
 
 def _is_zip64_end_record(record: bytes) -> bool:
@@ -761,15 +796,18 @@ def _is_zip64_end_record(record: bytes) -> bool:
 
 
 def _refuse_a_misplaced_zip64_record(handle: IO[bytes]) -> None:
-    """Refuse a zip64 end record that its locator does not place where it lies (rule 6).
+    """Refuse a zip64 end record that its locator misplaces or that disagrees with where
+    it lies (rule 6).
 
     Decided from the file's bytes before zipfile opens it (:func:`open_zip`), so the
     verdict and its words are the rule's on every Python. The zipfile releases that
-    check the zip64 end record as they open an archive refuse a locator that misplaces
-    it themselves, in words of their own: for a locator that places the record before
-    where it lies they say "Corrupt zip64 end of central directory record", and
-    :func:`_zip64_end_record` says "N bytes come before the archive". The releases
-    before them admit such an archive, and rule 6 refuses it with the same call.
+    check the zip64 end record as they open an archive refuse a record that its locator
+    misplaces, whose size field is not 44 or whose central directory does not end where
+    it starts, in words of their own: for a locator that places the record before where
+    it lies they say "Corrupt zip64 end of central directory record", and
+    :func:`_zip64_end_record` says "N bytes come before the archive", and for a size
+    field or a directory it names the field and the values. The releases before them
+    open some of these archives, and rule 6 refuses them with the same call.
 
     ``open_zip`` calls this outside the classification of what zipfile raises, since
     it is this module's own code and not zipfile's. It raises a refusal; what else it
@@ -1299,13 +1337,15 @@ def open_zip(handle: IO[bytes]) -> zipfile.ZipFile:
     ..."). An ``OSError`` and a ``MemoryError`` are raised as they are.
 
     One rule is decided before zipfile reads the file: that a zip64 end record is where
-    its locator places it (:func:`_refuse_a_misplaced_zip64_record`). Some zipfile
-    releases refuse a locator that misplaces it as they open the archive, in words
-    that are not the rule's, and others admit it, so the rule runs first and gives
-    one verdict, in one set of words, whichever zipfile reads the file. That check is
-    this module's own code, not zipfile's, so the classification above does not apply
-    to it: it refuses a misplaced record, and anything else it raises, an error of the
-    handle or a defect of this module's, is raised as it is.
+    its locator places it and agrees with where it lies, with a size field of 44 and a
+    central directory that ends where it starts
+    (:func:`_refuse_a_misplaced_zip64_record`). Some zipfile releases refuse an archive
+    that breaks it as they open it, in words that are not the rule's, and others open
+    it, so the rule runs first and gives one verdict, in one set of words, whichever
+    zipfile reads the file. That check is this module's own code, not zipfile's, so the
+    classification above does not apply to it: it refuses a zip64 end record that
+    breaks the rule, and anything else it raises, an error of the handle or a defect of
+    this module's, is raised as it is.
 
     Raises:
         SourceArchiveRefused: the archive was refused; ``kind`` names the rule.

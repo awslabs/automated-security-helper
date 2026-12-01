@@ -225,7 +225,9 @@
   header that disagrees with the central directory. A zip64 archive whose end record
   disagrees with its zip64 end record (a member count, the directory's size or its
   offset stated as a value that is neither the zip64 marker nor what the zip64 end
-  record gives) is refused as not a zip too, naming the field and both values. A zip
+  record gives) is refused as not a zip too, naming the field and both values. A zip64
+  end record whose size field is not 44, or whose central directory does not end where
+  it starts, is refused in the same words on every Python. A zip
   that cannot be read is refused in the same words by both, the upload is removed, and
   the answer names no exception
   class. The MCP tool descriptions use the 3.9 spellings: `resolve_ash_workspace` and
