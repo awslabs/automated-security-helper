@@ -4125,6 +4125,13 @@ class TestAReaderOfTheEndRecordAloneStartsWhereTheValuesPutIt:
         with pytest.raises(zipimport.ZipImportError):
             importer.get_source("__main__")
 
+    def test_the_archive_cap_keeps_every_end_record_below_the_marker(self):
+        # That reader refuses a marker because fewer bytes lie before the end record
+        # than the marker says to step back, which holds for every archive within the
+        # cap. A cap at or past 4 GiB would let a marker start that reader at a byte of
+        # the archive, where the rule for values leaves it admitted.
+        assert sa.MAX_ARCHIVE_BYTES < 0xFFFFFFFF
+
 
 class TestTheRawZipHelperWritesWhatItIsGiven:
     """``end_values`` are the values an end record states beside a zip64 end record, the

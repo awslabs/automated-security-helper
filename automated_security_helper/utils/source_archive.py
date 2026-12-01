@@ -97,13 +97,14 @@ refused archive leaves the destination as it was.
    record's. ``zipimport`` before 3.13 never reads the zip64 records, or the counts: it
    starts the directory at the end record less the size the end record states, and
    takes the difference between that and the offset for bytes before the archive.
-   Given a marker it refuses the archive. Given the real size and offset it starts 76
-   bytes into the real directory, the length of the zip64 end record and its locator,
-   and lists the entries that begin there, which zipfile reads as the end of the entry
-   before or as its comment. An archive that states the size and the offset as values
-   is therefore refused when a central directory entry begins at that byte, since that
-   reader lists an entry the scan never read; bytes there that are no entry list
-   nothing.
+   Given a marker it refuses the archive, since fewer than 0xFFFFFFFF bytes lie before
+   the end record of any archive within ``MAX_ARCHIVE_BYTES``. Given the real size and
+   offset it starts 76 bytes into the real directory, the length of the zip64 end
+   record and its locator, and lists the entries that begin there, which zipfile reads
+   as the end of the entry before or as its comment. An archive that states the size
+   and the offset as values is therefore refused when a central directory entry begins
+   at that byte, since that reader lists an entry the scan never read; bytes there
+   that are no entry list nothing.
    A local header that gives another name (the bytes, or the UTF-8 flag that says how
    they are decoded), compression method, data descriptor flag, CRC-32 or size than
    its central directory entry is refused too, since a reader of the local headers
@@ -676,7 +677,8 @@ def _refuse_anything_but_one_zip(
         # there, and bytes that are no entry list nothing. zipfile reads those bytes as
         # part of an entry, its comment for one, so an entry planted there is one that
         # reader lists and zipfile does not. A marker makes that reader refuse the
-        # archive.
+        # archive, since fewer than 0xFFFFFFFF bytes lie before the end record of any
+        # archive within MAX_ARCHIVE_BYTES.
         if _ZIP64_SIZE_MARKER not in (directory_size, directory_offset):
             start = end - directory_size
             if (
