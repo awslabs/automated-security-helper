@@ -56,8 +56,10 @@ ggshield skipping ``.git`` or a link by its own defaults.
   ``.ignore`` file leaves out is not copied. An entry of the recorded list that is
   not a file below the source, once it is resolved, is dropped (``_scan_set_names``).
   An entry that ASH cannot inspect (its link check or its resolve fails, with a
-  permission error, say) is not dropped: ASH cannot tell what it names, so it is
-  recorded as not evaluated, which makes the row ``ERROR`` naming it.
+  permission error, say) is not dropped: ASH cannot tell what it names, so when it
+  is in the run's scope (any file of a whole run, a staged file under ``--staged``)
+  it is recorded as not evaluated, which makes the row ``ERROR`` naming it
+  (``_files_to_send``).
 * ``--mode precommit --staged``: the staged files the scan set keeps, and no
   other. The copy holds the working-tree copy of each staged file the scan set
   keeps. Under the pre-commit framework, which stashes unstaged changes around the
@@ -77,8 +79,9 @@ ggshield skipping ``.git`` or a link by its own defaults.
   A file that was refused or could not be copied is another case: when none could
   be copied the run is refused, naming the cause, since a partial scan must not
   read as a complete one. So is a scan set entry that could not be inspected: when
-  no file is left to send and at least one entry could not be inspected, the run is
-  refused, naming the number of entries, and the row is not graded SKIPPED.
+  no file is left to send and at least one entry in the run's scope could not be
+  inspected, the run is refused, naming the number of entries, and the row is not
+  graded SKIPPED.
 * The copy is made in the scanner run's own directory (``utils/tool_config_dir``),
   which the sandbox lets ggshield read and which is removed when the run ends. The
   run is refused when that directory is inside the scanned tree or the output
@@ -942,8 +945,8 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
 
         ggshield walks the converted target itself. A source target is given a copy
         of the files ASH may send, and a run with none of them is graded SKIPPED by
-        ``scan``, which records its own reason for it, unless a scan set entry could
-        not be inspected: that run is refused (``_files_to_send``).
+        ``scan``, which records its own reason for it, unless a scan set entry in the
+        run's scope could not be inspected: that run is refused (``_files_to_send``).
         """
         return None
 
@@ -1173,7 +1176,7 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             arguments.append(f"--exclude={pattern}")
         return arguments
 
-    def _scan_set_names(self, root: Path) -> Tuple[Set[str], int]:
+    def _scan_set_names(self, root: Path) -> Tuple[Set[str], List[str]]:
         """The files of the run's scan set below ``root``, as ``/``-joined names below it.
 
         The list is read as the template reads it for a staged scope
@@ -1195,16 +1198,18 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         An entry that cannot be inspected is another case: its link check or its resolve
         raised an ``OSError`` (a permission error, say) or a ``RuntimeError`` (a link
         loop, on the Pythons that raise it from ``resolve``). The scan set says ASH
-        scans it and ASH could not tell what it names, so it is not dropped unseen: it
-        is recorded as not evaluated, under the name it would have had below the
-        source, which makes the row ``ERROR`` naming it. It is counted apart from the
-        entries that are dropped.
+        scans it and ASH could not tell what it names, so it is not dropped unseen: its
+        name is returned beside the names, and ``_files_to_send`` records it as not
+        evaluated when it is in the run's scope, which makes the row ``ERROR`` naming
+        it. It is kept apart from the entries that are dropped.
 
         Returns:
-            The names of the files of the tree that the scan set holds, and the number
-            of entries that could not be inspected. A run left with no file and at
-            least one such entry did not find an empty scan set, and ``_files_to_send``
-            refuses it.
+            The names of the files of the tree that the scan set holds, and the names of
+            the entries that could not be inspected, in the order the scan set lists
+            them. An entry that could not be inspected is named by its path below the
+            source directory, ``/``-joined, which is how the staged list spells a staged
+            file for a source target: the target is the source directory, and a staged
+            path is the target with the staged name below it.
 
         Raises:
             ScanSetUnreadableError: The list could not be read or built. ggshield is not
@@ -1216,8 +1221,8 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         resolved_source = Path(source_text).resolve()
         resolved_root = Path(root).resolve()
         names: Set[str] = set()
+        uninspected: List[str] = []
         dropped = 0
-        uninspected = 0
         for entry in scan_set_of(self.context):
             relative: Optional[str] = None
             try:
@@ -1237,24 +1242,17 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             except (OSError, RuntimeError):
                 # RuntimeError: a link loop, on the Pythons that raise it from
                 # ``resolve``. The scan set says ASH scans this entry and ASH could
-                # not tell what it is, so it is recorded and not dropped. Only when
-                # ``os.path.relpath`` itself failed is there no name to record.
+                # not tell what it is, so it is returned and not dropped. Only when
+                # ``os.path.relpath`` itself failed is there no name to give it.
                 if relative is None:
                     dropped += 1
                 else:
-                    uninspected += 1
-                    self.record_unevaluated_target(Path(relative).as_posix())
+                    uninspected.append(Path(relative).as_posix())
         if dropped:
             self._plugin_log(
                 "Not copied: scan set entries that are not files below the scanned "
                 f"directory ({dropped}).",
                 level=logging.DEBUG,
-            )
-        if uninspected:
-            self._plugin_log(
-                "Not copied: scan set entries that could not be inspected, each "
-                f"recorded as not evaluated ({uninspected}).",
-                level=logging.WARNING,
             )
         return names, uninspected
 
@@ -1276,14 +1274,17 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         * otherwise the files of the scan set.
 
         The list can be empty: nothing is left to send, and the run is graded SKIPPED
-        (``scan``), unless a scan set entry could not be inspected
-        (``_scan_set_names``). The list is then empty because ASH could not tell what
-        the entry is, and not because the scan set held no file, so the run is refused.
+        (``scan``), unless a scan set entry in the run's scope could not be inspected
+        (``_scan_set_names``). The scope is every file of the scan set for a whole run,
+        and the staged files under ``--staged``: an entry that failed and is not staged
+        is no file of this run, so it is neither recorded nor a reason to refuse. One in
+        the scope is recorded as not evaluated, which makes the row ``ERROR`` naming
+        it, and when no file is left to send because of it the run is refused.
 
         Raises:
             ScanSetUnreadableError: The scan set could not be read.
-            ScannerError: No file is left to send and at least one entry of the scan
-                set could not be inspected. ggshield is not started, and the run is
+            ScannerError: No file is left to send and at least one entry in the run's
+                scope could not be inspected. ggshield is not started, and the run is
                 not graded SKIPPED as one that held no file is.
         """
         if target_type != TargetType.SOURCE:
@@ -1291,24 +1292,45 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         root = Path(target)
         staged = self._staged_scope_paths(root, target_type)
         allowed, uninspected = self._scan_set_names(root)
+        names: List[str]
+        in_scope: List[str]
         if staged is None:
             names = sorted(allowed)
+            in_scope = uninspected
         else:
             # The template drops a staged file the scan set leaves out, but reads a scan
             # set it cannot read as leaving nothing out. The list is read here too, and
             # a list that cannot be read refuses the run, so no staged file is given
             # on a guess about what ASH was told to leave out.
-            names = sorted(
-                name
-                for name in (path.relative_to(root).as_posix() for path in staged)
-                if name in allowed
+            staged_names = [path.relative_to(root).as_posix() for path in staged]
+            names = sorted(name for name in staged_names if name in allowed)
+            # The scope is the staged files. An entry that failed is named by its path
+            # below the source directory, and a staged path is the target, which is the
+            # source directory, with the staged name below it, so one file has one name
+            # on both sides.
+            is_staged = set(staged_names)
+            in_scope = [name for name in uninspected if name in is_staged]
+        for name in in_scope:
+            self.record_unevaluated_target(name)
+        if in_scope:
+            self._plugin_log(
+                "Not copied: scan set entries that could not be inspected, each "
+                f"recorded as not evaluated ({len(in_scope)}).",
+                level=logging.WARNING,
             )
-        if not names and uninspected:
-            noun = "entry" if uninspected == 1 else "entries"
+        if len(in_scope) < len(uninspected):
+            self._plugin_log(
+                "Not recorded: scan set entries that could not be inspected and are "
+                "not staged, so are not files of this run "
+                f"({len(uninspected) - len(in_scope)}).",
+                level=logging.DEBUG,
+            )
+        if not names and in_scope:
+            noun = "entry" if len(in_scope) == 1 else "entries"
             raise ScannerError(
                 f"Not running ggshield on {escape_controls(root.as_posix())}: "
-                f"{uninspected} scan set {noun} could not be inspected and no file is "
-                "left to send (ggshield was not started)."
+                f"{len(in_scope)} scan set {noun} could not be inspected and no file "
+                "is left to send (ggshield was not started)."
             )
         return names
 
@@ -1547,7 +1569,7 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         tells ``scan`` that this one is not: nothing was evaluated and no file failed to
         be, so the row is SKIPPED with this reason, as snyk-code's is for the same case.
         A run in which a file was refused or could not be copied, or a scan set entry
-        could not be inspected, never gets here.
+        in the run's scope could not be inspected, never gets here.
         """
         reason = (
             f"{self.__class__.__name__} was skipped: no file is left to send, because "

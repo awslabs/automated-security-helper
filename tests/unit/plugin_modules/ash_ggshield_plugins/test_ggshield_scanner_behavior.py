@@ -1278,6 +1278,20 @@ def _fail_to_inspect(
     monkeypatch.setattr(Path, method, inspecting)
 
 
+def _graded_row(scanner, fake, monkeypatch, tree):
+    """The row ``ScannerExecutor`` grades for ``scanner``'s scan of the source ``tree``."""
+    monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
+    executor = ScannerExecutor(
+        plugin_context=scanner.context,
+        progress_display=MagicMock(),
+        scanner_tasks=[],
+    )
+    (container,) = executor._execute_scanner(
+        "ggshield", scanner, [{"path": tree, "type": "source"}]
+    )
+    return container
+
+
 @pytest.mark.usefixtures("deps_ok")
 class TestTheNamesOfTheScanSet:
     """The files of the run's scan set are read as names below the source, and only those.
@@ -1289,8 +1303,9 @@ class TestTheNamesOfTheScanSet:
 
     An entry whose link check or resolve raised is another thing. ASH cannot tell
     whether it names a file of the tree, and the scan set says ASH scans it, so it is
-    not left out unseen: it is recorded as not evaluated, which makes the row ERROR
-    naming it.
+    not left out unseen: when it is in the run's scope it is recorded as not evaluated,
+    which makes the row ERROR naming it. The scope of a whole run is every file of the
+    scan set, and under ``--staged`` the staged files (the next class).
     """
 
     @staticmethod
@@ -1415,6 +1430,133 @@ class TestTheNamesOfTheScanSet:
 
         assert len(fake.calls) == 1
         assert fake.calls[0]["given"] == ["app.py", "services/settings.py"]
+        assert scanner.unevaluated_targets == []
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestTheScopeOfTheEntriesThatCannotBeInspected:
+    """An entry that could not be inspected is recorded when it is in the run's scope.
+
+    The scope of a whole run is every file of the scan set. Under ``--mode precommit
+    --staged`` it is the staged files, and no other: a file that is not staged is not
+    one this run would send, so an unreadable one that is not staged is not recorded,
+    and the row is not ERROR for it. A run with no file left to send is refused only
+    when an entry in the scope failed, and is skipped as before when none did.
+
+    The names agree for a source target. The staged list gives each staged file as the
+    target with the staged name below it, and the name taken from it is the path below
+    the target. An entry that failed is named by its path below the source directory,
+    which is the target of a source run, and the scan set's entries are that directory
+    with each file's path below it. Both are the file's path below the same directory,
+    so one file has one name: ``services/settings.py`` on both sides below.
+    """
+
+    @staticmethod
+    def _keep_every_staged_file(monkeypatch, scanner):
+        """Leave out the template's own filter of the staged files.
+
+        ``_staged_targets_in_scan_set`` resolves each staged file too, and leaves out
+        one it cannot resolve, so such a file never reaches ``_files_to_send``. It is
+        replaced here by a filter that keeps every file, so that the failure is the
+        scan set entry's, as it is when the file changes between the two reads.
+        """
+        monkeypatch.setattr(
+            scanner, "_staged_targets_in_scan_set", lambda candidates, root: candidates
+        )
+
+    def test_an_unstaged_entry_that_cannot_be_inspected_is_not_recorded(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """The entry is no file of this run: the staged file is sent, nothing is recorded
+        for the other, and the row is not ERROR.
+
+        It was recorded with every other entry that failed, and the row graded ERROR
+        for a file the run would never send.
+        """
+        unstaged = tree / "services" / "settings.py"
+        _the_scan_set_is(monkeypatch, tree / "app.py", unstaged)
+        _fail_to_inspect(monkeypatch, "resolve", _permission_refused, unstaged)
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["app.py"]
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        container = _graded_row(scanner, fake, monkeypatch, tree)
+
+        assert len(fake.calls) == 1
+        assert fake.calls[0]["given"] == ["app.py"]
+        assert scanner.unevaluated_targets == []
+        assert container.status != ScannerStatus.ERROR, container.errors
+
+    def test_a_staged_entry_that_cannot_be_inspected_is_recorded(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """Control: the staged file is one of this run, so it is recorded as not
+        evaluated, under the name the staged list gives it, and the other is sent."""
+        broken = tree / "services" / "settings.py"
+        _the_scan_set_is(monkeypatch, tree / "app.py", broken)
+        _fail_to_inspect(monkeypatch, "resolve", _permission_refused, broken)
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["app.py", "services/settings.py"]
+        self._keep_every_staged_file(monkeypatch, scanner)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        assert len(fake.calls) == 1
+        assert fake.calls[0]["given"] == ["app.py"]
+        assert scanner.unevaluated_targets == ["services/settings.py"]
+
+    def test_a_staged_run_whose_only_staged_file_cannot_be_inspected_is_refused(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """Control: nothing is left to send because the one file of this run could not be
+        read, and not because the scan set held none, so the run is refused."""
+        broken = tree / "services" / "settings.py"
+        _the_scan_set_is(monkeypatch, tree / "app.py", broken)
+        _fail_to_inspect(monkeypatch, "resolve", _permission_refused, broken)
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["services/settings.py"]
+        self._keep_every_staged_file(monkeypatch, scanner)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(scanner, fake, monkeypatch)
+
+        assert (
+            "1 scan set entry could not be inspected and no file is left to send"
+            in str(refused.value)
+        )
+        assert fake.calls == []
+        assert scanner.unevaluated_targets == ["services/settings.py"]
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_a_staged_run_with_nothing_to_send_is_skipped_when_only_an_unstaged_entry_failed(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """The entry that failed is no file of this run, and nothing is left to send for
+        another reason, so the run is skipped as it is when no entry failed.
+
+        The staged path goes through a link to a directory, and the scan set lists that
+        file under the directory the link leads to, so it does not hold the staged
+        name. The run was refused for the unstaged file.
+        """
+        (tree / "real").mkdir()
+        (tree / "real" / "a.py").write_text("A = 1\n", encoding="utf-8")
+        (tree / "linkdir").symlink_to(tree / "real", target_is_directory=True)
+        unstaged = tree / "services" / "settings.py"
+        _the_scan_set_is(monkeypatch, tree / "real" / "a.py", unstaged)
+        _fail_to_inspect(monkeypatch, "resolve", _permission_refused, unstaged)
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["linkdir/a.py"]
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        result = _run(scanner, fake, monkeypatch)
+
+        assert result is True
+        assert fake.calls == []
+        assert getattr(scanner, "targets_attempted", None) == 0
         assert scanner.unevaluated_targets == []
 
 
@@ -1754,23 +1896,9 @@ class TestNothingToSend:
     (``targets_attempted = 0``), which the executor reads as SKIPPED, not as a clean
     scan. A run in which a file was refused or could not be copied is another thing,
     and still fails: a partial scan must not read as a complete one. So is a run whose
-    scan set held an entry ASH could not inspect: when none is left to send because of
-    it, the run is refused, and the row is not SKIPPED.
+    scan set held an entry in the run's scope that ASH could not inspect: when none is
+    left to send because of it, the run is refused, and the row is not SKIPPED.
     """
-
-    @staticmethod
-    def _graded(scanner, fake, monkeypatch, tree):
-        """The row ``ScannerExecutor`` grades for ``scanner``'s scan of ``tree``."""
-        monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
-        executor = ScannerExecutor(
-            plugin_context=scanner.context,
-            progress_display=MagicMock(),
-            scanner_tasks=[],
-        )
-        (container,) = executor._execute_scanner(
-            "ggshield", scanner, [{"path": tree, "type": "source"}]
-        )
-        return container
 
     def test_a_tree_whose_files_are_all_left_out_is_skipped(
         self, tree, tmp_path, monkeypatch
@@ -1924,7 +2052,7 @@ class TestNothingToSend:
         scanner = _scanner(tree, tmp_path)
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
 
-        container = self._graded(scanner, fake, monkeypatch, tree)
+        container = _graded_row(scanner, fake, monkeypatch, tree)
 
         assert container.status == ScannerStatus.ERROR, container.raw_results
         errors = [str(error) for error in container.errors or []]
@@ -1962,7 +2090,7 @@ class TestNothingToSend:
         scanner = _scanner(tree, tmp_path)
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
 
-        container = self._graded(scanner, fake, monkeypatch, tree)
+        container = _graded_row(scanner, fake, monkeypatch, tree)
 
         assert container.status == ScannerStatus.SKIPPED, container.raw_results
         assert fake.calls == []
@@ -1981,7 +2109,7 @@ class TestNothingToSend:
         scanner = _scanner(tree, tmp_path)
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
 
-        container = self._graded(scanner, fake, monkeypatch, tree)
+        container = _graded_row(scanner, fake, monkeypatch, tree)
 
         assert container.status == ScannerStatus.SKIPPED, container.raw_results
         assert fake.calls == []
