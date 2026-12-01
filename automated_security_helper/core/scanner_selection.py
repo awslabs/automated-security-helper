@@ -28,7 +28,7 @@ unloaded (see tests/unit/models/test_forward_ref_resolves_in_any_import_order.py
 import json
 import os
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Literal, Optional, Sequence
+from typing import Dict, Iterable, List, Literal, Optional, Sequence, Tuple
 
 from automated_security_helper.core.exceptions import (
     ASHConfigValidationError,
@@ -230,6 +230,24 @@ _ORIGIN_OF_FLAG: Dict[str, SelectionOrigin] = {
 }
 
 
+#: The variables that say a scan runs for a host. The ASH image sets the first for
+#: every scan it runs (its Dockerfile's ``ENV ASH_IN_CONTAINER="YES"``), and the Nix
+#: launcher sets the second for the scan it starts in its shell
+#: (``interactions.run_ash_nix.ASH_IN_NIX_ENV_VAR``, spelled out here because that
+#: module imports this one). :data:`OUTER_SELECTION_FLAG_ENV` is read only beside one
+#: of them, set the way ASH reads either variable everywhere else: ``yes``, ``true``
+#: or ``1``, in any case.
+HOST_SCAN_MARKERS: Tuple[str, ...] = ("ASH_IN_CONTAINER", "ASH_IN_NIX")
+
+
+def _started_by_a_host() -> bool:
+    """Whether this scan runs inside a container or a Nix shell that a host started."""
+    return any(
+        os.environ.get(name, "NO").upper() in ("YES", "1", "TRUE")
+        for name in HOST_SCAN_MARKERS
+    )
+
+
 def outer_selection_flag(
     outer: SelectionOrigin, inner: SelectionOrigin
 ) -> Optional[str]:
@@ -252,13 +270,17 @@ def scan_selection_origin(
     """The origin a CLI scan's SKIPPED rows and refusals name its selection by.
 
     :func:`cli_selection_origin`, unless the scan runs for a host, in a container
-    or a Nix shell, that was given these additive names under another flag and
-    named it in :data:`OUTER_SELECTION_FLAG_ENV`. Only the wording follows that
-    flag: a scan given ``--only-scanners``, or no inclusion flag, keeps its own
-    origin, and a value that names no flag is ignored.
+    or a Nix shell (:data:`HOST_SCAN_MARKERS`), that was given these additive names
+    under another flag and named it in :data:`OUTER_SELECTION_FLAG_ENV`. Only the
+    wording follows that flag: a scan given ``--only-scanners``, or no inclusion
+    flag, keeps its own origin, and a value that names no flag is ignored. A scan
+    no host started never reads the variable, so one left in an operator's shell or
+    a CI job does not rename the flag the operator typed.
     """
     origin = cli_selection_origin(only_scanners, scanners, add_scanners)
     if only_scanners is not None or not (scanners or add_scanners):
+        return origin
+    if not _started_by_a_host():
         return origin
     flag = os.environ.get(OUTER_SELECTION_FLAG_ENV)
     return _ORIGIN_OF_FLAG.get(flag, origin) if flag else origin
