@@ -31,9 +31,10 @@ This installs the pinned gosec release. It does not install Go. In a run without
 `$GOROOT/go.env` whatever `GOENV` says, and takes a variable that is unset or empty in
 its environment from that file. ASH sets both lists, so neither is taken from that
 file. By default, a `--sandbox` run gets no network and no Go environment variable
-except the `GOWORK=off` that keeps a `go.work` above the scanned tree out of use.
-Either way a scan downloads nothing, online or offline. gosec needs the project's
-module dependencies in the local module
+except the `GOWORK=off` that keeps a `go.work` above the scanned tree out of use, and
+in an `--offline` run `GOPROXY=off` and `GOTOOLCHAIN=local` as well. Either way a scan
+downloads nothing, online or offline. gosec needs the project's module dependencies
+in the local module
 cache already (run `go mod download` in the module before the scan; a `--sandbox`
 run does not use that cache, because by default it is passed neither `GOMODCACHE`
 nor `GOPATH` and does not see your home directory) or in a `vendor/`

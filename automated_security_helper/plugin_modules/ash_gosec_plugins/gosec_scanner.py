@@ -168,12 +168,13 @@ Offline
     to ``none``, a pattern no module path matches, so that neither list is taken from
     ``$GOROOT/go.env``, every other variable kept, and names compared in upper case.
     A sandboxed run is covered under "Sandbox" below: by default it is passed no
-    network and no Go environment variable except ``GOWORK=off``. So either way a scan
-    downloads nothing, online or offline. ``gosec_go_work`` then keeps the go command
-    from using a ``go.work`` above the target, whose ``use`` lines name directories
-    outside it, with ``--sandbox`` or without: when the target has no ``go.work`` of
-    its own and a directory above it holds one, ``GOWORK=off`` is set, and an
-    operator's ``GOWORK`` is removed unless it is ``off``.
+    network and no Go environment variable except ``GOWORK=off``, and in an
+    ``--offline`` run ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` as well. So either way
+    a scan downloads nothing, online or offline. ``gosec_go_work`` then keeps the go
+    command from using a ``go.work`` above the target, whose ``use`` lines name
+    directories outside it, with ``--sandbox`` or without: when the target has no
+    ``go.work`` of its own and a directory above it holds one, ``GOWORK=off`` is set,
+    and an operator's ``GOWORK`` is removed unless it is ``off``.
 
     The module dependencies have to be in the local module cache already (run
     ``go mod download`` in the module before the scan; a ``--sandbox`` run does not use
@@ -216,8 +217,8 @@ Offline
 Sandbox
     The strict default (no network, the baseline read-only paths and environment) and
     one name beside it, ``GOWORK``, which needs no grant. ``gosec_go_work`` leaves
-    ``GOWORK`` unset or ``off`` in the environment ASH builds, so the only value a
-    sandboxed run is passed is ``GOWORK=off``: set when the target has no ``go.work``
+    ``GOWORK`` unset or ``off`` in the environment ASH builds, so the only value the
+    sandbox passes for it is ``GOWORK=off``: set when the target has no ``go.work``
     of its own and a directory above it holds one, or by the operator. Some backends
     show the go command the directories above the target, so a sandboxed run is told
     to leave such a ``go.work`` unused, as a run without ``--sandbox`` is. The
@@ -226,6 +227,15 @@ Sandbox
     see the home directory: the module cache a ``go mod download`` filled is not the
     one it reads. Grants for ``GOPATH``, ``GOMODCACHE`` and the Go toolchain wait for
     the sandbox grant gates.
+
+    In an offline run (``--offline``, ``ASH_OFFLINE``, or the scanner's own
+    ``offline`` option) the spawn also sets the variables that keep each scanner tool
+    off the network (``utils/offline_tool_env.py``) over the environment the sandbox
+    planned, and every backend starts the child from the environment of the process it
+    starts. The same variables go to every tool. Two of them are Go variables,
+    ``GOPROXY=off`` and ``GOTOOLCHAIN=local``, which grype and syft declare for the Go
+    toolchain they run, so a sandboxed gosec gets them too; the spawn adds no other Go
+    variable.
 """
 
 from __future__ import annotations
@@ -668,8 +678,9 @@ LOAD_REMEDIES = (
     "In a run without --sandbox, ASH runs the go command with GOPROXY=off and "
     "GOTOOLCHAIN=local and reads no `go env -w` settings (GOENV=off); by default, a "
     "--sandbox run gets no network and no Go environment variable except the "
-    "GOWORK=off that keeps a go.work above the scanned tree out of use. Either way "
-    "the module dependencies must already be in the module cache (run `go mod "
+    "GOWORK=off that keeps a go.work above the scanned tree out of use, and in an "
+    "--offline run GOPROXY=off and GOTOOLCHAIN=local as well. Either way the "
+    "module dependencies must already be in the module cache (run `go mod "
     "download` in the module before the scan; a --sandbox run does not use that "
     "cache, because by default it is passed neither GOMODCACHE nor GOPATH and does "
     "not see your home directory) or vendored (`go mod vendor`). A `go` line in "
