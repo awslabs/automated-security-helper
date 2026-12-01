@@ -18,9 +18,10 @@ is the problem, the row's reason says which way, and this reader had these gaps:
   re-scan report. A report nested too deeply is valid JSON, so its message does not say
   it is not;
 * a report whose ``runs`` is not a list, a run that is not an object and a run whose
-  ``results`` is not a list were skipped by the merge with nothing said, so the row
-  graded on the first run's findings alone, as if the ignore file hid none. Each is now
-  refused.
+  ``results`` is not a list raised from the merge, so the row was ``ERROR`` with no
+  reason, except a ``results`` that was empty (``{}``, ``false``, ``0``, ``""``), which
+  the merge skipped with nothing said, so the row graded on the first run's findings
+  alone, as if the ignore file hid none. Each is now refused with a reason.
 
 That reader then drifted from the template's, which reads the same bytes into a
 different reason: it called ``null``, a list, a string, a number and a ``runs`` that is
@@ -312,9 +313,9 @@ def test_a_rescan_report_that_is_not_a_sarif_log_gives_results_unreadable(
 def test_a_rescan_report_whose_runs_is_not_a_list_gives_results_unreadable(
     kind, tmp_path, monkeypatch
 ):
-    """It graded ``FAILED`` on the first run's one finding, as if nothing were hidden,
-    and then ``results_no_run``, which the template gives a log whose list of runs is
-    empty and not one whose ``runs`` is not a list."""
+    """The merge raised on such a ``runs``, so the row was ``ERROR`` with no reason, and
+    the first reading of it gave ``results_no_run``, which the template gives a log whose
+    list of runs is empty and not one whose ``runs`` is not a list."""
     row = _row(tmp_path, monkeypatch, RUNS_NOT_A_LIST[kind])
 
     assert row.status == ScannerStatus.ERROR, (row.status, row.errors)

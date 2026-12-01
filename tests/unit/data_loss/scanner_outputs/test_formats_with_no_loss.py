@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Formats whose reader already costs only the part that is out of place.
 
-Five formats were measured as lossless on the base of this branch, so no case here
-is red there. They are pinned so that a later change that makes one of them lose a
-finding fails.
+Five formats were measured on the base of this branch. Four of them were lossless, so
+no case of theirs is red there; F05 is the exception, noted in its own bullet. They
+are pinned so that a later change that makes one of them lose a finding fails.
 
 * F05, the re-scan gitleaks makes of the files its ignore file names: the results of
   the re-scan join the first run's before the shared read, so an element of them that
@@ -13,7 +13,11 @@ finding fails.
   text, is not JSON or is nested deeper than the decoder reads, a report with no run
   (or whose runs are not a list), and a run that is not an object or whose results
   are not a list, deliberately and with words that say so. A run with no results
-  found nothing, and is read as it was.
+  found nothing, and is read as it was. On the base the merge read ``runs`` and each
+  run's ``results`` with ``or []``: a value of the wrong type raised, so the row was
+  ``ERROR`` with no reason, and an empty ``results`` that was not a list was skipped,
+  so the row graded on the first run's findings alone. The cases that refuse them are
+  red there.
 * F11 (trivy) and F16 (cfn-lint), the second report each tool is run for to learn the
   resource of a finding. One entry that cannot be read costs the resource id of the one
   finding it names. A second report that cannot be read costs the resource ids and
@@ -801,7 +805,8 @@ _A_TOOL = '"tool": {"driver": {"name": "gitleaks"}}'
 def test_a_rescan_report_with_a_run_the_merge_cannot_read_is_refused_and_says_so(
     text: bytes, work: Callable[[], Path]
 ) -> None:
-    """The merge skipped such a run with nothing said, so the findings the ignore file
+    """The merge raised on most of these (the row was ``ERROR`` with no reason) and
+    skipped an empty ``results`` with nothing said, so the findings the ignore file
     hides went unreported and the row graded on the first run's alone. The refusal is
     the template's for the same document: not SARIF ASH can read."""
     with pytest.raises(ScannerError, match="is not SARIF ASH can read") as refusal:

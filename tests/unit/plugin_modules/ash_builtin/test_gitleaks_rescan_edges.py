@@ -25,8 +25,10 @@ Each test pins one behavior the scanner lacked:
 * a backslash in a URI was read as a separator on POSIX, and only this run's
   output directory was dropped, not an earlier run's ``.ash/ash_output``;
 * a re-scan report whose ``runs`` is not a list, a run that is not an object, and a run
-  whose results are not a list were skipped by the merge, so the findings the ignore
-  file hides went unreported and the row graded on the first report alone. An empty
+  whose results are not a list raised from the merge, so the row was ``ERROR`` with no
+  reason, except a ``results`` that was empty (``{}``, ``false``, ``0``, ``""``), which
+  the merge skipped, so the findings the ignore file hides went unreported and the row
+  graded on the first report alone. An empty
   report, one without a run, one that is not JSON, and one nested deeper than the
   decoder reads were already refused, and each now says which way the report is the
   problem. The report is read and classified as the first run's results file is (a
@@ -928,7 +930,8 @@ def test_a_re_scan_report_whose_runs_is_not_a_list_fails_the_scan(
 def test_a_re_scan_report_with_a_run_the_merge_cannot_read_fails_the_scan(
     tmp_path, monkeypatch, text
 ):
-    """The merge skipped such a run with nothing said, so the findings the ignore file
+    """The merge raised on most of these (the row was ``ERROR`` with no reason) and
+    skipped an empty ``results`` with nothing said, so the findings the ignore file
     hides went unreported."""
     scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
     with pytest.raises(ScannerError, match="is not SARIF ASH can read"):
