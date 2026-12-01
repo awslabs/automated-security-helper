@@ -121,7 +121,15 @@ class TestNotAskedFor:
 
 
 class TestAFailureToWordItNeverFailsTheScan:
-    def test_the_scan_runs_cold_and_nothing_is_printed(self, monkeypatch, capsys):
+    """A user who typed ``--express`` is told why the run is cold even when the
+    register's text cannot be built: the note falls back to the one sentence it was
+    before the register worded it, as the refusal of Nix mode does. Silence there was a
+    bug by the client's own account (``test_client_delegation.py`` says the docs
+    promise the line)."""
+
+    def test_the_scan_runs_cold_and_the_old_sentence_is_printed(
+        self, monkeypatch, capsys
+    ):
         monkeypatch.setattr(runtime, "express_supported", lambda: False)
 
         def failing():
@@ -131,7 +139,26 @@ class TestAFailureToWordItNeverFailsTheScan:
 
         assert client.delegated_exit_code(["scan", "--express"], environ={}) is None
 
-        assert capsys.readouterr().err == ""
+        err = capsys.readouterr().err
+        assert err == client._EXPRESS_UNAVAILABLE_SENTENCE + "\n"
+        assert "needs unix-domain sockets" in err
+
+    def test_a_text_the_notices_answer_none_for_is_replaced_the_same_way(
+        self, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(runtime, "express_supported", lambda: False)
+        monkeypatch.setattr(support_notices, "express_unavailable_text", lambda: None)
+
+        assert client.delegated_exit_code(["scan", "--express"], environ={}) is None
+
+        assert capsys.readouterr().err == client._EXPRESS_UNAVAILABLE_SENTENCE + "\n"
+
+    def test_the_fallback_is_not_said_when_the_register_text_is_built(
+        self, no_express, capsys
+    ):
+        client.delegated_exit_code(["scan", "--express"], environ={})
+
+        assert client._EXPRESS_UNAVAILABLE_SENTENCE not in capsys.readouterr().err
 
     def test_a_host_that_cannot_be_read_still_gets_the_row(self, monkeypatch):
         from automated_security_helper.utils import host_facts

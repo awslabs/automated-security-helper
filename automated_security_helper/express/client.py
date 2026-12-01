@@ -412,6 +412,14 @@ def _delegated_exit_code(argv: list[str], environ: Mapping[str, str]) -> Optiona
     return None
 
 
+#: What the note said before the support register worded it: the fallback for a
+#: register text that cannot be built.
+_EXPRESS_UNAVAILABLE_SENTENCE = (
+    "ash express: express mode needs unix-domain sockets and a peer-credential "
+    "read, which this platform lacks; running cold."
+)
+
+
 def _note_express_unavailable() -> None:
     """Row ``host.express.unavailable`` of the support register, to stderr, once.
 
@@ -420,17 +428,17 @@ def _note_express_unavailable() -> None:
     has. The cold run that follows prints nothing more about it, because the start
     check asks about the host and never about the flag. The text is built here, on the
     one path that needs it, because this module answers before the CLI is imported.
-    Best effort like every note: a text that cannot be built is not printed, and
-    never fails the scan.
+    Best effort like every note, and never fails the scan. A text that cannot be built
+    is replaced by the one sentence this note was before the register worded it, so a
+    user who typed ``--express`` still hears why the run is cold.
     """
     try:
         from automated_security_helper.core import support_notices
 
         text = support_notices.express_unavailable_text()
     except Exception:
-        return
-    if text is not None:
-        _note(text)
+        text = None
+    _note(text if text is not None else _EXPRESS_UNAVAILABLE_SENTENCE)
 
 
 def _no_daemon_note(path: PathLike, what: str, tail: str) -> str:
