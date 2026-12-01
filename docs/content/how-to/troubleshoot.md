@@ -450,8 +450,9 @@ is not importable, or what one of ASH's off-host plugin packages would send off 
 Under `ash mcp`, a config file that an MCP client names as a scan's `config_path`, outside
 the directories `ASH_MCP_ALLOWED_CONFIG_ROOTS` names, is held to the same limits. Under the
 default policy, a config file an MCP client delivered is refused instead when its own `sandbox`
-section gives a scanner a network or an `extra_read_paths` entry the server's settings do
-not, or changes a sandbox mode other than `off` that the server sets, or when its own
+section gives a scanner a network the server's settings do not, or lists an `extra_read_paths`,
+`read_path_scanners`, `env_scanners` or `environment` entry that the server's settings lack, or
+sets a sandbox mode other than the server's when the server's mode is not `off`, or when its own
 `ash_plugin_modules` list adds a module this check would drop; see
 [What a delivered config cannot set](mcp-server.md#what-a-delivered-config-cannot-set).
 

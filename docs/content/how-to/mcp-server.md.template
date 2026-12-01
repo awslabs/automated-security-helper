@@ -668,8 +668,8 @@ environment is not the client's. The resolved config shows such a value as `<fro
 with `raw` the reference appears as the file wrote it. For how a scan's results record such a
 value, see [Read values from the environment](configure.md#environment).
 
-Suppressions and ignore paths in a delivered config are applied, and marked as coming from the
-client:
+Suppressions, ignore paths, and exclusions (`global_settings.exclusions`) in a delivered config
+are applied, and marked as coming from the client:
 
 - Each entry from a delivered config file that the operator did not also supply has
   `client_supplied: true` in the results' copy of the config.
@@ -677,6 +677,8 @@ client:
   suppression carries `properties.clientSupplied: true`.
 - Files under a delivered ignore path are still scanned. Their findings are kept and marked
   suppressed instead of being dropped.
+- A finding that a delivered `global_settings.exclusions` entry matches is kept and marked
+  suppressed too. An exclusion the operator wrote drops it from the results.
 - Path exclusions in scanner options, such as bandit's and guarddog's `excluded_paths`, are
   taken out of the options and handled the same way, and a delivered `scanners.trivy-repo.options.ignore_file`
   becomes marked suppressions instead of being passed to trivy. [Configuration trust
@@ -687,14 +689,15 @@ suppressed findings affect the exit code and each report.
 
 ### Refuse delivered suppressions too
 
-To refuse delivered suppressions and ignore paths, give the server's config a `denied_paths`
-list of its own: the full default list, as `ash config init` writes it, followed by these two
-entries, which say so explicitly:
+To refuse delivered suppressions, ignore paths, and exclusions (`global_settings.exclusions`),
+give the server's config a `denied_paths` list of its own: the full default list, as
+`ash config init` writes it, followed by these three entries, which say so explicitly:
 
-<!-- doctest: config kind=other reason="two entries to append to the default denied_paths list, not a config on their own" -->
+<!-- doctest: config kind=other reason="three entries to append to the default denied_paths list, not a config on their own" -->
 ```yaml
 - /global_settings/suppressions/**
 - /global_settings/ignore_paths/**
+- /global_settings/exclusions/**
 ```
 
 A list of your own is added to the default list, so a default entry it leaves out still
@@ -724,9 +727,9 @@ includes a tighter one. A field your list does not name keeps the rule it has un
 default list: delivered suppressions, ignore paths and exclusions are applied and marked
 as client-supplied, and a delivered `sandbox` section or module list may restrict the server's
 settings but not widen them. Whatever your list says, a delivered config that asks for more
-`sandbox` access or more plugin modules than the server's is refused. The two entries in the
+`sandbox` access or more plugin modules than the server's is refused. The three entries in the
 example above are enough on their own, because a list of your own is added to the default list
-and they name the two fields.
+and they name the three fields.
 
 An entry matches a key spelled with `-` or `_`. Under `/scanners`, `/reporters`, and
 `/converters`, an entry for a plugin's section also matches every spelling ASH reads as that

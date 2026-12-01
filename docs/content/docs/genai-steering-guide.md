@@ -1527,8 +1527,8 @@ A server on another host cannot read the user's files. Deliver the source first 
 `run_ash_scan` without `source_dir`. A config file inside delivered source is checked against
 the server's policy: if it sets a field the server does not let clients set, such as
 `fail_on_findings`, the scan is refused with `error_type` `config_field_denied` and a message
-naming the field. Remove the field and deliver again. Suppressions and ignore paths in
-delivered source are applied and marked as client-supplied in the results.
+naming the field. Remove the field and deliver again. Suppressions, ignore paths, and rule+path
+exclusions in delivered source are applied and marked as client-supplied in the results.
 
 ## Run a scan with the command line
 
