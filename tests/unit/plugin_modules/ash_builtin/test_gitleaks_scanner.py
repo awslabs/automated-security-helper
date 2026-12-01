@@ -2751,3 +2751,113 @@ def test_a_config_variable_naming_no_file_is_refused_before_gitleaks_runs(
     (tmp_path / "op" / "gitleaks.toml").unlink()
     with pytest.raises(ScannerError, match="could not be read"):
         scanner._build_arguments(scanner.context.source_dir, tmp_path / "o.sarif")
+
+
+# --- how far ASH follows a config's [extend] chain ---------------------------------
+
+#: The config and the files it extends that gitleaks and betterleaks open. They follow
+#: ``EXTEND_DEPTH_LIMIT`` ``[extend]`` files from the config they are given and open
+#: no more.
+_FILES_THE_TOOLS_OPEN = tool_config_trust.EXTEND_DEPTH_LIMIT + 1
+
+
+def _extend_chain(tmp_path: Path, files: int, last: str) -> list:
+    """``files`` configs, each extending the next by absolute path, the last holding
+    ``last``. The first is the config the tools are given."""
+    paths = [tmp_path / f"c{number}.toml" for number in range(files)]
+    for here, there in zip(paths, paths[1:]):
+        here.write_text(f"[extend]\npath = '{there.as_posix()}'\n", encoding="utf-8")
+    paths[-1].write_text(last, encoding="utf-8")
+    return paths
+
+
+def _opened_by_the_check(monkeypatch) -> list:
+    """The files the check opens, in order: a list that fills as the check runs."""
+    opened: list = []
+    real = tool_config_trust._read_tool_config
+
+    def recording(tool, source, path):
+        opened.append(Path(path))
+        return real(tool, source, path)
+
+    monkeypatch.setattr(tool_config_trust, "_read_tool_config", recording)
+    return opened
+
+
+#: What the last file the tools open may hold in its ``[extend]``. They parse that
+#: file and follow none of its ``[extend]``, so none of these opens a file from the
+#: scanned tree.
+_NEVER_FOLLOWED = {
+    "a-relative-path": "[extend]\npath = 'common.toml'\n",
+    "a-path-that-is-not-a-string": "[extend]\npath = 42\n",
+    "an-extend-that-is-not-a-table": "extend = 'common.toml'\n",
+    "two-extend-paths": "[extend]\npath = 'a.toml'\n[Extend]\nPath = 'b.toml'\n",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_NEVER_FOLLOWED))
+@pytest.mark.unit
+def test_the_extend_of_the_last_file_the_tools_open_is_not_checked(
+    tmp_path, monkeypatch, shape
+):
+    """gitleaks and betterleaks open the config and follow ``EXTEND_DEPTH_LIMIT``
+    ``[extend]`` files from it. They parse the last of those and follow none of its
+    own ``[extend]``, so nothing it holds there opens a file from the scanned tree.
+    The check refused a chain the tools load, because it read that ``[extend]``
+    before it tested the depth, one file deeper than the tools go. Every file the
+    tools open is opened here, and no other."""
+    opened = _opened_by_the_check(monkeypatch)
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN, _NEVER_FOLLOWED[shape])
+    _check(path=files[0])
+    assert opened == files
+
+
+@pytest.mark.unit
+def test_the_extend_of_the_last_file_the_tools_follow_from_is_checked(tmp_path):
+    """The control, one file in: the tools follow the ``[extend]`` of this file to
+    the last file they open, so a relative path in it is refused."""
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN - 1, _RELATIVE_EXTEND)
+    with pytest.raises(ScannerError, match=_RELATIVE_REFUSAL):
+        _check(path=files[0])
+
+
+@pytest.mark.unit
+def test_a_chain_past_the_limit_is_opened_only_that_deep(tmp_path, monkeypatch):
+    """A file one past the last the tools open is never opened, so its absence is not
+    refused either: the check opens the config and ``EXTEND_DEPTH_LIMIT`` files."""
+    opened = _opened_by_the_check(monkeypatch)
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN + 1, "title = 'past'\n")
+    files[-1].unlink()
+    _check(path=files[0])
+    assert opened == files[:_FILES_THE_TOOLS_OPEN]
+
+
+@pytest.mark.unit
+def test_a_config_that_extends_itself_is_opened_to_the_limit(tmp_path, monkeypatch):
+    """The tools stop at their depth limit and load a config that extends itself, and
+    so does the check: it opens the file as many times as the tools do and ends
+    there, with no error from the walk."""
+    config = tmp_path / "loop.toml"
+    config.write_text(f"[extend]\npath = '{config.as_posix()}'\n", encoding="utf-8")
+    opened = _opened_by_the_check(monkeypatch)
+    _check(path=config)
+    assert opened == [config] * _FILES_THE_TOOLS_OPEN
+
+
+#: Two things the tools do to the last file they open, whatever its ``[extend]``
+#: holds: parse it, and stop at a byte order mark. The check of it goes on.
+_STILL_CHECKED_AT_THE_LIMIT = {
+    "not-toml": ("this is [ not toml\n", "could not be parsed"),
+    "a-byte-order-mark": (chr(0xFEFF) + "title = 'x'\n", "byte order mark"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_STILL_CHECKED_AT_THE_LIMIT))
+@pytest.mark.unit
+def test_the_last_file_the_tools_open_is_still_parsed_by_the_check(tmp_path, shape):
+    """The control for a depth test placed too early: the file at the limit is read
+    and parsed, and refused when the tools would not read it."""
+    text, words = _STILL_CHECKED_AT_THE_LIMIT[shape]
+    files = _extend_chain(tmp_path, _FILES_THE_TOOLS_OPEN, text)
+    with pytest.raises(ScannerError, match=words):
+        _check(path=files[0])
