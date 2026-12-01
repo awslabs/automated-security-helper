@@ -2795,9 +2795,21 @@ $ashArgumentCompleter = {
     $refusedSubjects = @('workspace')
     $options = @('--add-scanners', '--all-enabled-plugins', '--all-enabled-scanners', '--allow-in-tree-tools', '--allow-missing-projects', '--allow-stale-content-db', '--annotate-duplicates', '--ash-config-from-host', '--ash-plugin-modules', '--ash-revision-to-install', '--base-ref', '--baseline', '--build', '--build-target', '--changed-files-only', '--cleanup', '--cli-json-input', '--color', '--compact-report', '--config', '--config-file-from-another-checkout', '--config-file-from-scanned-repository', '--config-from-scanned-repository', '--config-overrides', '--container-gid', '--container-uid', '--custom-build-arg', '--custom-containerfile', '--debug', '--dry-run', '--exclude-scanners', '--express', '--fail-on-findings', '--fail-on-incomplete-scanners', '--fold-duplicates', '--force', '--format', '--formats', '--full', '--generate-cli-skeleton', '--git-depth', '--git-ref', '--honor-ignore-files', '--ignore-suppressions', '--image', '--image-archive', '--image-layout', '--inspect', '--log-level', '--min-severity', '--mode', '--no-allow-stale-content-db', '--no-build', '--no-cleanup', '--no-color', '--no-express', '--no-fail-on-findings', '--no-fail-on-incomplete-scanners', '--no-honor-ignore-files', '--no-ignore-suppressions', '--no-inspect', '--no-offline', '--no-progress', '--no-quiet', '--no-run', '--no-show-summary', '--no-simple', '--no-use-existing', '--oci', '--oci-runner', '--offline', '--offline-semgrep-rulesets', '--only-scanners', '--output-dir', '--output-format', '--output-formats', '--phases', '--progress', '--python-based-plugins-only', '--python-based-scanners-only', '--python-only', '--quiet', '--require-scanner-selection', '--run', '--runner', '--sandbox', '--scanners', '--shard-count', '--shard-index', '--show-completion', '--show-summary', '--simple', '--source-dir', '--source-git', '--staged', '--strategy', '--use-existing', '--verbose', '--version')
     $valueOptions = @('--add-scanners', '--ash-config-from-host', '--ash-plugin-modules', '--ash-revision-to-install', '--base-ref', '--baseline', '--build-target', '--config', '--config-file-from-another-checkout', '--config-file-from-scanned-repository', '--config-overrides', '--container-gid', '--container-uid', '--custom-build-arg', '--custom-containerfile', '--exclude-scanners', '--format', '--formats', '--git-depth', '--git-ref', '--image', '--image-archive', '--image-layout', '--log-level', '--min-severity', '--mode', '--oci', '--oci-runner', '--offline-semgrep-rulesets', '--only-scanners', '--output-dir', '--output-format', '--output-formats', '--phases', '--require-scanner-selection', '--runner', '--sandbox', '--scanners', '--shard-count', '--shard-index', '--source-dir', '--source-git', '--strategy', '--workspace', '--workspace-config', '-c', '-f', '-g', '-o', '-u', '--archive', '--cli-json-input')
+    $opening = ''
+    $closing = ''
     if ($parameterName -eq 'AshArgs') {
         # -AshArgs is one string: complete its last word and keep the rest.
-        $line = "$wordToComplete".Trim([char]39, [char]34)
+        # The engine replaces the whole word it was given, its quotes too,
+        # with the completion, so the completion keeps the opening quote
+        # and, for a string that was already closed, the closing one.
+        $given = "$wordToComplete"
+        if ($given.Length -gt 0 -and ($given[0] -eq [char]39 -or $given[0] -eq [char]34)) {
+            $opening = $given.Substring(0, 1)
+            if ($given.Length -gt 1 -and $given[$given.Length - 1] -eq $given[0]) {
+                $closing = $opening
+            }
+        }
+        $line = $given.Trim([char]39, [char]34)
         $words = @($line -split '\s+' | Where-Object { $_ -ne '' })
         if ($line -match '\s$' -or $words.Count -eq 0) {
             $typed = ''
@@ -2808,6 +2820,7 @@ $ashArgumentCompleter = {
             $before = @($words | Select-Object -First ($words.Count - 1))
         }
         $lead = if ($before.Count -gt 0) { ($before -join ' ') + ' ' } else { '' }
+        $lead = $opening + $lead
     }
     else {
         $typed = "$wordToComplete"
@@ -2848,7 +2861,7 @@ $ashArgumentCompleter = {
     elseif ($subcommand -eq 'scan' -and $subject -eq '') { $subjects }
     else { @() }
     $candidates | Where-Object { $_ -like "$typed*" } | ForEach-Object {
-        [System.Management.Automation.CompletionResult]::new($lead + $_, $_, 'ParameterValue', $_)
+        [System.Management.Automation.CompletionResult]::new($lead + $_ + $closing, $_, 'ParameterValue', $_)
     }
 }
 Register-ArgumentCompleter -CommandName Invoke-ASH -ParameterName 'AshArgs' -ScriptBlock $ashArgumentCompleter
