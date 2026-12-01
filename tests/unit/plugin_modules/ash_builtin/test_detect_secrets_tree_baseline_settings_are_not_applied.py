@@ -1888,6 +1888,9 @@ DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED = (
     "apply unless you list them too"
 )
 WHOLE_FILTERS_USED_KEEPS_THEM = "copying the baseline's whole filters_used keeps them"
+# What the text says instead when the baseline does not list the default filters that
+# run: a copy of its list drops the ones it leaves out.
+LIST_THE_DEFAULTS_TOO = "when you copy its filters_used, list the default filters too"
 # What the text says of a word list the baseline names with a relative name.
 NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH = (
     "name the word list there by its absolute path, "
@@ -1981,6 +1984,48 @@ def test_a_repositorys_verification_filter_gets_the_policy_and_no_copy_advice(
     assert HOW_TO_KEEP_VERIFICATION not in info
     assert DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED not in info
     assert WHOLE_FILTERS_USED_KEEPS_THEM not in info
+
+
+def test_the_verification_advice_tells_an_uncovering_baseline_to_list_the_defaults(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """The advice to name the verification filter says that copying the baseline's
+    whole ``filters_used`` keeps detect-secrets' default filters. That holds only when
+    the baseline lists the default filters that are running: the scan applies every
+    default filter while ``scan_settings`` lists none, and a copy of a baseline that
+    leaves one out drops it. This baseline lists the verification filter and one
+    default filter (which runs, so it stays out of the group of filters that do not
+    apply), so the advice says to list the default filters too and does not promise
+    that the copy keeps them. The round-1 cell above covers a baseline that lists
+    them all, and keeps the original sentence.
+
+    Red at 4e0fef0b: the clause that promises the copy keeps them is the same for
+    every baseline."""
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    document = _standard_baseline()
+    document["filters_used"] = [
+        {"path": VERIFICATION_FILTER, "min_level": 2},
+        {"path": SEQUENTIAL_FILTER},
+    ]
+    named.write_text(json.dumps(document), encoding="utf-8")
+    pinned = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch, baseline_file=str(named), scan_settings=pinned)
+
+    (warning,) = _not_applied_warnings(caplog)
+    # The premises: the verification filter is the only filter that does not apply,
+    # so the advice to copy an exclusion is absent and the pinned verification
+    # advice is the one given.
+    assert _listed(warning, NOT_APPLIED_FILTERS) == [VERIFICATION_FILTER]
+    assert HOW_TO_KEEP_EXCLUSIONS not in warning
+    assert HOW_TO_KEEP_VERIFICATION in warning
+    advice = warning[warning.index(HOW_TO_KEEP_VERIFICATION) :]
+    assert DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED in advice
+    assert WHOLE_FILTERS_USED_KEEPS_THEM not in advice
+    assert LIST_THE_DEFAULTS_TOO in advice
 
 
 def test_a_word_list_copy_is_told_to_name_the_file_by_its_absolute_path(

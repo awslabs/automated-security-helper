@@ -21,13 +21,38 @@ configuration's own, so:
 
 Each cell builds the scanner, which runs the first pass, runs a second pass over the
 same settings, and compares the two.
+
+A caller can also change one of the two lists between passes (a library caller edits
+the settings in place), and a pass can fail to start from the configuration it
+recorded. Each list is judged on its own: a list nobody touched starts again from the
+recorded configuration, and a list that was changed is rebuilt from the entries still
+in it, telling the configuration's from the ones the pass itself merged or filled in.
+The cells that follow the ones above add one entry to one list and run the pass again,
+or break the restore. Before that was done:
+
+* a filter added after a pass made the next pass take both lists as the
+  configuration, so the plugins the baseline had filled in read as the operator's own
+  list, the baseline's settings stopped applying, and the as-written record took the
+  baseline's merged filters;
+* a plugin added after a pass kept the filled-in plugins beside it as named ones, and
+  the as-written record took the whole derived filter list;
+* a restore that failed took the lists the last pass derived as the configuration, and
+  every later pass kept that answer;
+* a dump that cannot be deep-copied raised out of the pass instead of failing the
+  restore;
+* a pass that followed one that raised midway took its half-derived lists as the
+  configuration;
+* two entries refused for the same reason logged one warning between them, because the
+  refusal's text names the setting and not the value.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
+import types
 from pathlib import Path
 
 import pytest
@@ -46,7 +71,10 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.detect_secret
     DetectSecretsScannerConfig,
     DetectSecretsScannerConfigOptions,
     DetectSecretsScanSettings,
+    DetectSecretsScanSettingsFiltersUsed,
+    DetectSecretsScanSettingsPluginsUsed,
 )
+from automated_security_helper.utils.log import ASH_LOGGER
 
 pytestmark = [
     pytest.mark.unit,
@@ -62,6 +90,16 @@ CONFIG_FILTER = "detect_secrets.filters.heuristic.is_likely_id_string"
 EXCLUDE_VALUE_FILTER = "detect_secrets.filters.regex.should_exclude_secret"
 EXCLUDE_LINE_FILTER = "detect_secrets.filters.regex.should_exclude_line"
 RELATIVE_FILE_REFUSAL = "a file:// path must be absolute"
+# A heuristic filter a caller adds to the configuration after a pass, and a plugin the
+# baseline does not list.
+X_FILTER = "detect_secrets.filters.heuristic.is_potential_uuid"
+ADDED_PLUGIN = "Base64HighEntropyString"
+# A fragment of what the report says when the operator's plugin list took precedence
+# over the baseline's settings (the tree-baseline cells pin the whole sentence).
+TOOK_PRECEDENCE = "took precedence"
+# A fragment of the DEBUG line a pass logs when it cannot rebuild the lists from the
+# configuration it recorded.
+KEPT_THE_CONFIGURATION = "kept the recorded configuration"
 
 
 @pytest.fixture(autouse=True)
@@ -321,3 +359,297 @@ def test_two_passes_give_the_same_effective_settings(tmp_path, monkeypatch):
         == settings_after_the_first_pass
     )
     assert scanner._verification_permitted is True
+
+
+# --------------------------------------------------------------------------- #
+# A caller changes one list between passes, and a pass that cannot start from
+# the recorded configuration
+# --------------------------------------------------------------------------- #
+
+
+def _scanner_over_a_named_baseline(tmp_path: Path, monkeypatch) -> DetectSecretsScanner:
+    """The construction the cells below share, after its first pass.
+
+    The operator names a baseline outside the scanned tree that lists the
+    verification filter and a heuristic filter. A configuration the repository
+    controls sits beside the operator's, which does not name the verification
+    filter, and the operator's own settings list one filter and name no plugin.
+    The first pass fills in the baseline's plugin and merges its filters beside the
+    configuration's, so each list then holds entries of both kinds."""
+    monkeypatch.chdir(tmp_path)
+    named = _named_baseline(
+        tmp_path,
+        filters_used=[
+            {"path": VERIFICATION_FILTER, "min_level": 2},
+            {"path": BASELINE_FILTER},
+        ],
+    )
+    scanner = _scanner(
+        _context(tmp_path, _repository_config_beside(named)),
+        baseline_file=str(named),
+        scan_settings=DetectSecretsScanSettings(filters_used=[{"path": CONFIG_FILTER}]),
+    )
+    # The premises: the baseline's settings were applied beside the configuration's
+    # filter, which is the only entry recorded as written.
+    assert _plugin_names(scanner) == ["AWSKeyDetector"]
+    assert scanner._verification_permitted is True
+    assert VERIFICATION_FILTER in _filter_paths(scanner)
+    assert scanner._operator_filters_as_written() == [{"path": CONFIG_FILTER}]
+    return scanner
+
+
+def _a_pass_over_what_the_last_pass_left_repeats_it(
+    scanner: DetectSecretsScanner,
+) -> None:
+    """Run the pass once more over the settings as the last pass left them, and
+    compare: the effective settings and the verification decision do not move."""
+    settings = scanner.config.options.scan_settings.model_dump()
+    verification = scanner._verification_permitted
+
+    scanner._process_config_options()
+
+    assert scanner.config.options.scan_settings.model_dump() == settings
+    assert scanner._verification_permitted is verification
+
+
+def _lines_naming(caplog, fragment: str) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if fragment in record.getMessage()]
+
+
+def test_a_filter_added_after_a_pass_keeps_the_baselines_settings_applying(
+    tmp_path, monkeypatch, caplog
+):
+    """The operator's baseline filled in its plugin and merged its filters beside the
+    configuration's on the first pass, and a caller then adds a filter to the
+    configuration's list. The plugins list is untouched, so it starts again from the
+    configuration (no plugin named), and the entries the baseline put in the filters
+    list are the pass's own, not the caller's: the baseline's settings still apply,
+    none of its entries is recorded as the operator's, and nothing says the plugin
+    list took precedence. A third pass over what the second left repeats it.
+
+    Red at 4e0fef0b: the second pass takes both lists as the configuration, reads the
+    filled-in plugin as one the operator named, and records the baseline's merged
+    filters as written."""
+    scanner = _scanner_over_a_named_baseline(tmp_path, monkeypatch)
+    scanner.config.options.scan_settings.filters_used.append(
+        DetectSecretsScanSettingsFiltersUsed(path=X_FILTER)
+    )
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING):
+        scanner._process_config_options()
+
+    assert _plugin_names(scanner) == ["AWSKeyDetector"]
+    assert scanner._verification_permitted is True
+    paths = _filter_paths(scanner)
+    assert VERIFICATION_FILTER in paths
+    assert CONFIG_FILTER in paths
+    assert X_FILTER in paths
+    assert scanner._operator_filters_as_written() == [
+        {"path": CONFIG_FILTER},
+        {"path": X_FILTER},
+    ]
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+    ]
+    assert not any(TOOK_PRECEDENCE in message for message in warnings), warnings
+
+    _a_pass_over_what_the_last_pass_left_repeats_it(scanner)
+
+
+def test_a_plugin_added_after_a_pass_is_the_only_named_plugin(tmp_path, monkeypatch):
+    """The same construction, and a caller adds a plugin to the plugins list. The
+    added plugin counts as one the configuration named; the entries the baseline
+    filled in on the first pass do not, and are gone, so the scan runs the added
+    plugin alone. The filters list is untouched, so it starts again from the
+    configuration, and the as-written record is the first pass's. A third pass over
+    what the second left repeats it.
+
+    Red at 4e0fef0b: the second pass takes both lists as the configuration, so the
+    filled-in plugin reads as named beside the added one, and the as-written record
+    takes the whole derived filter list."""
+    scanner = _scanner_over_a_named_baseline(tmp_path, monkeypatch)
+    scanner.config.options.scan_settings.plugins_used.append(
+        DetectSecretsScanSettingsPluginsUsed(name=ADDED_PLUGIN)
+    )
+
+    scanner._process_config_options()
+
+    assert _plugin_names(scanner) == [ADDED_PLUGIN]
+    assert scanner._operator_filters_as_written() == [{"path": CONFIG_FILTER}]
+
+    _a_pass_over_what_the_last_pass_left_repeats_it(scanner)
+
+
+def test_both_lists_replaced_before_a_second_pass_are_taken_as_written(
+    tmp_path, monkeypatch
+):
+    """Control for the two cells above. A caller who replaces both lists wrote every
+    entry in them, so each is taken as written: the added plugin is the only one
+    named and the added filter the only one recorded.
+
+    Control: green at 4e0fef0b, where a pass over two changed lists already took them
+    as written, and after the change, where no entry of either list is one the last
+    pass's records know."""
+    scanner = _scanner_over_a_named_baseline(tmp_path, monkeypatch)
+    settings = scanner.config.options.scan_settings
+    settings.filters_used = [DetectSecretsScanSettingsFiltersUsed(path=X_FILTER)]
+    settings.plugins_used = [DetectSecretsScanSettingsPluginsUsed(name=ADDED_PLUGIN)]
+
+    scanner._process_config_options()
+
+    assert _plugin_names(scanner) == [ADDED_PLUGIN]
+    assert scanner._operator_filters_as_written() == [{"path": X_FILTER}]
+
+
+def test_a_failed_restore_keeps_the_snapshot_and_the_records(
+    tmp_path, monkeypatch, caplog
+):
+    """A pass that cannot rebuild the lists from the recorded configuration keeps
+    the record. The rebuild answers None here, so the lists stay as the last pass
+    left them and that pass derives over them; the snapshot is not replaced by what
+    that derived, and one DEBUG line says so. The next pass, with the rebuild working
+    again, starts from the kept snapshot: the baseline's verification filter applies
+    and the as-written record is the first pass's.
+
+    The degraded pass reads the derived list as the configuration, so it records the
+    baseline's merged entries as written too (the named limit of a failed restore).
+    The record is therefore asserted as a superset of the first pass's: every entry
+    the last pass recorded is still there.
+
+    Red at 4e0fef0b: the failed restore falls through, overwrites the snapshot with
+    the derived lists and logs nothing, and every later pass keeps that answer."""
+    scanner = _scanner_over_a_named_baseline(tmp_path, monkeypatch)
+    snapshot_before = scanner._settings_as_configured
+    written_before = scanner._operator_filters_as_written()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            DetectSecretsScanner,
+            "_entries_from_dumps",
+            staticmethod(lambda plugins, filters: None),
+        )
+        with caplog.at_level(logging.DEBUG, logger=ASH_LOGGER.name):
+            scanner._process_config_options()
+
+    assert scanner._settings_as_configured is snapshot_before
+    written = scanner._operator_filters_as_written()
+    assert all(dump in written for dump in written_before), written
+    kept = _lines_naming(caplog, KEPT_THE_CONFIGURATION)
+    assert [record.levelno for record in kept] == [logging.DEBUG]
+
+    # The patch is undone: the pass restores from the snapshot that was kept.
+    scanner._process_config_options()
+
+    assert scanner._verification_permitted is True
+    assert scanner._operator_filters_as_written() == written_before
+
+
+def test_a_dump_that_cannot_be_copied_is_a_failed_restore_not_a_raise(
+    tmp_path, monkeypatch, caplog
+):
+    """A dump that ``copy.deepcopy`` cannot copy fails the restore as a dump that does
+    not validate does: the pass raises nothing, the snapshot is kept, and the DEBUG
+    line says so. Only the scanner module's own binding of ``copy`` is replaced (its
+    ``deepcopy`` raises ``copy.Error``, and ``Error`` is the real class), so no other
+    code's copy fails.
+
+    Red at 4e0fef0b: ``copy.Error`` is not among the errors the restore catches, so
+    the pass raises."""
+    scanner = _scanner_over_a_named_baseline(tmp_path, monkeypatch)
+    snapshot_before = scanner._settings_as_configured
+
+    def refuse(dump):
+        raise copy.Error("refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            module,
+            "copy",
+            types.SimpleNamespace(deepcopy=refuse, Error=copy.Error),
+        )
+        with caplog.at_level(logging.DEBUG, logger=ASH_LOGGER.name):
+            scanner._process_config_options()
+
+    assert scanner._settings_as_configured is snapshot_before
+    kept = _lines_naming(caplog, KEPT_THE_CONFIGURATION)
+    assert [record.levelno for record in kept] == [logging.DEBUG]
+
+
+def test_a_pass_after_one_that_raised_midway_starts_from_the_snapshot(
+    tmp_path, monkeypatch
+):
+    """A pass that raised midway leaves its lists half derived, and the next pass
+    starts from the recorded configuration, not from them. The trust rules run after
+    the baseline's entries are merged in and the as-written record is taken, so a
+    failure there leaves merged entries in both lists. The pass after it restores
+    both lists from the snapshot: the settings and the as-written record are the
+    first pass's. (A change a caller made between the failed pass and the retry reads
+    as part of the half-derived lists, and the snapshot overrides it.)
+
+    Red at 4e0fef0b: the pass after the one that raised finds no derived dump to
+    compare with, takes the partial lists as the configuration, and records the merged
+    entries as written."""
+    scanner = _scanner_over_a_named_baseline(tmp_path, monkeypatch)
+    settings_after_the_first_pass = scanner.config.options.scan_settings.model_dump()
+    written_before = scanner._operator_filters_as_written()
+
+    def die_midway(self, **kwargs):
+        raise RuntimeError("midway")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DetectSecretsScanner, "_apply_settings_trust", die_midway)
+        with pytest.raises(RuntimeError, match="midway"):
+            scanner._process_config_options()
+
+    scanner._process_config_options()
+
+    assert (
+        scanner.config.options.scan_settings.model_dump()
+        == settings_after_the_first_pass
+    )
+    assert scanner._verification_permitted is True
+    assert scanner._operator_filters_as_written() == written_before
+
+
+def _relative_file_refusals(caplog) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if RELATIVE_FILE_REFUSAL in record.getMessage()
+    ]
+
+
+def test_two_refused_entries_of_one_kind_each_warn(tmp_path, monkeypatch, caplog):
+    """The baseline lists two relative ``file://`` entries, and each is refused. The
+    refusal's text names the setting and not the entry (the entry's path can come from
+    the environment), so the two lines are the same text. Each entry still gets its
+    warning, and a later pass over the same configuration refuses both again without
+    repeating either.
+
+    Red at 4e0fef0b: the warnings are keyed on their text alone, so the second entry's
+    is taken for a repeat of the first's and one warning is logged."""
+    monkeypatch.chdir(tmp_path)
+    named = _named_baseline(
+        tmp_path,
+        filters_used=[
+            {"path": BASELINE_FILTER},
+            {"path": "file://relative/x.py::fn"},
+            {"path": "file://relative/y.py::fn"},
+        ],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner(_context(tmp_path), baseline_file=str(named))
+        after_the_first_pass = _relative_file_refusals(caplog)
+        scanner._process_config_options()
+        after_the_second_pass = _relative_file_refusals(caplog)
+
+    # The premises: the baseline's settings were applied, and both relative entries
+    # were refused, not kept.
+    assert _plugin_names(scanner) == ["AWSKeyDetector"]
+    assert _filter_paths(scanner) == [BASELINE_FILTER]
+    assert len(after_the_first_pass) == 2, after_the_first_pass
+    assert len(after_the_second_pass) == 2, after_the_second_pass
