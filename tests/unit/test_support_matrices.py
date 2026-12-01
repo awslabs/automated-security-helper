@@ -162,8 +162,13 @@ def with_cell(matrix, row_key, column_key, text):
     return dataclasses.replace(matrix, rows=rows)
 
 
-def text_matrix(text):
-    """A matrix whose one free-text VALUE column holds ``text``."""
+#: A value pattern that admits every string, a newline and the empty string included.
+#: A column that has it leaves the plain-text rule as the one rule that can refuse a cell.
+ANYTHING = "(?s).*"
+
+
+def text_matrix(text, pattern=".+"):
+    """A matrix whose one free-text VALUE column holds ``text``, judged by ``pattern``."""
     m = model()
     both = frozenset({m.README, m.DOCS})
     columns = (
@@ -174,7 +179,7 @@ def text_matrix(text):
             views=both,
             kind=m.VALUE,
             source="x",
-            pattern=".+",
+            pattern=pattern,
         ),
     )
     return m.Matrix(
@@ -338,9 +343,13 @@ def test_the_rows_of_a_matrix_are_exactly_its_members():
 def test_two_rows_or_two_columns_may_not_share_a_key():
     m = model()
     base = small_matrix()
-    with pytest.raises(m.ModelError, match="alpha"):
-        dataclasses.replace(base, rows=(base.rows[0], base.rows[0]))
-    with pytest.raises(m.ModelError, match="tier"):
+    # The repeated row leaves the keys equal to the members, so the rule that the rows
+    # are exactly the members cannot be what refuses it.
+    repeated = (base.rows[0], base.rows[0], base.rows[1])
+    assert {row.key for row in repeated} == set(base.members)
+    with pytest.raises(m.ModelError, match="two rows with the key 'alpha'"):
+        dataclasses.replace(base, rows=repeated)
+    with pytest.raises(m.ModelError, match="two columns with the key 'tier'"):
         dataclasses.replace(
             base,
             columns=(
@@ -350,15 +359,37 @@ def test_two_rows_or_two_columns_may_not_share_a_key():
         )
 
 
+#: What the plain-text rule says of an empty cell, and of one with a line break, a tab, a
+#: space at either end or two spaces in a row.
+EMPTY_CELL = "the cell is empty"
+SPACING = "has a line break, a tab, a space at either end or two spaces in a row"
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "text",
-    ["a|b", "a\nb", "<b>x</b>", "a  b", " lead", "trail ", ""],
+    "text,wording",
+    [
+        ("a|b", "holds a pipe, which ends a table cell"),
+        ("a\nb", SPACING),
+        ("<b>x</b>", "holds an angle bracket"),
+        ("a  b", SPACING),
+        (" lead", SPACING),
+        ("trail ", SPACING),
+        ("", EMPTY_CELL),
+    ],
 )
-def test_a_cell_is_plain_text_on_one_line(text):
+def test_a_cell_is_plain_text_on_one_line(text, wording):
+    """The column's pattern admits every string, so only the plain-text rule can refuse.
+
+    With the usual ``.+`` pattern the empty cell and the cell with a line break are
+    refused by the pattern whether or not the plain-text rule exists, so the refusal
+    is asked for in the plain-text rule's own words.
+    """
     m = model()
-    with pytest.raises(m.ModelError):
-        text_matrix(text)
+    assert re.fullmatch(ANYTHING, text), "the column's pattern must admit the cell"
+    assert text_matrix("one line", pattern=ANYTHING)
+    with pytest.raises(m.ModelError, match=re.escape(wording)):
+        text_matrix(text, pattern=ANYTHING)
 
 
 @pytest.mark.unit
@@ -1284,9 +1315,16 @@ def test_a_block_can_show_only_the_rows_a_filter_names(tmp_path):
 
 @pytest.mark.unit
 def test_a_block_that_names_a_matrix_nothing_collected_is_refused():
+    """The page has no section, so the check on the page cannot be what refuses it."""
     g, m = gen(), model()
-    with pytest.raises(m.ModelError, match="things"):
-        g.render_all({}, destinations(g, blocks=(GUIDE_BLOCK,)))
+    registry = destinations(g, blocks=(GUIDE_BLOCK,), sections=())
+    assert registry.pages[0]["sections"] == ()
+    with pytest.raises(
+        m.ModelError,
+        match=r"support/things\.docs.*no collector returned a matrix named 'things'",
+    ):
+        g.render_all({}, registry)
+    g.render_all({"things": small_matrix()}, destinations(g, blocks=(GUIDE_BLOCK,)))
 
 
 @pytest.mark.unit
