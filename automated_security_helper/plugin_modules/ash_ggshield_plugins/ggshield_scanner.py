@@ -1233,6 +1233,11 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         relative (another drive on Windows, an empty name) and one that cannot be
         resolved.
 
+        An entry that is itself a link is left out before it is resolved: resolving it
+        names the file it leads to, and that file is copied under its own name only when
+        the scan set keeps it, so a link to a file an ignore file leaves out does not
+        carry that file into the copy.
+
         Raises:
             ScanSetUnreadableError: The list could not be read or built. ggshield is not
                 started on a guess about what to leave out.
@@ -1246,9 +1251,12 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         dropped = 0
         for entry in scan_set_of(self.context):
             try:
-                resolved = (
-                    resolved_source / os.path.relpath(entry, source_text)
-                ).resolve()
+                rebased = resolved_source / os.path.relpath(entry, source_text)
+                if rebased.is_symlink():
+                    # Resolving a link would name the file it leads to, which is
+                    # sent under its own name only when the scan set keeps it.
+                    continue
+                resolved = rebased.resolve()
                 names.add(resolved.relative_to(resolved_root).as_posix())
             except (ValueError, OSError, RuntimeError):
                 # RuntimeError: a link loop, on the Pythons that raise it from
