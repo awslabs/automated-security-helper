@@ -2058,7 +2058,15 @@ class _ReferencesThroughPatch:
         that stood at the index moves to the next one with every entry after it
         (RFC 6902). A place at or below that entry is still in the document, so
         it stays followed and ``follow`` moves it with its entry. Dropped, a list
-        that stood in the entry was recorded as its names one index on."""
+        that stood in the entry was recorded as its names one index on.
+
+        The rewrite of a list is dropped as well when ``op`` writes one of the
+        list's entries, which is below its place. The strict tracker refuses such
+        an op first where it holds the list as the reference's value
+        (``_refuse_a_list_entry_written``). The lenient tracker refuses nothing,
+        and it holds the reference of a list a later file wrote over the base's,
+        which no rule of the strict one names: the list is the client's text from
+        the first entry the client writes, as it is from an op at the list."""
         if self.rewrites is None or not (self._members or self._lists):
             return
         if op.get("op") not in DOCUMENT_CHANGING_OPS:
@@ -2073,17 +2081,20 @@ class _ReferencesThroughPatch:
             and _LIST_INDEX.fullmatch(segments[-1]) is not None
             and _list_at(document, segments[:-1]) is not None
         )
-        written = (
-            set()
-            if inserts
-            else {
-                ident
-                for ident, at in zip(self._ids, self._where)
-                if (ident in self._members or ident in self._lists)
-                and at
-                and [str(part) for part in at[: len(segments)]] == segments
-            }
-        )
+        written = set()
+        for ident, at in zip(self._ids, self._where):
+            if not at or not (ident in self._members or ident in self._lists):
+                continue
+            place = [str(part) for part in at]
+            if place[: len(segments)] == segments:
+                if not inserts:
+                    written.add(ident)
+            elif (
+                ident in self._lists
+                and len(place) < len(segments)
+                and segments[: len(place)] == place
+            ):
+                written.add(ident)
         if not written:
             return
         kept = [
