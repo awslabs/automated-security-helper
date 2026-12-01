@@ -521,12 +521,6 @@ def child_environment(
     return env
 
 
-def _flag_value(argv: Sequence[str], flag: str) -> str:
-    """The word after *flag* in *argv*, or an empty string when there is none."""
-    at = argv.index(flag) + 1 if flag in argv else 0
-    return argv[at] if 0 < at < len(argv) else ""
-
-
 def run_uv(argv: Sequence[str], stdin: str, env: Mapping[str, str]) -> Result:
     """The runner: uv with *argv*, *stdin* and *env*, and nothing else."""
     try:
@@ -542,14 +536,8 @@ def run_uv(argv: Sequence[str], stdin: str, env: Mapping[str, str]) -> Result:
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        triple = _flag_value(argv, "--python-platform")
-        python = _flag_value(argv, "--python-version")
-        # A resolution names its platform and Python version, so a timeout can say
-        # which cell hung; any other command is named by its first words.
-        what = f"{triple} / {python}" if triple and python else " ".join(argv[1:4])
-        raise ResolverError(
-            f"uv timed out after {UV_TIMEOUT_SECONDS} s on {what}"
-        ) from exc
+        # No cell here: _resolve puts the one it was resolving in front of this text.
+        raise ResolverError(f"uv timed out after {UV_TIMEOUT_SECONDS} s") from exc
     except OSError as exc:
         raise ResolverError(f"cannot run {argv[0]}: {exc}") from exc
     return Result(done.returncode, done.stdout, done.stderr)
@@ -656,6 +644,8 @@ def _resolve(
     try:
         result = runner(argv, "".join(f"{line}\n" for line in requirements), env)
     except ResolverError as exc:
+        # The one place a cell is named: what the runner raises says what happened to
+        # uv (a timeout, a command that would not start) and nothing about the cell.
         raise ResolverError(f"{where}: {exc}") from exc
     if result.returncode == 0:
         return Resolution(True, parse_pins(result.stdout), ())
