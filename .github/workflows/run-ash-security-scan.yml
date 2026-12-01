@@ -1440,9 +1440,14 @@ jobs:
               return value
 
           text = config_file.read_text(encoding="utf-8")
-          if config_file.name.endswith(".json"):
+          # ASH takes a config's format from its name in any letter case
+          # (config_sources.is_json_file, is_toml_file and is_pyproject lower the name
+          # first), so the three checks below read one lowered name and this program
+          # parses the same document ASH does.
+          lowered_name = config_file.name.lower()
+          if lowered_name.endswith(".json"):
               document = json.loads(text)
-          elif config_file.name.endswith(".toml"):
+          elif lowered_name.endswith(".toml"):
               # tomllib is standard library from Python 3.11, the floor of
               # requires-python at this commit, so for this commit's ASH the first
               # import succeeds. The python-version input reaches setup-python as
@@ -1469,7 +1474,7 @@ jobs:
                   )
 
               document = parse_toml(text)
-              if config_file.name == "pyproject.toml":
+              if lowered_name == "pyproject.toml":
                   document = (document.get("tool") or {}).get("ash")
               document = references(document)
           else:

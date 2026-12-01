@@ -12,35 +12,45 @@ on a page. The collector reads files and runs no workflow.
   a pipeline on a runner's leg is run, and one its marker leaves to no runner is read by
   the static checks only. Whether ASH's own CI tests a runner is read from the Docs CI
   Runners workflow through the matrix reader (``_ci_matrix.py``): the legs it creates on
-  pull requests. A kind with no local runner reads "static checks only": Azure Pipelines
-  and the YAML Jenkins definition.
+  pull requests, and a leg tests a kind only when it names a page on which the census
+  runs a pipeline of that kind on that runner. A kind with no local runner reads "static
+  checks only": Azure Pipelines and the YAML Jenkins definition.
 * ``reusable-workflows``: one row for every workflow under .github/workflows whose
   ``on:`` holds ``workflow_call``. Inputs and defaults are read with the docs checks'
   ``github_inputs_section``, the runner label is looked up in the matrix reader's
   ``RUNNER_LABELS``, and container mode reads "declared, not tested" until a caller in
-  this repository passes it.
+  this repository that runs on pull requests passes it.
 * ``ci-recipes``: one row for each CI kind whose guide page shows a complete pipeline,
-  the first pipeline of that kind on the page that is not a fragment of another. Image,
-  Python, extras, tools and runtimes come from the block through the docs checks' page
-  and command parsers, and the scanner set from the install-route reader
-  (``_install_routes.py``), whose scanner-set renderer is called here and not copied.
-  Whether ASH's CI runs the pipeline is the census's answer for that block: one marked
-  as run by no runner reads "documented, not run in ASH's CI", and one on a runner's leg
-  is judged by the workflow's legs for its page.
+  the first pipeline of that kind on the page that is not a fragment of another, except
+  a kind in ``NO_RECIPE``. Image, Python, extras, tools and runtimes come from the block
+  through the docs checks' page and command parsers, and the scanner set from the
+  install-route reader (``_install_routes.py``), whose scanner-set renderer is called
+  here and not copied. Whether ASH's CI runs the pipeline is the census's answer for
+  that block: one marked as run by no runner reads "documented, not run in ASH's CI",
+  and one on a runner's leg is judged by the workflow's legs for its page.
 
 What runs
 ---------
 Which pipelines run is for the docs checks to say, and this file asks them.
 ``ci_runner_census`` puts each CI block on the legs of its kind's runners, finds that
 its marker leaves it to no runner, or finds that its kind has no local runner. The
-recipe's tested cell and the docs examples cell are read from that answer. This file
-does not read a block's runner marker itself and keeps no copy of the census's rules.
+recipe's tested cell, the systems matrix's tested cell and the docs examples cell are
+read from that answer. This file does not read a block's runner marker itself and keeps
+no copy of the census's rules.
 
 The census is read over the guide pages and every page a leg of the Docs CI Runners
 workflow names (``RunnerEvidence.legs``), because a runner runs the pipelines of those
 pages and not only the ones on the guide page of its CI system. This file keeps no list
 of pages: the workflow's legs say which pages the runners run. A recipe's cell reads
 the census record of its own block, so a second page cannot move it.
+
+A leg tests a kind only where both agree: the workflow has the leg ``(runner, page)``,
+and the census runs a pipeline of the kind on that runner on that page
+(``DocsRuns.legs_of_kind``). A leg that names a page with no such pipeline tests
+nothing of the kind, whatever else it runs. The matrix reader evaluates no job
+condition, so the workflow's legs job may carry an ``if:`` only of the forms in
+``LEGS_RUN_ON_PULL_REQUEST``, which hold on a pull request; any other leaves unknown
+what a pull request gets, and fails the run.
 
 Where a cell comes from
 -----------------------
@@ -49,7 +59,9 @@ Every cell is derived from one of those readers, or is a hand fact held in ``FAC
 as one space, or the run fails and names the row the fact belongs to. A recipe's Python,
 or a runtime its block does not install, can come from such a fact when the page states
 it in prose. Nothing here widens the closed vocabulary of state phrases; counts and
-named values are value cells with a pattern of their own.
+named values are value cells with a pattern of their own. That the Docs CI Runners
+workflow is path-filtered is derived from its trigger, so the note that says so appears
+only while the trigger has a path filter.
 
 Three readings this file takes, each visible in the rows
 --------------------------------------------------------
@@ -58,15 +70,26 @@ Three readings this file takes, each visible in the rows
   reader counts a scanner whose tool is not in the environment's tool list as missing,
   so this file adds the names of the uv-run scanners to the list it passes. The names
   come from the operational facets, not from a list kept here.
-* A recipe is read as running on Linux x86-64, the platform the pinned downloads of
-  every tool exist for. A CI system that runs it on arm64 may differ.
+* A recipe is read in the mode its scan command names with ``--mode`` and on Linux
+  x86-64, the platform the pinned downloads of every tool exist for. An Azure Pipelines
+  recipe is read on the platform its ``vmImage`` names in the matrix reader's runner
+  table. A recipe that runs in container mode (the tools of the image are not read
+  here), or on a Jenkins agent label that names Windows, macOS or arm64, is refused,
+  since its scanner set would be read for the wrong environment.
 * ``ash-repo-docs`` is a ``workflow_call`` workflow that publishes this repository's
   documentation site. It is declared internal, with the sentence that says so, and has
   no row; a ``workflow_call`` workflow that is neither a row nor declared internal fails
   the run.
+* ``NO_RECIPE`` is the same kind of declaration for the recipes matrix: a CI kind whose
+  guide page shows a complete pipeline and that has no recipe row, with the sentence
+  that says why. GitHub Actions is one, because the pipelines its page shows call the
+  reusable workflows, which have a row each. A kind that is not declared there has a
+  recipe row exactly when its guide page shows a complete pipeline of it, and a
+  declaration for a kind whose page shows none fails the run.
 
 A limit: a caller that passes ``ash-mode`` through ``ash-args`` is not read, and a call
 the matrix reader cannot evaluate (a job condition, an expression) reads "not measured".
+A caller counts toward container mode only when its workflow runs on pull requests.
 """
 
 from __future__ import annotations
@@ -76,7 +99,7 @@ import functools
 import importlib.util
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -110,8 +133,14 @@ DOCS_RUNNERS_WORKFLOW = ".github/workflows/ash-docs-ci-runners.yml"
 DOCS_RUNNERS_JOB = "legs"
 GATING_EVENT = "pull_request"
 WORKFLOWS_DIR = ".github/workflows"
+#: The conditions the legs job's ``if:`` may have, without the ``${{ }}`` wrapper and
+#: with white space collapsed. ``act``, the local runner, sets ``github.event.act`` in
+#: its event file so the job is skipped there; a pull request event on GitHub has no
+#: such key, so the comparison is true and every leg runs.
+LEGS_RUN_ON_PULL_REQUEST = frozenset({"true", "github.event.act != true"})
 
-#: A recipe is read on this platform (see the module docstring).
+#: A recipe is read on this platform unless its agent names another (see the module
+#: docstring).
 RECIPE_OS = "linux"
 RECIPE_ARCH = "amd64"
 
@@ -157,12 +186,10 @@ class Cited:
 
 @dataclass(frozen=True)
 class CiSystem:
-    """How a CI kind is shown: its display name, its guide page, and whether that page
-    holds a recipe row of this kind."""
+    """How a CI kind is shown: its display name and its guide page."""
 
     label: str
     guide: str
-    recipe: bool
 
 
 @dataclass(frozen=True)
@@ -178,13 +205,13 @@ class Registries:
 #: The display table: one row for each CI kind, declared once. A CI kind with no row
 #: here, or a row for a name that is no CI kind, fails the run.
 CI_SYSTEMS: dict[str, CiSystem] = {
-    "github-actions": CiSystem("GitHub Actions", _GITHUB_PAGE, False),
-    "gitlab-ci": CiSystem("GitLab CI/CD", f"{CI_DIR}/gitlab-ci.md", True),
-    "jenkinsfile": CiSystem("Jenkins (Jenkinsfile)", _OTHER_CI, True),
-    "jenkins": CiSystem("Jenkins (YAML definition)", _OTHER_CI, False),
-    "buildspec": CiSystem("AWS CodeBuild", _OTHER_CI, True),
-    "azure-pipelines": CiSystem("Azure Pipelines", _OTHER_CI, True),
-    "circleci": CiSystem("CircleCI", _OTHER_CI, True),
+    "github-actions": CiSystem("GitHub Actions", _GITHUB_PAGE),
+    "gitlab-ci": CiSystem("GitLab CI/CD", f"{CI_DIR}/gitlab-ci.md"),
+    "jenkinsfile": CiSystem("Jenkins (Jenkinsfile)", _OTHER_CI),
+    "jenkins": CiSystem("Jenkins (YAML definition)", _OTHER_CI),
+    "buildspec": CiSystem("AWS CodeBuild", _OTHER_CI),
+    "azure-pipelines": CiSystem("Azure Pipelines", _OTHER_CI),
+    "circleci": CiSystem("CircleCI", _OTHER_CI),
 }
 
 #: The reusable workflows with a row: the file name without its extension, and the guide.
@@ -204,12 +231,29 @@ INTERNAL_WORKFLOWS: dict[str, Cited] = {
     ),
 }
 
+#: A CI kind whose guide page shows a complete pipeline and that has no row of the
+#: recipes matrix, and the sentence that says why. Every other kind of the display table
+#: has a recipe row exactly when its guide page shows a complete pipeline of it.
+NO_RECIPE: dict[str, Cited] = {
+    "github-actions": Cited(
+        "the pipelines the page shows call the reusable workflows, which have a row "
+        "each in the reusable workflows matrix",
+        _GITHUB_PAGE,
+        "ASH ships two reusable workflows",
+    ),
+}
+
+#: The matrices no page of the destination registry renders yet, so the generator has no
+#: section to hold a second source to. Once a page renders one, its name leaves this set
+#: and its second source is offered: from then on, removing its section fails the
+#: generator's second-source check instead of leaving nothing to compare.
+UNPUBLISHED: frozenset[str] = frozenset({SYSTEMS, WORKFLOWS, RECIPES})
+
 #: Hand facts by the row they support ("<matrix>/<row>"), or by the matrix alone.
 FACTS: dict[str, tuple[Cited, ...]] = {
     SYSTEMS: (
         Cited(
-            "The {workflow} workflow is path-filtered and is not a required check, so a "
-            "pull request that changes none of the paths it lists does not run it.",
+            "The {workflow} workflow is not a required check.",
             DOCS_RUNNERS_WORKFLOW,
             "this path-filtered workflow is not a required check",
         ),
@@ -300,10 +344,6 @@ def _routes() -> Any:
     return _load("_ash_install_routes", _SCRIPTS / "_install_routes.py")
 
 
-def _generator() -> Any:
-    return _load("_ash_support_matrices", _SCRIPTS / "generate_support_matrices.py")
-
-
 # --- cited facts --------------------------------------------------------------------
 
 
@@ -354,6 +394,18 @@ class RunnerEvidence:
     legs: frozenset[tuple[str, str]]
 
 
+def _legs_condition_holds(condition: Any) -> bool:
+    """Whether the legs job's ``if:`` is true on a pull request: it is one of
+    LEGS_RUN_ON_PULL_REQUEST (a YAML true counts as ``true``). Any other condition is
+    one the matrix reader does not evaluate."""
+    if condition is True:
+        return True
+    if not isinstance(condition, str):
+        return False
+    text = re.sub(r"^\s*\$\{\{(.*)\}\}\s*$", r"\1", condition, flags=re.DOTALL)
+    return " ".join(text.split()) in LEGS_RUN_ON_PULL_REQUEST
+
+
 def read_runner_evidence(root: Path) -> RunnerEvidence:
     """The Docs CI Runners legs on pull requests, read with the matrix reader."""
     ci = _ci_matrix()
@@ -373,6 +425,13 @@ def read_runner_evidence(root: Path) -> RunnerEvidence:
             raise ModelError(
                 f"{DOCS_RUNNERS_WORKFLOW} has no job {DOCS_RUNNERS_JOB!r}, the one "
                 "whose matrix has a leg for each local runner"
+            )
+        if "if" in job and not _legs_condition_holds(job["if"]):
+            raise ModelError(
+                f"the job {DOCS_RUNNERS_JOB!r} of {DOCS_RUNNERS_WORKFLOW} has an if: "
+                "condition, which the matrix reader does not evaluate, so what a pull "
+                "request gets from its legs is unknown "
+                f"(the condition is {job['if']!r})"
             )
         ci.check_runner_labels(workflow)
         legs: set[tuple[str, str]] = set()
@@ -398,22 +457,23 @@ def read_runner_evidence(root: Path) -> RunnerEvidence:
 
 
 def tested_cell(
-    runners: Sequence[str], evidence: RunnerEvidence, page: str | None = None
+    runners: Sequence[str],
+    evidence: RunnerEvidence,
+    run_legs: Iterable[tuple[str, str]],
 ) -> str:
-    """The "Tested in CI" cell for a kind (or, with ``page``, a recipe on that page).
+    """The "Tested in CI" cell for a kind or a recipe.
 
-    "tested on <event> in <workflow>" when the workflow has a leg for every runner of the
-    kind (on that page, for a recipe), "declared, not tested" when a runner has none, and
-    "not tested" for a kind with no runner.
+    ``run_legs`` are the (runner, page) legs the runner census runs the pipeline or
+    pipelines on. A runner is tested when the workflow has a leg that is also one of
+    those: a leg for a page where the census runs nothing of the kind tests nothing of
+    it. "tested on <event> in <workflow>" when every runner is tested, "declared, not
+    tested" when one is not, and "not tested" for a kind with no runner.
     """
     if not runners:
         return "not tested"
-    for runner in runners:
-        if not any(
-            leg_runner == runner and (page is None or leg_page == page)
-            for leg_runner, leg_page in evidence.legs
-        ):
-            return "declared, not tested"
+    tested = {runner for runner, _page in evidence.legs & frozenset(run_legs)}
+    if any(runner not in tested for runner in runners):
+        return "declared, not tested"
     cell = f"tested on {evidence.event} in {evidence.workflow}"
     return f"{cell}, path-filtered" if evidence.path_filtered else cell
 
@@ -463,6 +523,16 @@ class DocsRuns:
             return RUNS
         return NOT_RUN if NOT_RUN in states else None
 
+    def legs_of_kind(self, kind: str) -> frozenset[tuple[str, str]]:
+        """Every (runner, page) leg the census runs a pipeline of ``kind`` on: for each
+        block of the kind on a runner's leg, each runner of the block with its page."""
+        return frozenset(
+            (runner, page)
+            for (page, _line), block in self.blocks.items()
+            if block.kind == kind and block.state == RUNS
+            for runner in block.runners
+        )
+
 
 def read_docs_runs(pages: Sequence[Any]) -> DocsRuns:
     """The docs checks' runner census of ``pages``, as one record for each CI block."""
@@ -491,7 +561,9 @@ def recipe_tested_cell(run: BlockRun, evidence: RunnerEvidence, page: str) -> st
     """
     if run.state == NOT_RUN:
         return NOT_RUN_CELL
-    return tested_cell(run.runners, evidence, page=page)
+    return tested_cell(
+        run.runners, evidence, {(runner, page) for runner in run.runners}
+    )
 
 
 # --- cell forms ---------------------------------------------------------------------
@@ -593,11 +665,14 @@ def _notes(
 _SYSTEM_PHRASES = {
     "tested on <event>": (
         "the workflow has a leg on that event for every local runner of the CI system, "
-        "so a change that reaches the workflow runs the documented pipelines."
+        "each on a page where the runner census runs a pipeline of the CI system on "
+        "that runner, so a change that reaches the workflow runs the documented "
+        "pipelines."
     ),
     "declared, not tested": (
         "the docs checks name a local runner for the CI system, and the workflow has no "
-        "leg for it on a pull request."
+        "leg for it on a pull request that names a page where the runner census runs a "
+        "pipeline of the CI system on that runner."
     ),
     NOT_RUN_CELL: (
         "every pipeline of the CI system on the guide page and on the pages the Docs CI "
@@ -615,6 +690,10 @@ _RECIPE_PHRASES = {
         "the workflow has a leg on that event for every local runner of the CI system "
         "on this recipe's page."
     ),
+    "declared, not tested": (
+        "the docs checks name a local runner for the CI system, and the workflow has no "
+        "leg for it on a pull request that names this recipe's page."
+    ),
     NOT_RUN_CELL: (
         "the recipe's pipeline is marked as run by no runner, so only the static checks "
         "read it and nothing in ASH's CI runs it."
@@ -625,12 +704,13 @@ _WORKFLOW_PHRASES = {
     "yes": "the input exists and is true when the caller sets none.",
     "off by default": "the input exists and is false when the caller sets none.",
     "tested on <event>": (
-        "a workflow of this repository passes container to the workflow, on the events "
-        "that workflow runs on."
+        "a workflow of this repository that runs on a pull request passes container to "
+        "the workflow, with no job condition. The cell adds path-filtered when the "
+        "pull request trigger of every such workflow lists paths."
     ),
     "declared, not tested": (
-        "the workflow takes the input, and no workflow of this repository passes it "
-        "container."
+        "the workflow takes the input, and no workflow of this repository that runs on "
+        "a pull request passes it container."
     ),
     "not measured": (
         "a workflow of this repository passes the input in a form the reader cannot "
@@ -727,9 +807,11 @@ def _systems_columns(display: Mapping[str, CiSystem]) -> tuple[Column, ...]:
             kind=STATE,
             source=(
                 "The Docs CI Runners workflow, read through the matrix reader: its "
-                "legs on a pull request, for each local runner of the kind. When the "
-                "runner census leaves every pipeline of the kind to no runner, the cell "
-                "says they are documented and not run."
+                "legs on a pull request, for each local runner of the kind. A leg "
+                "counts when it names a page on which the runner census runs a "
+                "pipeline of the kind on that runner. When the census leaves every "
+                "pipeline of the kind to no runner, the cell says they are documented "
+                "and not run."
             ),
         ),
     )
@@ -747,7 +829,10 @@ def systems_matrix(
     The docs examples of a kind with a local runner run when the census puts one of its
     pipelines on a runner's leg. When it puts none there and a pipeline of the kind is
     left to no runner, the examples are read by the static checks only, and the tested
-    cell says they are documented and not run.
+    cell says they are documented and not run. Otherwise the tested cell counts a runner
+    as tested only when the workflow has one of the legs the census runs the kind's
+    pipelines on, so a kind with a runner and no pipeline on any census page reads
+    "declared, not tested" beside "static checks only".
     """
     display = CI_SYSTEMS if display is None else display
     facts = FACTS if facts is None else facts
@@ -758,7 +843,11 @@ def systems_matrix(
         events = tuple(registries.events.get(kind, ()))
         state = docs.of_kind(kind) if runners else None
         examples = "run by its local runner" if state == RUNS else "static checks only"
-        tested = NOT_RUN_CELL if state == NOT_RUN else tested_cell(runners, evidence)
+        tested = (
+            NOT_RUN_CELL
+            if state == NOT_RUN
+            else tested_cell(runners, evidence, docs.legs_of_kind(kind))
+        )
         cells = {
             "system": kind,
             "label": system.label,
@@ -768,7 +857,13 @@ def systems_matrix(
             "tested": tested,
         }
         rows.append(Row(key=kind, cells=cells, anchor=kind, page=system.guide))
-    cited = [
+    extra = []
+    if evidence.path_filtered:
+        extra.append(
+            f"The {evidence.workflow} workflow is path-filtered, so a pull request "
+            "that changes none of the paths it lists does not run it."
+        )
+    extra += [
         fact.text.replace("{workflow}", evidence.workflow)
         for fact in facts.get(SYSTEMS, ())
     ]
@@ -785,7 +880,7 @@ def systems_matrix(
             "runner. A system with no local runner has its pipelines read by the "
             "static checks only."
         ),
-        notes=_notes(_used(rows, "tested"), _SYSTEM_PHRASES, cited),
+        notes=_notes(_used(rows, "tested"), _SYSTEM_PHRASES, extra),
     )
 
 
@@ -883,8 +978,10 @@ def _workflow_columns() -> tuple[Column, ...]:
             views=_BOTH,
             kind=STATE,
             source=(
-                "Whether a workflow of this repository passes ash-mode container to "
-                "the workflow, read through the matrix reader's call sites."
+                "Whether a workflow of this repository that runs on pull requests "
+                "passes ash-mode container to the workflow, read through the matrix "
+                "reader's call sites and triggers; a path filter on the caller's pull "
+                "request trigger is added."
             ),
         ),
         Column(
@@ -1070,7 +1167,8 @@ def _recipe_columns() -> tuple[Column, ...]:
             pattern=_SCANNER_SET,
             source=(
                 "The install-route reader's count of the built-in scanners the "
-                "pipeline runs with its tools, extras and runtimes."
+                "pipeline runs with its tools, extras and runtimes, in the mode its "
+                "scan command names and on the platform of its agent."
             ),
         ),
         Column(
@@ -1107,8 +1205,14 @@ def _recipe_columns() -> tuple[Column, ...]:
     )
 
 
-def recipes_matrix(inputs: Sequence[RecipeInput]) -> Matrix:
-    """The CI recipes matrix: a row for each kind that has a recipe, in the order given."""
+def recipes_matrix(
+    inputs: Sequence[RecipeInput], left_out: Sequence[str] = ()
+) -> Matrix:
+    """The CI recipes matrix: a row for each kind that has a recipe, in the order given.
+
+    ``left_out`` is one sentence for each kind that has a complete pipeline and no row
+    (NO_RECIPE), which the notes then state.
+    """
     rows = []
     for item in inputs:
         cells = {
@@ -1135,13 +1239,17 @@ def recipes_matrix(inputs: Sequence[RecipeInput]) -> Matrix:
             "the page are not rows."
         ),
         (
-            "The scanner set is read for the pipeline on Linux x86-64 with the tools "
-            "it names with --tool, the extras of its install specification and the "
-            "runtimes it installs or its page states. ASH installs the tools of its "
-            "uv-run scanners itself, from PyPI, during the scan."
+            "The scanner set is read for the pipeline in the mode its scan command "
+            "names with --mode, on Linux x86-64 (an Azure Pipelines recipe on the "
+            "platform of its vmImage), with the tools it names with --tool, the extras "
+            "of its install specification and the runtimes it installs or its page "
+            "states. ASH installs the tools of its uv-run scanners itself, from PyPI, "
+            "during the scan."
         ),
         "`not declared`: the pipeline and its page name no value for this fact.",
+        *left_out,
     ]
+    except_kinds = ", except a kind named in the notes" if left_out else ""
     return Matrix(
         name=RECIPES,
         title="CI recipes",
@@ -1149,9 +1257,9 @@ def recipes_matrix(inputs: Sequence[RecipeInput]) -> Matrix:
         rows=tuple(rows),
         members=frozenset(row.key for row in rows),
         intro=(
-            "One row for every CI kind whose guide page shows a complete pipeline: what "
-            "the pipeline runs on, which Python it uses, what it installs and which "
-            "scanners that leaves ASH able to run."
+            "One row for every CI kind whose guide page shows a complete pipeline"
+            f"{except_kinds}: what the pipeline runs on, which Python it uses, what it "
+            "installs and which scanners that leaves ASH able to run."
         ),
         notes=_notes(_used(rows, "tested"), _RECIPE_PHRASES, extra),
     )
@@ -1169,10 +1277,19 @@ _APT_RUNTIMES = {
 }
 #: CodeBuild runtime-versions keys, and the runtimes each one provides. Node.js ships npm.
 _VERSION_RUNTIMES = {"nodejs": ("node", "npm"), "ruby": ("ruby",)}
+#: The runtime-versions key at the start of a line, bare or quoted, and what follows
+#: its colon; and the key named anywhere else on a line.
+_RUNTIME_VERSIONS_KEY = re.compile(r"""^(\s*)(["']?)runtime-versions\2:(.*)$""")
+_RUNTIME_VERSIONS_NAMED = re.compile(r"""(?<![\w.-])runtime-versions["']?\s*:""")
+#: One name: version pair of runtime-versions, the version of digits and dots.
+_RUNTIME_PAIR = r"([A-Za-z0-9_.-]+):\s*['\"]?([0-9][0-9.]*)['\"]?"
 _APT_INSTALL = re.compile(r"\bapt(?:-get)?\s+install\b([^\n]*)")
 _PYTHON_IMAGE = re.compile(r"(?:^|/)python:([0-9]+(?:\.[0-9]+)*)")
-_VERSION_SPEC = re.compile(r"versionSpec:\s*['\"]?([0-9]+(?:\.[0-9]+)*)")
 _AGENT_LABEL = re.compile(r"agent\s*\{\s*label\s+['\"]([^'\"]+)['\"]")
+#: The words of a Jenkins agent label that name a platform other than Linux x86-64.
+_OTHER_PLATFORM_WORDS = frozenset(
+    {"windows", "win", "macos", "mac", "osx", "darwin", "arm", "arm64", "aarch64"}
+)
 
 
 def _walk(node: Any) -> Iterator[tuple[Any, Any]]:
@@ -1186,37 +1303,146 @@ def _walk(node: Any) -> Iterator[tuple[Any, Any]]:
             yield from _walk(item)
 
 
+def _strings_of(node: Any) -> Iterator[str]:
+    """Every string value under ``node``, at any depth (mapping keys left out)."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, Mapping):
+        for value in node.values():
+            yield from _strings_of(value)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _strings_of(item)
+
+
+def _mappings_of(node: Any) -> Iterator[Mapping[Any, Any]]:
+    """Every mapping under ``node``, at any depth, ``node`` itself included."""
+    if isinstance(node, Mapping):
+        yield node
+        for value in node.values():
+            yield from _mappings_of(value)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _mappings_of(item)
+
+
+def _command_strings(text: str, document: Any) -> list[str]:
+    """The command text of a block as strings: the raw text, then every string value of
+    its parsed YAML document when it has one (a folded scalar is one line there)."""
+    strings = [text]
+    if document is not None:
+        strings += list(_strings_of(document))
+    return strings
+
+
 def _distinct(items: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
 def _runtime_versions(text: str) -> tuple[tuple[str, str], ...]:
-    """The ``name: version`` pairs under a ``runtime-versions:`` key, version as written."""
+    """The ``name: version`` pairs of the first ``runtime-versions`` key, version as
+    written: a block of pairs under the key, bare or quoted and its line ending in a
+    comment or not, or a one-line flow map of them after it. A pair whose version is
+    not digits and dots is refused, and so is any other line that names the key (a flow
+    map over two lines, another value, the key in another form): the runtimes it
+    provides would be unknown."""
+
+    def unread(line: str) -> ModelError:
+        return ModelError(
+            f"runtime-versions is given on the line {line.strip()!r} in a form the "
+            "reader does not read (a block of name: version lines under the key, or a "
+            "one-line flow map of them, each version of digits and dots), so the "
+            "runtimes it provides are unknown"
+        )
+
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        opener = re.match(r"^(\s*)runtime-versions:\s*$", line)
+        opener = _RUNTIME_VERSIONS_KEY.match(line)
         if opener is None:
+            named = _RUNTIME_VERSIONS_NAMED.search(line)
+            if named and not line.lstrip().startswith("#"):
+                raise unread(line)
             continue
+        value = re.sub(r"\s+#.*$", "", opener.group(3)).strip()
+        if value.startswith("{"):
+            flow = re.fullmatch(r"\{([^{}]*)\}", value)
+            if flow is None:
+                raise unread(line)
+            items = flow.group(1).split(",") if flow.group(1).strip() else []
+            found = []
+            for item in items:
+                pair = re.fullmatch(rf"\s*{_RUNTIME_PAIR}\s*", item)
+                if pair is None:
+                    raise unread(line)
+                found.append((pair.group(1), pair.group(2)))
+            return tuple(found)
+        if value:
+            raise unread(line)
         indent = len(opener.group(1))
         found = []
         for inner in lines[index + 1 :]:
-            if not inner.strip():
+            if not inner.strip() or inner.lstrip().startswith("#"):
                 continue
             if len(inner) - len(inner.lstrip()) <= indent:
                 break
-            pair = re.match(
-                r"^\s*([A-Za-z0-9_.-]+):\s*['\"]?([0-9][0-9.]*)['\"]?\s*$", inner
-            )
-            if pair:
-                found.append((pair.group(1), pair.group(2)))
+            pair = re.match(rf"^\s*{_RUNTIME_PAIR}(?:\s+#.*)?\s*$", inner)
+            if pair is None:
+                raise ModelError(
+                    f"runtime-versions holds the line {inner.strip()!r}, which is not "
+                    "a name: version pair with a version of digits and dots, so the "
+                    "runtimes it provides are unknown"
+                )
+            found.append((pair.group(1), pair.group(2)))
         return tuple(found)
     return ()
 
 
-def _tools_of(block: Any, root: Path) -> tuple[str, ...]:
+def _commands_of(block: Any, root: Path) -> list[Any]:
+    """The ``ash`` invocations of the block, by the docs checks' command parser. A
+    problem the parser reports while reading the block is refused, since the command it
+    could not read may be the one that names a tool or a mode."""
+    found, problems = _docs_checks().block_invocations(block, root, root)
+    if problems:
+        raise ModelError(
+            f"the docs checks' command parser reports problems reading the block at "
+            f"line {block.fence_line}: {'; '.join(problems)}"
+        )
+    return list(found)
+
+
+def _scan_mode(kind: str, block: Any, commands: Sequence[Any]) -> str:
+    """The value of ``--mode`` (or ``--mode=``) of the block's ``scan`` commands."""
+    modes: set[str] = set()
+    for invocation in commands:
+        args = list(invocation.args)
+        if args[:1] != ["scan"]:
+            continue
+        for index, word in enumerate(args):
+            if word == "--mode" and index + 1 < len(args):
+                modes.add(args[index + 1])
+            elif word.startswith("--mode="):
+                modes.add(word.partition("=")[2])
+    where = f"the {kind} block at line {block.fence_line}"
+    if not modes:
+        raise ModelError(
+            f"{where} has no scan command with --mode, so the mode its scanner set "
+            "is read for is unknown"
+        )
+    if len(modes) > 1:
+        raise ModelError(
+            f"{where} runs scan with more than one --mode ({sorted(modes)}), so the "
+            "mode its scanner set is read for is not one"
+        )
+    return next(iter(modes))
+
+
+def _tools_of(
+    block: Any, root: Path, commands: Sequence[Any] | None = None
+) -> tuple[str, ...]:
     """The tools named with ``--tool`` in the block's tool-install commands, by the docs
-    checks' command parser. Only a ``dependencies install`` command is read."""
-    found, _problems = _docs_checks().block_invocations(block, root, root)
+    checks' command parser. Only a ``dependencies install`` command is read.
+    ``commands`` are the block's invocations when the caller already read them."""
+    found = _commands_of(block, root) if commands is None else commands
     tools: set[str] = set()
     for invocation in found:
         args = list(invocation.args)
@@ -1240,13 +1466,56 @@ def _extras_of(text: str) -> tuple[str, ...]:
     return tuple(sorted(extras))
 
 
-def _apt_runtimes(text: str) -> set[str]:
+def _apt_runtimes(commands: str | Sequence[str]) -> set[str]:
+    """The runtimes the ``apt install`` commands provide. Each string is read as a shell
+    reads it, a backslash before a newline joining the lines."""
     found: set[str] = set()
-    for match in _APT_INSTALL.finditer(text):
-        for word in match.group(1).split():
-            runtime = _APT_RUNTIMES.get(word.strip("'\"`;&|)"))
-            if runtime:
-                found.add(runtime)
+    for command in [commands] if isinstance(commands, str) else commands:
+        joined = re.sub(r"\\\r?\n", " ", command)
+        for match in _APT_INSTALL.finditer(joined):
+            for word in match.group(1).split():
+                runtime = _APT_RUNTIMES.get(word.strip("'\"`;&|)"))
+                if runtime:
+                    found.add(runtime)
+    return found
+
+
+def _version_specs(text: str) -> list[str]:
+    """The Python versions the block's UsePythonVersion tasks name, each the
+    ``versionSpec`` of the task's own ``inputs``: another task's versionSpec
+    (UseRubyVersion, NodeTool) names no Python. The block is read with every value kept
+    as the text it is written as, since a YAML load reads an unquoted ``3.10`` as the
+    number 3.1. A value that is not digits and dots (``'3.x'``), or a versionSpec that
+    is not one value as written, is refused."""
+    import yaml
+
+    try:
+        documents = list(yaml.load_all(text, Loader=yaml.BaseLoader))
+    except yaml.YAMLError as error:
+        raise ModelError(
+            f"the versionSpec of the block cannot be read as written: {error}"
+        ) from error
+    found = []
+    for document in documents:
+        for step in _mappings_of(document):
+            task = str(step.get("task", ""))
+            if task.partition("@")[0] != "UsePythonVersion":
+                continue
+            inputs = step.get("inputs")
+            spec = inputs.get("versionSpec") if isinstance(inputs, Mapping) else None
+            if spec is None:
+                continue
+            if not isinstance(spec, str):
+                raise ModelError(
+                    f"the UsePythonVersion task's versionSpec is {spec!r}, not one "
+                    "value as written, so the Python the pipeline names is unknown"
+                )
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", spec):
+                raise ModelError(
+                    f"versionSpec {spec!r} is not a version of digits and dots, so the "
+                    "Python the pipeline names is unknown"
+                )
+            found.append(spec)
     return found
 
 
@@ -1284,12 +1553,13 @@ def _read_block(kind: str, block: Any, root: Path) -> dict[str, Any]:
         ]
     versions = _runtime_versions(text) if kind == "buildspec" else ()
     python = [m.group(1) for image in images if (m := _PYTHON_IMAGE.search(image))]
-    if "UsePythonVersion" in text:
-        python += _VERSION_SPEC.findall(text)
+    if block.lang in ("yaml", "yml") and "UsePythonVersion" in text:
+        python += _version_specs(text)
     python += [version for name, version in versions if name == "python"]
-    runtimes = _apt_runtimes(text)
+    runtimes = _apt_runtimes(_command_strings(text, document))
     for name, _version in versions:
         runtimes.update(_VERSION_RUNTIMES.get(name, ()))
+    commands = _commands_of(block, root)
     return {
         "images": _distinct(images),
         "vm_images": _distinct(vm_images),
@@ -1299,9 +1569,49 @@ def _read_block(kind: str, block: Any, root: Path) -> dict[str, Any]:
         "runtime_versions": versions,
         "python": _distinct(python),
         "extras": _extras_of(text),
-        "tools": _tools_of(block, root),
+        "tools": _tools_of(block, root, commands),
+        "mode": _scan_mode(kind, block, commands),
         "runtimes": runtimes,
     }
+
+
+def _recipe_platform(kind: str, guide: str, read: Mapping[str, Any]) -> tuple[str, str]:
+    """The (operating system, architecture) a recipe's scanner set is read for, as ASH
+    names them.
+
+    An Azure Pipelines recipe is read on the platform its ``vmImage`` names in the
+    matrix reader's runner table, and an image that table does not list is refused. A
+    Jenkins agent label that names Windows, macOS or arm64 is refused: the set would be
+    read for Linux x86-64 and be wrong. Every other recipe is read on RECIPE_OS and
+    RECIPE_ARCH.
+    """
+    if kind == "azure-pipelines" and read["vm_images"]:
+        ci = _ci_matrix()
+        platforms = set()
+        for image in read["vm_images"]:
+            try:
+                row = ci.runner_label(image)
+            except ci.CiMatrixError as error:
+                raise ModelError(
+                    f"the {kind} recipe on {guide} runs on the vmImage {image!r}, "
+                    f"which the matrix reader's runner table does not list: {error}"
+                ) from error
+            platforms.add((_ASH_OS[row.os_family], _ASH_ARCH[row.architecture]))
+        if len(platforms) > 1:
+            raise ModelError(
+                f"the {kind} recipe on {guide} runs on vmImages {read['vm_images']} of "
+                "more than one platform, so its scanner set is not one"
+            )
+        return next(iter(platforms))
+    for label in read["labels"]:
+        words = {word for word in re.split(r"[^a-z0-9]+", label.lower()) if word}
+        named = sorted(words & _OTHER_PLATFORM_WORDS)
+        if named:
+            raise ModelError(
+                f"the {kind} recipe on {guide} runs on the agent label {label!r}, "
+                f"which names {named}; its scanner set is read for Linux x86-64 only"
+            )
+    return RECIPE_OS, RECIPE_ARCH
 
 
 # --- the install-route reader -------------------------------------------------------
@@ -1345,6 +1655,11 @@ class _Scanners:
         runtimes: set[str],
         alpha_modules: frozenset[str] = frozenset(),
     ) -> ScannerCells:
+        if mode == "container":
+            raise ModelError(
+                "a run in container mode is not read: the tools of the image are not "
+                f"read here, so {os_name}/{arch} would be scored as a bare host"
+            )
         try:
             run_mode = self.routes.RunMode(mode)
         except ValueError as error:
@@ -1410,9 +1725,48 @@ def _read_census_pages(
     return list(pages.values())
 
 
+def _recipe_kinds(
+    display: Mapping[str, CiSystem],
+    no_recipe: Mapping[str, Cited],
+    guides: Mapping[str, Any],
+) -> list[str]:
+    """The CI kinds that have a recipe row, in the display table's order.
+
+    A kind has one when its guide page shows a complete pipeline of it, unless
+    NO_RECIPE leaves it out. A NO_RECIPE entry for a name that is no CI kind of the
+    display table, or for a kind whose page shows no complete pipeline, is refused: it
+    would leave out nothing.
+    """
+    stray = sorted(set(no_recipe) - set(display))
+    if stray:
+        raise ModelError(
+            f"NO_RECIPE names {stray}, which are no CI kind of the display table "
+            f"({sorted(display)}); delete each from NO_RECIPE in "
+            "scripts/_matrix_deploy_ci.py"
+        )
+    empty = sorted(
+        kind
+        for kind in no_recipe
+        if _recipe_block(guides[display[kind].guide], kind) is None
+    )
+    if empty:
+        raise ModelError(
+            f"NO_RECIPE leaves out {empty}, but the guide page of each shows no "
+            "complete pipeline of that kind, so there is no recipe row to leave out; "
+            "delete each from NO_RECIPE in scripts/_matrix_deploy_ci.py"
+        )
+    return [
+        kind
+        for kind, system in display.items()
+        if kind not in no_recipe
+        and _recipe_block(guides[system.guide], kind) is not None
+    ]
+
+
 def _read_recipes(
     root: Path,
     display: Mapping[str, CiSystem],
+    kinds: Sequence[str],
     evidence: RunnerEvidence,
     facts: Mapping[str, Sequence[Cited]],
     scanners: _Scanners,
@@ -1420,23 +1774,29 @@ def _read_recipes(
     docs: DocsRuns,
 ) -> list[RecipeInput]:
     inputs = []
-    for kind, system in display.items():
-        if not system.recipe:
-            continue
+    for kind in kinds:
+        system = display[kind]
         page = guides[system.guide]
         block = _recipe_block(page, kind)
-        if block is None:
-            raise ModelError(
-                f"{system.guide} holds no complete {kind} pipeline, which CI_SYSTEMS "
-                f"says it shows as the {kind} recipe"
-            )
         read = _read_block(kind, block, root)
+        os_name, arch = _recipe_platform(kind, system.guide, read)
         cited = facts.get(f"{RECIPES}/{kind}", ())
         runtimes = set(read["runtimes"])
         python_text = None
         for fact in cited:
             runtimes.update(fact.runtimes)
             python_text = python_text or fact.python
+        try:
+            cells = scanners.cells(
+                os_name=os_name,
+                arch=arch,
+                mode=read["mode"],
+                extras=read["extras"],
+                tools=read["tools"],
+                runtimes=runtimes,
+            )
+        except ModelError as error:
+            raise ModelError(f"the {kind} recipe on {system.guide}: {error}") from error
         inputs.append(
             RecipeInput(
                 kind=kind,
@@ -1449,14 +1809,7 @@ def _read_recipes(
                 python_text=python_text,
                 extras=read["extras"],
                 tools=read["tools"],
-                scanners=scanners.cells(
-                    os_name=RECIPE_OS,
-                    arch=RECIPE_ARCH,
-                    mode="local",
-                    extras=read["extras"],
-                    tools=read["tools"],
-                    runtimes=runtimes,
-                ),
+                scanners=cells,
                 tested=recipe_tested_cell(
                     docs.of_block(page.rel, block.fence_line), evidence, system.guide
                 ),
@@ -1532,9 +1885,30 @@ def _steps(workflow: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
                 yield step
 
 
+def _input_type(workflow: Mapping[str, Any], name: str) -> Any:
+    """The type the workflow declares for its input ``name``: None when no declaration
+    of it names one, or its workflow_call and workflow_dispatch declarations differ."""
+    on = workflow.get("on")
+    kinds = set()
+    for trigger in ("workflow_call", "workflow_dispatch"):
+        config = on.get(trigger) if isinstance(on, Mapping) else None
+        inputs = config.get("inputs") if isinstance(config, Mapping) else None
+        if isinstance(inputs, Mapping) and name in inputs:
+            spec = inputs[name]
+            kinds.add(spec.get("type") if isinstance(spec, Mapping) else None)
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
 def _ruby_is_set_up(workflow: Mapping[str, Any], defaults: Mapping[str, str]) -> bool:
     """Whether a setup-ruby step runs when the caller sets no input: it has no ``if``,
-    or its ``if`` is one input whose default is true."""
+    or its ``if`` is one boolean or string input, bare (``inputs.NAME``) or compared
+    with ``true`` or ``'true'``, with or without the ``${{ }}`` wrapper, that holds for
+    the input's default as GitHub evaluates it. GitHub compares values of two types as
+    numbers, so a boolean input never equals ``'true'`` (1 against NaN) and a string
+    input never equals ``true``; it compares two strings ignoring case; and a bare
+    string input holds when it is not empty, the string false included. Any other
+    condition, or an input with no one default or of another type, is refused: the
+    reader does not evaluate it."""
     for step in _steps(workflow):
         uses = step.get("uses")
         if not (isinstance(uses, str) and uses.startswith("ruby/setup-ruby")):
@@ -1543,8 +1917,24 @@ def _ruby_is_set_up(workflow: Mapping[str, Any], defaults: Mapping[str, str]) ->
         if condition is None:
             return True
         text = re.sub(r"^\s*\$\{\{(.*)\}\}\s*$", r"\1", str(condition)).strip()
-        named = re.fullmatch(r"inputs\.([A-Za-z0-9_-]+)", text)
-        if named and defaults.get(named.group(1)) == "true":
+        named = re.fullmatch(
+            r"inputs\.([A-Za-z0-9_-]+)(?:\s*==\s*(true|'true'))?", text
+        )
+        name = named.group(1) if named else ""
+        kind, default = _input_type(workflow, name), defaults.get(name)
+        if named is None or default is None or kind not in ("boolean", "string"):
+            raise ModelError(
+                f"the setup-ruby step has the condition {condition!r}, which the "
+                "reader does not evaluate, so whether Ruby is set up is unknown"
+            )
+        literal = named.group(2)
+        if kind == "boolean":
+            runs = literal != "'true'" and default == "true"
+        elif literal == "'true'":
+            runs = default.lower() == "true"
+        else:
+            runs = literal is None and default != ""
+        if runs:
             return True
     return False
 
@@ -1568,10 +1958,12 @@ def _container_cell(
     sites: Mapping[str, Any],
     loaded_by_uses: Mapping[str, Any],
 ) -> str:
-    """ "tested on <events>" when a caller passes container with no job condition,
-    "not measured" when a call passes it in a form that cannot be evaluated, else
-    "declared, not tested"."""
-    tested: set[str] = set()
+    """ "tested on pull_request" when a caller job that runs on pull requests passes
+    container with no job condition, with ", path-filtered" when every such caller's
+    pull request trigger lists paths; "not measured" when a call passes it in a form
+    that cannot be evaluated; else "declared, not tested". A caller that does not run on
+    pull requests counts for nothing."""
+    counting = []
     unread = False
     for call in sites[uses].calls:
         given = call.given if isinstance(call.given, Mapping) else {}
@@ -1583,9 +1975,14 @@ def _container_cell(
             if "if" in caller["jobs"][call.job]:
                 unread = True
             else:
-                tested.update(ci.triggers(caller))
-    if tested:
-        return "tested on " + ", ".join(sorted(tested))
+                trigger = ci.triggers(caller).get(GATING_EVENT)
+                if trigger is not None:
+                    counting.append(trigger)
+    if counting:
+        cell = f"tested on {GATING_EVENT}"
+        if all(trigger.path_filtered for trigger in counting):
+            cell += ", path-filtered"
+        return cell
     return "not measured" if unread else "declared, not tested"
 
 
@@ -1663,15 +2060,18 @@ def _read_workflows(
             for fact in cited:
                 runtimes.update(fact.runtimes)
             alpha = scanners.module_of("betterleaks") if flag == "true" else frozenset()
-            cells = scanners.cells(
-                os_name=_ASH_OS[label_row.os_family],
-                arch=_ASH_ARCH[label_row.architecture],
-                mode=mode,
-                extras=_uvx_extras(workflow),
-                tools=installs,
-                runtimes=runtimes,
-                alpha_modules=alpha,
-            )
+            try:
+                cells = scanners.cells(
+                    os_name=_ASH_OS[label_row.os_family],
+                    arch=_ASH_ARCH[label_row.architecture],
+                    mode=mode,
+                    extras=_uvx_extras(workflow),
+                    tools=installs,
+                    runtimes=runtimes,
+                    alpha_modules=alpha,
+                )
+            except ModelError as error:
+                raise ModelError(f"{rel}: {error}") from error
         else:
             container, cells = "not declared", NO_SCAN
         inputs.append(
@@ -1727,6 +2127,7 @@ def deploy_ci_matrices(
     display: Mapping[str, CiSystem] | None = None,
     workflows: Mapping[str, str] | None = None,
     internal: Mapping[str, Cited] | None = None,
+    no_recipe: Mapping[str, Cited] | None = None,
     facts: Mapping[str, Sequence[Cited]] | None = None,
 ) -> tuple[Matrix, Matrix, Matrix]:
     """The CI systems, reusable workflows and CI recipes matrices of the tree at ``root``.
@@ -1739,6 +2140,7 @@ def deploy_ci_matrices(
     display = CI_SYSTEMS if display is None else display
     workflows = REUSABLE_WORKFLOWS if workflows is None else workflows
     internal = INTERNAL_WORKFLOWS if internal is None else internal
+    no_recipe = NO_RECIPE if no_recipe is None else no_recipe
     facts = FACTS if facts is None else facts
     ci = _ci_matrix()
     try:
@@ -1746,6 +2148,7 @@ def deploy_ci_matrices(
             {
                 **facts,
                 **{f"internal/{stem}": (fact,) for stem, fact in internal.items()},
+                **{f"no-recipe/{kind}": (fact,) for kind, fact in no_recipe.items()},
             },
             root,
         )
@@ -1754,6 +2157,7 @@ def deploy_ci_matrices(
         _check_guides(root, display, workflows)
         evidence = read_runner_evidence(root)
         guides = _read_guides(root, display)
+        kinds = _recipe_kinds(display, no_recipe, guides)
         docs = read_docs_runs(_read_census_pages(root, guides, evidence))
         systems = systems_matrix(registries, evidence, docs, display, facts)
         loaded = _load_workflows(ci, root)
@@ -1763,8 +2167,16 @@ def deploy_ci_matrices(
         reusable = workflows_matrix(
             _read_workflows(ci, root, loaded, found, workflows, facts, scanners)
         )
+        left_out = [
+            f"{system.label} has no row here: {no_recipe[kind].text}."
+            for kind, system in display.items()
+            if kind in no_recipe
+        ]
         recipes = recipes_matrix(
-            _read_recipes(root, display, evidence, facts, scanners, guides, docs)
+            _read_recipes(
+                root, display, kinds, evidence, facts, scanners, guides, docs
+            ),
+            left_out,
         )
         _check_fact_keys(facts, (systems, reusable, recipes))
     except ci.CiMatrixError as error:
@@ -1777,14 +2189,43 @@ def deploy_ci_matrices(
 # --- the second sources -------------------------------------------------------------
 
 
-def _registered_matrices() -> frozenset[str]:
-    """The matrices some page of the destination registry renders."""
-    registry = _generator().load_destinations(_SCRIPTS)
-    return frozenset(name for page in registry.pages for name in page["sections"])
+_ON_KEY = re.compile(r"""(?:on|"on"|'on')[ \t]*:(?P<rest>.*)""")
+_CALL_WORD = re.compile(r"(?<![\w-])workflow_call(?![\w-])")
+_CALL_ENTRY = re.compile(r"""(?:-\s+)?(["']?)workflow_call\1\s*(?::(?:\s.*)?)?""")
+
+
+def _holds_workflow_call(text: str) -> bool:
+    """Whether the top-level ``on:`` key of a workflow's text lists ``workflow_call``,
+    as a mapping key, the scalar ``on: workflow_call``, an item of a flow list or of a
+    block list. Comments are not read."""
+    lines = [re.sub(r"(^|\s)#.*$", r"\1", line) for line in text.splitlines()]
+    for index, line in enumerate(lines):
+        opener = _ON_KEY.fullmatch(line)
+        if opener is None:
+            continue
+        block = []
+        for inner in lines[index + 1 :]:
+            if not inner.strip():
+                continue
+            if not inner[0].isspace() and not re.match(r"-(?:\s|$)", inner):
+                break
+            block.append(inner)
+        value = opener.group("rest").strip()
+        if value:
+            # a scalar or a flow collection, which may go on over the indented lines
+            return _CALL_WORD.search(" ".join([value, *block])) is not None
+        base = min((len(item) - len(item.lstrip()) for item in block), default=0)
+        return any(
+            _CALL_ENTRY.fullmatch(item.strip()) is not None
+            for item in block
+            if len(item) - len(item.lstrip()) == base
+        )
+    return False
 
 
 def workflow_call_names(root: Path, internal: Mapping[str, Cited]) -> dict[str, str]:
-    """The workflows that hold a ``workflow_call`` key, by a text scan of the files.
+    """The workflows that hold ``workflow_call`` as a trigger of the top-level ``on:``
+    key, in any form YAML has for it, by a text scan of the files.
 
     This is a different statement of the set from the matrix reader's: it reads the
     text, not the parsed triggers, and leaves out the workflows declared internal.
@@ -1794,21 +2235,20 @@ def workflow_call_names(root: Path, internal: Mapping[str, Cited]) -> dict[str, 
     paths = sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
     for path in paths:
         text = path.read_text(encoding="utf-8")
-        if (
-            re.search(r"^\s*workflow_call\s*:", text, re.MULTILINE)
-            and path.stem not in internal
-        ):
+        if _holds_workflow_call(text) and path.stem not in internal:
             found[path.stem] = f"a workflow_call trigger in {WORKFLOWS_DIR}/{path.name}"
     return found
 
 
-def recipe_marker_names(root: Path, display: Mapping[str, CiSystem]) -> dict[str, str]:
-    """The CI kinds with a recipe whose guide page carries a marker of that kind, by a
-    text scan of the page."""
+def recipe_marker_names(
+    root: Path, display: Mapping[str, CiSystem], no_recipe: Mapping[str, Cited]
+) -> dict[str, str]:
+    """The CI kinds of the display table, except those in ``no_recipe``, whose guide
+    page carries a marker of that kind, by a text scan of the page."""
     found: dict[str, str] = {}
     for kind, system in display.items():
         path = Path(root) / system.guide
-        if not system.recipe or not path.is_file():
+        if kind in no_recipe or not path.is_file():
             continue
         marker = rf"doctest:\s*config\b[^>]*\bkind={re.escape(kind)}(?![\w-])"
         if re.search(marker, path.read_text(encoding="utf-8")):
@@ -1824,16 +2264,18 @@ class _DeployCiCollector:
     def __init__(
         self,
         *,
-        registered: Callable[[], frozenset[str]] | None = None,
+        unpublished: frozenset[str] | None = None,
         registries: Registries | None = None,
         display: Mapping[str, CiSystem] | None = None,
         internal: Mapping[str, Cited] | None = None,
+        no_recipe: Mapping[str, Cited] | None = None,
         root: Path | None = None,
     ) -> None:
-        self._registered = registered or _registered_matrices
+        self._unpublished = unpublished
         self._registries = registries
         self._display = display
         self._internal = internal
+        self._no_recipe = no_recipe
         self._root = root
 
     def collect(self, context: CollectContext) -> Sequence[Matrix]:
@@ -1843,6 +2285,7 @@ class _DeployCiCollector:
                 registries=self._registries,
                 display=self._display,
                 internal=self._internal,
+                no_recipe=self._no_recipe,
             )
         )
 
@@ -1862,49 +2305,43 @@ class _DeployCiCollector:
 
     def _recipe_names(self) -> dict[str, str]:
         display = CI_SYSTEMS if self._display is None else self._display
-        return recipe_marker_names(self._tree(), display)
+        no_recipe = NO_RECIPE if self._no_recipe is None else self._no_recipe
+        return recipe_marker_names(self._tree(), display, no_recipe)
 
     def _tree(self) -> Path:
         return _SCRIPTS.parent if self._root is None else self._root
 
     def second_sources(self) -> Sequence[SecondSource]:
-        """The independent inventories, for each matrix a page of the registry renders.
+        """The independent inventories, for each matrix not listed as unpublished.
 
         A second source compares the committed page with an inventory, and the gate
-        counts a source whose matrix no page renders as a failure. The registry says
-        which pages exist, so until a page names a matrix its source is not offered,
-        and the day a page does, the comparison starts with no edit here.
+        counts a source whose matrix no page renders as a failure. This does not ask
+        the registry which pages exist: the matrices no page renders yet are named in
+        UNPUBLISHED and offered no source, and every other matrix always has one, so
+        removing a published section fails the gate instead of ending the comparison.
         """
-        registered = self._registered()
-        sources = []
-        if SYSTEMS in registered:
-            sources.append(
-                SecondSource(
-                    label="CI systems support matrix",
-                    matrix=SYSTEMS,
-                    header_cell="CI system",
-                    names=self._kind_names,
-                )
-            )
-        if WORKFLOWS in registered:
-            sources.append(
-                SecondSource(
-                    label="Reusable workflows support matrix",
-                    matrix=WORKFLOWS,
-                    header_cell="Workflow",
-                    names=self._workflow_names,
-                )
-            )
-        if RECIPES in registered:
-            sources.append(
-                SecondSource(
-                    label="CI recipes support matrix",
-                    matrix=RECIPES,
-                    header_cell="Recipe",
-                    names=self._recipe_names,
-                )
-            )
-        return sources
+        unpublished = UNPUBLISHED if self._unpublished is None else self._unpublished
+        sources = {
+            SYSTEMS: SecondSource(
+                label="CI systems support matrix",
+                matrix=SYSTEMS,
+                header_cell="CI system",
+                names=self._kind_names,
+            ),
+            WORKFLOWS: SecondSource(
+                label="Reusable workflows support matrix",
+                matrix=WORKFLOWS,
+                header_cell="Workflow",
+                names=self._workflow_names,
+            ),
+            RECIPES: SecondSource(
+                label="CI recipes support matrix",
+                matrix=RECIPES,
+                header_cell="Recipe",
+                names=self._recipe_names,
+            ),
+        }
+        return [source for name, source in sources.items() if name not in unpublished]
 
 
 COLLECTOR = _DeployCiCollector()
