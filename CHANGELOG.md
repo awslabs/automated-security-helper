@@ -111,6 +111,42 @@
   and Bitbucket configuration frameworks, every time it starts, whichever frameworks
   run. Each is now left out of checkov's environment in an offline scan and when its
   framework does not run, and a framework that runs online gets its token as before.
+- **Every child ASH starts is given git's safety settings in its environment.** ASH's own
+  git commands start with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, which
+  outrank the configuration of the repository they run in. The child of every scanner,
+  sandboxed or not, now gets the same two settings and `safe.bareRepository=explicit` as
+  a `GIT_CONFIG_COUNT` block, which git reads at the precedence of `-c`: a `git` a scanner
+  starts runs no fsmonitor command and no hook, and uses a bare repository only when one
+  is named (`--git-dir`, `GIT_DIR`), never one it finds by walking up from its working
+  directory. The three entries follow a `GIT_CONFIG_*` block ASH was started with, so they
+  take precedence over it, and opengrep's `safe.directory` entry comes before them.
+- **A zip delivered over MCP is refused when it holds git's own metadata.**
+  `set_source_zip_finalize` refuses an archive that has a `.git` directory or file at any
+  depth, in any case or in a spelling that opens the same name on macOS or Windows, or an
+  entry below one, with the member named and before anything is extracted. A zip carries
+  source, not a repository: leave `.git` out of the archive (`git archive` writes none), or
+  deliver the repository with `set_source_git`, which clones it on the server.
+- **An HTTP MCP server started with no auth header logs a warning.** `ash mcp
+  --transport streamable-http` and `--transport sse` start and serve as before. When
+  `--auth-header-name` and its value (`--auth-header-value`, or the value read from
+  `--auth-header-value-file` or `--auth-header-value-fd`) are not set, they now log one
+  WARNING, before they serve, that names the address they listen on and the options that
+  turn authentication on: without the header, every client that can reach that address can
+  use every tool. A server with the header set, and the stdio transport, log nothing.
+- **The MCP server bounds all its session workspaces together.** Beside each session's own
+  limits, the server now keeps at most 256 session workspaces under its workspace root, and
+  at most 8 GiB in them together. A session that has no workspace yet is refused while the
+  server holds 256. An upload, a zip extraction or a clone is refused before it writes
+  anything when the workspaces already hold so much that it could take them past 8 GiB (an
+  upload counts as 100 MiB, a clone as 500 MiB, an extraction as the tree it unpacks). A
+  delivery keeps that room until it ends, so deliveries that start at the same moment cannot
+  pass the 8 GiB together: an upload keeps its 100 MiB while its partial archive exists, and
+  a clone or an extraction keeps its room until its tree is in place. A delivery is also
+  refused when the server cannot read its workspace root, or a directory in it, to tell
+  what the workspaces hold. Each refusal has `error_type`
+  `session_workspace_unavailable`, and a refused finalize keeps its uploaded zip and the
+  session's tree, so the same call can be sent again once another session has ended or its
+  workspace has been removed for going unused.
 - **A result that states no finding counts in no figure.** A SARIF result states no
   finding when its kind is `pass`, `notApplicable` or `informational` and nothing in it
   reports a problem: its level is `none` or not stated, and no `issue_severity` it
