@@ -630,6 +630,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         default_factory=dict
     )
 
+    # The ``plugins_used`` entries this scanner put in the settings itself, the
+    # baseline's or the default set (``_plugins_named_by_configuration``). The
+    # entries are kept, not their ``id()`` values, so that an id is not reused
+    # while the record stands.
+    _plugins_filled_here: List[Any] = PrivateAttr(default_factory=list)
+
     def model_post_init(self, context):
         if self.config is None:
             self.config = DetectSecretsScannerConfig()
@@ -1320,10 +1326,17 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 # itself may set follows the tier table in
                 # docs/content/concepts/trust-model.md, which this gate does
                 # not change.
+                #
+                # Whether plugins are named is judged on the plugins the
+                # configuration named, not on the list as it stands: a first
+                # pass over the operator's baseline fills the list with the
+                # baseline's plugins (or the default set), and a later pass over
+                # the same settings read that list as plugins the operator
+                # had named, and reported the baseline it had just applied as
+                # overridden (``_plugins_named_by_configuration``).
                 settings_trusted = self._baseline_settings_trusted()
                 plugins_pinned = (
-                    settings_trusted
-                    and len(self.config.options.scan_settings.plugins_used) > 0
+                    settings_trusted and self._plugins_named_by_configuration()
                 )
                 if not settings_trusted or plugins_pinned:
                     unapplied_baseline_data = baseline_data
@@ -1334,6 +1347,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                             DetectSecretsScanSettingsPluginsUsed(**plugin)
                             for plugin in baseline_data["plugins_used"]
                         ]
+                        self._plugins_filled_here = list(
+                            self.config.options.scan_settings.plugins_used
+                        )
                         loaded_from_baseline.add("plugins_used")
                     # Load filters from baseline (includes should_exclude_file, etc.)
                     # The operator's own filters_used stay, every entry: the
@@ -1447,6 +1463,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 DetectSecretsScanSettingsPluginsUsed(name=plugin_type.__name__)
                 for plugin_type in secret_type_to_class().values()
             ]
+            self._plugins_filled_here = list(
+                self.config.options.scan_settings.plugins_used
+            )
             settings = self.config.options.scan_settings.model_dump(
                 exclude_defaults=True, exclude_none=True, exclude_unset=True
             )
@@ -1456,10 +1475,63 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
 
         if unapplied_baseline_data is not None:
             self._report_baseline_settings_not_applied(
-                unapplied_baseline_data, values, plugins_pinned=plugins_pinned
+                unapplied_baseline_data,
+                values,
+                plugins_pinned=plugins_pinned,
+                plugins_by_operator=(
+                    not plugins_pinned or self._plugins_written_by_operator()
+                ),
             )
 
         return super()._process_config_options()
+
+    def _plugins_named_by_configuration(self) -> bool:
+        """Whether ``scan_settings.plugins_used`` holds a plugin the configuration
+        named, as opposed to none, or only ones this scanner filled in itself.
+
+        A pass over the operator's own baseline fills the list with the
+        baseline's plugins, and a pass with no baseline fills it with the
+        default set (``_plugins_filled_here``). Read from the list as it stands,
+        a second pass over the same settings met those entries and took them for
+        plugins the operator had named, which kept the baseline it had applied
+        on the first pass out of use and reported it as overridden. The entries
+        this scanner made are not the configuration's; any other is.
+        """
+        filled = {id(item) for item in self._plugins_filled_here}
+        return any(
+            id(item) not in filled
+            for item in self.config.options.scan_settings.plugins_used
+        )
+
+    def _plugins_written_by_operator(self) -> bool:
+        """Whether the operator's own configuration names every plugin in
+        ``scan_settings.plugins_used``, as ``operator_wrote_value`` reads it for
+        the other options (the baseline file, a ``file://`` path).
+
+        When a configuration read from the repository's own files supplies the
+        list, the operator did not name those plugins, and the text must not
+        call the list theirs. A question that cannot be answered reads as the
+        operator's: it was their list before this was asked.
+        """
+        from automated_security_helper.config.operator_only_options import (
+            operator_wrote_value,
+        )
+
+        try:
+            return all(
+                operator_wrote_value(
+                    getattr(self.context, "config", None),
+                    "scanner",
+                    "detect-secrets",
+                    ("options", "scan_settings", "plugins_used", "name"),
+                    item.name,
+                    config_from_context=self._config_from_context,
+                )
+                for item in self.config.options.scan_settings.plugins_used
+                if isinstance(item.name, str)
+            )
+        except Exception:
+            return True
 
     def _baseline_settings_trusted(self) -> bool:
         """Whether the baseline in use may set the scan's plugins and filters.
@@ -1478,6 +1550,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         baseline_data: Any,
         values: Collection[str],
         plugins_pinned: bool = False,
+        plugins_by_operator: bool = True,
     ) -> None:
         """Say what the baseline in use lists that the scan does not run as listed.
 
@@ -1517,8 +1590,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         this fires for: a baseline that was not taken as the operator's, and,
         with ``plugins_pinned``, the operator's own baseline whose settings
         were not loaded because ``scan_settings.plugins_used`` names plugins.
-        That one opens by saying the operator's plugin list took precedence,
-        because "was not taken as the operator's" is false of it. What it
+        That one opens by saying the plugin list took precedence, because "was
+        not taken as the operator's" is false of it: the operator's own list
+        when the operator wrote the plugins (``plugins_by_operator``), and "the
+        configuration's" when a configuration read from the repository's files
+        supplied them. What it
         advises follows what differs (``_baseline_settings_advice``). It is
         logged as one line of text, because the names and paths in it are the
         baseline's, and once per scanner: the same text is not logged again
@@ -1539,10 +1615,15 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         needles = self._baseline_redaction_needles(values)
         baseline = Path(self._baseline_file_path()).as_posix()
         if plugins_pinned:
+            whose = (
+                "the operator's own plugin list"
+                if plugins_by_operator
+                else "the configuration's plugin list"
+            )
             lead = (
                 f"The detect-secrets baseline {baseline} is the operator's, but "
-                "its plugins and filters were not applied: the operator's own "
-                "plugin list (scan_settings.plugins_used) took precedence; "
+                f"its plugins and filters were not applied: {whose} "
+                "(scan_settings.plugins_used) took precedence; "
             )
         else:
             lead = (
@@ -1591,6 +1672,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         for sentence in self._baseline_settings_advice(
             filter_entries,
             plugins_pinned=plugins_pinned,
+            plugins_by_operator=plugins_by_operator,
             plugins_differ=plugins_differ,
             exclusions_differ=exclusions_differ,
             verification_differs=verification_differs,
@@ -1616,6 +1698,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         filter_entries: List[Dict[str, Any]],
         *,
         plugins_pinned: bool,
+        plugins_by_operator: bool = True,
         plugins_differ: bool,
         exclusions_differ: bool,
         verification_differs: bool,
@@ -1652,11 +1735,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "scan_settings.plugins_used is empty."
                 )
         if exclusions_differ:
-            keep = (
-                "the plugins you named and the baseline's exclusions"
-                if plugins_pinned
-                else "a baseline's exclusions without naming it"
-            )
+            if not plugins_pinned:
+                keep = "a baseline's exclusions without naming it"
+            elif plugins_by_operator:
+                keep = "the plugins you named and the baseline's exclusions"
+            else:
+                keep = "the configuration's plugins and the baseline's exclusions"
             advice.append(
                 f"To keep {keep}, copy the entries you rely on from its "
                 "filters_used into scan_settings.filters_used; once any filter "
