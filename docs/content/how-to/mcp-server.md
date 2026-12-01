@@ -713,15 +713,16 @@ No list lifts the entries ASH always denies. ASH adds them to every list, with
 that send data off the host, the `sandbox`, `ash_plugin_modules` and `default_scanners`
 sections, and the archive converter's extraction limits.
 
-How a delivered config's suppressions, ignore paths, `sandbox` section and
-`ash_plugin_modules` list are treated depends on the list you wrote, not on the entries ASH
-adds. A list names one of them when it has an entry at it, above it, such as
-`/global_settings/**`, or inside it, such as `/sandbox/mode`. The default entries count when
+How a delivered config's suppressions, ignore paths, exclusions
+(`global_settings.exclusions`), `sandbox` section and `ash_plugin_modules` list are treated
+depends on the list you wrote, not on the entries ASH adds. A list names one of them when
+it has an entry at it, above it, such as `/global_settings/**`, or inside it, such as
+`/sandbox/mode`. The default entries count when
 you write them into your own list. A delivered config is refused when it sets a field your
 list names to any value other than the server's; for `sandbox` and `ash_plugin_modules` that
 includes a tighter one. A field your list does not name keeps the rule it has under the
-default list: delivered suppressions and ignore paths are applied and marked as
-client-supplied, and a delivered `sandbox` section or module list may restrict the server's
+default list: delivered suppressions, ignore paths and exclusions are applied and marked
+as client-supplied, and a delivered `sandbox` section or module list may restrict the server's
 settings but not widen them. Whatever your list says, a delivered config that asks for more
 `sandbox` access or more plugin modules than the server's is refused. The two entries in the
 example above are enough on their own, because a list of your own is added to the default list
