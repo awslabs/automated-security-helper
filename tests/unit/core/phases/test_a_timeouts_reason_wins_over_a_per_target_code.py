@@ -13,8 +13,9 @@ the cause and the accounting as what follows from it. A target that failed for a
 reason of its own (a results file that could not be read) is replaced too: its error
 line stays, and the row's one reason is the timeout's.
 
-Both timeout branches now clear the code the accounting put on the row in this pass,
-and only that code, before they file their own:
+Both timeout branches now clear what the kill left on the row before they file their
+own: the code the accounting put there in this pass, and only that code, and the scan's
+own answer (the paragraph after the two branches):
 
 * the branch for a timeout recorded with its limit, where the scanner cleared its
   kept flag: ``timed_out``, or ``could_not_stop`` when ASH's stop of the tool failed;
@@ -24,6 +25,15 @@ and only that code, before they file their own:
 
 The lines the accounting wrote ("no rule was evaluated against <name>", the
 sentence about a result left out) stay in the row's errors, and no status changes.
+
+A killed tool also leaves its scan's own answer on the row: a scan that returned
+nothing (``no_result``, the commonest ending of a kill) or a result ASH refused to
+grade (``result_ungradable``, ``run_failed``). Both branches replace that reason with
+the timeout's too, so one kill gives one reason however the recorder stored it, and
+the line the scan's answer wrote stays in the row's errors. A scan that returns
+nothing while its flag is kept never reaches the second branch: the executor raises on
+the kept flag before it grades, and the failure handler leads with the flag.
+
 Controls: the same runs without a timeout keep the accounting's reasons, and a row
 that is already ERROR for another cause keeps that cause's reason, which is what
 "only that code" means.
@@ -71,6 +81,9 @@ NOT_STOPPED_NO_LIMIT = f"it timed out{COULD_NOT_STOP_ENDING}"
 
 #: The error line the unevaluated-target accounting writes for target ``a.yaml``.
 UNEVALUATED_LINE = "no rule was evaluated against a.yaml"
+
+#: The error line a scan that returned nothing writes.
+NO_RESULT_LINE = "scripted returned no result on source"
 
 
 class _ScannerConfig(ScannerPluginConfigBase):
@@ -335,6 +348,58 @@ def test_a_kept_timeout_whose_stop_failed_replaces_the_reason_for_a_target(tmp_p
     _assert_lines(row, UNEVALUATED_LINE)
 
 
+# A scan that returned nothing, or a result ASH refused to grade ------------------
+
+
+def test_a_timeout_with_its_limit_replaces_the_reason_for_a_scan_with_no_result(
+    tmp_path,
+):
+    """A killed tool most often makes ``scan()`` return nothing, and the executor files
+    ``no_result`` for that before it reads the timeout. The row said the scan returned
+    no result, which is what the kill left behind, and not that the tool timed out."""
+    row = _row(tmp_path, None, _timed_out())
+
+    _assert_reason(row, ReasonCode.TIMED_OUT, KILLED)
+    # The line that says the scan returned nothing stays beside the timeout's.
+    _assert_lines(row, NO_RESULT_LINE, "timed out after '30' s on source")
+
+
+def test_a_timeout_whose_stop_failed_replaces_the_reason_for_a_scan_with_no_result(
+    tmp_path,
+):
+    row = _row(tmp_path, None, _timed_out(stopped=False))
+
+    _assert_reason(row, ReasonCode.COULD_NOT_STOP, NOT_STOPPED)
+    _assert_lines(row, NO_RESULT_LINE)
+
+
+@pytest.mark.parametrize(
+    ("result", "line"),
+    [
+        pytest.param(
+            {"status": "failed"}, "failed without saying why", id="a failed result"
+        ),
+        pytest.param(
+            {"status": "odd"},
+            "does not say its tool completed",
+            id="an ungradable result",
+        ),
+    ],
+)
+def test_a_kept_timeout_replaces_the_reason_for_a_result_ash_refused_to_grade(
+    tmp_path, result, line
+):
+    """The refusal is what the kill left behind here as it is when the limit is
+    recorded (``test_every_error_path_records_a_reason``): the scan returned the other
+    targets' report, and the timed-out target is why the row is ERROR. The row kept
+    the refusal's reason, so one kill read two ways by how the recorder stored it."""
+    row = _row(tmp_path, result, _unevaluated(), _kept_timeout())
+
+    _assert_reason(row, ReasonCode.TIMED_OUT, KILLED_NO_LIMIT)
+    # The refusal's own line stays beside the accounting's and the timeout's.
+    _assert_lines(row, line, UNEVALUATED_LINE, "timed out on source")
+
+
 # The same runs with no timeout, and the rows the timeout does not take over ------
 
 
@@ -389,16 +454,21 @@ def test_control_a_row_already_error_for_a_stale_database_keeps_that_reason(
     )
 
 
-def test_control_a_result_ash_could_not_grade_keeps_its_reason_under_a_kept_timeout(
+def test_control_a_scan_with_no_result_and_no_timeout_keeps_its_reason(tmp_path):
+    row = _row(tmp_path, None)
+
+    _assert_reason(row, ReasonCode.NO_RESULT, DEFAULT_SENTENCES[ReasonCode.NO_RESULT])
+    _assert_lines(row, NO_RESULT_LINE)
+
+
+def test_control_a_result_ash_could_not_grade_with_no_timeout_keeps_its_reason(
     tmp_path,
 ):
-    """A refusal to grade the result is the row's own cause, filed before the
-    accounting. The kept-flag branch does not take it over, as before."""
-    row = _row(tmp_path, {"status": "odd"}, _unevaluated(), _kept_timeout())
+    row = _row(tmp_path, {"status": "odd"}, _unevaluated())
 
     assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
     assert row.error_reason_code == ReasonCode.RESULT_UNGRADABLE, (
         row.error_reason_code,
         row.error_reason,
     )
-    _assert_lines(row, UNEVALUATED_LINE, "timed out on source")
+    _assert_lines(row, UNEVALUATED_LINE)
