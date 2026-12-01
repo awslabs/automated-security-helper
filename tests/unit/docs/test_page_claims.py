@@ -1202,15 +1202,16 @@ _WHAT_NO_LIST_LIFTS = (
     "and `default_scanners` sections, and the archive converter's extraction limits."
 )
 _WHAT_THE_LIST_DECIDES = (
-    "How a delivered config's suppressions, ignore paths, `sandbox` section and "
-    "`ash_plugin_modules` list are treated depends on the list you wrote, not on the "
-    "entries ASH adds. A list names one of them when it has an entry at it, above it, "
-    "such as `/global_settings/**`, or inside it, such as `/sandbox/mode`. The default "
-    "entries count when you write them into your own list. A delivered config is "
-    "refused when it sets a field your list names to any value other than the "
-    "server's; for `sandbox` and `ash_plugin_modules` that includes a tighter one. A "
-    "field your list does not name keeps the rule it has under the default list: "
-    "delivered suppressions and ignore paths are applied and marked as "
+    "How a delivered config's suppressions, ignore paths, exclusions "
+    "(`global_settings.exclusions`), `sandbox` section and `ash_plugin_modules` list "
+    "are treated depends on the list you wrote, not on the entries ASH adds. A list "
+    "names one of them when it has an entry at it, above it, such as "
+    "`/global_settings/**`, or inside it, such as `/sandbox/mode`. The default entries "
+    "count when you write them into your own list. A delivered config is refused when "
+    "it sets a field your list names to any value other than the server's; for "
+    "`sandbox` and `ash_plugin_modules` that includes a tighter one. A field your list "
+    "does not name keeps the rule it has under the default list: delivered "
+    "suppressions, ignore paths and exclusions are applied and marked as "
     "client-supplied, and a delivered `sandbox` section or module list may restrict "
     "the server's settings but not widen them. Whatever your list says, a delivered "
     "config that asks for more `sandbox` access or more plugin modules than the "
@@ -1233,15 +1234,16 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     ``replace_default_denied_paths`` dropping them, are held by
     tests/unit/config/test_denied_paths_edits.py.
 
-    A delivered config's suppressions, ignore paths, ``sandbox`` and
-    ``ash_plugin_modules`` follow the list as written (``exempt_paths``). The default
-    entries ASH adds name nothing, and an entry written at a field, above it or inside
-    it names it, the default entries among them when the operator writes them into the
-    list. A field no entry names keeps its rule under the default list: its
-    suppressions are applied, and a ``sandbox`` or module request beyond the server's is
-    refused. A field an entry names is refused for any value but the server's, a
-    tighter ``sandbox`` value included. The refusal of more sandbox access or more
-    plugin modules does not depend on the list (``_widenings``, which
+    A delivered config's suppressions, ignore paths, exclusions
+    (``global_settings.exclusions``), ``sandbox`` and ``ash_plugin_modules`` follow the
+    list as written (``exempt_paths``). The default entries ASH adds name nothing, and
+    an entry written at a field, above it or inside it names it, the default entries
+    among them when the operator writes them into the list. A field no entry names
+    keeps its rule under the default list: its suppressions, ignore paths and
+    exclusions are applied and marked, and a ``sandbox`` or module request beyond the
+    server's is refused. A field an entry names is refused for any value but the
+    server's, a tighter ``sandbox`` value included. The refusal of more sandbox access
+    or more plugin modules does not depend on the list (``_widenings``, which
     ``client_file_denials`` always runs).
     """
     from pydantic import ValidationError
@@ -1304,7 +1306,7 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
             semgrep, **overrides
         )
 
-    # What a delivered config's four fields follow is the list as written.
+    # What a delivered config's five fields follow is the list as written.
     every = set(ccp.RESTRICT_ONLY_PATHS + ccp.SUPPRESSION_PATHS)
     assert set(ccp.exempt_paths(adding)) == every
     assert set(ccp.exempt_paths(replacing)) == every
@@ -1338,6 +1340,25 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
         for key in refused_for(suppression, **recipe)
     )
 
+    # Delivered exclusions follow the list the same way: the recipe's two entries do
+    # not name them, so they stay applied, and an entry that does refuses them.
+    exclusion = {
+        "global_settings": {
+            "exclusions": [{"rule_id": "B101", "path": "tests/", "reason": "x"}]
+        }
+    }
+    exclusion_paths = {"/global_settings/exclusions", "/global_settings/exclusions/**"}
+    assert exclusion_paths <= set(exempt)
+    assert refused_for(exclusion) == []
+    assert refused_for(exclusion, **added) == []
+    assert refused_for(exclusion, **recipe) == []
+    assert any(
+        key.startswith("global_settings.exclusions")
+        for key in refused_for(
+            exclusion, denied_paths=["/global_settings/exclusions/**"]
+        )
+    )
+
     # A request beyond the server's sandbox or modules is refused whatever the list
     # says, and a tighter sandbox is refused only where the list names the field.
     widening = {"sandbox": {"extra_read_paths": ["/etc"]}}
@@ -1352,19 +1373,109 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     assert "sandbox.network_scanners" in refused_for(tighter, denied_paths=["/sandbox"])
 
 
+_A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED = (
+    "Sandbox settings and plugin modules may restrict the server's own but not widen "
+    "them: a delivered file whose own `sandbox` section gives a scanner a network the "
+    "server's config does not, or lists an `extra_read_paths`, `read_path_scanners`, "
+    "`env_scanners` or `environment` entry that the server's config lacks, or sets a "
+    "sandbox mode other than the server's when the server's mode is not `off`, or "
+    "whose own `ash_plugin_modules` list loads a module the table above keeps out, is "
+    "refused the same way. A repository file that asks for the same things is not "
+    "refused: ASH drops them, logs a warning that names the file, and runs the scan."
+)
+_THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE = (
+    "Under the MCP server's default policy, a delivered file whose own `sandbox` "
+    "section gives a scanner a network the server's settings do not, or lists an "
+    "`extra_read_paths`, `read_path_scanners`, `env_scanners` or `environment` entry "
+    "that the server's settings lack, or changes a sandbox mode other than `off` that "
+    "the server sets, is refused instead (What a delivered config cannot set)."
+)
+
+
 @pytest.mark.unit
-def test_a_delivered_config_may_still_disable_scanners_switch_reporters_and_raise_thresholds(
+def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_dropped(
+    tmp_path: Path,
+) -> None:
+    """trust-model.md (When a lower tier sets something it may not) and sandbox.md
+    (Grants, and who may make them).
+
+    ``client_file_denials`` always runs the restrict-only check (``_widenings``). A
+    delivered file whose own ``sandbox`` section asks for any of the five grants
+    beyond the server's, or for a sandbox mode other than the server's when that mode
+    is not ``off``, or whose ``ash_plugin_modules`` list names a module the trust
+    checks keep out, is refused with the setting named. None of these is dropped from
+    it. The server here sets a sandbox mode and a ``network_scanners`` list of its
+    own, so every request below is beyond its settings. The controls are a request for
+    no more than the server gives and a file that asks for nothing.
+
+    A repository file that asks for the same things is not refused: ASH drops the
+    grants and the modules, logs a warning that names the file, and runs the scan.
+    That half is held by test_the_dropped_grants_warning_reads_as_the_pages_quote,
+    test_a_config_in_any_checkout_cannot_grant_and_the_warning_names_it, and the
+    plugin-modules case of
+    test_every_warning_that_ignores_a_repository_setting_says_how_to_keep_it.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+
+    assert_on_page(TRUST_MODEL, _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED)
+    assert_on_page(SANDBOX, _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE)
+
+    rules = ccp.rules_from(
+        AshConfig.model_validate(
+            {"sandbox": {"mode": "auto", "network_scanners": ["bandit"]}}
+        )
+    )
+
+    def refused_for(document: Dict[str, Any]) -> List[str]:
+        """The fields a delivered ``document`` is refused for."""
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    asked_for = {
+        "sandbox.network_scanners": {"sandbox": {"network_scanners": ["checkov"]}},
+        "sandbox.extra_read_paths": {"sandbox": {"extra_read_paths": ["/etc"]}},
+        "sandbox.read_path_scanners": {"sandbox": {"read_path_scanners": ["bandit"]}},
+        "sandbox.env_scanners": {"sandbox": {"env_scanners": ["bandit"]}},
+        "sandbox.environment": {"sandbox": {"environment": ["EXAMPLE_NAME"]}},
+        "sandbox.mode": {"sandbox": {"mode": "bwrap"}},
+        "ash_plugin_modules": {"ash_plugin_modules": ["no_such_mod_9q"]},
+    }
+    for field, document in asked_for.items():
+        assert refused_for(document) == [field], field
+
+    # The controls: no more than the server gives, and nothing asked for.
+    assert refused_for({"sandbox": {"network_scanners": []}}) == []
+    assert refused_for({"sandbox": {"network_scanners": ["bandit"]}}) == []
+    assert refused_for({"project_name": "delivered"}) == []
+
+
+@pytest.mark.unit
+def test_a_delivered_config_may_still_disable_a_local_scanner_switch_reporters_and_raise_thresholds(
     mcp_workspace_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """trust-model.md (When a lower tier sets something it may not), and mcp-server.md
     (What a delivered config cannot set).
 
     A tree under the MCP workspace root resolves with these settings, as a CLI scan of
-    it would, and each takes effect: a scanner off with a higher threshold, a higher
-    global threshold, the local reporters ``html``, ``sarif`` and ``yaml`` switched, and
-    ``github-ghas``'s ``exclude_suppressed`` turned off. ``gitlab-sast``'s
-    ``exclude_suppressed`` is the local option the page excepts, and turning it on
-    refuses the file, as turning ``cloudwatch-logs`` on does.
+    it would, and each takes effect: ``bandit``, a local scanner (one that sends no
+    data off the host, so its section is not always denied), off with a higher
+    threshold, a higher global threshold, the local reporters ``html``, ``sarif`` and
+    ``yaml`` switched, and ``github-ghas``'s ``exclude_suppressed`` turned off.
+    ``gitlab-sast``'s ``exclude_suppressed`` is the local option the page excepts, and
+    turning it on refuses the file, as turning ``cloudwatch-logs`` on does.
+
+    A scanner that sends data off the host cannot be disabled. Its whole section,
+    ``enabled`` included, is in ``ALWAYS_DENIED_PATHS``, so a delivered
+    ``enabled: false`` is refused wherever the server's own value is ``true``. That is
+    written below for each such scanner the default config turns on; the writes of
+    test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists put the opposite
+    of the server's value into every one of them on every platform.
 
     An off-host reporter's ``enabled: false`` is accepted and changes nothing: each of
     the four runs as the server's config says, or by its own default where that config
@@ -1374,13 +1485,15 @@ def test_a_delivered_config_may_still_disable_scanners_switch_reporters_and_rais
     """
     assert_on_page(
         TRUST_MODEL,
-        "Under the default policy a delivered config can still disable scanners, turn the "
-        "reporters that write only local files on or off and set their options, apart from "
-        "`gitlab-sast`'s `exclude_suppressed`, and raise severity thresholds. It cannot "
-        "turn a reporter that sends findings off the host on or off: its `enabled: false` "
-        "for one of them is not refused, but it has no effect, and each runs as the "
-        "server's config says, or by the reporter's own default where that config sets "
-        "nothing.",
+        "Under the default policy a delivered config can still disable the scanners that "
+        "do not send data off the host, turn the reporters that write only local files "
+        "on or off and set their options, apart from `gitlab-sast`'s "
+        "`exclude_suppressed`, and raise severity thresholds. It cannot disable a "
+        "scanner that sends data off the host, because the default list denies the whole "
+        "section of each, `enabled` included. It cannot turn a reporter that sends "
+        "findings off the host on or off: its `enabled: false` for one of them is not "
+        "refused, but it has no effect, and each runs as the server's config says, or "
+        "by the reporter's own default where that config sets nothing.",
     )
     assert_on_page(
         TRUST_MODEL,
@@ -1450,6 +1563,29 @@ def test_a_delivered_config_may_still_disable_scanners_switch_reporters_and_rais
         )
         with pytest.raises(ASHConfigFieldDeniedError, match=match):
             resolve_config(source_dir=refused)
+
+    from automated_security_helper.config.client_config_policy import (
+        client_file_denials,
+        rules_from,
+    )
+
+    trusted = get_default_config()
+    rules = rules_from(trusted)
+    delivered = mcp_workspace_root / "disabling" / "source" / ".ash.yaml"
+    switched_on = []
+    for name in _OFF_HOST_SCANNERS:
+        section = trusted.get_plugin_config("scanner", name)
+        if not (isinstance(section, dict) and section.get("enabled") is True):
+            continue
+        switched_on.append(name)
+        assert client_file_denials(
+            {delivered: _document_setting(f"/scanners/{name}/enabled", False)},
+            rules,
+            scanned_root=delivered.parent,
+        ), f"a delivered enabled: false for {name} is not refused"
+    assert switched_on, (
+        "the default config turns on no scanner that sends data off the host"
+    )
 
     own_default = {
         name: model.model_fields["enabled"].default
