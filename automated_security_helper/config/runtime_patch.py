@@ -66,7 +66,6 @@ from automated_security_helper.config.ash_config import (
     ALWAYS_DENIED_PATHS,
     AshConfig,
     RuntimeOverridesConfig,
-    list_made_of,
     plugin_key_lookup_names,
     reduced_plugin_name,
 )
@@ -1807,17 +1806,22 @@ class _ReferencesThroughPatch:
 
     A list a field made of one reference's text (``output_formats: ${VAR}``)
     has its rewrite at the list's own place, where the dump holds a list and no
-    string a token could stand in for. It is followed by that place
-    (``_lists``) in both trackers, as a set member is by its container: an op
-    that writes at or above the list drops the rewrite, and ``references_in``
-    leaves its reference out, so the list is the client's text from then on. An
-    ``add`` at a list index inserts and writes over nothing, so a place at or
-    below that entry moves to the next index with it. An op at one of the list's
-    entries, an append included, is refused (``refuse_a_write_over``): every
-    entry is part of the value. Kept whatever an op wrote, the rewrite was
-    recorded as the reference only while the client's list still started with
-    the variable's names, so a test op refused a right guess and bound a wrong
-    one.
+    string a token could stand in for. A place counts as one by the shape the
+    dump holds there, a list or a tuple, and never by what the list holds: the
+    variable's value is not read, so a list a later file wrote over a base's
+    reference (the configuration keeps that reference among its reads) is
+    followed as one that starts with the variable's names is. It is followed by
+    that place (``_lists``) in both trackers, as a set member is by its
+    container: an op that writes at or above the list drops the rewrite, and
+    ``references_in`` leaves its reference out, so the list is the client's text
+    from then on. An ``add`` at a list index inserts and writes over nothing, so
+    a place at or below that entry moves to the next index with it. An op at one
+    of the list's entries, an append included, is refused
+    (``refuse_a_write_over``) where the strict tracker holds the list as the
+    reference's value: every entry is part of the value. Kept whatever an op
+    wrote, the rewrite was recorded as the reference only while the client's list
+    still started with the variable's names, so a test op refused a right guess
+    and bound a wrong one.
 
     ``items`` are the rewrites to follow where they are not the base's own
     (``references_in`` follows the configuration's references this way), and
@@ -1899,7 +1903,7 @@ class _ReferencesThroughPatch:
                     self._tokens[token] = ident
                 elif _holds_a_typed_value(container, at[-1]):
                     self._typed.append(tuple(str(part) for part in at))
-                elif _holds_a_list_made_of(rewrite.resolved, container, at[-1]):
+                elif _holds_a_list(container, at[-1]):
                     self._lists.add(ident)
             elif rewrite.kind == "key":
                 holder = _node_at(self._shadow, at)
@@ -2509,22 +2513,28 @@ def _holds_text(container: Any, segment: Any) -> bool:
     return False
 
 
-def _holds_a_list_made_of(text: Any, container: Any, segment: Any) -> bool:
-    """Whether ``container[segment]`` is a list a field made of the one string
-    ``text`` (``output_formats: ${VAR}``): it starts with the names the field
-    splits ``text`` into (``ash_config.list_made_of``), the test the record and
-    a session copy read such a list by."""
+def _holds_a_list(container: Any, segment: Any) -> bool:
+    """Whether ``container[segment]`` is a list or a tuple: the place a field
+    that made a list of one string (``output_formats: ${VAR}``) holds where its
+    rewrite names a string.
+
+    Read from the shape alone and never from what the list holds. The record and
+    a session copy read such a list by its value, as the reference while it
+    starts with the names the field splits the text into
+    (``ash_config.list_made_of``). A list the base holds that the variable's text
+    did not make (a later file's, a replacing override's) was not followed when it
+    was judged by that test, so a client's op that wrote the list left its
+    reference standing for any consumer that reads it: a writer that reads a list
+    by its value writes the reference for a client's list that is the variable's
+    names and the client's own names for any other, which tells a right guess
+    from a wrong one."""
     if isinstance(container, dict):
         held = container.get(segment)
     elif isinstance(container, list) and isinstance(segment, int):
         held = container[segment] if 0 <= segment < len(container) else None
     else:
         return False
-    return (
-        isinstance(text, str)
-        and isinstance(held, (list, tuple))
-        and bool(list_made_of(text, held))
-    )
+    return isinstance(held, (list, tuple))
 
 
 def _escape_pointer_segment(key: str) -> str:
