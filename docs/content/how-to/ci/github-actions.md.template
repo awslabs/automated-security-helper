@@ -234,6 +234,13 @@ and `--config` when a config is set; `--verbose` unless `verbose` is `false`;
 which names the directory instead. It scans that directory as `ash scan fs <directory>`
 does.
 
+<!-- release: since 3.9.0 -->
+When `ash-args` names a clone or a container image with `--source-git`, `--image`,
+`--image-archive` or `--image-layout`, that is what the scan reads in place of a directory,
+so the step passes no directory and gives `ash scan fs` those options as written. A
+`--source-dir` in the same `ash-args` keeps the directory, and ASH refuses the pair by name.
+
+<!-- release: end -->
 After the scan, whether it passed or failed, the scan job appends `ash.summary.md` to the
 job summary and uploads the artifact `ash_output`, kept for 7 days. The artifact holds
 `reports/` and `ash_aggregated_results.json` from the output directory, and the same two

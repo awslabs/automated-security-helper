@@ -153,7 +153,7 @@ on:
         default: true
         type: boolean
       ash-args:
-        description: "Additional options for ash scan, passed after this workflow's own, one line split on whitespace. Options and their values only: the job fails on any other word, such as an ash subcommand (scan, report and the others) after a flag, or on --, since click would run that subcommand without this workflow's options. A value may name a subcommand (--phases scan, --config config)."
+        description: "Additional options for ash scan, passed after this workflow's own, one line split on whitespace. Options and their values only: the job fails on any other word, such as an ash subcommand (scan, report and the others) after a flag, or on --, since click would run that subcommand without this workflow's options. A value may name a subcommand (--phases scan, --config config). The job also fails on --cli-json-input in either spelling: write its options as words. It fails on an option that takes a value and has none."
         required: false
         default: ""
         type: string
@@ -1442,8 +1442,12 @@ jobs:
                   parse_toml = tomllib.loads
               except ModuleNotFoundError:
                   # tomllib is standard library from Python 3.11, and the python-version
-                  # input accepts 3.10. There ASH reads TOML with the `toml` package it
-                  # declares as a dependency, which the uv environment above installs.
+                  # input accepts 3.10. There ASH reads TOML with tomli, which it declares
+                  # as a dependency for Python before 3.11, so the uv environment above
+                  # installs it and the import above finds it. `toml` is only a
+                  # development dependency of this ASH, which that environment does not
+                  # install: the import below finds it only in an ASH revision that
+                  # declares it.
                   import toml
 
                   parse_toml = toml.loads
@@ -2237,97 +2241,69 @@ jobs:
           source_dir_named=""
           passed_args=()
           # The same words as passed_args holds, for the ASH that has the subject of
-          # what ash-args names to scan: see "The subject" below. The options that
-          # name it are taken out or spelled as that subject spells them, what they
-          # name is in routed_operands in the order it was written, and
-          # routed_subject is that subject. routed_mixed is set when the caller names
-          # things of two subjects, which no scan has. routed_names holds the options
-          # that name the thing to scan, as opposed to qualifying it, and
-          # routed_twice is set when a workspace or a clone is named by the same
-          # option twice.
+          # what ash-args names to scan: see "The subject" below. The option that
+          # names it is taken out or spelled as that subject spells it, what it names
+          # is in routed_operands, and routed_subject is that subject. The subject is
+          # the workspace, the one thing ash-args names that `ash scan fs` does not
+          # scan. For a clone or an image it is `fs` itself, given no directory: see
+          # "What ash-args names instead of the directory" below.
           routed_args=()
           routed_operands=()
           routed_subject=""
-          routed_mixed=""
-          routed_names=""
-          routed_twice=""
-          # Notes that an option names a subject, and whether it is the one an earlier
-          # option named.
-          note_subject() {
-            if [ -z "${routed_subject}" ]; then
-              routed_subject="$1"
-            elif [ "${routed_subject}" != "$1" ]; then
-              routed_mixed=yes
-            fi
-          }
-          # Notes an option that names the thing to scan. $1 is the option, and $2 is
-          # "one" for a subject that takes a single thing, a workspace file or a clone
-          # URL: a second option of that name names a second one, which the subject
-          # cannot take, where click keeps the last value on the other spellings, so
-          # routed_twice is set. An image option may come more than once, as ASH's may.
-          note_name() {
-            if [ "$2" = one ] && [[ " ${routed_names} " == *" $1 "* ]]; then
-              routed_twice=yes
-            fi
-            routed_names="${routed_names:+${routed_names} }$1"
-          }
-          # Files an option that names what to scan, or qualifies it, for the subject
-          # that scans it. $1 is the option and $2 its value. What names the thing
-          # becomes an operand of the subject, and what qualifies it follows, spelled
+          # Where the words that name or qualify a workspace stand in ash-args, by
+          # position: the first --workspace, a second one, and the first
+          # --workspace-config. The refusals after the loop name them.
+          workspace_at=""
+          workspace_again_at=""
+          workspace_config_at=""
+          # Set when ash-args names a clone or an image: --source-git, --image,
+          # --image-archive or --image-layout.
+          other_source_named=""
+          # Files an option that names a workspace or qualifies one, for the subject
+          # that scans it, and notes an option that names a clone or an image. $1 is
+          # the option, $2 its value and $3 the position of its word. The workspace
+          # becomes the operand of its subject, and its policy file follows it, spelled
           # as that subject spells it. The status is 1 for any other option, which the
           # loop files as it was written. It is 1 as well for an empty value
-          # (--image=), and for an image reference or a clone URL that starts with a
-          # dash: as an operand of the subject it would be read as an option, where
-          # as the value of the option it is a word, so the option stays as written
-          # and ASH refuses the value. A workspace file that starts with a dash is
-          # given as ./NAME, as a directory is, so it is not read as an option. The
-          # options that name the thing are --workspace, --image, the options that
-          # give an image as an archive or a layout, and --source-git. The ones that
-          # only qualify it (--workspace-config, --git-ref, --git-depth) name
-          # nothing, so they alone route nothing.
+          # (--workspace=), and for the options that name a clone or an image, which
+          # are only noted: no ASH has a subject for them, so they stay on `ash scan
+          # fs` as written. A workspace file that starts with a dash is given as
+          # ./NAME, as a directory is, so it is not read as an option.
           route_option() {
+            case "$1" in
+              --image | --image-archive | --image-layout | --source-git)
+                other_source_named=yes
+                return 1
+                ;;
+            esac
             [ -n "$2" ] || return 1
             case "$1" in
               --workspace)
-                note_subject workspace
-                note_name "$1" one
+                routed_subject=workspace
+                if [ -z "${workspace_at}" ]; then
+                  workspace_at="$3"
+                elif [ -z "${workspace_again_at}" ]; then
+                  workspace_again_at="$3"
+                fi
                 case "$2" in
                   -*) routed_operands+=("./$2") ;;
                   *) routed_operands+=("$2") ;;
                 esac
                 ;;
               --workspace-config)
-                note_subject workspace
-                routed_args+=("$1" "$2")
-                ;;
-              --image)
-                case "$2" in -*) return 1 ;; esac
-                note_subject image
-                note_name "$1" many
-                routed_operands+=("$2")
-                ;;
-              --image-archive)
-                note_subject image
-                note_name "$1" many
-                routed_args+=(--archive "$2")
-                ;;
-              --image-layout)
-                note_subject image
-                note_name "$1" many
-                routed_args+=(--layout "$2")
-                ;;
-              --source-git)
-                case "$2" in -*) return 1 ;; esac
-                note_subject git
-                note_name "$1" one
-                routed_operands+=("$2")
-                ;;
-              --git-ref | --git-depth)
-                note_subject git
+                routed_subject=workspace
+                workspace_config_at="${workspace_config_at:-$3}"
                 routed_args+=("$1" "$2")
                 ;;
               *) return 1 ;;
             esac
+          }
+          # The refusal of a --source-dir that names no directory: the last word of
+          # ash-args, or one with nothing after its equals sign. $1 is the position of
+          # the word.
+          refuse_an_empty_source_dir() {
+            echo "::error::ash-args word $(one_line "$1") is --source-dir with no directory after it, so it names nothing to scan. Write the directory as the next word (--source-dir services/api) or after an equals sign (--source-dir=services/api)."
+            exit 1
           }
           # The end of what a failed probe printed: its last 20 lines, a line at a
           # time through one_line, so no line of it is read as a workflow command.
@@ -2348,7 +2324,7 @@ jobs:
                 if [ "${takes_value}" = "yes" ]; then
                   routed_args+=("${word}")
                 else
-                  route_option "${takes_value}" "${word}" || routed_args+=("${takes_value}" "${word}")
+                  route_option "${takes_value}" "${word}" "$((position - 1))" || routed_args+=("${takes_value}" "${word}")
                 fi
               fi
               takes_value=""
@@ -2365,11 +2341,14 @@ jobs:
                 ;;
               --source-dir=*)
                 scan_dir="${word#--source-dir=}"
+                if [ -z "${scan_dir}" ]; then
+                  refuse_an_empty_source_dir "${position}"
+                fi
                 source_dir_named=yes
                 continue
                 ;;
               --*=*)
-                route_option "${word%%=*}" "${word#*=}" || routed_args+=("${word}")
+                route_option "${word%%=*}" "${word#*=}" "${position}" || routed_args+=("${word}")
                 ;;
               --*)
                 if [[ " ${ASH_VALUE_OPTIONS} " == *" ${word} "* ]]; then
@@ -2406,10 +2385,26 @@ jobs:
           # --config-overrides, and ASH would then refuse the word after it, a config
           # override, for the wrong reason.
           if [ "${takes_value}" = "--source-dir" ]; then
-            echo "::error::ash-args word $(one_line "${position}") is --source-dir with no directory after it, so it names nothing to scan. Write the directory as the next word (--source-dir services/api) or after an equals sign (--source-dir=services/api)."
-            exit 1
+            refuse_an_empty_source_dir "${position}"
           elif [ -n "${takes_value}" ]; then
             echo "::error::ash-args word $(one_line "${position}") is an option that takes a value, with no word after it: ASH would refuse it, or read the next option this workflow adds as its value. Write the value as the next word, or after an equals sign."
+            exit 1
+          fi
+          # A workspace that no scan can take is refused here as well, by position,
+          # before any probe. ASH refuses each of these however this step runs the
+          # scan: `ash scan fs` has neither --workspace nor --workspace-config, and
+          # for an ASH older than 3.9 the scan below carries this step's own
+          # --source-dir, which that ASH refuses beside --workspace, and it takes
+          # --workspace-config only with a workspace. Left to ASH, each would end the
+          # step only after the first probe and a --reinstall.
+          if [ -n "${workspace_again_at}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_again_at}") is --workspace for the second time. A scan takes one workspace, so name it once."
+            exit 1
+          elif [ -n "${workspace_at}" ] && [ -n "${source_dir_named}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_at}") is --workspace, named beside --source-dir. A workspace scan reads the directory that holds the workspace file, and ASH refuses a --source-dir with it. Name one of the two."
+            exit 1
+          elif [ -z "${workspace_at}" ] && [ -n "${workspace_config_at}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_config_at}") is --workspace-config with no --workspace. The policy file applies to a workspace scan, and ASH refuses it otherwise. Add --workspace FILE, or leave the option out."
             exit 1
           fi
           betterleaks_args=()
@@ -2463,28 +2458,31 @@ jobs:
           # spellings. On the new one a name that starts with a dash is given as
           # ./NAME, the same directory, so it is not read as an option.
           #
-          # The subject. `ash scan fs` scans the directory it is given, so it
-          # refuses what ash-args names to scan instead: --workspace, --image,
-          # --source-git, and the options that qualify them. An ASH that has the
-          # subject of that thing takes them on a command line of its own, with the
-          # workflow's options and the rest of ash-args: `ash scan workspace FILE`,
-          # `ash scan image REF` and `ash scan git URL`. So when ash-args has one
-          # named thing to scan, of one subject, and no directory with --source-dir,
-          # this ASH is asked about that subject as it was asked about `fs`, and only
-          # an answer sends the options there: a help that names the subject does,
-          # and one that does not, or the usage error that refuses the subject,
-          # leaves ash-args on `ash scan fs` as it was written, where `fs` refuses
-          # what it has no option for and names it. A probe that fails any other way
-          # ends the step with status 70, as the first one does. An ASH that has no
-          # `fs` has none of these subjects either and is not asked. Nothing is
-          # routed when no option names a thing (--workspace-config, --git-ref and
-          # --git-depth only qualify one, so they alone name nothing to scan), when
-          # a workspace or a clone is named twice, which its subject takes once, or
-          # when things of two subjects are named: no scan has two, and the options
-          # stay as written for ASH to refuse. route_option above holds the words
-          # each subject reads. An ASH may have `fs` and `workspace` and not `image`
-          # or `git`; the probe says so, and --image stays on `ash scan fs` as
-          # written.
+          # What ash-args names instead of the directory. `ash scan fs` scans a clone
+          # or an image in place of a directory: --source-git, --image,
+          # --image-archive and --image-layout. Beside a directory it refuses them
+          # ("--source-git cannot be combined with the PATH argument"), so when
+          # ash-args names one and no directory with --source-dir, `fs` is given no
+          # directory and ash-args as it was written, as ./ash does for the scan it
+          # starts. With a --source-dir as well the directory stays, and ASH refuses
+          # the pair by name; the step says so on stderr. No ASH has an `ash scan
+          # image` or an `ash scan git` yet, so the step sends these options to no
+          # subject of their own and asks the ASH nothing about one.
+          #
+          # The subject. A workspace is the one thing ash-args names that `fs` does
+          # not scan, and an ASH that has the `workspace` subject takes it on a
+          # command line of its own, with the workflow's options and the rest of
+          # ash-args: `ash scan workspace FILE`. So when ash-args has one
+          # --workspace, and no clone or image, this ASH is asked about that subject
+          # as it was asked about `fs`, and only an answer sends the options there: a
+          # help that names the subject does, and one that does not, or the usage
+          # error that refuses the subject, leaves ash-args on `ash scan fs` as it
+          # was written, where `fs` refuses what it has no option for and names it. A
+          # probe that fails any other way ends the step with status 70, as the first
+          # one does. An ASH that has no `fs` has no `workspace` either and is not
+          # asked. A workspace named beside a clone or an image stays on `fs` as
+          # written, for ASH to refuse: no scan has both, and the step says so on
+          # stderr. route_option above holds the words the subject reads.
           #
           # The config the probes name. A probe starts in RUNNER_TEMP, and the scan
           # in the checkout, so a config written relative to the checkout (`config:
@@ -2522,7 +2520,18 @@ jobs:
               exit 70
               ;;
           esac
-          if [ "${scan_form}" = fs ] && [ -n "${routed_names}" ] && [ -z "${routed_twice}" ] && [ -z "${routed_mixed}" ] && [ -z "${source_dir_named}" ]; then
+          if [ "${scan_form}" = fs ] && [ -n "${other_source_named}" ] && [ -z "${source_dir_named}" ]; then
+            scan_form=routed
+            routed_subject=fs
+            routed_operands=()
+            routed_args=("${passed_args[@]}")
+            echo "ash: scanning with 'ash scan fs' and no directory: ash-args names a clone or an image, which ASH scans in place of a directory" >&2
+            if [ -n "${workspace_at}" ]; then
+              echo "ash: scanning with 'ash scan fs' and ash-args as written: it names a workspace and a clone or an image, and no scan has both" >&2
+            fi
+          elif [ "${scan_form}" = fs ] && [ -n "${other_source_named}" ]; then
+            echo "ash: scanning with 'ash scan fs' and the directory ash-args names: it names a clone or an image as well, which ASH refuses beside a directory" >&2
+          elif [ "${scan_form}" = fs ] && [ -n "${workspace_at}" ]; then
             subject_help_status=0
             subject_help="$(cd "${RUNNER_TEMP}" && NO_COLOR=1 ${probe_config:+env ASH_CONFIG="${probe_config}"} uvx --from "${ASH_UVX_SOURCE}" ash scan "${routed_subject}" ${probe_config:+--config "${probe_config}"} --help 2>&1)" || subject_help_status=$?
             case "${subject_help_status}:${subject_help}" in
