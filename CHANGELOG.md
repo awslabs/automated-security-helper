@@ -464,10 +464,12 @@
   workspace options, which `workspace` takes. `ash scan --help` shows the help of the
   form with no subject, which takes every option the scan took and ends with the list of
   subjects. The `--generate-cli-skeleton` template of each subject, and the valid keys its
-  refusal of an unknown `--cli-json-input` key lists, leave out the deprecated
-  `source_dir` and `scanners` keys; a `--cli-json-input` document that names either is
-  still read and prints its deprecation line, and the form with no subject keeps them in
-  both.
+  refusal of an unknown `--cli-json-input` key lists, leave out the deprecated keys the
+  subject takes, `source_dir` and `scanners` on `fs` and `scanners` on `workspace`, and
+  the form with no subject keeps them in both. A `--cli-json-input` document that names
+  one of them is still read and prints its deprecation line. `workspace` takes no
+  `source_dir`: a document that names it is refused as an unknown key (exit code 5), as
+  `--source-dir` is on its command line.
 - **`ash scan workspace FILE` scans the projects of a `.code-workspace` file.** It takes
   `--workspace-config`, `--allow-missing-projects` and `--dry-run` beside the options
   every scan takes, and `--changed-files-only` and `--base-ref` (`ASH_CHANGED_FILES_ONLY`

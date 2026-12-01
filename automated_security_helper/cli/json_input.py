@@ -275,8 +275,9 @@ def build_skeleton(command: Any, ctx: Context) -> dict[str, Any]:
     default on every run of the unedited skeleton. The variable keeps its say
     until the key is filled in.
 
-    The command's ``skeleton_omits`` are not listed. A document that names one
-    is still read: the template leaves it out, the parameter is not refused.
+    The command's ``skeleton_omits`` are not listed. A document that names one the
+    command takes is still read: the template leaves it out, the parameter is not
+    refused. One the command does not take is refused as an unknown key.
     """
     omitted: frozenset[str] = getattr(command, "skeleton_omits", frozenset())
     skeleton: dict[str, Any] = {}
@@ -531,11 +532,13 @@ def _validated_values(
                     "any document is opened. Put the flag on the command line.",
                     ctx,
                 )
-            # The command's skeleton_omits are deprecated parameters. A document that
-            # names one is still read, but the keys offered here leave them out, as the
-            # skeleton does, so a key picked from this list never prints a deprecation
-            # line (utils/unknown_keys.py leaves a deprecated alias out of the accepted
-            # keys it lists for a config the same way).
+            # The command's skeleton_omits name deprecated parameters. A document that
+            # names one the command takes is still read, but the keys offered here
+            # leave them out, as the skeleton does, so a key picked from this list
+            # never prints a deprecation line (utils/unknown_keys.py leaves a
+            # deprecated alias out of the accepted keys it lists for a config the same
+            # way). A document that names one the command does not take is refused
+            # here, as one with any other unknown key is.
             omitted = getattr(command, "skeleton_omits", frozenset())
             valid = ", ".join(
                 p.name for p in params if p.name and p.name not in omitted
@@ -642,7 +645,8 @@ class CliJsonInputCommand(TyperCommand):
     #: Names of parameters the skeleton does not list although a document may still
     #: set them: the deprecated ones. A subclass names them; ``--help`` still shows each
     #: parameter. The keys a refused document is told are valid leave them out too, as
-    #: the skeleton does, and a document that names one is still read.
+    #: the skeleton does, and a document that names one the command takes is still
+    #: read. A name here the command does not take is refused as an unknown key.
     skeleton_omits: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:

@@ -27,11 +27,13 @@ extracts the archive and hands the engine the extracted directory as the one to 
 so the engine and the forms that share it know nothing of archives, and the module
 that reads the zip (``utils/source_archive``) is imported only when one is given.
 
-The skeleton of a subject (``--generate-cli-skeleton``) leaves out the deprecated keys,
-``source_dir`` and ``scanners``, while a ``--cli-json-input`` document that names one is
-still read, so a document written by filling in the skeleton prints no deprecation line.
-The keys a refusal lists as valid leave them out too, so a key picked from that list
-prints none either.
+The skeleton of a subject (``--generate-cli-skeleton``) leaves out the deprecated keys
+it takes, ``source_dir`` and ``scanners`` on ``fs`` and ``scanners`` on ``workspace``,
+so a document written by filling in the skeleton prints no deprecation line, while a
+``--cli-json-input`` document that names one of them is still read. ``workspace`` takes
+no ``source_dir``: a document that names it is refused as an unknown key, as
+``--source-dir`` is on its command line. The keys a refusal lists as valid leave the
+deprecated keys out too, so a key picked from that list prints none either.
 """
 
 from __future__ import annotations
@@ -116,8 +118,10 @@ OTHER_SUBJECT_OPTIONS = (
     "git_ref",
     "git_depth",
 )
-#: The deprecated options a subject still reads from a ``--cli-json-input`` document
-#: and leaves out of its skeleton and out of the valid keys a refusal lists. The
+#: The deprecated options a subject leaves out of its skeleton and out of the valid
+#: keys a refusal lists, and still reads from a ``--cli-json-input`` document when it
+#: takes them: ``fs`` takes both, and ``workspace`` takes ``scanners`` alone (a
+#: workspace document that names ``source_dir`` is refused as an unknown key). The
 #: skeleton is the template a document is written from, and the refusal's list is
 #: where a mistyped key is corrected from, so listing one would send whoever follows
 #: either to a key that prints its deprecation line. ``source_dir`` is the older
@@ -819,9 +823,11 @@ class _SubjectCommand(CliJsonInputCommand):
     """A subject's command: the deprecated keys are left out of what it offers.
 
     Its skeleton and the valid keys a refusal lists leave them out. A document that
-    names one is still read, with the deprecation line it always printed. The command
-    of the form with no subject keeps them in both: that form is the scan as it was,
-    and is deprecated as a whole.
+    names one the subject takes is still read and prints its deprecation line: ``fs``
+    takes both, and ``workspace`` takes ``scanners`` alone. ``workspace`` refuses a
+    document that names ``source_dir`` as it refuses any key it does not take. The
+    command of the form with no subject keeps them in both: that form is the scan as
+    it was, and is deprecated as a whole.
     """
 
     skeleton_omits = DEPRECATED_KEYS
