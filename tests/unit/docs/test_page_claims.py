@@ -26595,8 +26595,8 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
     pytest.param(
         PYTHON_API,
         "`incompleteness.dropped_plugin_modules` lists `(module, reason)` pairs for "
-        "the plugin modules that have plugins ASH left out of the scan, so those "
-        "plugins did not run;",
+        "the plugin modules that have plugins ASH left out of the scan, so the "
+        "plugins of a recorded module may not have run;",
         id="python-api-attribute",
     ),
     pytest.param(
@@ -26698,6 +26698,16 @@ def test_the_pages_that_list_what_makes_a_scan_incomplete_name_a_dropped_plugin_
     class ASH left out that is, or derives from, a class of a package that sends data
     off the host. The other cells say that ASH left plugins out of the scan, and the
     metadata cell names both kinds in its own words.
+
+    The python-api attribute cell says that the plugins of a recorded module may not
+    have run. A drop is cleared only under the module's exact name
+    (``forget_dropped_plugin_modules_the_operator_loads``), so a submodule of a package
+    the operator names stays recorded although the package's own import can run its
+    plugins; ``test_a_submodule_of_a_package_the_operator_names_stays_a_drop`` in
+    tests/unit/core/phases/test_scan_phase_expected_scanner_roster.py holds that. The
+    same words for the MCP progress tool are held by
+    ``TestTheDroppedModulesBulletSaysWhatARecordMeans`` in
+    tests/unit/cli/mcp/test_incomplete_scan_status.py.
 
     The python-api outcome table and the steering guide's exit-code table and
     ``incomplete`` row also carry the condition under which each cause makes the scan
