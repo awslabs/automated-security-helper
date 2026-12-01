@@ -74,7 +74,9 @@ from automated_security_helper.utils.scanned_tree import (
 )
 from automated_security_helper.utils.secret_masking import source_snippet_masker
 from automated_security_helper.utils.severity_ladder import (
+    result_kind,
     result_severity,
+    result_states_no_finding,
 )
 from automated_security_helper.utils.terminal_text import (
     controls_shown,
@@ -628,16 +630,45 @@ def _one_line(value: object) -> str:
     return controls_shown(str(value), keep_layout=False)
 
 
+def _states_no_finding(finding: dict) -> bool:
+    """Whether the result behind *finding* states no finding.
+
+    The verdict ``extract_findings`` stored when it read the whole result; every
+    finding the explorer shows carries it. A dict built without it is a finding:
+    the dict holds the graded severity, not the ``issue_severity`` the result
+    declared, so the rule cannot be read from it, and a finding read as
+    information would be left out of every view but Only information.
+    """
+    return bool(finding.get("states_no_finding", False))
+
+
+def _row_class(finding: dict) -> str:
+    """The class the summary line counts *finding* in: information when its result
+    states no finding, suppressed or not; otherwise suppressed when a suppression is
+    in effect, and active for the rest. The explorer's views list rows by it."""
+    if _states_no_finding(finding):
+        return "information"
+    return "suppressed" if finding.get("suppressed") else "active"
+
+
 def _named_finding(finding: dict, *, status: bool) -> Content:
     """The finding named on two layout lines: the rule id (with the scanner and
-    suppression state when *status*), then its location.
+    state when *status*), then its location.
 
     Each value goes through _one_line, so the one newline here is the layout's
     own. For the selected-finding strip and the suppress dialog, which show one
-    line per field row whatever a value holds."""
+    line per field row whatever a value holds. The state is Information for a
+    result that states no finding, suppressed or not (its suppression shows in
+    the detail screen); otherwise Suppressed when a suppression is in effect, and
+    Active for the rest."""
     first = _one_line(_display_value(finding.get("rule_id")))
     if status:
-        state = "Suppressed" if finding.get("suppressed") else "Active"
+        if _states_no_finding(finding):
+            state = "Information"
+        elif finding.get("suppressed"):
+            state = "Suppressed"
+        else:
+            state = "Active"
         first += f"  ·  {_one_line(finding.get('scanner', 'N/A'))}  ·  {state}"
     return Content(
         f"{first}\n"
@@ -938,19 +969,31 @@ def _summary_line(findings: list) -> Text:
 
     Built from counts and this module's own words alone - no finding text
     reaches it - and listed with the vetted text builders so the markup guard
-    can hold every widget to them.
+    can hold every widget to them. A result that states no finding (kind pass,
+    notApplicable or informational, with nothing in it that reports a problem)
+    is counted as information alone: never active and in no severity. The
+    information figure names how many of those a suppression accepted, as in
+    ``2 information (1 suppressed)``; the suppressed figure counts findings alone.
     """
     summary = Text()
-    active = [finding for finding in findings if not finding.get("suppressed")]
+    information = [finding for finding in findings if _states_no_finding(finding)]
+    counted = [finding for finding in findings if not _states_no_finding(finding)]
+    active = [finding for finding in counted if not finding.get("suppressed")]
     summary.append(f"{len(active)} active", style=f"bold {COLORS['foreground']}")
     for level in SEVERITY_BUCKETS:
         count = sum(finding.get("severity", "").lower() == level for finding in active)
         if count:
             summary.append("  ·  ", style=COLORS["muted"])
             summary.append(f"{count} {level}", style=severity_color(level))
-    suppressed_count = len(findings) - len(active)
+    suppressed_count = len(counted) - len(active)
     if suppressed_count:
         summary.append(f"  ·  {suppressed_count} suppressed", style=COLORS["muted"])
+    if information:
+        figure = f"  ·  {len(information)} information"
+        held = sum(1 for finding in information if finding.get("suppressed"))
+        if held:
+            figure += f" ({held} suppressed)"
+        summary.append(figure, style=COLORS["muted"])
     return summary
 
 
@@ -964,7 +1007,20 @@ def _finding_cells(finding: dict, fields: list) -> List[Text]:
     after the values are escaped, and a value cannot add a row of its own.
     """
     is_suppressed = finding.get("suppressed", False)
-    color = COLORS["muted"] if is_suppressed else severity_color(finding["severity"])
+    # A result that states no finding reads INFORMATION, in the muted colour of a
+    # suppressed one: its severity rates no finding.
+    is_information = _states_no_finding(finding)
+    color = (
+        COLORS["muted"]
+        if is_suppressed or is_information
+        else severity_color(finding["severity"])
+    )
+    if is_information:
+        severity_text = "INFORMATION"
+    elif is_suppressed:
+        severity_text = "SUPPRESSED"
+    else:
+        severity_text = _one_line(finding["severity"].upper())
     title = Text(
         _one_line(_display_value(finding.get("rule_id"))),
         style=COLORS["foreground"],
@@ -980,12 +1036,9 @@ def _finding_cells(finding: dict, fields: list) -> List[Text]:
         location += "\nline " + _one_line(finding["line"])
     cells = {
         # The severity is a results file's value like the others, so it goes
-        # through _one_line too; only the SUPPRESSED marker is this module's
-        # own word.
-        "severity": Text(
-            "SUPPRESSED" if is_suppressed else _one_line(finding["severity"].upper()),
-            style=color,
-        ),
+        # through _one_line too; only the SUPPRESSED and INFORMATION markers are
+        # this module's own words.
+        "severity": Text(severity_text, style=color),
         "finding": title,
         "scanner": Text(
             _one_line(finding.get("scanner", "N/A")),
@@ -999,10 +1052,18 @@ def _finding_cells(finding: dict, fields: list) -> List[Text]:
 
 
 def _metadata_table(finding: dict) -> Table:
-    """The detail view's finding-context metadata, each value a text cell."""
+    """The detail view's finding-context metadata, each value a text cell.
+
+    A result that states no finding shows its SARIF kind where a finding shows
+    its severity: its severity rates no finding.
+    """
     table = Table("Key", "Value", show_lines=True, expand=True)
+    if _states_no_finding(finding):
+        first = ("Result kind", result_kind(finding))
+    else:
+        first = ("Severity", finding["severity"])
     for key, value in (
-        ("Severity", finding["severity"]),
+        first,
         ("Scanner", finding["scanner"]),
         ("File", _display_value(finding.get("file"))),
         ("Line", _display_value(finding.get("line"))),
@@ -1047,11 +1108,15 @@ class FindingDetailScreen(Screen):
         # _shown, _metadata_table or _snippet, with its terminal controls
         # shown as escapes; the section layout and theming are the redesign's.
         with ScrollableContainer(id="finding_details"):
+            # A result that states no finding opens with INFORMATION in the
+            # muted color the findings table gives it: its severity rates no finding.
+            if _states_no_finding(self.finding):
+                first_line, first_line_color = "INFORMATION", COLORS["muted"]
+            else:
+                first_line = self.finding["severity"].upper()
+                first_line_color = severity_color(self.finding["severity"])
             yield Static(
-                _cell(
-                    self.finding["severity"].upper(),
-                    style=f"bold {severity_color(self.finding['severity'])}",
-                ),
+                _cell(first_line, style=f"bold {first_line_color}"),
                 classes="detail-severity",
             )
             # One line: a rule id's own newline would draw a second title line.
@@ -1392,6 +1457,7 @@ class FindingsExplorerApp(App):
                         ("All findings", "all"),
                         ("Only active", "not_suppressed"),
                         ("Only suppressed", "suppressed"),
+                        ("Only information", "information"),
                     ],
                     value="all" if self.show_suppressed else "not_suppressed",
                     id="suppressed_select",
@@ -1568,11 +1634,10 @@ class FindingsExplorerApp(App):
                 )
             )
         else:
-            suppressed_status = "visible" if self.show_suppressed else "hidden"
             status_bar.update(
                 _shown(
                     f"Showing {len(self.filtered_findings)} of {len(self.findings)}"
-                    f" · Suppressed {suppressed_status}"
+                    f" · {self._view_status()}"
                     " · Enter: details"
                 )
             )
@@ -1588,6 +1653,11 @@ class FindingsExplorerApp(App):
                 if self.search_mode
                 else "Press r to reset filters and search."
             )
+            if not self.search_mode and self._hidden_information():
+                reset_hint += (
+                    "\nSet Show to Only information (f shows or hides the filters)"
+                    " to list the results that state no finding."
+                )
             empty.update(
                 _shown(
                     f"No findings match this view.\n\n{reset_hint}"
@@ -1856,7 +1926,7 @@ class FindingsExplorerApp(App):
             self._populate_table()
         elif event.select.id == "suppressed_select":
             self.suppression_filter = event.value
-            if self.current_filter in ("suppressed", "not_suppressed"):
+            if self.current_filter in ("suppressed", "not_suppressed", "information"):
                 self.current_filter = "all"
             if event.value == "all":
                 self.show_suppressed = True
@@ -1865,6 +1935,8 @@ class FindingsExplorerApp(App):
             elif event.value == "suppressed":
                 self.show_suppressed = True
                 self.current_filter = "suppressed"
+            elif event.value == "information":
+                self.show_suppressed = False
             self._populate_table()
 
     def action_reset_filters(self) -> None:
@@ -1943,15 +2015,46 @@ class FindingsExplorerApp(App):
             table = self.query_one("#findings_table", DataTable)
             table.focus()
 
+    def _shows_information(self) -> bool:
+        """Whether the view is Only information: chosen in the Show select, or set
+        through current_filter by a programmatic caller."""
+        return "information" in (self.current_filter, self.suppression_filter)
+
+    def _hidden_information(self) -> int:
+        """How many results that state no finding the view leaves out: all of them,
+        unless the view is Only information."""
+        if self._shows_information():
+            return 0
+        return sum(1 for finding in self.findings if _states_no_finding(finding))
+
+    def _view_status(self) -> str:
+        """What the view lists, for the status bar: Only information says so, and every
+        other view says whether suppressed findings are shown and how many results that
+        state no finding it leaves out."""
+        if self._shows_information():
+            return "Information only"
+        status = "Suppressed visible" if self.show_suppressed else "Suppressed hidden"
+        hidden = self._hidden_information()
+        if hidden:
+            status += f" · {hidden} information hidden"
+        return status
+
     def _apply_filters(self) -> None:
-        """Apply filters to the findings."""
-        # First, filter by suppressed status
-        if not self.show_suppressed:
-            self.filtered_findings = [
-                f for f in self.findings if not f.get("suppressed")
-            ]
+        """Apply filters to the findings.
+
+        The rows follow the summary line's classes (_row_class). The Show option
+        Only information lists the results that state no finding, suppressed or not;
+        every other view lists findings alone. Such a result is in no severity, so no
+        Severity value lists it.
+        """
+        # First, the view: information, or the findings with or without suppressed ones
+        if self._shows_information():
+            shown = {"information"}
+        elif self.show_suppressed:
+            shown = {"active", "suppressed"}
         else:
-            self.filtered_findings = list(self.findings)
+            shown = {"active"}
+        self.filtered_findings = [f for f in self.findings if _row_class(f) in shown]
 
         # Severity, scanner, and suppression criteria compose instead of replacing
         # one another. current_filter remains available to programmatic callers.
@@ -1961,15 +2064,15 @@ class FindingsExplorerApp(App):
             self.scanner_filter,
             self.suppression_filter,
         }:
-            if not isinstance(criterion, str) or criterion == "all":
+            if not isinstance(criterion, str) or criterion in ("all", "information"):
                 continue
             if criterion == "suppressed":
                 self.filtered_findings = [
-                    f for f in self.filtered_findings if f.get("suppressed")
+                    f for f in self.filtered_findings if _row_class(f) == "suppressed"
                 ]
             elif criterion == "not_suppressed":
                 self.filtered_findings = [
-                    f for f in self.filtered_findings if not f.get("suppressed")
+                    f for f in self.filtered_findings if _row_class(f) == "active"
                 ]
             elif ":" in criterion:
                 filter_type, filter_value = criterion.split(":", 1)
@@ -1978,15 +2081,25 @@ class FindingsExplorerApp(App):
                         f
                         for f in self.filtered_findings
                         if f.get(filter_type) == filter_value
+                        and not (filter_type == "severity" and _states_no_finding(f))
                     ]
 
     def _apply_sorting(self) -> None:
-        """Sort the filtered findings."""
+        """Sort the filtered findings.
+
+        By severity, a result that states no finding ranks after every finding, one
+        of an unknown severity included: the summary counts it in no severity.
+        """
         severity_order = {level: rank for rank, level in enumerate(SEVERITY_BUCKETS)}
+        information_rank = len(severity_order) + 1
 
         if self.current_sort == "severity":
             self.filtered_findings.sort(
-                key=lambda f: severity_order.get(f["severity"], len(severity_order)),
+                key=lambda f: (
+                    information_rank
+                    if _states_no_finding(f)
+                    else severity_order.get(f["severity"], len(severity_order))
+                ),
                 reverse=self.sort_reverse,
             )
         elif self.current_sort == "file":
@@ -2163,6 +2276,11 @@ def extract_findings(model: AshAggregatedResults) -> List[Dict[str, Any]]:
                         ),
                         "level": result.level,
                         "kind": result.kind,
+                        # The verdict of the whole result, taken here where it is
+                        # at hand: the screens read it, so a result that states
+                        # no finding reads Information and one that contradicts
+                        # its kind reads as the finding it is.
+                        "states_no_finding": result_states_no_finding(result),
                         # The gate's reading, so a finding inspect shows as
                         # high is not one the scan failed as critical.
                         "severity": result_severity(result).lower(),
