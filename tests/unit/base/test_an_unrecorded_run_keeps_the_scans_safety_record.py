@@ -359,7 +359,6 @@ _LEFT_AS_THE_RUN_LEFT_THEM = {
     "_scan_could_not_stop_runs": "the per-run record of the same signal",
     "_scan_could_not_stop_history": "the per-run history of the same signal",
     "_deferred_tool_version_probe": "set before any run, not by one",
-    "_warned_in_tree_uv_python": "a once-per-instance warning flag",
     "_uv_run_failure": "reset at the start of each uv run",
     "_verified_pre_installed_executable": "a cache of the tool path, valid for any run",
     "_processed_responses": "marks of responses already recorded; not a scan record",
@@ -378,4 +377,10 @@ def test_every_private_attribute_of_the_plugin_base_is_on_one_side_of_the_line()
         "when a run records it, or to _LEFT_AS_THE_RUN_LEFT_THEM with the reason"
     )
     assert not restored & set(_LEFT_AS_THE_RUN_LEFT_THEM)
+    # The other direction: a name listed here that the plugin base no longer has
+    # would say a retired attribute is left as the run left it.
+    assert set(_LEFT_AS_THE_RUN_LEFT_THEM) <= private, (
+        f"drop {sorted(set(_LEFT_AS_THE_RUN_LEFT_THEM) - private)} from "
+        "_LEFT_AS_THE_RUN_LEFT_THEM: not a private attribute of the plugin base"
+    )
     assert "_plugin_log_lines" in restored

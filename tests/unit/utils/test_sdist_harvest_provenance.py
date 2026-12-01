@@ -10,11 +10,19 @@ component is auditable back to the sdist that produced it; components located
 anywhere else are untouched. The merge dedups a component reported by both the
 source pass and the harvest by purl, whatever their bom-refs are, so a harvested
 crate appears exactly once.
+
+The manifest names the sdist's digest with its algorithm (``sha256:<hex>``), the way
+``uv.lock`` spells it, so a secret scan of the output directory the harvest writes
+into does not report the digest as a high-entropy string. The property stamped onto a
+component carries the bare digest, and a manifest written before that spelling, which
+holds the bare digest, is read the same way.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -27,6 +35,8 @@ from automated_security_helper.utils.sdist_harvest import (
     PROPERTY_PARENT_PURL,
     PROPERTY_SDIST_SHA256,
     PROPERTY_SOURCE_URL,
+    HarvestManifest,
+    harvest_manifests_under,
     stamp_harvested_components,
 )
 
@@ -36,24 +46,40 @@ SDIST_SHA256 = "a" * 64
 SDIST_URL = "https://files.test.invalid/fixturepkg-0.1.0.tar.gz"
 
 
-def _write_manifest(target: Path) -> None:
+def _manifest_directory(target: Path) -> Path:
     directory = target.joinpath(
         "sdist-lock-harvester", HARVEST_DIR_NAME, "fixturepkg", "0.1.0"
     )
     directory.mkdir(parents=True)
     directory.joinpath("Cargo.lock").write_text("version = 3\n", encoding="utf-8")
-    directory.joinpath(HARVEST_MANIFEST_NAME).write_text(
+    return directory
+
+
+def _write_manifest(target: Path, recorded_digest: str = SDIST_SHA256) -> None:
+    """A manifest in the harvest layout, holding ``recorded_digest`` as its digest."""
+    _manifest_directory(target).joinpath(HARVEST_MANIFEST_NAME).write_text(
         json.dumps(
             {
                 "package": "fixturepkg",
                 "version": "0.1.0",
                 "parent_purl": "pkg:pypi/fixturepkg@0.1.0",
                 "sdist_url": SDIST_URL,
-                "sdist_sha256": SDIST_SHA256,
+                "sdist_sha256": recorded_digest,
                 "lockfiles": ["Cargo.lock"],
             }
         ),
         encoding="utf-8",
+    )
+
+
+def _manifest(digest: str = SDIST_SHA256) -> HarvestManifest:
+    return HarvestManifest(
+        package="fixturepkg",
+        version="0.1.0",
+        parent_purl="pkg:pypi/fixturepkg@0.1.0",
+        sdist_url=SDIST_URL,
+        sdist_sha256=digest,
+        lockfiles=["Cargo.lock"],
     )
 
 
@@ -190,3 +216,74 @@ def test_suppression_glob_matches_the_harvest_layout() -> None:
     glob = f"**/{HARVEST_DIR_NAME}/polars-runtime-32/*/Cargo.lock"
     assert ignore_path_matches(layout, glob)
     assert not ignore_path_matches(f"{HARVEST_DIR_NAME}/otherpkg/1.0/Cargo.lock", glob)
+
+
+# The digest field of the manifest.
+
+#: The shape detect-secrets' hex detector reports: a quoted string of hex digits only.
+BARE_HEX = re.compile(r"[0-9a-fA-F]{16,}")
+
+
+def _a_digest() -> str:
+    # Computed, so this file holds no literal run of hex digits for a scan to report.
+    return hashlib.sha256(b"fixturepkg-0.1.0").hexdigest()
+
+
+def test_the_manifest_names_its_digest_with_the_algorithm() -> None:
+    digest = _a_digest()
+
+    written = json.loads(_manifest(digest).to_json())
+
+    assert written["sdist_sha256"] == f"sha256:{digest}"
+
+
+def test_no_value_the_manifest_writes_is_a_bare_run_of_hex_digits() -> None:
+    digest = _a_digest()
+    # Control: the digest on its own is the shape the check looks for.
+    assert BARE_HEX.fullmatch(digest)
+
+    written = json.loads(_manifest(digest).to_json())
+
+    bare = [
+        key
+        for key, value in written.items()
+        if isinstance(value, str) and BARE_HEX.fullmatch(value)
+    ]
+    assert bare == []
+
+
+def test_a_component_gets_the_bare_digest_of_a_manifest_that_names_the_algorithm(
+    tmp_path: Path,
+) -> None:
+    _write_manifest(tmp_path, f"sha256:{SDIST_SHA256}")
+    report = _report(
+        f"/work/sdist-lock-harvester/{HARVEST_DIR_NAME}/fixturepkg/0.1.0/Cargo.lock"
+    )
+
+    assert stamp_harvested_components(report, tmp_path) == 1
+
+    properties = _properties_of(report, "fixturecrate")
+    assert properties[PROPERTY_SDIST_SHA256] == SDIST_SHA256
+
+
+def test_a_manifest_written_with_a_bare_digest_is_read_as_before(
+    tmp_path: Path,
+) -> None:
+    _write_manifest(tmp_path, SDIST_SHA256)
+
+    manifests = harvest_manifests_under(tmp_path)
+
+    assert manifests[("fixturepkg", "0.1.0")].sdist_sha256 == SDIST_SHA256
+
+
+def test_the_manifest_the_harvester_writes_reads_back_as_the_digest_it_was_given(
+    tmp_path: Path,
+) -> None:
+    digest = _a_digest()
+    _manifest_directory(tmp_path).joinpath(HARVEST_MANIFEST_NAME).write_text(
+        _manifest(digest).to_json() + "\n", encoding="utf-8"
+    )
+
+    manifests = harvest_manifests_under(tmp_path)
+
+    assert manifests[("fixturepkg", "0.1.0")].sdist_sha256 == digest

@@ -767,6 +767,11 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             # none. run_tool's version_constraint would build a second --from from
             # the command name, which uv refuses.
             requirement = self._uv_from_spec()
+            # self.context is optional. A converter built without one raises
+            # ScannerError here, naming itself, where reading the directories off
+            # None raised AttributeError; the last clause below logs either and
+            # returns False.
+            context = self._require_context()
             result = uv_runner.run_tool(
                 tool_name=tool_name(self),
                 package_name=requirement,
@@ -783,6 +788,10 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                 # without --quiet a uv failure behind an "Installed 1 package"
                 # line reads as nbconvert's.
                 quiet=True,
+                # With no scan active, the converter's own directories are the
+                # roots a uv path variable is judged against, since the cwd it
+                # passes is a temporary directory.
+                tree_roots=(context.source_dir, context.output_dir),
             )
 
             from automated_security_helper.utils.subprocess_utils import (
