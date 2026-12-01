@@ -13341,12 +13341,15 @@ def _builtin_plugins(
 ) -> List[Any]:
     """Each built-in plugin ``attribute`` lists, built with its default config.
 
-    A plugin is built in when it comes from the module named ``ash_builtin``.
+    A plugin is built in when its module is not one ``_opt_in_plugin_modules`` lists,
+    the split ``_shipped_scanner_split`` makes: the enablement registry decides, not
+    the module's name.
     """
+    opt_in = {path.rsplit(".", 1)[-1] for path in _opt_in_plugin_modules()}
     return [
         plugin
         for module, plugin in _instantiated_plugins(tmp_path, monkeypatch, attribute)
-        if module == "ash_builtin"
+        if module not in opt_in
     ]
 
 
@@ -13404,11 +13407,13 @@ def test_the_pages_list_the_tools_ash_installs_with_uv(
 
     Each built-in scanner and converter is built with its default config, and the
     packages of the ``uv tool install`` commands it gives ``ash dependencies install``
-    are its uv tools. A scanner list must name exactly the built-in scanners that have
-    one; a list with nbconvert must name every package. A page's names are read against
-    the generated scanner and converter references as well as the code, so a scanner the
-    code lacks counts. The control is that the code installs at least one scanner with
-    uv and that each sentence lists at least three names.
+    are its uv tools. A plugin is built in when the enablement registry says its module
+    loads without being named, not by the module's name (``_builtin_plugins``). A
+    scanner list must name exactly the built-in scanners that have one; a list with
+    nbconvert must name every package. A page's names are read against the generated
+    scanner and converter references as well as the code, so a scanner the code lacks
+    counts. The control is that the code installs at least one scanner with uv and that
+    each sentence lists at least three names.
     """
     for page, sentence in _UV_SCANNER_SENTENCES + _UV_TOOL_SENTENCES:
         assert_on_page(page, sentence)

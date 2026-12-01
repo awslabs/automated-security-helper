@@ -66,8 +66,8 @@ When the ASH MCP server is connected, a scan takes three steps:
 
 | Final status | Meaning | What to do |
 |--------------|---------|------------|
-| `completed` | Every selected scanner ran. | Read the results. |
-| `incomplete` | The scan finished and its results are readable, but a selected scanner did not run or did not finish, ASH left plugins of a plugin module out of the scan, or a content database was too old. | Read the results, report `incomplete_scanners`, `dropped_plugin_modules` (when present) and `stale_content_databases`, and say the coverage is partial. |
+| `completed` | The scan finished, and none of the causes in the next row applies. With `fail_on_incomplete_scanners` on, the default, every selected scanner ran. With `fail_on_incomplete_scanners: false`, a scan whose scanners did not run, whose converter failed, or whose plugin modules were dropped is `completed` too, with `coverage_complete: false`. | Read the results and `coverage_complete`. When it is false, report the gaps and say the coverage is partial. |
+| `incomplete` | The scan finished and its results are readable, but its coverage has a gap: a selected scanner did not run or did not finish (ERROR, MISSING, or some targets lost), no scanner ran, a converter did not run or lost some of its inputs, or ASH left plugins of a plugin module out of the scan (with `fail_on_incomplete_scanners` on, the default); a rule could not be evaluated, or a scanner tool ASH could not stop (also with `fail_on_incomplete_scanners` off); or a content database was too old (with `content_db_staleness: fail`, the default). | Read the results, report the gaps named in `incomplete_scanners`, `no_scanner_ran`, `incomplete_converters`, `dropped_plugin_modules` (when present), `unevaluated_rules`, `could_not_stop` and `stale_content_databases`, and say the coverage is partial. |
 | `failed` | The scan crashed, left no readable results, or ran longer than the server allows. | Report `error_message`. |
 | `cancelled` | The scan was canceled. | Say so. |
 
@@ -1550,7 +1550,7 @@ ash --source-dir . --scanners detect-secrets --offline --no-progress
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | No actionable findings, or the config does not fail on findings. |
-| 1 | The scan is incomplete: a scanner was MISSING or ended in ERROR, a converter failed, a plugin module that a config in the scanned tree named was dropped, ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host, a rule could not be evaluated, a content database was too old, or ASH itself failed. |
+| 1 | The scan is incomplete: a scanner was MISSING, ended in ERROR, or lost some of its targets, no scanner ran, a converter failed, a plugin module that a config in the scanned tree or a git checkout named was dropped, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host (with `fail_on_incomplete_scanners` on, the default); a rule could not be evaluated, or a scanner tool ASH could not stop (also with `fail_on_incomplete_scanners` off); a content database was too old (with `content_db_staleness: fail`, the default); or ASH itself failed (whatever the options). |
 | 2 | Actionable findings. |
 | 3 | The config is invalid. |
 | 4 | A workspace definition or workspace policy is invalid. |
