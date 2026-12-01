@@ -523,6 +523,12 @@ _COMMIT_ID_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 #: moved between releases before it was frozen.
 _RELEASE_TAG_PATTERN = re.compile(r"^v\d+\.\d+\.\d+(?:[-.][0-9A-Za-z][0-9A-Za-z.-]*)?$")
 
+#: A bare major version (``v3``), the form of that retired floating tag. It is no
+#: release tag (see above), and a pin to it is judged by the release line it names,
+#: as the first release of that line. At most four digits, so that what is read as
+#: a number is never a digit string too long to convert.
+_FLOATING_MAJOR_TAG_PATTERN = re.compile(r"^v([0-9]{1,4})$")
+
 #: The Dockerfile ARG declared directly above the clone step of its uv-reqs stage.
 CLONE_DATE_BUILD_ARG = "ASH_CLONE_DATE_EPOCH"
 
@@ -553,21 +559,27 @@ _SCAN_SUBJECTS_RELEASE_LINE = (3, 9)
 
 def _release_line(revision: str) -> Tuple[int, int] | None:
     """The major and minor version a revision names, when it is shaped like one of
-    ASH's release tags (:data:`_RELEASE_TAG_PATTERN`), else None.
+    ASH's release tags (:data:`_RELEASE_TAG_PATTERN`) or is a bare major version
+    (:data:`_FLOATING_MAJOR_TAG_PATTERN`), else None.
 
-    A pre-release keeps the line of its release: ``v3.9.0-rc1`` is on 3.9. A
-    version without the ``v`` names none of ASH's release tags, and a branch, a
-    full commit id and ``LOCAL`` say nothing about the release they hold until they
-    are built. A revision the build cannot take (:func:`_validate_ash_revision`) is
-    None too: it has a refusal of its own, and the check keeps the numbers read
-    here to the digits 0-9.
+    A pre-release keeps the line of its release: ``v3.9.0-rc1`` is on 3.9. A bare
+    major version is the first release of its line: ``v3`` is on 3.0, so a pin to
+    that retired floating tag is judged as a release of the 3.x line before 3.9 is,
+    and ``v4`` is on 4.0. A version without the ``v`` names none of ASH's release
+    tags, and a branch, a full commit id and ``LOCAL`` say nothing about the release
+    they hold until they are built. A revision the build cannot take
+    (:func:`_validate_ash_revision`) is None too: it has a refusal of its own, and
+    the check keeps the numbers read here to the digits 0-9.
     """
     if not _validate_ash_revision(revision):
         return None
-    if not _RELEASE_TAG_PATTERN.fullmatch(revision):
-        return None
-    major, minor = revision[1:].split(".")[:2]
-    return int(major), int(minor)
+    if _RELEASE_TAG_PATTERN.fullmatch(revision):
+        major, minor = revision[1:].split(".")[:2]
+        return int(major), int(minor)
+    floating = _FLOATING_MAJOR_TAG_PATTERN.fullmatch(revision)
+    if floating:
+        return int(floating.group(1)), 0
+    return None
 
 
 def validate_path(path: str | Path) -> Path:
