@@ -121,7 +121,10 @@ def test_the_fold_goes_on_past_the_section_it_cannot_read(failing: _Failing) -> 
 
 
 def test_the_failed_read_is_made_once(failing: _Failing) -> None:
+    # One fold reads only the section the document names; the places walk reads
+    # every other shipped scanner's section too. Both run once before the count.
     spellings.fold_spellings(_document(), "cfg.yaml")
+    spellings.entry_paths(IgnorePathWithReason)
     first = list(failing.refs)
 
     spellings.fold_spellings(_document(), "cfg.yaml")
