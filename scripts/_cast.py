@@ -416,12 +416,28 @@ EXCLUSIVE_WORDS = ("only", "every", "all", "always", "never", "each")
 EXCLUSIVE_PHRASES = ("in seconds",)
 #: The commands a scene may type itself, besides running a journey block.
 READ_ONLY_COMMANDS = ("cat", "ls")
-#: The ``ls`` flags that print the owner or the group of each file: ``-l`` and the flags
-#: that imply it. A user or group name in such a column is not one the scrub scan can
-#: recognize, because it finds a user name only after a slash.
-LS_OWNER_FLAGS = "lgon"
-_LS_OWNER_FLAG_LIST = ", ".join("-" + flag for flag in LS_OWNER_FLAGS)
-#: What an ls listing holds that the scan cannot read, in the words of both refusals.
+#: The only ``ls`` short flags a scene may type. A listing can print the owner and the
+#: group of each file, and a user or group name in such a column is not one the scrub
+#: scan can recognize, because it finds a user name only after a slash. The flags that
+#: print them are not a list this check can keep: GNU coreutils 9.4 made ``-D``
+#: (``--dired``) imply the long format, and a flag that takes a value hides letters
+#: that are not flags (``-Ilog`` ignores the names that match ``log``). So the check
+#: admits the flags below and refuses every other one, alone, in a bundle or with a
+#: value attached, whatever it prints. Each flag below changes which names are listed,
+#: their order or how a name is marked, and adds no column, so none of them prints an
+#: owner or a group:
+#:
+#: * ``1`` puts one name on each line;
+#: * ``a`` lists the names that start with a dot, ``.`` and ``..`` among them;
+#: * ``A`` lists those names without ``.`` and ``..``;
+#: * ``F`` adds a mark after a name, such as ``/`` after a directory.
+#:
+#: None of the four takes a value. A scene that needs another flag adds it here, with a
+#: row in tests/unit/docs/test_cast_core.py, after checking that it prints no owner and
+#: no group on every ls the recorder runs on.
+LS_ADMITTED_FLAGS = "1aAF"
+_LS_ADMITTED_FLAG_LIST = ", ".join("-" + flag for flag in LS_ADMITTED_FLAGS)
+#: What an ls listing holds that the scan cannot read, in the words of the refusals.
 _LS_OWNER_COLUMNS = (
     "the owner and group of each file, which the scrub scan cannot recognize"
 )
@@ -522,25 +538,43 @@ def caption_problems(caption: str, duration_ms: int) -> list[str]:
     return problems
 
 
-def _ls_owner_problem(argument: str) -> str:
+def _ls_refusal(argument: str, what: str) -> str:
+    """The one refusal of an ``ls`` argument outside the admitted flags."""
     return (
-        f"argument {argument!r} prints {_LS_OWNER_COLUMNS}; ls is admitted without a "
-        f"long listing (the {_LS_OWNER_FLAG_LIST} flags and the options that do the "
-        "same)"
+        f"argument {argument!r} {what}; ls is admitted with these short flags only "
+        f"({_LS_ADMITTED_FLAG_LIST}), because some other flags and long options print "
+        f"{_LS_OWNER_COLUMNS}, and the check does not try to tell which"
     )
+
+
+def _ls_flag_outside_the_admitted_set(argument: str) -> str | None:
+    """The first letter of a short-flag ``argument`` that ``ls`` is not admitted with.
+
+    A bundle such as ``-aD`` is read letter by letter, and the first letter outside the
+    set ends the reading. A flag that takes a value, as ``-I`` does in ``-Ilog``, is
+    itself outside the set, so the letters after it, which are its value, are never
+    read as flags.
+    """
+    for flag in argument[1:]:
+        if flag not in LS_ADMITTED_FLAGS:
+            return flag
+    return None
 
 
 def command_problem(command: str) -> str | None:
     """Why ``command`` is not an admitted read-only command, or None when it is.
 
-    Admitted: ``cat`` or ``ls`` (by that bare name), short flags such as ``-1`` or
-    ``-a``, and relative paths of plain characters that stay inside the project. An
-    ``ls`` flag that prints the owner and group of each file (``-l``, ``-g``, ``-o``
-    and ``-n``, alone or in a bundle such as ``-la``) is refused: the scrub scan
-    cannot recognize a user or group name in that column. A long option is refused as
-    an option, whatever it prints. ``ls`` has long options that print the same columns
-    and accepts abbreviations of them, so the check does not try to tell the options
-    apart, and for ``ls`` the refusal gives that reason and names the four flags too.
+    Admitted: ``cat`` or ``ls`` (by that bare name), short flags, and relative paths of
+    plain characters that stay inside the project. For ``cat`` any short flag passes,
+    ``-n`` among them. For ``ls`` only the flags of ``LS_ADMITTED_FLAGS`` do, such as
+    ``-1`` or ``-a``: a listing can print the owner and group of each file, the scrub
+    scan cannot recognize a user or group name in that column, and the flags that print
+    it are not a list this check can keep. So any other ``ls`` flag is refused whatever
+    it prints, alone, in a bundle (``-aD``) or with a value attached (``-Ilog``), and
+    the refusal names the first flag outside the set and the admitted ones. A long
+    option is refused as an option, whatever it prints. ``ls`` has long options that
+    print the same columns and accepts abbreviations of them, so the check does not try
+    to tell the options apart, and for ``ls`` the refusal names the admitted flags too.
     The check reads the text only; the recorder runs the command in the project
     directory.
     """
@@ -556,19 +590,17 @@ def command_problem(command: str) -> str | None:
     paths = 0
     for argument in arguments:
         if _COMMAND_FLAG.fullmatch(argument):
-            if program == "ls" and set(LS_OWNER_FLAGS) & set(argument[1:]):
-                return _ls_owner_problem(argument)
+            if program == "ls":
+                flag = _ls_flag_outside_the_admitted_set(argument)
+                if flag is not None:
+                    what = f"holds the flag -{flag}, which is not an admitted ls flag"
+                    return _ls_refusal(argument, what)
             continue
         if argument.startswith("-"):
-            problem = f"argument {argument!r} is an option other than a short flag"
+            what = "is an option other than a short flag"
             if program == "ls":
-                problem += (
-                    "; ls is admitted with short flags only, because some long "
-                    f"options print {_LS_OWNER_COLUMNS}, and the check does not try "
-                    f"to tell which (the {_LS_OWNER_FLAG_LIST} flags print them too "
-                    "and are refused)"
-                )
-            return problem
+                return _ls_refusal(argument, what)
+            return f"argument {argument!r} {what}"
         if _COMMAND_PATH.fullmatch(argument) is None:
             return f"argument {argument!r} is not a plain relative path or a short flag"
         if argument.startswith("/"):

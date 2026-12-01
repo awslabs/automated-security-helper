@@ -10,10 +10,10 @@ every rule it holds is checked here on planted input:
 * the storyboard loader: schema 1, unknown keys refused, scene ids unique, scene starts
   as running sums, a 30 to 60 s total, a typing rate that is neither zero nor so slow
   that its arithmetic overflows, caption copy rules counted by the loader's own
-  counter, a read-only command allowlist limited to paths inside the project and to ls
-  listings that print no owner or group, and the YAML that PyYAML would resolve
-  silently (anchors, aliases, every explicit tag, merge keys and a key given twice in
-  one mapping) refused by file, line and name;
+  counter, a read-only command allowlist limited to paths inside the project and, for
+  ls, to a short list of flags that print no owner or group, and the YAML that PyYAML
+  would resolve silently (anchors, aliases, every explicit tag, merge keys and a key
+  given twice in one mapping) refused by file, line and name;
 * the retimer: the same input gives the same events, the scene totals are the
   storyboard's whatever the machine speed, output is shortened and never stretched, and
   a scene that does not fit its duration is refused;
@@ -36,6 +36,7 @@ import dataclasses
 import importlib
 import json
 import random
+import string
 import sys
 from pathlib import Path
 from typing import Any
@@ -1133,13 +1134,25 @@ def test_the_loader_refuses_a_bad_caption_and_names_the_scene(cast, caption, nee
 
 # --- commands
 
-# What the refusal of an ls flag that prints owners and groups says it is for. The
-# scrub scan knows a user name only after a slash, so a name in such a column is not
-# one it can recognize.
+# What the refusal of an ls argument gives as its reason. A listing can print the owner
+# and group of each file, and the scrub scan knows a user name only after a slash, so a
+# name in such a column is not one it can recognize. The refusal never says that the
+# refused flag prints them: the check admits a short list of flags and refuses the rest.
 LISTS_OWNERS = "owner and group of each file"
-# What the refusal of a long option says. ls takes short flags only, so the check
-# refuses every long option in the same words and names the short flags it refuses.
+# What the refusal of a long option says. ls takes the admitted short flags only, so the
+# check refuses every long option in the same words and names the flags it admits.
 NOT_A_SHORT_FLAG = "other than a short flag"
+# What the refusal of a short flag outside the admitted set says, flag by flag.
+NOT_ADMITTED = "is not an admitted ls flag"
+# The ls flags the check admits, pinned here apart from the module's own constant, so a
+# change to the set is a decision recorded in both files. Every refusal of an ls
+# argument names them in the form of the second constant.
+ADMITTED_LS_FLAGS = "1aAF"
+ADMITTED_LS_FLAG_LIST = "-1, -a, -A, -F"
+# Every character a short flag can be written with.
+SHORT_FLAG_CHARACTERS = string.ascii_letters + string.digits
+# Where the committed storyboards sit.
+JOURNEY_DIR = COMMITTED_STORYBOARD.parent
 
 ADMITTED_COMMANDS = [
     "cat app.py",
@@ -1152,10 +1165,15 @@ ADMITTED_COMMANDS = [
     "ls -a .ash",
     "ls -1",
     "ls -AF .ash",
-    # Only the lower-case l, g, o and n flags print owners and groups.
-    "ls -LGN .",
-    # The owner rule is about ls listings: cat takes -n to number lines.
+    # Each admitted ls flag, alone and in a bundle, before and after the paths: the
+    # must-not-flag inputs of the allowlist. None of them prints an owner or a group.
+    "ls -1aAF .ash",
+    "ls -F -A -a -1 .ash",
+    "ls .ash -aF",
+    # The allowlist is about ls: cat takes -n to number lines, and its other short flags
+    # pass as they always did.
     "cat -n app.py",
+    "cat -nE app.py",
 ]
 REFUSED_COMMANDS = [
     ("rm -rf app.py", "allowlist"),
@@ -1179,21 +1197,44 @@ REFUSED_COMMANDS = [
     ("ls  app", "single spaces"),
     (" ls", "single spaces"),
     ("ls\tapp", "single spaces"),
-    # A listing that prints the owner and group of each file, alone or in a bundle,
-    # before or after the paths.
-    ("ls -l", LISTS_OWNERS),
-    ("ls -la .ash", LISTS_OWNERS),
-    ("ls -al .ash", LISTS_OWNERS),
-    ("ls -lh reports", LISTS_OWNERS),
-    ("ls -1l", LISTS_OWNERS),
-    ("ls -g", LISTS_OWNERS),
-    ("ls -o", LISTS_OWNERS),
-    ("ls -n", LISTS_OWNERS),
-    ("ls -a -l .ash", LISTS_OWNERS),
-    ("ls .ash -l", LISTS_OWNERS),
+    # The flags that print the owner and group of each file stay refused, alone or in a
+    # bundle, before or after the paths, now as flags outside the admitted set.
+    ("ls -l", NOT_ADMITTED),
+    ("ls -la .ash", NOT_ADMITTED),
+    ("ls -al .ash", NOT_ADMITTED),
+    ("ls -lh reports", NOT_ADMITTED),
+    ("ls -1l", NOT_ADMITTED),
+    ("ls -g", NOT_ADMITTED),
+    ("ls -o", NOT_ADMITTED),
+    ("ls -n", NOT_ADMITTED),
+    ("ls -a -l .ash", NOT_ADMITTED),
+    ("ls .ash -l", NOT_ADMITTED),
+    # So is every other flag, whatever it prints. -D implies the long format in GNU
+    # coreutils 9.4 and later, so it lists the owner and group of each file. -L, -G and
+    # -N print neither, and are refused all the same: the check admits a short list of
+    # flags and does not judge the rest.
+    ("ls -D", NOT_ADMITTED),
+    ("ls -D .ash/ash_output/reports", NOT_ADMITTED),
+    ("ls -LGN .", NOT_ADMITTED),
+    ("ls -Z", NOT_ADMITTED),
+    ("ls -s", NOT_ADMITTED),
+    # A flag that takes a value, with the value attached: the letters after it are its
+    # value and never flags. -I takes a pattern of names to ignore, -w and -T a number.
+    ("ls -Ilog", NOT_ADMITTED),
+    ("ls -Ilog .ash", NOT_ADMITTED),
+    ("ls -w100", NOT_ADMITTED),
+    ("ls -T4", NOT_ADMITTED),
+    # A bundle that mixes admitted flags with one that is not, in any order and place.
+    ("ls -aD", NOT_ADMITTED),
+    ("ls -Da", NOT_ADMITTED),
+    ("ls -1aDF", NOT_ADMITTED),
+    ("ls -a -D", NOT_ADMITTED),
+    ("ls .ash -aD", NOT_ADMITTED),
     # Every ls long option is refused in the same words, whatever it prints: the owners
-    # (--format=long), nothing (--author), or a spelling that GNU ls reads as ambiguous
-    # (--f, --n, --format=v), which the check does not try to place.
+    # (--format=long, --dired in GNU coreutils 9.4 and later), nothing (--author), or a
+    # spelling that GNU ls reads as ambiguous (--f, --n, --format=v), which the check
+    # does not try to place.
+    ("ls --dired", NOT_A_SHORT_FLAG),
     ("ls --format=long", NOT_A_SHORT_FLAG),
     ("ls --format=verbose", NOT_A_SHORT_FLAG),
     ("ls --form=long", NOT_A_SHORT_FLAG),
@@ -1235,32 +1276,72 @@ def test_the_loader_refuses_a_disallowed_command(cast):
     assert "'reports'" in str(caught.value)
 
 
-def test_the_loader_refuses_an_ls_listing_of_owners_and_names_the_scene(cast):
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la .ash/ash_output/reports",
+        "ls -D .ash/ash_output/reports",
+        "ls -aD .ash/ash_output/reports",
+        "ls -Ilog .ash/ash_output/reports",
+    ],
+)
+def test_the_loader_refuses_an_unadmitted_ls_flag_and_names_the_scene(cast, command):
     data = _good()
-    _scene(data, "reports")["command"] = "ls -la .ash/ash_output/reports"
-    with pytest.raises(cast.StoryboardError, match=LISTS_OWNERS) as caught:
+    _scene(data, "reports")["command"] = command
+    with pytest.raises(cast.StoryboardError, match=NOT_ADMITTED) as caught:
         _parse(cast, data)
     assert "'reports'" in str(caught.value)
 
 
-def test_the_ls_refusal_names_the_argument_that_prints_owners(cast):
+def test_the_loader_admits_a_scene_that_types_an_admitted_ls_flag(cast):
+    data = _good()
+    _scene(data, "reports")["command"] = "ls -1 .ash/ash_output/reports"
+    board = _parse(cast, data)
+    assert board.scene("reports").command == "ls -1 .ash/ash_output/reports"
+
+
+def test_every_committed_storyboard_types_only_admitted_commands(cast):
+    # The tutorial's own storyboards are loaded through the check: each file under
+    # docs/journeys loads, and no scene of it types a command the check refuses.
+    paths = sorted(JOURNEY_DIR.glob("*.cast.yaml"))
+    assert paths, "docs/journeys holds no storyboard"
+    for path in paths:
+        board = cast.load_storyboard(path, None)
+        for scene in board.scenes:
+            if scene.command is not None:
+                problem = cast.command_problem(scene.command)
+                assert problem is None, (path.name, scene.scene_id)
+
+
+def test_the_ls_refusal_names_the_argument_and_the_flag_it_refuses(cast):
     problem = cast.command_problem("ls -a -lh reports")
     assert problem is not None
-    assert LISTS_OWNERS in problem
-    assert "'-lh'" in problem
+    assert "argument '-lh' holds the flag -l," in problem
     assert "'-a'" not in problem
 
 
 @pytest.mark.parametrize(
     "command",
-    ["ls --format=across", "ls --format", "ls --author", "ls --no-group", "ls --all"],
+    [
+        "ls --format=across",
+        "ls --format",
+        "ls --author",
+        "ls --no-group",
+        "ls --all",
+        "ls -D",
+        "ls -Ilog",
+        "ls -s",
+        "ls -l",
+        "ls -aD",
+    ],
 )
-def test_a_long_option_that_prints_no_owners_does_not_claim_to(cast, command):
-    # The refusal says what some long options print, never that this one does.
+def test_a_refused_ls_argument_does_not_claim_to_print_owners(cast, command):
+    # The refusal says what some other flags and long options print, never that this
+    # one does: a flag the check does not admit is refused whatever it prints.
     problem = cast.command_problem(command)
     assert problem is not None
-    assert f"some long options print the {LISTS_OWNERS}" in problem
-    assert f"prints the {LISTS_OWNERS}" not in problem
+    assert f"some other flags and long options print the {LISTS_OWNERS}" in problem
+    assert "prints" not in problem
 
 
 @pytest.mark.parametrize(
@@ -1287,14 +1368,18 @@ def test_every_ls_long_option_gets_the_one_generic_refusal(cast, option):
     # The words give the owner reason: what the scan cannot read in a listing.
     assert LISTS_OWNERS in problem
     assert "scrub scan cannot recognize" in problem
+    assert f"({ADMITTED_LS_FLAG_LIST})" in problem
 
 
-def test_the_generic_ls_refusal_names_the_short_flags_that_print_owners(cast):
+def test_the_generic_ls_refusal_names_the_admitted_flags(cast):
     problem = cast.command_problem("ls --all")
     assert problem is not None
-    assert "-l, -g, -o, -n" in problem
-    # cat has no such flags, so its refusal of an option does not name them.
-    assert "-l, -g, -o, -n" not in cast.command_problem("cat --all")
+    assert f"({ADMITTED_LS_FLAG_LIST})" in problem
+    # The flags that print owners are no longer a list the check keeps: it names what it
+    # admits, and a flag it does not admit is refused whatever it prints.
+    assert "-l, -g, -o, -n" not in problem
+    # cat has no such list, so its refusal of an option does not name one.
+    assert ADMITTED_LS_FLAG_LIST not in cast.command_problem("cat --all")
 
 
 def test_a_long_option_of_cat_gets_no_owner_reason(cast):
@@ -1306,18 +1391,83 @@ def test_a_long_option_of_cat_gets_no_owner_reason(cast):
 @pytest.mark.parametrize(
     "value", ["long", "verbose", "l", "lo", "lon", "verb", "verbos", "across"]
 )
-def test_ls_format_with_its_value_in_the_next_argument_gets_the_owner_reason(
+def test_ls_format_with_its_value_in_the_next_argument_is_refused_at_the_option(
     cast, value
 ):
     # GNU ls takes the value of --format from the next argument, so `ls --format long`
     # prints owners and groups as `ls --format=long` does. The option is refused before
-    # its value is read, with the reason every ls long option gets: some print owners
-    # and groups, which the scan cannot read.
+    # its value is read, in the words every ls long option gets: the admitted flags and
+    # the reason, that some other flags and options print what the scan cannot read.
     problem = cast.command_problem(f"ls --format {value}")
     assert problem is not None
     assert problem == cast.command_problem("ls --format")
-    assert "-l, -g, -o, -n" in problem
+    assert f"({ADMITTED_LS_FLAG_LIST})" in problem
     assert LISTS_OWNERS in problem
+
+
+def test_the_module_admits_the_ls_flags_pinned_here(cast):
+    assert cast.LS_ADMITTED_FLAGS == ADMITTED_LS_FLAGS
+
+
+def test_every_ls_flag_outside_the_admitted_set_is_refused_by_name(cast):
+    # Must-flag, over every character a short flag can be written with: the check names
+    # the admitted flags and refuses the rest, whatever the rest print. Each refusal
+    # names its flag, and none says that the flag prints anything.
+    wrong = {}
+    for flag in SHORT_FLAG_CHARACTERS:
+        if flag in ADMITTED_LS_FLAGS:
+            continue
+        problem = cast.command_problem(f"ls -{flag}")
+        start = f"argument '-{flag}' holds the flag -{flag}, which {NOT_ADMITTED}; "
+        if problem is None or not problem.startswith(start) or "prints" in problem:
+            wrong[flag] = problem
+    assert wrong == {}
+
+
+def test_every_admitted_ls_flag_is_accepted_alone_and_after_a_path(cast):
+    # Must-not-flag: the flags the check admits, each by itself and each after a path.
+    refused = {}
+    for flag in ADMITTED_LS_FLAGS:
+        for command in (f"ls -{flag}", f"ls -{flag} reports", f"ls reports -{flag}"):
+            problem = cast.command_problem(command)
+            if problem is not None:
+                refused[command] = problem
+    assert refused == {}
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ls -Ilog", "ls -Ione", "ls -Ilog reports", "ls -a -Ilog", "ls -w100", "ls -T4"],
+)
+def test_the_letters_of_a_flags_value_are_not_taken_for_flags(cast, command):
+    # -I takes a pattern, so in -Ilog the letters l, o and g are the pattern of names to
+    # ignore and not flags, and -w and -T take a number. Such a flag is refused as one
+    # outside the admitted set, and the refusal does not say that it prints the owner
+    # and group of each file.
+    problem = cast.command_problem(command)
+    assert problem is not None
+    assert NOT_ADMITTED in problem
+    assert "prints" not in problem
+
+
+@pytest.mark.parametrize(
+    ("command", "flag"),
+    [
+        ("ls -aD", "-D"),
+        ("ls -Da", "-D"),
+        ("ls -1aZF", "-Z"),
+        ("ls -a -1 -D", "-D"),
+        ("ls .ash -aD", "-D"),
+        ("ls -Ilog", "-I"),
+        ("ls -w100", "-w"),
+    ],
+)
+def test_a_bundle_is_refused_at_its_first_flag_outside_the_admitted_set(
+    cast, command, flag
+):
+    problem = cast.command_problem(command)
+    assert problem is not None
+    assert f"holds the flag {flag}," in problem
 
 
 # --- ids, kinds and the other keys
