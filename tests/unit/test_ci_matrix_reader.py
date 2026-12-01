@@ -1124,15 +1124,15 @@ class TestACallToAReusableWorkflow:
 
     def test_a_required_input_is_read_from_the_calls_of_the_workflow(self):
         """A required input with no default is the label each call passes. The workflow
-        is accepted with its calls, and refused when they are not given, as an input
-        with no default is when it is not required. The check of each call reads what
-        it passes."""
+        is accepted with its calls, and returns the labels they pass, and it is refused
+        when the calls are not given, as an input with no default is when it is not
+        required. The check of each call reads what it passes too."""
         callee = ci.parse_workflow(CALLEE_REQUIRING_A_RUNNER)
         job = callee["jobs"]["work"]
         ok = _caller("    with:\n      runner: macos-15\n")
         sites = ci.call_sites({CALLEE_USES: callee, CALLER_USES: ok})[CALLEE_USES]
-        assert ci.check_runner_labels(callee, sites=sites) == set()
-        assert ci.runs_on_labels(job, callee, sites) == set()
+        assert ci.check_runner_labels(callee, sites=sites) == {"macos-15"}
+        assert ci.runs_on_labels(job, callee, sites) == {"macos-15"}
         with pytest.raises(ci.UnsupportedExpression, match="no string default"):
             ci.check_runner_labels(callee)
         with pytest.raises(ci.UnsupportedExpression, match="no string default"):
@@ -1396,7 +1396,7 @@ class TestARequiredRunnerInputIsTheCallers:
         assert _check_repository(tmp_path) == {
             "a.yml": {"macos-15"},
             "b.yml": {"macos-15", "ubuntu-latest"},
-            "callee.yml": set(),
+            "callee.yml": {"macos-15", "ubuntu-latest"},
         }
 
     def test_a_call_that_passes_an_unknown_label_is_still_refused(self, tmp_path):
@@ -1407,6 +1407,64 @@ class TestARequiredRunnerInputIsTheCallers:
         _repository(tmp_path, callers)
         with pytest.raises(ci.UnknownRunnerLabel, match=r"call \(with runner\): plan9"):
             _check_repository(tmp_path)
+
+    def test_the_check_of_the_callee_names_a_label_it_does_not_list_and_its_call(self):
+        """The check of the called workflow reads the label of each call itself, so a
+        label no row of the table names is refused there too, and the call that passed
+        it is named."""
+        callee = ci.parse_workflow(CALLEE_REQUIRING_A_RUNNER)
+        odd_caller = "./.github/workflows/b.yml"
+        workflows = {
+            CALLEE_USES: callee,
+            CALLER_USES: ci.parse_workflow(PASSES_THE_RUNNER),
+            odd_caller: ci.parse_workflow(_calling(PASSES_AN_UNKNOWN_LABEL)),
+        }
+        sites = ci.call_sites(workflows)[CALLEE_USES]
+        with pytest.raises(ci.UnknownRunnerLabel) as caught:
+            ci.check_runner_labels(callee, sites=sites)
+        message = str(caught.value)
+        assert f"work (runs-on from {odd_caller} job call): plan9" in message
+        assert "macos-15" not in message
+
+    @pytest.mark.parametrize(
+        "with_text, shape",
+        [
+            (
+                "    with:\n      runner: ${{ matrix.runner }}\n",
+                "a runner input given as an expression",
+            ),
+            ("    with:\n      runner: 3\n", "a runner input that is not a string"),
+        ],
+        ids=["an_expression", "a_number"],
+    )
+    def test_a_label_the_callee_cannot_read_from_a_call_is_refused_there(
+        self, with_text, shape
+    ):
+        callee = ci.parse_workflow(CALLEE_REQUIRING_A_RUNNER)
+        caller = ci.parse_workflow(_calling(with_text))
+        sites = ci.call_sites({CALLEE_USES: callee, CALLER_USES: caller})[CALLEE_USES]
+        with pytest.raises(ci.UnsupportedExpression) as caught:
+            ci.check_runner_labels(callee, sites=sites)
+        assert caught.value.shape == shape
+        assert "job call with.runner" in str(caught.value)
+
+    def test_the_check_of_the_callee_reports_the_calls_of_the_sites_it_was_given(self):
+        """The labels the check returns are the ones the calls it was given pass, so the
+        calls of another workflow show in them and are not taken for this one's."""
+        elsewhere = "./.github/workflows/elsewhere.yml"
+        callee = ci.parse_workflow(CALLEE_REQUIRING_A_RUNNER)
+        workflows = {
+            CALLEE_USES: callee,
+            elsewhere: ci.parse_workflow(CALLEE_REQUIRING_A_RUNNER),
+            CALLER_USES: ci.parse_workflow(PASSES_THE_RUNNER),
+            "./.github/workflows/b.yml": ci.parse_workflow(
+                _calling(PASSES_ANOTHER_LABEL, uses=elsewhere)
+            ),
+        }
+        sites = ci.call_sites(workflows)
+        mine, theirs = sites[CALLEE_USES], sites[elsewhere]
+        assert ci.check_runner_labels(callee, sites=mine) == {"macos-15"}
+        assert ci.check_runner_labels(callee, sites=theirs) == {"ubuntu-latest"}
 
     def test_a_required_input_no_runs_on_reads_is_not_held_to_the_calls(self, tmp_path):
         """Only an input that a runs-on reads is the callers' label. A workflow that
@@ -1558,6 +1616,25 @@ class TestTheCallsOfAWorkflow:
         }
         sites = ci.call_sites(workflows)
         assert [site.calls for site in sites.values()] == [(), ()]
+
+    def test_a_job_that_is_not_a_mapping_is_refused_by_the_workflow_it_is_in(self):
+        # A job written with no body, ``a:`` and nothing after it, reads as None.
+        workflows = {
+            CALLEE_USES: ci.parse_workflow(CALLEE),
+            CALLER_USES: {"on": "push", "jobs": {"a": None}},
+        }
+        with pytest.raises(ci.WorkflowError) as caught:
+            ci.call_sites(workflows)
+        assert f"{CALLER_USES}: job a is not a mapping" in str(caught.value)
+
+    def test_a_workflow_with_no_jobs_mapping_is_refused_by_name(self):
+        workflows = {
+            CALLEE_USES: ci.parse_workflow(CALLEE),
+            CALLER_USES: {"on": "push"},
+        }
+        with pytest.raises(ci.WorkflowError) as caught:
+            ci.call_sites(workflows)
+        assert f"{CALLER_USES} has no jobs mapping" in str(caught.value)
 
     @pytest.mark.parametrize(
         "spelled",
