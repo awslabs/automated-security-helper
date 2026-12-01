@@ -548,11 +548,13 @@ class AshTyperGroup(TyperGroup):
             # `scan` takes the scan's options on its subject (`fs`), or on the
             # subject-less form, which runs as `fs`; the group parses them again.
             # The refusal below names the subject they are judged against, as the
-            # leaf lookup above does when the subject comes first.
-            legacy = command.legacy_command()
-            command = command.forwarding_target(ctx, ctx.args)
-            if command is not legacy:
-                name = f"{name} {command.name}"
+            # leaf lookup above does when the subject comes first. The group says
+            # which subject the words name: with no legacy command registered, the
+            # form with no subject runs the `fs` command itself, so comparing the
+            # two commands would name `ash scan --mode local fs` as `ash scan`.
+            command, subject = command.forwarding_target(ctx, ctx.args)
+            if subject is not None:
+                name = f"{name} {subject}"
         subcommand_params = [
             param for param in command.get_params(ctx) if param.name is not None
         ]

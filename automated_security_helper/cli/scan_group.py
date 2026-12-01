@@ -437,16 +437,21 @@ class ScanTyperGroup(TyperGroup):
                 return f"{command} with {_listed(given)}" if given else command
         return None
 
-    def forwarding_target(self, ctx: Any, args: list[str]) -> Any:
-        """The command that owns the options in *args*.
+    def forwarding_target(self, ctx: Any, args: list[str]) -> tuple[Any, str | None]:
+        """The command that owns the options in *args*, and the subject that named it.
 
-        The named subject, else the legacy command the form with no subject runs. The
-        words are read as :meth:`parse_args` reads them (:meth:`_routing_params`).
+        The named subject and its name, else the legacy command the form with no
+        subject runs and ``None``. The name comes back beside the command because the
+        command alone cannot tell the two forms apart: :meth:`legacy_command` is the
+        ``fs`` command itself when the group registers no legacy command, so a caller
+        that compared the command with the legacy one would read ``ash scan --mode
+        local fs`` as ``ash scan``. The words are read as :meth:`parse_args` reads them
+        (:meth:`_routing_params`).
         """
         index = first_positional(args, self._routing_params(ctx))
         if index is not None and args[index] in self.commands:
-            return self.commands[args[index]]
-        return self.legacy_command()
+            return self.commands[args[index]], args[index]
+        return self.legacy_command(), None
 
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         if not ctx.resilient_parsing:
