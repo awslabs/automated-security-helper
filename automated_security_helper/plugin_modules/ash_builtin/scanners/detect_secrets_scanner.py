@@ -1661,6 +1661,16 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         verification_not_applied = any(
             is_verification_filter(path) for path in not_applied
         )
+        # The word list's name is given only for a list the scan reads: the
+        # operator's copy of the filter was kept by ``_check_wordlist_filter``,
+        # which refuses a list before reading it (``_wordlist_filter_refusal``
+        # does so first for an untrusted entry), and it runs with other
+        # parameters, so the filter is in ``other_filter_parameters``. A word
+        # list filter the scan does not apply at all (the operator has no copy,
+        # or the scan refused the copy) is in ``not_applied`` and is named as a
+        # filter, never as a list: the name is the repository's text, and it is
+        # not printed for a file nobody reads.
+        wordlist_copy_differs = WORDLIST_FILTER in other_filter_parameters
         if groups:
             message = (
                 f"{lead}{runs}, and the baseline still marks the candidates it "
@@ -1680,7 +1690,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             exclusions_differ=exclusions_differ,
             verification_not_applied=verification_not_applied,
             file_patterns_differ=SHOULD_EXCLUDE_FILE_FILTER in differing_filters,
-            wordlist_differs=WORDLIST_FILTER in differing_filters,
+            wordlist_copy_differs=wordlist_copy_differs,
         ):
             message += f" {sentence}"
         log = (
@@ -1708,7 +1718,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         exclusions_differ: bool,
         verification_not_applied: bool,
         file_patterns_differ: bool = False,
-        wordlist_differs: bool = False,
+        wordlist_copy_differs: bool = False,
     ) -> List[str]:
         """What to do about what the baseline lists that the scan does not run as
         listed: one sentence for each kind of difference that has an answer.
@@ -1727,7 +1737,10 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         ``_apply_settings_trust`` would have kept it. A filter the scan applies
         with another level is running, and gets neither. A word list the
         baseline names with a relative name gets the absolute path to name it
-        by (``_wordlist_name_advice``).
+        by (``_wordlist_name_advice``) when the operator's copy of the word
+        list filter, which the scan reads, runs with other parameters
+        (``wordlist_copy_differs``). A word list filter the scan does not apply
+        at all is named as a filter and never as a list.
         The patterns of the file-exclusion filter are written relative to the
         directory the baseline was written from; when the scan reads the
         baseline from another directory than the scanned one
@@ -1786,7 +1799,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 "the verification filter, and offline mode turns verification "
                 "off from every source."
             )
-        if wordlist_differs:
+        if wordlist_copy_differs:
             wordlist_advice = self._wordlist_name_advice(filter_entries)
             if wordlist_advice is not None:
                 advice.append(wordlist_advice)
@@ -1830,6 +1843,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         every filter. A name that is absolute, starts with ``~``, would be cut
         for display or cannot be anchored is left out. Nothing is read from the
         filesystem for the name.
+
+        Asked for only when the operator's copy of the word list filter was
+        kept by ``_check_wordlist_filter`` and runs with other parameters, so
+        the list is one the scan reads. For a baseline whose word list filter
+        does not apply at all the warning names the filter and not the list.
         """
         entries = [
             entry for entry in filter_entries if entry["path"] == WORDLIST_FILTER
