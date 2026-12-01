@@ -629,10 +629,7 @@ starts, so a call meets that case only when the file changed after the server st
 
 Under the default `denied_paths`, a delivered config's sandbox settings may restrict the
 server's own but not widen them, and its plugin module list may add only the modules the
-last item below allows. A delivered module list also replaces the server's: a module the
-server's own list names is then not loaded unless the delivered list names it too, except
-the modules of the AWS, Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin
-packages, which stay loaded. A file whose own `sandbox` section or `ash_plugin_modules`
+last item below allows. A file whose own `sandbox` section or `ash_plugin_modules`
 list asks for more in one of these ways is refused with `config_field_denied`, naming the
 setting; an equal or tighter sandbox value, and a module list that adds only what that item
 allows, scans:
@@ -655,6 +652,12 @@ Any other sandbox grant a delivered file asks for, such as a `read_path_scanners
 `env_scanners` or `environment` entry the server's settings lack, is refused the same
 way, with the setting named; an `environment` entry is named by its variable and
 never by its value.
+
+A delivered config replaces the server's module list, whether or not it sets
+`ash_plugin_modules`: a module the server's own list names is not loaded unless the
+delivered config names it too, except the modules of the AWS, Dependency-Check,
+ggshield, KICS, Kingfisher and Snyk plugin packages, which stay loaded. The scan's
+`dropped_plugin_modules` record does not list a module left out this way.
 
 The server's settings are the ones in the file `ASH_CONFIG` names, and that file grants nothing
 when it is inside a git checkout, or inside the directory a scan covers, so keep it outside
@@ -737,10 +740,12 @@ as client-supplied, a delivered `sandbox` section may restrict the server's sett
 widen them, and a delivered module list may add only the modules the `ash_plugin_modules`
 item above allows. Whatever your list says, a delivered config that asks for more `sandbox`
 access than the server's, or for a plugin module that item keeps out, is refused. A
-delivered module list also replaces the server's: a module the server's own list names is
-then not loaded unless the delivered list names it too, except the modules of the AWS,
-Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which stay loaded.
-To refuse every module list other than the server's, name `/ash_plugin_modules` in your
+delivered config replaces the server's module list, whether or not it sets
+`ash_plugin_modules`: a module the server's own list names is not loaded unless the
+delivered config names it too, except the modules of the AWS, Dependency-Check, ggshield,
+KICS, Kingfisher and Snyk plugin packages, which stay loaded. The scan's
+`dropped_plugin_modules` record does not list a module left out this way. To refuse every
+module list other than the server's, name `/ash_plugin_modules` in your
 list. The three entries in the example above are enough on their own, because a list of
 your own is added to the default list and they name the three fields.
 

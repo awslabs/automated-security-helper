@@ -715,8 +715,8 @@ class ReportContentEmitter:
         could_not_stop = list(coverage.could_not_stop)
         # A plugin module a config the operator did not write named and ASH dropped
         # is a gap in the scan the exit code fails on with the gate on, read from the
-        # same object. Its plugins never ran, so what they would have found is
-        # absent from this report. Counted apart from the scanner gaps so the
+        # same object. Its plugins may not have run, so what they would have found
+        # may be absent from this report. Counted apart from the scanner gaps so the
         # description says the true thing when it is the only one.
         dropped_modules = list(coverage.dropped_plugin_modules)
         other_gaps = bool(

@@ -28,7 +28,7 @@ The `ash_aws_plugins` package, which ships with ASH and holds reporters that sen
 
 ## Client-supplied
 
-The mark ASH puts on a suppression, ignore path, or rule+path exclusion set by a config file an MCP client delivered, or by `config_overrides` an MCP client sent to a workspace tool, rather than by the operator. Scanner exclusions from that file are handled the same way. A client-supplied ignore path or exclusion keeps the finding in the results as a suppressed finding instead of dropping it. See [Configuration trust model](trust-model.md#client-supplied).
+The mark ASH puts on a suppression, ignore path, or rule+path exclusion that comes from a config file an MCP client delivered, or from `config_overrides` an MCP client sent to a workspace tool. In a scan that includes a delivered file it also goes on every entry that matches none in a config file that no client delivered or in the server's own config, an entry from the operator's own `--config-overrides` included. Scanner exclusions that the file or the overrides set are handled the same way. A client-supplied ignore path or exclusion keeps the finding in the results as a suppressed finding instead of dropping it. See [Configuration trust model](trust-model.md#client-supplied).
 
 ## Content database
 

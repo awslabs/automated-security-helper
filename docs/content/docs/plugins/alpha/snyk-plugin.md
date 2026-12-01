@@ -80,6 +80,8 @@ incomplete, naming the entry (with `fail_on_incomplete_scanners` on, the default
 config an MCP client delivers with such an entry is refused whole under the server's
 default policy
 ([What a delivered config cannot set](../../../how-to/mcp-server.md#what-a-delivered-config-cannot-set)).
+The exception is a module that the operator's own list names, or whose package it
+names: ASH keeps the file's entry for it.
 
 Load it with `--ash-plugin-modules`:
 
