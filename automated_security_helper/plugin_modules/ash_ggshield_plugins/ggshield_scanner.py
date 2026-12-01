@@ -347,6 +347,9 @@ from automated_security_helper.utils.link_exclusions import (
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import open_for_write_bytes
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from automated_security_helper.utils.scan_output_dirs import (
+    earlier_output_upload_refusal,
+)
 from automated_security_helper.utils.scanned_tree import (
     REASON_SYMLINK,
     TreeInputRefused,
@@ -1443,9 +1446,18 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             exclusions = self._link_exclusions(target)
             scan_path = Path(target)
         else:
-            self._refuse_upload_of_earlier_output(
-                target, names, tool="ggshield", service="GitGuardian"
+            earlier_output_refusal = earlier_output_upload_refusal(
+                target,
+                names,
+                output_dir=getattr(self.context, "output_dir", None),
+                workspace_output_dir=getattr(
+                    self.context, "workspace_output_dir", None
+                ),
+                tool="ggshield",
+                service="GitGuardian",
             )
+            if earlier_output_refusal is not None:
+                raise ScannerError(earlier_output_refusal)
             exclusions = []
             copied = self._copy_files(target, names)
             if copied is None:

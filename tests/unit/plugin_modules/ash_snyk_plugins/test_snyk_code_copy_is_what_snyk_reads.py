@@ -588,7 +588,7 @@ class TestAnEarlierRunsOutputDirectory:
     a repository above it (``scan_output_dirs.classified_output_dirs``). Elsewhere it
     scans it, with a warning, so its files are in the scan set and in the copy snyk is
     given, and snyk uploads what it reads. The run is refused before the copy is made
-    (``_refuse_upload_of_earlier_output``), as ggshield's is. What git says is
+    (``earlier_output_upload_refusal``), as ggshield's is. What git says is
     replaced here: ``_outside_a_checkout`` answers as for a directory in no
     repository.
     """

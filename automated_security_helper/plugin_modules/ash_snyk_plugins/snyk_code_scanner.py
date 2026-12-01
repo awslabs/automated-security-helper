@@ -56,6 +56,9 @@ from automated_security_helper.utils.sarif_utils import (
     attach_scanner_details,
     ignore_paths_for_locations,
 )
+from automated_security_helper.utils.scan_output_dirs import (
+    earlier_output_upload_refusal,
+)
 from automated_security_helper.utils.scanned_tree import (
     TreeInputRefused,
     open_in_scanned_tree,
@@ -1232,7 +1235,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             ScannerError: The copy could not be written (a full disk, say), or every
                 file that would have been sent was refused. Snyk would otherwise
                 test part of the tree, or nothing, and report a complete scan.
-                Or ``_refuse_upload_of_earlier_output`` refused the run: an
+                Or ``earlier_output_upload_refusal`` refused the run: an
                 earlier run's output directory is among the files to send.
 
         Returns:
@@ -1283,7 +1286,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         # An earlier run's output directory that git cannot speak for (outside a
         # checkout, say) is in the scan set, so its reports and logs would be copied
         # and sent. The run is refused before anything is copied, as ggshield's is
-        # (_refuse_upload_of_earlier_output). The list is read once, and the copy
+        # (earlier_output_upload_refusal). The list is read once, and the copy
         # below walks the same list.
         listed = list(
             scan_set(
@@ -1312,9 +1315,16 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             ):
                 continue
             to_send.append(listed_relative.as_posix())
-        self._refuse_upload_of_earlier_output(
-            root, to_send, tool="snyk-code", service="Snyk"
+        earlier_output_refusal = earlier_output_upload_refusal(
+            root,
+            to_send,
+            output_dir=getattr(self.context, "output_dir", None),
+            workspace_output_dir=getattr(self.context, "workspace_output_dir", None),
+            tool="snyk-code",
+            service="Snyk",
         )
+        if earlier_output_refusal is not None:
+            raise ScannerError(earlier_output_refusal)
         staged = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX))
         # Registered first, so it is released last: the copy is removed while the
         # lock still says it is in use.

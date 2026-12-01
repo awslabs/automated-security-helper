@@ -1194,6 +1194,65 @@ def classified_output_dirs(
     )
 
 
+def earlier_output_upload_refusal(
+    target: Path,
+    names: Sequence[str],
+    *,
+    output_dir: Optional[str | Path],
+    workspace_output_dir: Optional[str | Path],
+    tool: str,
+    service: str,
+) -> Optional[str]:
+    """The refusal of a run whose files to send hold a file of an earlier run's output.
+
+    ASH leaves an earlier run's ``.ash/ash_output`` out of its scan set only when git
+    lists the index of a repository above it. Outside a checkout, or where git gives
+    no list, nothing tells a file the repository put there from ASH's own, so the
+    scan set holds it, with a warning, and a scanner that uploads what it is given
+    would send an earlier run's reports and logs with the rest. A directory git can
+    speak for is left out of the scan set and so is not among ``names``, the files
+    the scanner would send, as POSIX paths relative to ``target``. Only the
+    directories :func:`classified_output_dirs` names as scanned are looked for, which
+    are ``.ash/ash_output`` under the scanned root and under the working directory: a
+    directory with another name is sent like any other. ``output_dir`` and
+    ``workspace_output_dir`` are the run's, as :func:`classified_output_dirs` takes
+    them. ``tool`` names the scanner's tool in the message and ``service`` where it
+    sends what it reads.
+
+    Returns:
+        The refusal message, naming the directory and the remedy (it says the tool was
+        not started, which holds once the caller raises it), or None when no file to
+        send is under such a directory.
+    """
+    if not names:
+        return None
+    _, scanned = classified_output_dirs(target, output_dir, workspace_output_dir)
+    root_parts = Path(os.path.abspath(target)).parts
+    keys = [
+        tuple(output_name_key(part) for part in PurePosixPath(name).parts)
+        for name in names
+    ]
+    for directory in scanned:
+        below = tuple(
+            output_name_key(part) for part in directory.parts[len(root_parts) :]
+        )
+        held = sum(
+            1 for key in keys if len(key) > len(below) and key[: len(below)] == below
+        )
+        if not below or not held:
+            continue
+        noun = "file" if held == 1 else "files"
+        return (
+            f"Not running {tool} on {Path(target).as_posix()}: "
+            f"'{directory.as_posix()}' holds an earlier ASH run's output, which ASH "
+            f"could not tell from the repository's own files, so {held} {noun} "
+            f"under it would be sent, and {tool} sends every file it reads to "
+            f"{service}. Remove that directory to run {tool} on the tree "
+            f"({tool} was not started)."
+        )
+    return None
+
+
 def _classified_output_dirs(
     source_dir: str | Path,
     output_dir: Optional[str | Path] = None,
