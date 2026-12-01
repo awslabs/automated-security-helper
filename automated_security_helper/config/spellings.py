@@ -111,6 +111,7 @@ from automated_security_helper.models.spelling_table import (
     rows_for as rows_for,
     running_version as running_version,
 )
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 
 #: The keys a config file holds its ``patch`` operations and its bases under
 #: (``config_sources.PATCH_KEY`` and ``EXTENDS_KEY``, which import this module and so
@@ -355,16 +356,23 @@ def _read_known_plugin_field(name: str) -> Optional[_Field]:
     manifest = manifest_for(name)
     if manifest is None or manifest.config_section is not None:
         return None
-    if off_host_package(manifest.plugin_module) is not None:
-        return None
     try:
+        if off_host_package(manifest.plugin_module) is not None:
+            return None
         options = resolve_ref(manifest.options_model)
         scanner = resolve_ref(manifest.entry_points.scanner)
-    except Exception:  # noqa: BLE001 - reading a plugin's classes is best-effort
+    except Exception as error:  # noqa: BLE001 - reading a plugin's classes is best-effort
         # Importing a plugin module runs its code, which can raise anything: a
         # SyntaxError, a TypeError (pydantic's PydanticUserError is one), a
         # RuntimeError, an OSError from probing the platform. A plugin that cannot be
-        # read is not walked, whatever the reason, and is not read again.
+        # read is not walked, whatever the reason, and is not read again. The debug
+        # line names the kind of failure alone: the text of one can quote a path or a
+        # value.
+        ASH_LOGGER.debug(
+            f"The config section of the scanner {name} was not read: "
+            f"{type(error).__name__}",
+            extra=NO_MARKUP,
+        )
         return None
     scanner_fields = getattr(scanner, "model_fields", None)
     config = scanner_fields.get("config") if isinstance(scanner_fields, dict) else None
@@ -760,10 +768,10 @@ class _Fold:
         section of a shipped scanner that has no typed one. ``place`` and ``path``
         keep the key as the file wrote it. The same object when nothing changes."""
         folded = mapping
-        for row in rows_for(model):
-            for old in row.old:
-                if old in folded:
-                    folded = self._respell(folded, row, old, place, path)
+        rows = rows_for(model)
+        if rows:
+            for row, written in self._old_keys(model, folded, rows, twins):
+                folded = self._respell(folded, row, written, place, path)
         updated: Optional[Dict[Any, Any]] = None
         for key, value in folded.items():
             found = (
@@ -824,6 +832,32 @@ class _Fold:
 
     # -- one old key ---------------------------------------------------------
 
+    def _old_keys(
+        self,
+        model: type[BaseModel],
+        mapping: Dict[Any, Any],
+        rows: Tuple[SpellingRow, ...],
+        twins: bool,
+    ) -> List[Tuple[SpellingRow, str]]:
+        """Each key of ``mapping`` that is an old spelling of a row of ``model``,
+        as the file wrote it: the spelling itself, or, when ``twins``, the
+        ``-``/``_`` twin of it that ``field_at`` reads as it, the lookup a pointer
+        segment goes through.
+
+        In the table's order, row by row and old spelling by old spelling, a
+        spelling's own key before its twins."""
+        found: List[Tuple[Tuple[int, int, bool], SpellingRow, str]] = []
+        for key in mapping:
+            if not isinstance(key, str):
+                continue
+            read = field_at(model, key, twins=twins)
+            row = None if read is None else _row_with_old(model, read[1])
+            if read is not None and row is not None:
+                order = (rows.index(row), row.old.index(read[1]), key != read[1])
+                found.append((order, row, key))
+        found.sort(key=lambda item: item[0])
+        return [(row, key) for _, row, key in found]
+
     def _met(self, row: SpellingRow, old: str, place: str) -> None:
         """An old spelling read: past its removal release it is refused, and
         otherwise it is said (once per file and spelling)."""
@@ -849,6 +883,7 @@ class _Fold:
         place: str,
         path: Tuple[Any, ...],
     ) -> Dict[Any, Any]:
+        # ``old`` is the key as the file wrote it: an old spelling, or the twin of one.
         canonical = row.canonical
         self._met(row, old, place)
         if canonical not in mapping:
@@ -939,7 +974,9 @@ class _Fold:
                 # variant of a section included, which the loader resolves by its
                 # own rule, and the walk goes on through the field.
                 return segment, field.shape
-            self._met(row, matched, place)
+            # Named as the file wrote it: ``matched`` is the spelling the field
+            # has, which for a twin of an old spelling is not the segment's.
+            self._met(row, segment, place)
             return row.canonical, field.shape
         if _names_an_element(shape, segment):
             return segment, Shape("model", shape.model)

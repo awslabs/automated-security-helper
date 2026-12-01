@@ -42,9 +42,10 @@ class SpellingRow:
 
     #: Only key renames exist so far; a later kind adds a value to this literal.
     kind: Literal["key"]
-    #: The dotted path of the model whose field was renamed. A subclass of the
-    #: model holds the row too. A path rather than the class: the models import
-    #: this module to declare their fields, so the class cannot be named here.
+    #: The dotted path of the model whose field was renamed, ``module.qualname`` as
+    #: the class names itself. A subclass of the model holds the row too. A path
+    #: rather than the class: the models import this module to declare their
+    #: fields, so the class cannot be named here.
     model: str
     #: The spelling now written: the field's name, and the first of its choices.
     canonical: str
@@ -216,11 +217,18 @@ def _row_index() -> _RowIndex:
 
 
 def rows_for(model: type[BaseModel]) -> Tuple[SpellingRow, ...]:
-    """The rows whose model is ``model`` or one of its base classes."""
+    """The rows whose model is ``model`` or one of its base classes.
+
+    A row's path is compared with the name (``module.qualname``) of each class
+    ``model`` derives from, and no row's model is imported to answer. A validator
+    asks this while a model is built, so a row naming a module that has not
+    loaded yet, or one that cannot load, leaves the question as it was.
+    """
     index = _row_index()
     found = index.rows_by_model.get(model)
     if found is None:
-        found = tuple(row for row in index.rows if issubclass(model, row_model(row)))
+        names = {f"{base.__module__}.{base.__qualname__}" for base in model.__mro__}
+        found = tuple(row for row in index.rows if row.model in names)
         index.rows_by_model[model] = found
     return found
 
@@ -293,6 +301,12 @@ def check_spellings(model: type[BaseModel], data: Any, info: ValidationInfo) -> 
     been folded already, so this meets only what was built from a mapping
     directly: a model validated in code, an override.
 
+    A row with two old spellings is read the same way when the mapping writes no
+    canonical one: the first old spelling it writes, in the row's order (the order
+    the field's aliases are read in), stands for the canonical one, and each later
+    old spelling is compared with it, so two spellings of one setting are one
+    setting, or a refusal, or a note, and never an extra key the field ignores.
+
     The deprecation is a Python warning and not an ``ASH_LOGGER`` line because
     entries are validated wherever a config or an override is read, so a logger
     line would land in every command's output for a spelling that still works.
@@ -308,34 +322,35 @@ def check_spellings(model: type[BaseModel], data: Any, info: ValidationInfo) -> 
         return data
     notes = tolerated_notes(info)
     for row in rows:
+        # The key the setting is read under: the canonical spelling when the
+        # mapping writes it, else the first old spelling it writes, which is the
+        # one the field's aliases name first (``renamed_field``). Each later old
+        # spelling is compared with it.
+        read = row.canonical if row.canonical in data else None
         for old in row.old:
             if old not in data:
                 continue
-            if notes is not None:
-                if row.canonical not in data:
-                    continue
-                if data[old] == data[row.canonical]:
-                    data = _without(data, old)
-                else:
-                    notes.append(disagreement_note(row, old))
-                continue
             # A removed row's old spelling is no deprecation any more: it is
             # renamed below and nothing is said.
-            if row.status() != "removed":
+            if notes is None and row.status() != "removed":
                 message = deprecation_message(row, old)
                 warnings.warn(message, DeprecationWarning)
                 warned = warned_notes(info)
                 if warned is not None:
                     kind = getattr(model, "ENTRY_KIND", None) or model.__name__
                     warned.append(f"In {kind}: {message}")
-            if row.canonical not in data:
-                if not _field_reads(model, row.canonical, old):
+            if read is None:
+                read = old
+                if notes is None and not _field_reads(model, row.canonical, old):
                     data = {
                         (row.canonical if key == old else key): value
                         for key, value in data.items()
                     }
-            elif data[old] == data[row.canonical]:
+                    read = row.canonical
+            elif data[old] == data[read]:
                 data = _without(data, old)
+            elif notes is not None:
+                notes.append(disagreement_note(row, old))
             else:
                 raise ValueError(disagreement_message(row, old))
     return data

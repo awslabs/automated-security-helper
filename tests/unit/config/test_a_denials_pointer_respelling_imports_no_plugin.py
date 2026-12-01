@@ -72,3 +72,49 @@ def test_respelling_a_pointer_through_guarddogs_section_imports_no_plugin(
         "0",
         "expires",
     ]
+
+
+def test_checking_a_clients_document_through_guarddogs_section_imports_no_plugin(
+    tmp_path: Path,
+) -> None:
+    """The check of a document a client wrote imports no plugin module either.
+
+    A profile's ``override_yaml`` and each op of a runtime patch are checked for
+    a removed spelling through ``refuse_removed_spellings``. That check is a
+    denial, so it leaves guarddog's section unread: the key, and an op's pointer
+    in a case variant of the name, import nothing, and the scanner is not
+    registered in the server's process by a client that names its section. The
+    release is one before the removal, so the old spelling written in the
+    document is no refusal and the walk is all there is to watch.
+    """
+    code = (
+        "import sys\n"
+        "from automated_security_helper.plugins.loader import load_internal_plugins\n"
+        "from automated_security_helper.config.ash_config import AshConfig\n"
+        "from automated_security_helper.config import spellings\n"
+        "load_internal_plugins()\n"
+        "def loaded():\n"
+        "    return sorted(m for m in sys.modules if 'plugin_modules.ash_' in m)\n"
+        "before = loaded()\n"
+        "assert not [m for m in before if 'guarddog' in m], before\n"
+        "excluded = {'path': 'tests/', 'reason': 'r', 'expiration': '2099-01-01'}\n"
+        "document = {'scanners': {'guarddog': {'options': {\n"
+        "    'excluded_paths': [excluded]}}}}\n"
+        "spellings.refuse_removed_spellings(document, 'override_yaml', version='3.99.0')\n"
+        "op = {\n"
+        "    'op': 'add',\n"
+        "    'path': '/scanners/GuardDog/options/excluded_paths/-',\n"
+        "    'value': excluded,\n"
+        "}\n"
+        "spellings.refuse_removed_spellings(\n"
+        "    {'patch': [op]}, 'runtime patch', version='3.99.0'\n"
+        ")\n"
+        "assert loaded() == before, sorted(set(loaded()) - set(before))\n"
+    )
+    result = subprocess.run(  # nosec B603 - fixed argv: this interpreter, literal probe
+        [sys.executable, "-c", importing_this_checkout(code)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
