@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The baseline arm of the exit-code count reads every severity's count field.
 
 With a baseline, the exit code adds the counts each scanner's own dict result
