@@ -43,7 +43,11 @@ or break the restore. Before that was done:
 * a pass that followed one that raised midway took its half-derived lists as the
   configuration;
 * two entries refused for the same reason logged one warning between them, because the
-  refusal's text names the setting and not the value.
+  refusal's text names the setting and not the value;
+* a refusal was remembered by its text alone, so the same text at a higher level read
+  as a line already logged (the key is tested on its own, for its level, its entry and
+  a mapping entry's key order, because no pass logs one note at INFO and then at
+  WARNING).
 """
 
 from __future__ import annotations
@@ -425,7 +429,10 @@ def test_a_filter_added_after_a_pass_keeps_the_baselines_settings_applying(
     configuration (no plugin named), and the entries the baseline put in the filters
     list are the pass's own, not the caller's: the baseline's settings still apply,
     none of its entries is recorded as the operator's, and nothing says the plugin
-    list took precedence. A third pass over what the second left repeats it.
+    list took precedence. A third pass over what the second left repeats it. The
+    precedence check reads INFO and above: that report is logged at INFO when the
+    baseline lists no plugin or exclusion the scan does not run as listed, so a
+    WARNING read could not fail.
 
     Red at 4e0fef0b: the second pass takes both lists as the configuration, reads the
     filled-in plugin as one the operator named, and records the baseline's merged
@@ -436,7 +443,7 @@ def test_a_filter_added_after_a_pass_keeps_the_baselines_settings_applying(
     )
     caplog.clear()
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
         scanner._process_config_options()
 
     assert _plugin_names(scanner) == ["AWSKeyDetector"]
@@ -449,12 +456,12 @@ def test_a_filter_added_after_a_pass_keeps_the_baselines_settings_applying(
         {"path": CONFIG_FILTER},
         {"path": X_FILTER},
     ]
-    warnings = [
+    reported = [
         record.getMessage()
         for record in caplog.records
-        if record.levelno >= logging.WARNING
+        if record.levelno >= logging.INFO
     ]
-    assert not any(TOOK_PRECEDENCE in message for message in warnings), warnings
+    assert not any(TOOK_PRECEDENCE in message for message in reported), reported
 
     _a_pass_over_what_the_last_pass_left_repeats_it(scanner)
 
@@ -653,3 +660,41 @@ def test_two_refused_entries_of_one_kind_each_warn(tmp_path, monkeypatch, caplog
     assert _filter_paths(scanner) == [BASELINE_FILTER]
     assert len(after_the_first_pass) == 2, after_the_first_pass
     assert len(after_the_second_pass) == 2, after_the_second_pass
+
+
+def test_a_refusal_key_holds_the_level_and_the_entry(tmp_path, monkeypatch):
+    """The key a refusal is remembered under is the log level, the entry and the text.
+    The same text at a higher level is a new line; two refused entries of one kind
+    have one text between them and are each new once; and a mapping entry's key order
+    is not part of its key, so the same items in another order are the same entry.
+
+    It tests the key and not the note, because no pass logs the same note first at
+    INFO and then at WARNING.
+
+    Red at 4e0fef0b: ``_is_new_refusal`` takes the text alone there, so the keyword
+    call raises ``TypeError``."""
+    monkeypatch.chdir(tmp_path)
+    scanner = _scanner(_context(tmp_path))
+
+    # The same text with no entry: the level is part of the key.
+    text = "a refusal that names no entry"
+    assert scanner._is_new_refusal(text, level=logging.INFO) is True
+    assert scanner._is_new_refusal(text, level=logging.WARNING) is True
+    assert scanner._is_new_refusal(text, level=logging.WARNING) is False
+
+    # Two entries of one kind have one text, so the entry tells them apart.
+    text = "a refusal that names the setting and not the entry"
+    first = {"path": "file://relative/x.py::fn"}
+    second = {"path": "file://relative/y.py::fn"}
+    assert scanner._is_new_refusal(text, entry=first) is True
+    assert scanner._is_new_refusal(text, entry=second) is True
+    assert scanner._is_new_refusal(text, entry=first) is False
+
+    # The same items in another key order are the same entry. The premise: the two
+    # mappings really list their keys in different orders.
+    text = "a refusal that names a mapping entry"
+    as_written = {"path": "a", "min_level": 2}
+    reordered = {"min_level": 2, "path": "a"}
+    assert list(as_written) != list(reordered)
+    assert scanner._is_new_refusal(text, entry=as_written) is True
+    assert scanner._is_new_refusal(text, entry=reordered) is False
