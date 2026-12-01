@@ -1655,8 +1655,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         exclusions_differ = any(
             not is_verification_filter(path) for path in differing_filters
         )
-        verification_differs = any(
-            is_verification_filter(path) for path in differing_filters
+        # The verification filter the baseline lists and the scan does not apply.
+        # One the scan applies with another level is running, and has nothing to
+        # explain.
+        verification_not_applied = any(
+            is_verification_filter(path) for path in not_applied
         )
         if groups:
             message = (
@@ -1675,8 +1678,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             plugins_by_operator=plugins_by_operator,
             plugins_differ=plugins_differ,
             exclusions_differ=exclusions_differ,
-            verification_differs=verification_differs,
+            verification_not_applied=verification_not_applied,
             file_patterns_differ=SHOULD_EXCLUDE_FILE_FILTER in differing_filters,
+            wordlist_differs=WORDLIST_FILTER in differing_filters,
         ):
             message += f" {sentence}"
         log = (
@@ -1702,8 +1706,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         plugins_by_operator: bool = True,
         plugins_differ: bool,
         exclusions_differ: bool,
-        verification_differs: bool,
+        verification_not_applied: bool,
         file_patterns_differ: bool = False,
+        wordlist_differs: bool = False,
     ) -> List[str]:
         """What to do about what the baseline lists that the scan does not run as
         listed: one sentence for each kind of difference that has an answer.
@@ -1714,7 +1719,15 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         and listing any filter there drops detect-secrets' default filters. The
         verification filter is not an exclusion, and copying it would turn
         verification on, which sends each candidate secret to the service that
-        issued it, so it gets the policy and never the advice to copy it.
+        issued it, so it gets the policy and never the advice to copy it. The
+        policy is the rule for a baseline that is not the operator's. For the
+        operator's own baseline whose plugin list took precedence
+        (``plugins_pinned``) the filter was left out only with the rest of the
+        baseline's settings, and the sentence says so and how to keep it, as
+        ``_apply_settings_trust`` would have kept it. A filter the scan applies
+        with another level is running, and gets neither. A word list the
+        baseline names with a relative name gets the absolute path to name it
+        by (``_wordlist_name_advice``).
         The patterns of the file-exclusion filter are written relative to the
         directory the baseline was written from; when the scan reads the
         baseline from another directory than the scanned one
@@ -1752,7 +1765,20 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 "is listed there, detect-secrets' default filters no longer "
                 "apply unless you list them too."
             )
-        if verification_differs:
+        if verification_not_applied and plugins_pinned:
+            # The operator's own baseline: the rule that keeps a repository's
+            # file from turning verification on does not apply to it, and
+            # ``_apply_settings_trust`` would have kept the filter. It was left
+            # out with the rest of the baseline's settings, because the plugin
+            # list took precedence.
+            advice.append(
+                "The baseline's verification filter was not loaded either. To "
+                "verify candidates with the configured plugins, name the "
+                "verification filter in scan_settings.filters_used of your own "
+                "settings; verification runs only online, and it sends each "
+                "candidate secret to the service that issued it."
+            )
+        elif verification_not_applied:
             advice.append(
                 "ASH never verifies candidates from a repository's own files; "
                 "only the operator's own settings (their config file outside "
@@ -1760,6 +1786,10 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 "the verification filter, and offline mode turns verification "
                 "off from every source."
             )
+        if wordlist_differs:
+            wordlist_advice = self._wordlist_name_advice(filter_entries)
+            if wordlist_advice is not None:
+                advice.append(wordlist_advice)
         directory = (
             self._baseline_patterns_directory() if file_patterns_differ else None
         )
@@ -1784,6 +1814,47 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "own are, so it stays as the baseline writes it there."
                 )
         return advice
+
+    def _wordlist_name_advice(
+        self, filter_entries: List[Dict[str, Any]]
+    ) -> Optional[str]:
+        """The sentence for a word list the baseline names with a relative name,
+        or None when there is nothing to say.
+
+        A relative name is read from the directory of the file that named it:
+        the baseline's for the baseline's entry, the config file's for the
+        operator's copy (``_wordlist_anchor``), so a copy that keeps the name
+        reads another file whenever the operator's config is not beside the
+        baseline, which is what makes it the operator's. The sentence gives the
+        absolute path to use. The entry that counts is the last one, as for
+        every filter. A name that is absolute, starts with ``~``, would be cut
+        for display or cannot be anchored is left out. Nothing is read from the
+        filesystem for the name.
+        """
+        entries = [
+            entry for entry in filter_entries if entry["path"] == WORDLIST_FILTER
+        ]
+        file_name = entries[-1].get("file_name") if entries else None
+        if (
+            not isinstance(file_name, str)
+            or not file_name.strip()
+            or file_name.startswith("~")
+            or Path(file_name).is_absolute()
+            or self._cut_for_display(file_name) != file_name
+        ):
+            return None
+        try:
+            anchor = self._wordlist_anchor(True)
+        except Exception:
+            return None
+        return (
+            f"The baseline names its word list {file_name} relative to its own "
+            f"directory, {anchor.as_posix()}, but a relative file_name in "
+            "scan_settings.filters_used is read from the directory of the "
+            "config file that sets it (the scanned directory when the config "
+            "was not read from a file): name the word list there by its "
+            f"absolute path, {(anchor / file_name).as_posix()}."
+        )
 
     def _baseline_patterns_directory(self) -> Optional[Path]:
         """The directory the baseline's file patterns are written relative to, when
