@@ -2203,10 +2203,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             exitCode=self.exit_code,
             exitCodeDescription="\n".join(self.errors) if self.errors else "",
             workingDirectory=working_dir,
-            # A scanner's extras name Invocation fields by key (properties,
-            # toolExecutionNotifications, ...); a dict unpack is checked against
-            # every typed field at once, which no value type satisfies.
-            **extras,  # ty: ignore[invalid-argument-type]
+            **extras,
         )
         ash_record._tool_said_unsuccessful = tool_said_unsuccessful
         sarif_report.runs[0].invocations = [

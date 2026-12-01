@@ -501,7 +501,7 @@ def _response_from(answer: Dict[str, Any]) -> "CdkNagWrapperResponse":
     ingest = answer.get("ingest")
     record = IngestRecord.from_summary(ingest) if ingest is not None else None
     raw_results = answer.get("results")
-    results: "Optional[Dict[str, list]]" = None
+    results: "Optional[Dict[str, List[Result]]]" = None
     if raw_results is not None:
         results = {}
         for pack, items in raw_results.items():

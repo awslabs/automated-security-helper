@@ -539,8 +539,13 @@ def fit_error_reason(code: object, sentence: object) -> tuple[str, str] | None:
     unfit code (or the other way round) is dropped with it. The report emitter asks
     it again where it copies a row's pair into the flat outputs.
     """
-    if is_reason_code(code) and is_short_reason(sentence):
-        return code, sentence  # type: ignore[return-value]
+    if (
+        isinstance(code, str)
+        and isinstance(sentence, str)
+        and is_reason_code(code)
+        and is_short_reason(sentence)
+    ):
+        return code, sentence
     return None
 
 
