@@ -276,9 +276,12 @@ def buildspec_page(
     *,
     versions=(("python", "3.12"), ("nodejs", "22"), ("ruby", "3.3")),
     tools=TOOLS,
+    key_line="runtime-versions:",
 ):
-    """A CodeBuild page with one buildspec whose runtime-versions are ``versions``."""
+    """A CodeBuild page with one buildspec whose runtime-versions are ``versions``,
+    under the line ``key_line`` (no such line when it is None)."""
     flags = " ".join(f"--tool {tool}" for tool in tools)
+    key = "" if key_line is None else f"    {key_line}\n"
     pinned = "".join(f"      {name}: {version}\n" for name, version in versions)
     return (
         "# Run ASH in AWS CodeBuild\n\n"
@@ -290,7 +293,7 @@ def buildspec_page(
         '    INSTALL_SPEC: "automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0"\n'
         "phases:\n"
         "  install:\n"
-        "    runtime-versions:\n"
+        f"{key}"
         f"{pinned}"
         "    commands:\n"
         "      - python -m venv /opt/ash\n"
@@ -2047,6 +2050,85 @@ def test_a_runtime_versions_line_that_is_no_version_is_refused(tmp_path):
         with pytest.raises(md.ModelError, match="runtime-versions") as refused:
             build(m, plant(tmp_path / f"plant{number}", files), **args)
         assert f"nodejs: {version}" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "key_line",
+    [
+        # the control: the bare key
+        "runtime-versions:",
+        "runtime-versions:  # the runtimes the scanners need",
+        '"runtime-versions":',
+        "'runtime-versions':",
+    ],
+)
+def test_a_runtime_versions_key_quoted_or_commented_opens_its_block(tmp_path, key_line):
+    m = collector_module()
+    args = with_kind(m, fixture_args(m), "buildspec", "AWS CodeBuild", CODEBUILD)
+    page = buildspec_page(key_line=key_line)
+
+    _s, _w, recipes = build(m, plant(tmp_path, {CODEBUILD: page}), **args)
+
+    cells = cells_of(recipes, "buildspec")
+    assert cells["runs_on"] == "runtime-versions python 3.12, nodejs 22, ruby 3.3"
+    assert cells["python"] == "`3.12`"
+
+
+def test_a_one_line_flow_map_of_runtime_versions_is_read_as_its_pairs(tmp_path):
+    m = collector_module()
+    args = with_kind(m, fixture_args(m), "buildspec", "AWS CodeBuild", CODEBUILD)
+    flow = "runtime-versions: {python: 3.10, nodejs: 22, ruby: '3.3'}  # pinned"
+    page = buildspec_page(versions=(), key_line=flow)
+
+    _s, _w, recipes = build(m, plant(tmp_path, {CODEBUILD: page}), **args)
+
+    # the versions as written: a YAML load reads an unquoted 3.10 as the number 3.1
+    cells = cells_of(recipes, "buildspec")
+    assert cells["runs_on"] == "runtime-versions python 3.10, nodejs 22, ruby 3.3"
+    assert cells["python"] == "`3.10`"
+    assert "`cfn-nag` (missing" not in cells["builtin"]
+
+
+@pytest.mark.parametrize(
+    "key_line",
+    [
+        # a flow map over two lines
+        "runtime-versions: {python: 3.12,\n      nodejs: 22, ruby: 3.3}",
+        # a pair whose version is no version, and an item that is no pair
+        "runtime-versions: {python: 3.12, nodejs: latest}",
+        "runtime-versions: {python: 3.12, nodejs}",
+        # a value that is neither empty nor a flow map
+        "runtime-versions: python",
+        # the key in a form the reader does not open, a space before its colon
+        "runtime-versions : {python: 3.12}",
+    ],
+)
+def test_a_runtime_versions_line_the_reader_cannot_read_is_refused_quoting_it(
+    tmp_path, key_line
+):
+    m, md = collector_module(), model()
+    args = with_kind(m, fixture_args(m), "buildspec", "AWS CodeBuild", CODEBUILD)
+    build(m, plant(tmp_path / "control", {CODEBUILD: buildspec_page()}), **args)
+    page = buildspec_page(versions=(), key_line=key_line)
+
+    with pytest.raises(md.ModelError, match="runtime-versions") as refused:
+        build(m, plant(tmp_path / "plant", {CODEBUILD: page}), **args)
+
+    assert key_line.splitlines()[0] in str(refused.value)
+
+
+@pytest.mark.parametrize("key_line", [None, "# runtime-versions: the image's own"])
+def test_a_buildspec_with_no_runtime_versions_key_names_no_runtime_versions(
+    tmp_path, key_line
+):
+    m = collector_module()
+    args = with_kind(m, fixture_args(m), "buildspec", "AWS CodeBuild", CODEBUILD)
+    page = buildspec_page(versions=(), key_line=key_line)
+
+    _s, _w, recipes = build(m, plant(tmp_path, {CODEBUILD: page}), **args)
+
+    cells = cells_of(recipes, "buildspec")
+    assert (cells["runs_on"], cells["python"]) == ("not declared", "not declared")
 
 
 @pytest.mark.parametrize("version", ["3.x", ">=3.9", "3.12.x"])

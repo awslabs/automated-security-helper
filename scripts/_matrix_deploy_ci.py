@@ -1277,6 +1277,12 @@ _APT_RUNTIMES = {
 }
 #: CodeBuild runtime-versions keys, and the runtimes each one provides. Node.js ships npm.
 _VERSION_RUNTIMES = {"nodejs": ("node", "npm"), "ruby": ("ruby",)}
+#: The runtime-versions key at the start of a line, bare or quoted, and what follows
+#: its colon; and the key named anywhere else on a line.
+_RUNTIME_VERSIONS_KEY = re.compile(r"""^(\s*)(["']?)runtime-versions\2:(.*)$""")
+_RUNTIME_VERSIONS_NAMED = re.compile(r"""(?<![\w.-])runtime-versions["']?\s*:""")
+#: One name: version pair of runtime-versions, the version of digits and dots.
+_RUNTIME_PAIR = r"([A-Za-z0-9_.-]+):\s*['\"]?([0-9][0-9.]*)['\"]?"
 _APT_INSTALL = re.compile(r"\bapt(?:-get)?\s+install\b([^\n]*)")
 _PYTHON_IMAGE = re.compile(r"(?:^|/)python:([0-9]+(?:\.[0-9]+)*)")
 _AGENT_LABEL = re.compile(r"agent\s*\{\s*label\s+['\"]([^'\"]+)['\"]")
@@ -1334,12 +1340,44 @@ def _distinct(items: Sequence[str]) -> tuple[str, ...]:
 
 
 def _runtime_versions(text: str) -> tuple[tuple[str, str], ...]:
-    """The ``name: version`` pairs under a ``runtime-versions:`` key, version as written."""
+    """The ``name: version`` pairs of the first ``runtime-versions`` key, version as
+    written: a block of pairs under the key, bare or quoted and its line ending in a
+    comment or not, or a one-line flow map of them after it. A pair whose version is
+    not digits and dots is refused, and so is any other line that names the key (a flow
+    map over two lines, another value, the key in another form): the runtimes it
+    provides would be unknown."""
+
+    def unread(line: str) -> ModelError:
+        return ModelError(
+            f"runtime-versions is given on the line {line.strip()!r} in a form the "
+            "reader does not read (a block of name: version lines under the key, or a "
+            "one-line flow map of them, each version of digits and dots), so the "
+            "runtimes it provides are unknown"
+        )
+
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        opener = re.match(r"^(\s*)runtime-versions:\s*$", line)
+        opener = _RUNTIME_VERSIONS_KEY.match(line)
         if opener is None:
+            named = _RUNTIME_VERSIONS_NAMED.search(line)
+            if named and not line.lstrip().startswith("#"):
+                raise unread(line)
             continue
+        value = re.sub(r"\s+#.*$", "", opener.group(3)).strip()
+        if value.startswith("{"):
+            flow = re.fullmatch(r"\{([^{}]*)\}", value)
+            if flow is None:
+                raise unread(line)
+            items = flow.group(1).split(",") if flow.group(1).strip() else []
+            found = []
+            for item in items:
+                pair = re.fullmatch(rf"\s*{_RUNTIME_PAIR}\s*", item)
+                if pair is None:
+                    raise unread(line)
+                found.append((pair.group(1), pair.group(2)))
+            return tuple(found)
+        if value:
+            raise unread(line)
         indent = len(opener.group(1))
         found = []
         for inner in lines[index + 1 :]:
@@ -1347,11 +1385,7 @@ def _runtime_versions(text: str) -> tuple[tuple[str, str], ...]:
                 continue
             if len(inner) - len(inner.lstrip()) <= indent:
                 break
-            pair = re.match(
-                r"^\s*([A-Za-z0-9_.-]+):\s*['\"]?([0-9][0-9.]*)['\"]?"
-                r"(?:\s+#.*)?\s*$",
-                inner,
-            )
+            pair = re.match(rf"^\s*{_RUNTIME_PAIR}(?:\s+#.*)?\s*$", inner)
             if pair is None:
                 raise ModelError(
                     f"runtime-versions holds the line {inner.strip()!r}, which is not "
