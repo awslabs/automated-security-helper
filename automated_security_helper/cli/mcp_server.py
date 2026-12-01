@@ -1876,8 +1876,8 @@ async def get_scan_results(
     in full. The response's `status` is `completed` or `incomplete`, decided by
     the rule the scan's exit code uses, with `coverage_complete`,
     `incomplete_scanners`, `no_scanner_ran`, `incomplete_converters`,
-    `unevaluated_rules` and `stale_content_databases` naming any gap, as in
-    get_scan_progress.
+    `unevaluated_rules`, `stale_content_databases`, `could_not_stop`, and
+    `dropped_plugin_modules` naming any gap, as in get_scan_progress.
 
     When the last scan in `output_dir` ended without results and ASH put the
     previous scan's results back, the response is the not-complete error
