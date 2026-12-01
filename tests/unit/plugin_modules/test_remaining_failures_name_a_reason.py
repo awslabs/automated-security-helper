@@ -662,6 +662,9 @@ TEMPLATE_CASES = [
         ReasonCode.RESULT_REJECTED,
         never=("125",),
     ),
+    # The code of a run that kept a flag is one ASH recorded, and the message says so
+    # (test_a_flagged_runs_exit_code_is_the_one_ash_recorded.py): ``never`` holds the
+    # number for the first two because the message names it as ASH's, never the tool's.
     Case(
         "template run ended by a signal, judged by its exit code",
         _rejected("signaled", 137),
@@ -678,13 +681,15 @@ TEMPLATE_CASES = [
         holds=("timed out",),
         never=("124",),
     ),
+    # A tool ASH could not stop returned no code, and the message names none: this case
+    # required "124" in the message, which could only hold while the message said the
+    # tool exited with it and, beside that, that it had no exit code.
     Case(
         "template run that kept a timeout flag and was not stopped",
         _rejected("timed_out", 124, could_not_stop=True),
         _TEMPLATE,
         ReasonCode.COULD_NOT_STOP,
         holds=("could not be stopped",),
-        never=("124",),
     ),
     Case(
         "template image scan the scanner does not implement",
