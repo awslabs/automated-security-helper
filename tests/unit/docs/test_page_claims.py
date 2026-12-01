@@ -1236,8 +1236,12 @@ _WHAT_THE_LIST_DECIDES = (
     "enough on their own, because a list of your own is added to the default list and "
     "they name the three fields."
 )
-#: A plugin module ASH ships that sends nothing off the host. The trust rule admits it
-#: into a delivered list whether or not the server's own list names it.
+#: A plugin module of ASH's whose package is not in ``OFF_HOST_PLUGIN_SENDS``. That is
+#: the rule the tests below drive: the trust rule admits such a module into a delivered
+#: list whether or not the server's own list names it. Nothing here says what the
+#: module sends. ``config/plugin_module_trust.py`` leaves open whether this package
+#: joins the table, because guarddog's ``verify`` downloads the dependencies a scanned
+#: repository names.
 _GUARDDOG_MODULE = "automated_security_helper.plugin_modules.ash_guarddog_plugins"
 
 
@@ -1262,12 +1266,12 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     keeps its rule under the default list: its suppressions, ignore paths and
     exclusions are applied and marked, a ``sandbox`` request beyond the server's is
     refused, and a module list adds only the modules ``plugin_module_trust`` admits
-    (an ASH plugin module that sends nothing off the host is accepted; an off-host
-    package the server's list does not name, and a module that cannot be imported, are
-    refused). A field an entry names is refused for any value but the server's, a
-    tighter ``sandbox`` value or module list included. The refusal of more sandbox
-    access, or of a module ``plugin_module_trust`` keeps out, does not depend on the
-    list (``_widenings``, which ``client_file_denials`` always runs).
+    (an ASH plugin module whose package is not in ``OFF_HOST_PLUGIN_SENDS`` is
+    accepted; an off-host package the server's list does not name, and a module that
+    cannot be imported, are refused). A field an entry names is refused for any value
+    but the server's, a tighter ``sandbox`` value or module list included. The refusal
+    of more sandbox access, or of a module ``plugin_module_trust`` keeps out, does not
+    depend on the list (``_widenings``, which ``client_file_denials`` always runs).
 
     The page's recipe is the full default list followed by three entries, one for each
     of suppressions, ignore paths and exclusions. The three alone are enough, since a
@@ -1447,8 +1451,9 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     module = {"ash_plugin_modules": ["no_such_mod_9q"]}
     admitted = {"ash_plugin_modules": [_GUARDDOG_MODULE]}
     tighter = {"sandbox": {"network_scanners": []}}
-    # The control module is one of ASH's own that sends nothing off the host, and the
-    # server's list (empty here) does not name it.
+    # The control module is one of ASH's own whose package is not in the off-host table
+    # (``off_host_package`` reads None), and the server's list (empty here) does not
+    # name it.
     assert off_host_package(_GUARDDOG_MODULE) is None
     assert _GUARDDOG_MODULE not in server().ash_plugin_modules
     assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
@@ -4263,10 +4268,11 @@ _THE_CLIENT_SUPPLIED_HEADING = (
     "## Client-supplied suppressions, ignore paths, and exclusions {#client-supplied}"
 )
 _WHICH_ENTRIES_THE_MARK_COVERS = (
-    "In a scan whose config includes an MCP-client file, each suppression, ignore "
-    "path, and rule+path exclusion (`global_settings.exclusions` entry) that file sets "
-    "is marked `client_supplied: true`, unless it matches an entry from an operator "
-    "source."
+    "In a scan whose config includes an MCP-client file, or has the "
+    "`config_overrides` an MCP client sent to a workspace tool applied to it, each "
+    "suppression, ignore path, and rule+path exclusion (`global_settings.exclusions` "
+    "entry) that the file or the overrides set is marked `client_supplied: true`, "
+    "unless it matches an entry from an operator source."
 )
 _WHAT_THE_MARK_CHANGES_FOR_AN_EXCLUSION = (
     "A rule+path exclusion the operator writes drops the finding it matches from the "
@@ -4322,6 +4328,10 @@ def test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so(
     test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides,
     and the kind and the justification of the other entries by
     test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind.
+
+    The first sentence of the section also names the ``config_overrides`` an MCP client
+    sends to a workspace tool. What an override sets is held by
+    test_an_entry_a_clients_config_overrides_set_is_marked_where_the_pages_say_so.
     """
     from automated_security_helper.config import client_config_policy as ccp
     from automated_security_helper.config.ash_config import (
@@ -4400,6 +4410,162 @@ def test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so(
     assert not marked, f"a repository's own entries are marked as a client's: {marked}"
 
 
+#: The sentences of trust-model.md and suppressions.md that say the ``config_overrides``
+#: an MCP client sends mark entries beside a delivered file, and that the
+#: runtime-override policy decides which overrides the server applies.
+_WHERE_ASH_MARKS_ENTRIES = (
+    "ASH marks entries only in MCP-client files, in the `config_overrides` an MCP "
+    "client sends to the MCP workspace tools, and, in an `ash --workspace` scan, in a "
+    "workspace policy file under the MCP workspace root, whose entries are also "
+    "checked against the runtime-override policy as each project gets them."
+)
+_THE_POLICY_HOLDS_A_CLIENTS_OVERRIDES = (
+    "The server holds an MCP client's `config_overrides` to the runtime-override "
+    "policy before it applies them, and the default list refuses overrides of "
+    "suppressions, ignore paths, and rule+path exclusions, so an override sets one "
+    "only where the operator's policy allows it."
+)
+_THE_SUPPRESSIONS_PAGE_ON_WHEN_ENTRIES_ARE_MARKED = (
+    "When a scan's config includes a file an MCP client delivered, or has the "
+    "`config_overrides` an MCP client sent to a workspace tool applied to it, each "
+    "suppression, ignore path, and rule+path exclusion that the file or the overrides "
+    "set is marked `client_supplied`, unless it matches an entry from an operator "
+    "source, and so are scanner exclusions from that file."
+)
+_THE_SUPPRESSIONS_PAGE_ON_WHICH_CONFIGS_ARE_MARKED = (
+    "ASH marks entries only in configs an MCP client delivered and in the "
+    "`config_overrides` an MCP client sends to the workspace tools."
+)
+
+
+@pytest.mark.unit
+def test_an_entry_a_clients_config_overrides_set_is_marked_where_the_pages_say_so(
+    tmp_path: Path, mcp_workspace_root: Path
+) -> None:
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions) and
+    suppressions.md (Client-supplied entries).
+
+    ``resolve_ash_workspace`` and ``run_ash_workspace_scan`` take an MCP client's
+    overrides as ``config_overrides`` (``cli/mcp_server.py``). When a call has any,
+    the workspace code resolves each project with ``client_overrides`` set
+    (``cli/mcp/workspace.py``), and ``apply_client_config_rules`` marks each
+    suppression, ignore path and rule+path exclusion that no operator source holds,
+    though no file was delivered: none is here. The control is the same overrides
+    without ``client_overrides``, as the operator's ``--config-overrides`` resolve:
+    nothing is marked.
+
+    That an entry an operator's own file holds is not marked is held by
+    ``test_a_suppression_an_operator_file_adds_by_patch_is_not_marked`` and its control
+    in tests/unit/config/test_client_config_policy_refusals_and_provenance.py. The
+    sentence that opens the section, which names the overrides beside a delivered
+    file, is pinned in
+    test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so. Which
+    overrides the server applies at all is held by
+    test_the_default_policy_refuses_a_clients_overrides_of_the_three_kinds.
+    """
+    from automated_security_helper.config.resolve_config import resolve_config
+
+    assert_on_page(TRUST_MODEL, _WHERE_ASH_MARKS_ENTRIES)
+    for sentence in (
+        _THE_SUPPRESSIONS_PAGE_ON_WHEN_ENTRIES_ARE_MARKED,
+        _THE_SUPPRESSIONS_PAGE_ON_WHICH_CONFIGS_ARE_MARKED,
+    ):
+        assert_on_page(SUPPRESSIONS_CONCEPT, sentence)
+
+    reason = "a client override"
+    entries = {
+        "suppressions": {"rule_id": "B602", "path": "app.py", "reason": reason},
+        "ignore_paths": {"path": "vendor/lib.py", "reason": reason},
+        "exclusions": {"rule_id": "B105", "path": "tests", "reason": reason},
+    }
+    overrides = [
+        f"global_settings.{field}+={json.dumps([entry])}"
+        for field, entry in entries.items()
+    ]
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    def marks(**flags: Any) -> Dict[str, List[bool]]:
+        config = resolve_config(
+            source_dir=repository, config_overrides=overrides, **flags
+        )
+        return {
+            field: [
+                entry.client_supplied
+                for entry in getattr(config.global_settings, field)
+                if entry.reason == reason
+            ]
+            for field in entries
+        }
+
+    # An MCP client's overrides: each entry they set is marked, with no file delivered.
+    assert marks(client_overrides=True) == {field: [True] for field in entries}
+    # The control: the same overrides as the operator's own mark nothing.
+    assert marks() == {field: [False] for field in entries}
+
+
+@pytest.mark.unit
+def test_the_default_policy_refuses_a_clients_overrides_of_the_three_kinds() -> None:
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions).
+
+    ``cli/mcp/workspace._gate_client_overrides`` checks each override a workspace tool
+    is given with ``check_runtime_ops``, against the runtime-override policy of the
+    session's profile or, with none, the defaults. Runtime overrides are off by
+    default, so every override is refused
+    (``test_without_a_profile_that_allows_overrides_none_is_accepted`` in
+    tests/unit/cli/mcp/test_workspace_overrides_are_gated.py holds that through the
+    tools). A profile that turns them on and allows every path still refuses an ``add``
+    under ``global_settings.suppressions``, ``ignore_paths`` and ``exclusions``: the
+    default ``denied_paths`` name the three, and a denial wins over an allowed path.
+    The control is a profile that replaces the default list
+    (``replace_default_denied_paths``) with one that leaves the three out. It accepts
+    the same ops, so the denial and nothing else is what refused them.
+    """
+    from automated_security_helper.config.ash_config import (
+        AshConfig,
+        RuntimeOverridesConfig,
+    )
+    from automated_security_helper.config.client_config_policy import policy_of
+    from automated_security_helper.config.runtime_patch import (
+        RuntimePatchDeniedError,
+        check_runtime_ops,
+    )
+
+    assert_on_page(TRUST_MODEL, _THE_POLICY_HOLDS_A_CLIENTS_OVERRIDES)
+
+    def profile(**policy: Any) -> RuntimeOverridesConfig:
+        """The policy a profile with this ``runtime_overrides`` section gives."""
+        return policy_of(
+            AshConfig.model_validate(
+                {"global_settings": {"mcp": {"runtime_overrides": policy}}}
+            )
+        )
+
+    entries = {
+        "suppressions": {"rule_id": "B602", "path": "app.py", "reason": "r"},
+        "ignore_paths": {"path": "vendor/lib.py", "reason": "r"},
+        "exclusions": {"rule_id": "B105", "path": "tests", "reason": "r"},
+    }
+    ops = [
+        {"op": "add", "path": f"/global_settings/{field}/-", "value": entry}
+        for field, entry in entries.items()
+    ]
+    off = profile()
+    on = profile(enabled=True, allowed_paths=["/**"])
+    replaced = profile(
+        enabled=True,
+        allowed_paths=["/**"],
+        denied_paths=["/fail_on_findings"],
+        replace_default_denied_paths=True,
+    )
+    assert off.enabled is False and on.enabled is True
+    for op in ops:
+        for refusing in (off, on):
+            with pytest.raises(RuntimePatchDeniedError):
+                check_runtime_ops([op], allowlist=refusing, config=AshConfig())
+        check_runtime_ops([op], allowlist=replaced, config=AshConfig())
+
+
 # --------------------------------------------------------------------------- #
 # The pages that list what the client mark covers and what the flag lifts
 # --------------------------------------------------------------------------- #
@@ -4419,10 +4585,11 @@ _RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED = [
     pytest.param(
         "concepts/glossary.md",
         "The mark ASH puts on a suppression, ignore path, or rule+path exclusion set by "
-        "a config file an MCP client delivered, rather than by the operator. Scanner "
-        "exclusions from that file are handled the same way. A client-supplied ignore "
-        "path or exclusion keeps the finding in the results as a suppressed finding "
-        "instead of dropping it.",
+        "a config file an MCP client delivered, or by `config_overrides` an MCP client "
+        "sent to a workspace tool, rather than by the operator. Scanner exclusions "
+        "from that file are handled the same way. A client-supplied ignore path or "
+        "exclusion keeps the finding in the results as a suppressed finding instead "
+        "of dropping it.",
         id="glossary-client-supplied",
     ),
     pytest.param(
@@ -4437,8 +4604,9 @@ _RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED = [
         "`ash_config.global_settings.ignore_paths`, and "
         "`ash_config.global_settings.exclusions` (the rule+path exclusions) has a "
         "`client_supplied` flag. ASH sets it to `true` on entries that came from the "
-        "config file of a tree an MCP client delivered, and marks the findings they "
-        "hide in the SARIF (below).",
+        "config file of a tree an MCP client delivered, or from the `config_overrides` "
+        "an MCP client sent to a workspace tool, and marks the findings they hide in "
+        "the SARIF (below).",
         id="output-files-ash-config",
     ),
     pytest.param(
