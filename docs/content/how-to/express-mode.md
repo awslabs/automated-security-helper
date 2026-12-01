@@ -26,7 +26,7 @@ and runs cold, and every scan without the flag runs cold silently, exactly as be
 
 Nothing is required. When the daemon is running, every `ash scan` (and bare `ash`) uses it
 automatically; when it is not, or anything about it is off, the scan silently runs cold
-(an internal error in express itself is the one exception; see
+(an internal error raised while the express client runs is the one exception; see
 [When it falls back cold](#fallback)).
 Up to the moment the daemon accepts a scan, express can only make it faster or leave it as
 it was: every pre-acceptance failure is the cold run. Once a scan is running on the daemon
@@ -145,10 +145,13 @@ scan*: no socket, a stale daemon, a daemon already running as many scans as you 
 CPUs, a protocol hiccup, an unsupported platform. Every one of those is a scan at the
 old speed, never a failed or wrong one. With `--express` on the command line the
 fallback additionally prints one line to stderr saying why, since that invocation asked
-for the daemon explicitly. The one fallback that is never silent is a defect in ASH's own
-express code: an internal error (an `AttributeError`, `TypeError`, `NameError` or
-`AssertionError`) prints one line on stderr naming it as a bug in ASH express mode on
-every run, with or without `--express`, and the scan still runs cold. After acceptance
+for the daemon explicitly. The one fallback that is reported on every run, with or
+without `--express`, is a defect in ASH's own express code that shows while the client
+runs: an internal error (an `AttributeError`, `TypeError`, `NameError` or
+`AssertionError`) raised there prints one line on stderr naming it as a bug in ASH
+express mode, and the scan still runs cold. A failure that stops the client before it
+starts, such as importing the express module from a broken install, is not reported: the
+scan runs cold and nothing is printed, even with `--express`. After acceptance
 the scan is running against your terminal, so there is deliberately no fallback left:
 a daemon lost mid-scan (killed, machine shutdown) is reported on stderr and the command
 exits 1 -- rerunning it silently could double a scan's side effects. A Ctrl-C or
