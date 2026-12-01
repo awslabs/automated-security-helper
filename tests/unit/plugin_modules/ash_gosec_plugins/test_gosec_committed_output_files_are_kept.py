@@ -86,6 +86,27 @@ the refusal called this run's output an earlier run's and told the user to remov
 ``test_the_container_hosts_output_dir_counts_as_this_runs_own`` and
 ``test_the_workspace_output_dir_counts_as_this_runs_own`` fail with that comparison.
 
+gosec's map can also key an entry by a package directory, the one gosec was loading
+when the package failed as a whole. Under an output directory such a key is left out
+with the files ASH wrote there, unless the repository committed a file directly in
+that directory: it is then the repository's package, and its entry counts.
+``test_a_package_directory_holding_a_committed_file_still_counts_as_not_loaded``
+fails with the former answer, which left every such key out, and
+``test_a_package_directory_holding_no_committed_file_directly_is_left_out`` is the
+control that passes with either: a file committed deeper does not count its parents.
+
+Whether a named directory is this run's own also holds where the names are spelled
+apart, and where the directory that held the results is the outer one. Three tests
+fail with the former read:
+
+- ``test_this_runs_output_dir_through_a_link_above_the_tree_is_its_own`` and
+  ``test_exit_one_under_this_runs_output_dir_through_a_link_gets_the_output_dir_advice``:
+  the tree is given through a link and this run's output directory through the real
+  path, which a comparison of names as written placed outside the tree
+- ``test_exit_one_in_a_dir_holding_this_runs_output_dir_gets_the_output_dir_advice``:
+  the results were in a directory that holds this run's output directory, which was
+  taken for an earlier run's
+
 Every test in this module reads what git tracks, so all of them run with
 ``--run-integration`` only.
 """
@@ -95,7 +116,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
@@ -710,6 +731,57 @@ def test_load_errors_in_the_trees_own_files_keep_the_refusal(tmp_path, monkeypat
     assert "go mod download" in text, text
 
 
+def test_a_package_directory_holding_a_committed_file_still_counts_as_not_loaded(
+    tmp_path, monkeypatch
+):
+    """gosec keys the error of a package that failed to load as a whole by the
+    package's directory. ``hidden`` holds the Go file the repository committed under
+    the output directory, so its entry is about the tree, as the entry for that file
+    is, and counts: the count is 1. The message gives the count, names no key and
+    quotes no error.
+
+    Fails at the base, which left the entry out as one for a directory ASH wrote and
+    graded the scan as complete.
+    """
+    source = _tree(tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(
+            _scanner(source),
+            monkeypatch,
+            _sarif(),
+            exit_code=0,
+            stdout=_load_errors(COMMITTED_DIR),
+        )
+
+    text = str(raised.value)
+    assert "gosec recorded errors for 1 entry" in text, text
+    assert COMMITTED_DIR not in text, text
+    assert "PLANTED-LOAD-ERROR" not in text, text
+
+
+def test_a_package_directory_holding_no_committed_file_directly_is_left_out(
+    tmp_path, monkeypatch
+):
+    """Control: only a file committed directly in a directory makes its entry count,
+    not one deeper. The entry is for the output directory itself, whose only
+    committed file is in ``hidden`` below it, so it is left out like an entry for a
+    file ASH wrote and the scan is graded. It passes at the base too, which left out
+    every such entry.
+    """
+    source = _tree(tmp_path)
+
+    report = _scan(
+        _scanner(source),
+        monkeypatch,
+        _sarif(),
+        exit_code=0,
+        stdout=_load_errors(DEFAULT_OUTPUT),
+    )
+
+    assert _uris(report) == []
+
+
 # ---------------------------------------------------------------------------
 # Whose output directory a named one is
 # ---------------------------------------------------------------------------
@@ -778,3 +850,98 @@ def test_the_workspace_output_dir_counts_as_this_runs_own(tmp_path, monkeypatch)
     assert "not treated as clean" in text, text
     assert "--output-dir" in text, text
     assert "Remove the output an earlier run left" not in text, text
+
+
+def _tree_through_a_link(tmp_path: Path) -> Tuple[Path, Path]:
+    """The tree and this run's output directory, spelled apart.
+
+    The tree is built under ``real/`` and given as ``link/repo``, through ``link``, a
+    link to that directory beside it. This run's output directory, ``out``
+    (``OWN_DIR``), is given through the real path, ``real/repo/out``, and created. The
+    two spellings share no text prefix, and the directory is inside the tree.
+    """
+    real = _tree(tmp_path / "real")
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "real", target_is_directory=True)
+    output = real / OWN_DIR
+    output.mkdir()
+    return link / real.name, output
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+def test_this_runs_output_dir_through_a_link_above_the_tree_is_its_own(
+    tmp_path, monkeypatch
+):
+    """The tree is given through a link above it and this run's output directory
+    through the real path, so the two share no text prefix. They are one tree all the
+    same, and ``out`` is inside it and is this run's own.
+
+    Fails at the base, which placed the output directory by its text and found it
+    outside the tree.
+    """
+    # A host that is itself inside ASH's container would add the host's output
+    # directory as a candidate of its own.
+    monkeypatch.delenv("ASH_ACTUAL_SOURCE_DIR", raising=False)
+    monkeypatch.delenv("ASH_ACTUAL_OUTPUT_DIR", raising=False)
+    source, output = _tree_through_a_link(tmp_path)
+
+    assert _scanner(source, output)._own_output_dirs_inside(source) == [Path(OWN_DIR)]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+def test_exit_one_under_this_runs_output_dir_through_a_link_gets_the_output_dir_advice(
+    tmp_path, monkeypatch
+):
+    """The same spellings, with gosec's only result in a file ASH wrote under ``out``.
+    ``out`` is this run's own output directory, so the refusal advises ``--output-dir``
+    with a directory outside the tree and does not call the output an earlier run's,
+    as ``test_this_runs_output_dir_inside_the_tree_still_gets_the_advice`` has it.
+
+    Fails at the base, which could not place this run's output directory inside the
+    tree by its text, took ``out`` for an earlier run's and gave the advice to remove
+    it, which deletes this run's reports.
+    """
+    source, output = _tree_through_a_link(tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(_scanner(source, output), monkeypatch, _sarif(OWN_WROTE), exit_code=1)
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert f"'{OWN_DIR}'" in text, text
+    assert "--output-dir" in text, text
+    assert "an earlier ASH run wrote" not in text, text
+
+
+def test_exit_one_in_a_dir_holding_this_runs_output_dir_gets_the_output_dir_advice(
+    tmp_path, monkeypatch
+):
+    """The tree is a checkout in which git tracks nothing under ``.ash/ash_output``,
+    so the earlier run's ``.ash/ash_output`` is named whole, and it is the directory
+    gosec's only result was dropped from. This run writes to
+    ``.ash/ash_output/mine``, inside it, so that directory holds this run's reports
+    and the refusal advises ``--output-dir`` with a directory outside the tree.
+
+    Fails at the base, which took a dropped directory for this run's only when it was
+    at or below this run's own, called ``.ash/ash_output`` an earlier run's and gave
+    the advice to remove it, which deletes this run's reports.
+    """
+    source = _tree(tmp_path, checkout=False)
+    assert _git(source, "init", "-q").returncode == 0
+    added = _git(source, "add", "--", "go.mod", SOURCE)
+    assert added.returncode == 0, added.stderr
+    output = source / DEFAULT_OUTPUT / "mine"
+    output.mkdir()
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(_scanner(source, output), monkeypatch, _sarif(ASH_WROTE), exit_code=1)
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert f"'{DEFAULT_OUTPUT}'" in text, text
+    assert "--output-dir" in text, text
+    assert "an earlier ASH run wrote" not in text, text

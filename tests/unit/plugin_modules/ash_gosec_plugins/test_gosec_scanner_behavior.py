@@ -728,6 +728,18 @@ class TestPackagesThatDidNotLoad:
         assert "errors for 1 entry" in text, text
         assert "PLANTED-LOAD-ERROR" not in text
 
+    def test_the_load_error_refusal_says_the_files_are_under_ashs_output_dirs(self):
+        """The entries the count leaves out are for files ASH wrote under any of its
+        output directories inside the tree, an earlier run's included, so the message
+        says one of them and not this run's own."""
+        text = gs.load_errors_refusal(1, None)
+
+        wanted = (
+            "not counting files ASH wrote under one of its output directories inside "
+            "the scanned tree"
+        )
+        assert wanted in text, text
+
 
 class TestTheGolangErrorsMapIsKept:
     """gosec's stdout is returned and never logged, so the map of what it could not
@@ -866,6 +878,62 @@ class TestLoadErrorsInFilesAshWrote:
         assert "--output-dir" in text, text
         # Those remedies cannot clear a refusal for ASH's own files.
         assert "go mod download" not in text and "go mod vendor" not in text, text
+
+    def test_an_unreadable_report_beside_dropped_results_is_refused_as_unreadable(
+        self, tree, on_path, monkeypatch
+    ):
+        """gosec exited 1 and its only result is in a file ASH wrote, so the drop
+        leaves nothing, but the report that holds the map of load errors could not be
+        read. The refusal says that. It does not say every load error gosec reported is
+        in a file ASH wrote, which nothing read can tell.
+        """
+        report = _sarif(
+            [_rule("G104", "LOW")],
+            [_result("G104", "warning", "out/reports/copied.go", 3)],
+        )
+
+        with pytest.raises(ScannerError) as raised:
+            _run(
+                _scanner_writing_inside(tree),
+                FakeGosec(sarif_text=report, exit_code=1, stdout="{"),
+                monkeypatch,
+            )
+
+        text = str(raised.value)
+        assert gs.UNREADABLE_GOLANG_REPORT in text, text
+        assert "every load error" not in text, text
+
+    @pytest.mark.parametrize(
+        "own",
+        [True, False],
+        ids=["this run's own output", "an earlier run's output"],
+    )
+    def test_a_refusal_without_a_read_report_claims_only_the_results(
+        self, tree, monkeypatch, own
+    ):
+        """A call that did not come through ``_graded_results`` has no record of a
+        read report, so it cannot say anything of gosec's load errors. Both messages
+        that name the directories claim the results alone, whichever way
+        ``_names_this_runs_own_output`` answers: it is set to answer each way here,
+        and the report has no result left.
+        """
+        monkeypatch.setattr(
+            GosecScanner,
+            "_names_this_runs_own_output",
+            lambda self, target, dropped_from: own,
+        )
+        scanner = _scanner_writing_inside(tree)
+        scanner.exit_code = 1
+        report = SarifReport.model_validate(
+            json.loads(_sarif([_rule("G104", "LOW")], []))
+        )
+
+        with pytest.raises(ScannerError) as raised:
+            scanner._refuse_exit_one_with_no_findings(report, tree, [Path("out")])
+
+        text = str(raised.value)
+        assert "every result it reported is in a file" in text, text
+        assert "every load error" not in text, text
 
     @pytest.mark.parametrize(
         "own, advises",

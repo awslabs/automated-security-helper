@@ -23954,20 +23954,28 @@ def test_the_gosec_page_says_what_becomes_of_gosecs_map_of_load_errors(
     recorded errors for to those errors. ASH writes the map to
     ``gosec.golang-errors.json`` beside the SARIF, and the refusal gives that file's
     path and the number of entries without naming any. An entry for a file ASH wrote
-    under its own output directory inside the tree is left out the way the drop leaves
-    out a result there, and one for a file the repository committed there still counts.
-    Which output directory is this run's own is the output-directory classification's
-    answer, not a comparison of the path the run was given. The scanner's own tests hold
-    the scans (test_gosec_scanner_behavior.py and
+    under one of its output directories inside the tree is left out the way the drop
+    leaves out a result there, and one for a file the repository committed there still
+    counts. Which output directory is this run's own is the output-directory
+    classification's answer, not a comparison of the path the run was given. The
+    scanner's own tests hold the scans (test_gosec_scanner_behavior.py and
     test_gosec_committed_output_files_are_kept.py).
 
     Red at the base: the page says the message counts the files of a list.
     """
     assert_on_page(
         GOSEC_PLUGIN,
-        "An entry for a file ASH wrote there is left out the way a result in such a "
-        "file is dropped, and an entry for a file the repository committed there "
-        "still counts.",
+        "The scan fails when that map has an entry other than one ASH leaves out as "
+        "its own (below), or when ASH cannot read the report, whether or not gosec "
+        "reported findings.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "An entry for a file ASH wrote under an output directory inside the scanned "
+        "tree is left out the way a result in such a file is dropped, and so is an "
+        "entry for a package directory there that holds no file the repository "
+        "committed. An entry for a file the repository committed there, or for the "
+        "package directory that holds one, still counts.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
@@ -24002,14 +24010,14 @@ def test_the_gosec_page_says_what_becomes_of_gosecs_map_of_load_errors(
         load_errors_refusal,
     )
 
-    # The file name the page gives is the one the scanner writes, and the refusal
-    # carries that file's path and a count, and no key or error.
+    # The file name the page gives is the one the scanner writes. The refusal carries
+    # that file's path and a count; the scanner's own tests plant a map and check
+    # that no key or error reaches the message.
     assert GOLANG_ERRORS_FILE_NAME == "gosec.golang-errors.json"
     map_file = tmp_path / GOLANG_ERRORS_FILE_NAME
     message = load_errors_refusal(2, map_file)
     assert map_file.as_posix() in message
     assert "errors for 2 entries" in message
-    assert "PLANTED" not in message
 
 
 @pytest.mark.unit
