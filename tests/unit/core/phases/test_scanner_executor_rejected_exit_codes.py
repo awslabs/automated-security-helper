@@ -503,19 +503,20 @@ class TestTheRunnersOwnFailureIsAnError:
     the OS could not start is, and the row says what failed.
     """
 
+    @staticmethod
+    def _broken_runner(command, **kwargs):
+        # The results file the command would have produced, then the failure.
+        Path(command[4]).write_text(json.dumps(_sarif([])), encoding="utf-8")
+        raise RuntimeError("the runner could not read its own output")
+
     def test_the_row_is_error_even_with_a_results_file_in_place(
         self, plugin_context, tmp_path, monkeypatch
     ):
         from automated_security_helper.utils import subprocess_utils
 
-        def broken_runner(command, **kwargs):
-            # The results file the command would have produced, then the failure.
-            Path(command[4]).write_text(json.dumps(_sarif([])), encoding="utf-8")
-            raise RuntimeError("the runner could not read its own output")
-
         # _run_subprocess imports the runner from this module when it runs.
         monkeypatch.setattr(
-            subprocess_utils, "run_command_with_output_handling", broken_runner
+            subprocess_utils, "run_command_with_output_handling", self._broken_runner
         )
 
         container = _run(
@@ -535,6 +536,22 @@ class TestTheRunnersOwnFailureIsAnError:
             "the runner could not read its own output" in str(e)
             for e in container.errors
         ), container.errors
+
+    def test_the_broken_runner_creates_nothing_for_another_command_line(
+        self, tmp_path, monkeypatch
+    ):
+        """The results file is written at the place the scanner's own tool command
+        puts it. Another command line, run from the working directory, gets no file
+        there."""
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        other = ["python", "-c", "pass", "prepared", "results.sarif", "0"]
+
+        with pytest.raises(RuntimeError):
+            self._broken_runner(other)
+
+        assert sorted(path.name for path in cwd.iterdir()) == []
 
     def test_the_response_carries_the_code(self, plugin_context, monkeypatch):
         """So a scanner that judges each target by its own run sees it too."""

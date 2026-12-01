@@ -454,6 +454,18 @@ def test_a_repository_baseline_is_scanned_and_only_its_hash_echoes_are_dropped(
     assert _findings(report) == [(".secrets.baseline", 2), (".secrets.baseline", 3)]
 
 
+def _worker_stand_in(requests: list[dict]):
+    """A process runner that plays the worker's part: it keeps the request the
+    scanner wrote in ``requests`` and writes an empty result."""
+
+    def record(*, command, **_kwargs):
+        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
+        Path(command[-1]).write_text("[]", encoding="utf-8")
+        return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
+
+    return record
+
+
 @pytest.mark.parametrize("operator_named", [True, False], ids=["operator", "repo"])
 def test_the_worker_is_told_whose_baseline_the_scan_runs_under(
     tmp_path, monkeypatch, operator_named
@@ -469,11 +481,7 @@ def test_the_worker_is_told_whose_baseline_the_scan_runs_under(
         tmp_path, monkeypatch, KNOWN_ENTRIES, operator_named=operator_named
     )
     requests: list[dict] = []
-
-    def record(*, command, **_kwargs):
-        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
-        Path(command[-1]).write_text("[]", encoding="utf-8")
-        return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
+    record = _worker_stand_in(requests)
 
     monkeypatch.setattr(subprocess_utils, "run_command_with_output_handling", record)
 
@@ -482,6 +490,26 @@ def test_the_worker_is_told_whose_baseline_the_scan_runs_under(
     assert len(requests) == 1, requests
     assert requests[0]["baseline"] is None
     assert requests[0]["baseline_trusted"] is operator_named
+
+
+def test_the_worker_stand_in_touches_no_path_of_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the worker's own command line has its request read and its result
+    written. Another command line, run from the working directory, reads nothing
+    and creates nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"baseline_trusted": True}), encoding="utf-8")
+    requests: list[dict] = []
+    other = ["python", "-m", "another.module", str(request), "result.json"]
+
+    _worker_stand_in(requests)(command=other)
+
+    assert requests == []
+    assert sorted(path.name for path in cwd.iterdir()) == []
 
 
 @pytest.mark.parametrize("operator_named", [True, False], ids=["operator", "repo"])
