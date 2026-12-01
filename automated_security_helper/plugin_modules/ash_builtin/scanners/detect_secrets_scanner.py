@@ -44,6 +44,7 @@ from automated_security_helper.config.path_trust import (
     derived_roots,
     honored_path,
     named_by_operator,
+    resolved_path,
     scanned_checkout_reason,
 )
 from automated_security_helper.config.secret_verification_trust import (
@@ -852,8 +853,6 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         taken from the scanned tree, the anchor the selection judged it
         from, never from the process's working directory. A selected
         baseline is already in this form, so resolving it again is a no-op."""
-        from automated_security_helper.config.path_trust import resolved_path
-
         if self._chosen_baseline is not None:
             return Path(self._chosen_baseline)
         return resolved_path(
