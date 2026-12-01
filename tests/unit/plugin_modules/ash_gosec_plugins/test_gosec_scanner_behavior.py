@@ -118,6 +118,25 @@ POSITIVE = (CAPTURED / "positive.sarif").read_text(encoding="utf-8")
 #: A real gosec v2.30.0 report over FIXTURES/negative: no results, exit 0.
 NEGATIVE = (CAPTURED / "negative.sarif").read_text(encoding="utf-8")
 
+#: The part of gosec's JSON report (``-stdout=true -verbose=json``) that the scanner
+#: reads, as a run that loaded every package prints it: an empty "Golang errors" map.
+NO_LOAD_ERRORS = json.dumps({"Golang errors": {}, "Issues": [], "Stats": {}})
+
+
+def _load_errors(*files: str) -> str:
+    """gosec's JSON report for a run whose packages did not load in ``files``."""
+    return json.dumps(
+        {
+            "Golang errors": {
+                name: [{"line": 3, "column": 2, "error": "PLANTED-LOAD-ERROR"}]
+                for name in files
+            },
+            "Issues": [],
+            "Stats": {},
+        }
+    )
+
+
 #: What POSITIVE must produce: (ruleId, SARIF level, ASH severity, uri, line).
 #: The ASH level is set from the severity, so G304 (error natively) becomes warning.
 POSITIVE_EXPECTED = [
@@ -148,7 +167,7 @@ def _findings(report: SarifReport) -> List[tuple]:
 
 
 class FakeGosec:
-    """Stands in for _run_subprocess: records argv, writes the report where -out says."""
+    """Stands in for _run_subprocess: records argv, writes the report where -out says, prints ``stdout``."""
 
     def __init__(
         self,
@@ -156,9 +175,11 @@ class FakeGosec:
         exit_code: int = 1,
         stderr: str = "",
         timed_out: bool = False,
+        stdout: Optional[str] = NO_LOAD_ERRORS,
     ):
         self.sarif_text, self.exit_code = sarif_text, exit_code
         self.stderr, self.timed_out = stderr, timed_out
+        self.stdout = stdout
         self.calls: List[Dict[str, Any]] = []
 
     def __call__(self, scanner):
@@ -175,7 +196,15 @@ class FakeGosec:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(self.sarif_text, encoding="utf-8")
             scanner.exit_code = self.exit_code
-            return {"returncode": self.exit_code, "stdout": "", "stderr": self.stderr}
+            response: Dict[str, Any] = {
+                "returncode": self.exit_code,
+                "stderr": self.stderr,
+            }
+            # The runner hands back stdout only when there is some (stdout=None
+            # stands for a run that printed nothing).
+            if self.stdout is not None:
+                response["stdout"] = self.stdout
+            return response
 
         return run
 
@@ -221,14 +250,22 @@ def _run(scanner, fake, monkeypatch, target=None, target_type="source"):
 
 
 def _spawn_ends(
-    monkeypatch, *, exit_code: int = 0, stderr: str = "", timed_out: bool = False
+    monkeypatch,
+    *,
+    exit_code: int = 0,
+    stderr: str = "",
+    stdout: str = NO_LOAD_ERRORS,
+    sarif_text: Optional[str] = None,
+    timed_out: bool = False,
 ) -> List[List[str]]:
     """Replace only the call that would start gosec; return each argv it was given.
 
     ``_run_subprocess``, the stream-log writes and ``_process_command_response`` run
     as in a scan, so what gosec printed goes where it goes in a scan. The child ends
     with ``exit_code`` having printed ``stderr`` or, with ``timed_out``, is killed at
-    its timeout with that much of its stderr read. It writes no report.
+    its timeout with that much of its stderr read. It prints ``stdout`` (gosec's JSON
+    report) and, given ``sarif_text``, writes that report where ``-out`` says;
+    otherwise it writes no report.
     """
     started: List[List[str]] = []
 
@@ -241,7 +278,14 @@ def _spawn_ends(
                 output=b"",
                 stderr=stderr.encode("utf-8"),
             )
-        return subprocess.CompletedProcess(args, exit_code, stdout="", stderr=stderr)
+        if sarif_text is not None:
+            out_arg = next(a for a in args if a.startswith("-out="))
+            path = Path(out_arg.split("=", 1)[1])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(sarif_text, encoding="utf-8")
+        return subprocess.CompletedProcess(
+            args, exit_code, stdout=stdout, stderr=stderr
+        )
 
     monkeypatch.setattr(subprocess_utils, "_run_plain", run)
     # A name that resolves nowhere reaches the replaced runner on Windows too.
@@ -288,6 +332,8 @@ class TestInvocation:
         assert argv[0] == "gosec"
         assert "-fmt=sarif" in argv
         assert "-nosec=true" in argv
+        assert "-stdout=true" in argv
+        assert "-verbose=json" in argv
         assert any(a.startswith("-out=") and a.endswith("gosec.sarif") for a in argv)
         # "--" ends flag parsing; the source target is ./... from the source dir.
         assert argv[-2:] == ["--", "./..."]
@@ -467,6 +513,10 @@ class TestWhatTheGoCommandIsTold:
         text = str(raised.value)
         for remedy in ("go mod download", "go mod vendor", "GOPROXY=off"):
             assert remedy in text, text
+        # A module cache set only with `go env -w` GOPATH is not read either, and a
+        # go.work above the tree is turned off, so the remedies name both.
+        assert "GOPATH" in text, text
+        assert "a go.work above the scanned tree is not used (GOWORK=off)" in text, text
         assert "not treated as clean" in text
         # A sandboxed run is passed no Go environment variable by default
         # (tests/unit/plugin_modules/test_gosec_sandbox_requirements.py) and has the
@@ -494,6 +544,216 @@ class TestWhatTheGoCommandIsTold:
             "no environment variable turns it off",
         ):
             assert token in network.source, token
+
+
+class TestPackagesThatDidNotLoad:
+    """gosec's JSON report lists the files whose package did not load.
+
+    gosec scans the packages that did load and its SARIF does not say which it skipped,
+    so the scan reads the "Golang errors" map of the JSON report gosec prints on stdout
+    and refuses a run that lists a file, or whose report cannot be read.
+    """
+
+    def test_findings_beside_packages_that_did_not_load_are_refused(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        with pytest.raises(ScannerError) as raised:
+            _run(
+                _scanner(tree, tmp_path),
+                FakeGosec(stdout=_load_errors("/src/pkg/a.go", "/src/pkg/b.go")),
+                monkeypatch,
+            )
+
+        text = str(raised.value)
+        assert "could not load the packages of 2 file(s)" in text, text
+        assert "not treated as complete" in text, text
+        for remedy in ("go mod download", "go mod vendor", "GOPATH"):
+            assert remedy in text, text
+        # The paths and the errors come from the scanned code: neither is quoted.
+        assert "PLANTED-LOAD-ERROR" not in text
+        assert "a.go" not in text and "b.go" not in text
+
+    def test_exit_zero_with_a_package_that_did_not_load_is_refused(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        with pytest.raises(ScannerError, match=r"packages of 1 file\(s\)"):
+            _run(
+                _scanner(tree, tmp_path),
+                FakeGosec(
+                    sarif_text=NEGATIVE, exit_code=0, stdout=_load_errors("/src/x.go")
+                ),
+                monkeypatch,
+            )
+
+    @pytest.mark.parametrize(
+        "stdout",
+        [NO_LOAD_ERRORS, json.dumps({"Golang errors": None, "Issues": []})],
+        ids=["an empty map", "null"],
+    )
+    def test_control_a_report_with_no_load_error_is_a_complete_scan(
+        self, tree, tmp_path, on_path, monkeypatch, stdout
+    ):
+        report = _run(_scanner(tree, tmp_path), FakeGosec(stdout=stdout), monkeypatch)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+
+    @pytest.mark.parametrize(
+        "stdout",
+        [
+            None,
+            "",
+            "not json",
+            "[]",
+            json.dumps({"Issues": []}),
+            json.dumps({"Golang errors": []}),
+            json.dumps({"Golang errors": "x"}),
+        ],
+        ids=[
+            "no stdout",
+            "empty",
+            "not JSON",
+            "not an object",
+            "no such key",
+            "a list",
+            "a string",
+        ],
+    )
+    def test_a_report_that_cannot_be_read_is_refused(
+        self, tree, tmp_path, on_path, monkeypatch, stdout
+    ):
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(tree, tmp_path), FakeGosec(stdout=stdout), monkeypatch)
+
+        text = str(raised.value)
+        assert "could not read gosec's record of the packages it could not load" in text
+        assert "not treated as complete" in text, text
+
+    @pytest.mark.parametrize(
+        "report, refused",
+        [
+            (NO_LOAD_ERRORS, False),
+            (json.dumps({"Golang errors": None}), False),
+            (_load_errors("/x.go"), True),
+            (None, True),
+            (b"{}", True),
+            ("{", True),
+            (json.dumps({"Golang errors": 3}), True),
+        ],
+        ids=["empty map", "null", "one file", "None", "bytes", "cut JSON", "a number"],
+    )
+    def test_the_reader_alone(self, report, refused):
+        assert (gs.packages_not_loaded(report) is not None) is refused
+
+    def test_through_the_runner_the_report_reaches_no_log_output_or_error(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """``_run_subprocess`` runs as in a scan; only the call that starts gosec is
+        replaced. The JSON report reaches the grading and nowhere else."""
+        printed = json.dumps(
+            {
+                "Golang errors": {},
+                "Issues": [{"code": "PLANTED-SOURCE-LINE", "file": "/src/pkg/a.go"}],
+                "Stats": {},
+            }
+        )
+        scanner = _scanner(tree, tmp_path)
+        started = _spawn_ends(
+            monkeypatch, exit_code=1, stdout=printed, sarif_text=POSITIVE
+        )
+
+        report = _scan_the_source(scanner)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert "-stdout=true" in started[0] and "-verbose=json" in started[0]
+        source_dir = Path(scanner.results_dir).absolute() / "source"
+        assert not (source_dir / "GosecScanner.stdout.log").exists()
+        kept = " ".join(map(str, [*scanner.output, *scanner.errors]))
+        assert "PLANTED-SOURCE-LINE" not in kept
+
+    def test_through_the_runner_a_package_that_did_not_load_is_refused(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        scanner = _scanner(tree, tmp_path)
+        _spawn_ends(
+            monkeypatch,
+            exit_code=1,
+            stdout=_load_errors("/src/pkg/a.go"),
+            sarif_text=POSITIVE,
+        )
+
+        with pytest.raises(ScannerError) as raised:
+            _scan_the_source(scanner)
+
+        text = str(raised.value)
+        assert "could not load the packages of 1 file(s)" in text, text
+        assert "PLANTED-LOAD-ERROR" not in text
+
+
+class TestTheGoWorkAboveTheTree:
+    """A go.work above the scanned tree names directories outside it, and the go
+    command uses the nearest one above its working directory. With none of the
+    tree's own, the scan sets GOWORK=off; an operator's GOWORK other than off is
+    removed."""
+
+    @staticmethod
+    def _env(tree, tmp_path, monkeypatch) -> Dict[str, str]:
+        monkeypatch.delenv("GOWORK", raising=False)
+        _argv, _report, env = _scanner(tree, tmp_path)._execute_scan(
+            target=tree, target_type="source", global_ignore_paths=[]
+        )
+        assert env is not None
+        return env
+
+    def test_a_go_work_above_the_tree_is_turned_off(self, tree, tmp_path, monkeypatch):
+        (tmp_path / "go.work").write_text("go 1.22\n\nuse ./src\n", encoding="utf-8")
+
+        assert self._env(tree, tmp_path, monkeypatch)["GOWORK"] == "off"
+
+    def test_the_trees_own_go_work_is_used(self, tree, tmp_path, monkeypatch):
+        (tmp_path / "go.work").write_text("go 1.22\n", encoding="utf-8")
+        (tree / "go.work").write_text("go 1.22\n\nuse .\n", encoding="utf-8")
+
+        assert "GOWORK" not in self._env(tree, tmp_path, monkeypatch)
+
+    @pytest.mark.parametrize("name", ["GOWORK", "gowork"])
+    def test_an_operators_gowork_is_removed(self, tree, tmp_path, monkeypatch, name):
+        monkeypatch.setattr(gs, "_go_work_above", lambda target: False)
+
+        env = gs.gosec_go_work({name: "/elsewhere/go.work", "KEPT": "1"}, tree)
+
+        assert not [n for n in env if n.upper() == "GOWORK"]
+        assert env["KEPT"] == "1"
+
+    def test_an_operators_gowork_off_is_kept(self, tree, monkeypatch):
+        monkeypatch.setattr(gs, "_go_work_above", lambda target: False)
+
+        assert gs.gosec_go_work({"GOWORK": "off"}, tree) == {"GOWORK": "off"}
+
+    def test_with_none_above_gowork_is_not_set(self, tree, monkeypatch):
+        monkeypatch.setattr(gs, "_go_work_above", lambda target: False)
+
+        assert gs.gosec_go_work({"KEPT": "1"}, tree) == {"KEPT": "1"}
+
+    def test_one_above_replaces_the_operators_value(self, tree, monkeypatch):
+        monkeypatch.setattr(gs, "_go_work_above", lambda target: True)
+
+        env = gs.gosec_go_work({"GoWork": "/elsewhere/go.work"}, tree)
+
+        assert env == {"GOWORK": "off"}
+
+    def test_a_parent_that_cannot_be_read_counts_as_holding_one(
+        self, tree, monkeypatch
+    ):
+        real_is_file = Path.is_file
+
+        def is_file(path):
+            if path.name == "go.work":
+                raise PermissionError(13, "denied", str(path))
+            return real_is_file(path)
+
+        monkeypatch.setattr(Path, "is_file", is_file)
+
+        assert gs._go_work_above(tree) is True
 
 
 class TestLinkRule:
@@ -1047,6 +1307,39 @@ class TestLinks:
         self._link(tree, rel, outside / "dir")
 
         self._refusal(tree, tmp_path, monkeypatch, rel)
+
+    def test_a_directory_link_is_refused_below_an_enclosing_go_mod_with_a_local_replace(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """A tree with no go.mod at its root belongs to the module of the go.mod above
+        it, whose replace lines name module directories for it too."""
+        (tree / "go.mod").unlink()
+        enclosing = tmp_path / "go.mod"
+        enclosing.write_text(_GO_MOD + "replace m => ./y@v1\n", encoding="utf-8")
+        self._link(tree, "docs/my docs", outside / "dir")
+
+        text = self._refusal(tree, tmp_path, monkeypatch, "docs/my docs")
+
+        assert enclosing.as_posix() in text, text
+
+    def test_control_an_enclosing_go_mod_with_no_local_replace_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        (tree / "go.mod").unlink()
+        (tmp_path / "go.mod").write_text(_GO_MOD, encoding="utf-8")
+        self._link(tree, "docs/my docs", outside / "dir")
+
+        self._run_on(tree, tmp_path, monkeypatch, "docs/my docs")
+
+    def test_control_a_go_mod_above_a_tree_with_its_own_is_not_read(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        (tmp_path / "go.mod").write_text(
+            _GO_MOD + "replace m => ./y@v1\n", encoding="utf-8"
+        )
+        self._link(tree, "docs/my docs", outside / "dir")
+
+        self._run_on(tree, tmp_path, monkeypatch, "docs/my docs")
 
     @pytest.mark.parametrize(
         "text",

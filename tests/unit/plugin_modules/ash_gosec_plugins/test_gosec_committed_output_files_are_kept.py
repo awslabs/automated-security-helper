@@ -193,7 +193,12 @@ def _scan(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(sarif_text, encoding="utf-8")
         scanner.exit_code = exit_code
-        return {"returncode": exit_code, "stdout": "", "stderr": ""}
+        # gosec's JSON report on stdout, for a run that loaded every package.
+        return {
+            "returncode": exit_code,
+            "stdout": '{"Golang errors": {}}',
+            "stderr": "",
+        }
 
     monkeypatch.setattr(scanner, "_run_subprocess", run)
     return scanner.scan(target=Path(scanner.context.source_dir), target_type="source")

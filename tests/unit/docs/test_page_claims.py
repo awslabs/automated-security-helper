@@ -23782,12 +23782,19 @@ def test_the_gosec_page_names_the_command_it_runs_and_the_test_files_it_skips(
     )
     assert_on_page(
         GOSEC_PLUGIN,
-        "ASH runs `gosec -fmt=sarif -out=<report> -nosec=true -- ./...`.",
+        "ASH runs `gosec -fmt=sarif -out=<report> -nosec=true -stdout=true "
+        "-verbose=json -- ./...`.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
         "`-nosec=true` makes gosec ignore `#nosec` comments, so every finding "
         "reaches ASH",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "`-stdout=true` with `-verbose=json` makes gosec print a JSON copy of its "
+        "report on its standard output, which ASH reads only for the list of files "
+        "whose package did not load.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23807,6 +23814,8 @@ def test_the_gosec_page_names_the_command_it_runs_and_the_test_files_it_skips(
         "-fmt=sarif",
         f"-out={report.as_posix()}",
         "-nosec=true",
+        "-stdout=true",
+        "-verbose=json",
         "--",
         "./...",
     ]
@@ -23831,8 +23840,8 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     dependencies have to be in the module cache or a vendor directory already. A
     sandboxed run is passed none of those variables and has the home directory hidden,
     so the module cache a ``go mod download`` filled is not the one it reads, and the
-    page scopes that remedy to a run without ``--sandbox``. The page says so, names the
-    one limit that follows from gosec's own report, and says that a
+    page scopes that remedy to a run without ``--sandbox``. The page says so, says how
+    it reads the packages that did not load from gosec's JSON report, and says that a
     go.work or a local replace makes every link to a directory leaving the tree a
     refusal. What the scan does when the packages do not load (it fails, naming both
     remedies) and the refusal of the links are held by the scanner's own tests
@@ -23859,15 +23868,27 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     )
     assert_on_page(
         GOSEC_PLUGIN,
-        "`go env -w` settings are not read, so a `GOMODCACHE` set only that way has "
-        "to be set in the environment instead, and a `go` line in `go.mod` that is "
+        "`go env -w` settings are not read, so a `GOMODCACHE` or `GOPATH` set only that way "
+        "has to be set in the environment instead, and a `go` line in `go.mod` that is "
         "newer than the installed Go needs that Go installed.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
-        "If only some packages fail to load and gosec still reports findings, ASH "
-        "does not mark the scan incomplete, because gosec's SARIF does not say which "
-        "packages it skipped.",
+        "ASH runs gosec with `-stdout=true` and `-verbose=json`, so beside the SARIF "
+        "it prints a JSON report that lists each file whose package did not load, and "
+        "the scan fails when that list holds a file or when ASH cannot read the "
+        "report, whether or not gosec reported findings.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A `go.work` in a directory above the scanned tree is not used: when the tree "
+        "has no `go.work` of its own, ASH runs the `go` command with `GOWORK=off`",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The same holds when the tree has no `go.mod` at its root and the nearest "
+        "`go.mod` above it, the module its packages then belong to, has such a "
+        "`replace`; the error names that file.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
