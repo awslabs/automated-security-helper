@@ -2298,9 +2298,31 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             return []
         return output_dirs_inside(dirs, target)
 
-    def _committed_file_test(
-        self, *, directories: bool = False
-    ) -> Callable[["Path"], bool]:
+    def _committed_file_test(self) -> Callable[["Path"], bool]:
+        """A test, of a path, for a file the repository committed under ASH's output.
+
+        The output directory is a path inside the scanned tree, and a repository
+        can commit files to it. Those files are the tree's own, so a finding in
+        one is about the tree and not a copy of something ASH wrote. They are the
+        files ``scan_output_dirs.committed_output_files`` reads: the files of the
+        scan set that are under ASH's output directories, which in a git checkout
+        are the ones git tracks. The executor's drop and the suppression step read
+        the same set, and keep the results located in those files.
+
+        The set is read when the test is first asked, so a run with nothing under
+        the output directory reads nothing, and a path is compared resolved, as
+        the set is. Outside a checkout, and where git cannot say what is tracked,
+        the set is empty: every file under the output directory is then ASH's.
+
+        A path that cannot be resolved, such as a symlink loop or a name holding a
+        null byte, which an entry in a tree's ignore file can spell, is not
+        committed. The file stays treated as ASH's own.
+
+        The directory form of this test is ``_committed_path_test``.
+        """
+        return self._committed_path_test(directories=False)
+
+    def _committed_path_test(self, *, directories: bool) -> Callable[["Path"], bool]:
         """A test, of a path, for a file the repository committed under ASH's output.
 
         The output directory is a path inside the scanned tree, and a repository

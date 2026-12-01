@@ -1456,7 +1456,7 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         earlier run's ``.ash/ash_output`` holds copies of them. The key is placed as
         the drop places a result's URI, joined to ``target`` and normalized without
         resolving links, and compared with the same roots; a file the repository
-        committed there stays (``_committed_file_test``), as a result in it does, and
+        committed there stays (``_committed_path_test``), as a result in it does, and
         so does a package directory that holds one directly. The empty key names
         nothing and cannot be placed, so it stays too.
 
@@ -1471,7 +1471,7 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         roots = [
             Path(os.path.normpath(target_abs / inside)) for inside in outputs_inside
         ]
-        committed = self._committed_file_test(directories=True)
+        committed = self._committed_path_test(directories=True)
         kept: Dict[str, Any] = {}
         held: Set[int] = set()
         for key, entries in errors.items():
