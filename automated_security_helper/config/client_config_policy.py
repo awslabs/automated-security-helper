@@ -103,13 +103,14 @@ if TYPE_CHECKING:
         RepositorySettings,
     )
 
-#: Decision point 1: whether a delivered repository's own suppressions and ignore
-#: paths are honored, as the CLI honors a repository's. True (the decision taken)
-#: exempts ``global_settings.suppressions`` and ``global_settings.ignore_paths``
-#: from the default ``denied_paths`` for a delivered config, and marks each entry
-#: it supplies ``client_supplied`` so results show it came from the client. An
-#: operator who lists either in the profile's own ``denied_paths`` still has it
-#: refused. False checks them like any other denied field.
+#: Decision point 1: whether a delivered repository's own suppressions, ignore
+#: paths and rule+path exclusions are honored, as the CLI honors a repository's.
+#: True (the decision taken) exempts ``global_settings.suppressions``,
+#: ``global_settings.ignore_paths`` and ``global_settings.exclusions`` from the
+#: default ``denied_paths`` for a delivered config, and marks each entry it
+#: supplies ``client_supplied`` so results show it came from the client. An
+#: operator who lists any of them in the profile's own ``denied_paths`` still has
+#: it refused. False checks them like any other denied field.
 HONOR_DELIVERED_SUPPRESSIONS: bool = True
 
 #: Decision point 2: what happens to a delivered config that sets a denied field.
@@ -1571,7 +1572,8 @@ def _mark_client_supplied(
     base: AshConfig,
     is_delivered: Optional[Callable[[Path], bool]] = None,
 ) -> AshConfig:
-    """Mark every effective suppression and ignore path the operator did not supply.
+    """Mark every effective suppression, ignore path and rule+path exclusion the
+    operator did not supply.
 
     Run on the merged result, so it does not matter how an entry got there: a
     plain list, a ``patch`` append, a ``global-settings`` spelling over a base.

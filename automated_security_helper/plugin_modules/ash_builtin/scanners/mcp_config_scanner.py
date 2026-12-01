@@ -901,7 +901,8 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
             silencing=opsf.SilencingFacet(
                 tool_side=(),
                 none_reason="the scanner reads no ignore file, inline comment or "
-                "baseline; ASH suppressions and ignore_paths are the only silencing",
+                "baseline; ASH suppressions, ignore_paths and rule+path exclusions "
+                "are the only silencing",
             ),
             identity=opsf.IdentityFacet(
                 fingerprint_class=opsf.FingerprintClass.POSITIONAL_ONLY,
