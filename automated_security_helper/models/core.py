@@ -305,8 +305,8 @@ class IgnorePathWithReason(RedactedSection):
             description=(
                 "Set by ASH: True when a config or workspace policy file an MCP "
                 "client delivered supplied this entry, so results show which "
-                "suppressions and ignored paths came from the client. A value "
-                "written in a config file is ignored."
+                "suppressions, ignore paths and rule+path exclusions came from "
+                "the client. A value written in a config file is ignored."
             ),
         ),
     ] = False
