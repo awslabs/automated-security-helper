@@ -874,16 +874,19 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             final_args = self._resolve_arguments(
                 target=target_token, results_file=results_file
             )
+            target_index = len(final_args) - 1 - final_args[::-1].index(target_token)
+            final_args[target_index:target_index] = extra
+            if self._offline():
+                # A payload scan (--input) runs offline; with misconfig opted in,
+                # trivy's Terraform checks would still fetch module sources, so
+                # the offline resolution drops them here exactly as the fs one
+                # does (TrivyScannerBase._offline_misconfig_args). It runs under
+                # the image subcommand as well: it reads trivy's default list
+                # from `trivy image --help`, names that command in its warnings
+                # and puts its flag directly after `trivy image`.
+                final_args = self._offline_misconfig_args(final_args)
         finally:
             self.subcommands = original_subcommands
-        target_index = len(final_args) - 1 - final_args[::-1].index(target_token)
-        final_args[target_index:target_index] = extra
-        if self._offline():
-            # A payload scan (--input) runs offline; with misconfig opted in,
-            # trivy's Terraform checks would still fetch module sources, so
-            # the offline resolution drops them here exactly as the fs one
-            # does (TrivyScannerBase._offline_misconfig_args).
-            final_args = self._offline_misconfig_args(final_args)
         if image.oci_archive is None and image.oci_layout is None:
             # A reference is trivy's one positional, and it carries no scheme:
             # it goes LAST, after "--", so nothing it holds can be read as an
