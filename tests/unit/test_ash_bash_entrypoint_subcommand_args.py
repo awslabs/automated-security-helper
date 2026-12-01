@@ -446,31 +446,54 @@ def _callback_function(command):
     return inspect.unwrap(callback)
 
 
+def _top_level_bindings(tree: ast.Module) -> dict[str, list[ast.stmt]]:
+    """The statements at the top of a module that bind each name: a function or class
+    by its own name, and an assignment (plain or annotated) by every plain name it
+    assigns to. A name bound more than once keeps every statement that binds it."""
+    bindings: dict[str, list[ast.stmt]] = {}
+    for node in tree.body:
+        if isinstance(node, _DEFINITIONS):
+            names = [node.name]
+        elif isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names = [node.target.id]
+        else:
+            continue
+        for bound in names:
+            bindings.setdefault(bound, []).append(node)
+    return bindings
+
+
 def _text_the_function_acts_on(source: str, name: str) -> str:
     """The text of a module in which one command's behavior can come from, so a
     command is judged by its own code and not by what its neighbors in the module do.
 
-    That is the top-level function *name*, every function and class of the module
-    that it names, those named by them in turn, and the statements outside any
-    definition: the module's imports and constants, which is where a module that is
-    the Textual app says so. A prompt in a helper that only another command calls is
-    not in it."""
+    That is the top-level function *name*, every function, class and module-level
+    assignment of the module that it names, those named by them in turn, and the
+    statements outside any definition: the module's imports and constants, which is
+    where a module that is the Textual app says so. An assignment is followed through
+    its value, so a command that calls a method of an instance made at the top of the
+    module (`_wizard = Wizard()`) reaches the class that asks. A prompt in a helper
+    that only another command calls is not in it."""
     tree = ast.parse(source)
-    definitions = {
-        node.name: node for node in tree.body if isinstance(node, _DEFINITIONS)
-    }
-    assert name in definitions, (
+    assert name in {n.name for n in tree.body if isinstance(n, _DEFINITIONS)}, (
         f"{name} is not a function or class at the top of its module"
     )
+    bindings = _top_level_bindings(tree)
     reached = {name}
-    pending = [definitions[name]]
+    pending = list(bindings[name])
     while pending:
         node = pending.pop()
         for used in {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}:
-            if used in definitions and used not in reached:
+            if used in bindings and used not in reached:
                 reached.add(used)
-                pending.append(definitions[used])
-    segments = [ast.get_source_segment(source, definitions[n]) for n in sorted(reached)]
+                pending.extend(bindings[used])
+    segments = [
+        ast.get_source_segment(source, node)
+        for bound in sorted(reached)
+        for node in bindings[bound]
+    ]
     segments += [
         ast.get_source_segment(source, node)
         for node in tree.body
@@ -516,9 +539,12 @@ def _entries_in(script: str) -> set[tuple[str, ...]]:
     return {tuple(entry.split(":")) for entry in listed}
 
 
-def _drift(script: str, derived) -> tuple[set, set]:
-    """(commands that read stdin and are not listed, commands listed that do not)."""
-    listed = _entries_in(script)
+def _drift(listed: set[tuple[str, ...]], derived) -> tuple[set, set]:
+    """(commands that read stdin and are not in *listed*, commands in it that do not).
+
+    *listed* is a set of entries, as `_entries_in` reads them from the script, so a
+    control can take an entry out or put one in without writing into the script's
+    text."""
     return set(derived) - listed, listed - set(derived)
 
 
@@ -559,7 +585,7 @@ def test_stdin_is_kept_open_for_the_commands_that_read_it(the_cli):
 
     derived = {words for words, command in the_cli if _reads_stdin(command)}
     assert derived, "the CLI's stdin readers are found at all"
-    unlisted, stale = _drift(script, derived)
+    unlisted, stale = _drift(_entries_in(script), derived)
     assert (unlisted, stale) == (set(), set()), (
         f"read stdin and are not in ASH_READS_STDIN: {sorted(unlisted)}; "
         f"are in ASH_READS_STDIN and read none: {sorted(stale)}. The list is "
@@ -585,16 +611,17 @@ def test_a_command_that_reads_stdin_and_is_not_listed_fails_the_check(the_cli):
     the equality above is not a check that passes whatever the list says."""
     script = ASH_SCRIPT.read_text(encoding="utf-8")
     derived = {words for words, command in the_cli if _reads_stdin(command)}
-    assert _drift(script, derived) == (set(), set())
+    listed = _entries_in(script)
+    assert _drift(listed, derived) == (set(), set())
 
-    assert script.count(" config:wizard") == 1
-    without_wizard = script.replace(" config:wizard", "")
+    # The entries are taken from the list as a set, so the controls do not depend on
+    # which entry stands beside which in the script's text.
+    assert ("config", "wizard") in listed
+    without_wizard = listed - {("config", "wizard")}
     assert _drift(without_wizard, derived) == ({("config", "wizard")}, set())
 
-    assert script.count(" mcp results:inspect:findings") == 1
-    with_config_get = script.replace(
-        " mcp results:inspect:findings", " config:get mcp results:inspect:findings"
-    )
+    assert ("config", "get") not in listed
+    with_config_get = listed | {("config", "get")}
     assert _drift(with_config_get, derived) == (set(), {("config", "get")})
 
 
@@ -626,6 +653,57 @@ def test_a_command_is_judged_by_its_own_code_not_by_its_modules():
     could not tell apart."""
     assert STDIN_READER.search(_text_the_function_acts_on(_TWO_COMMANDS, "asks"))
     assert not STDIN_READER.search(_text_the_function_acts_on(_TWO_COMMANDS, "tells"))
+
+
+#: A module whose command asks through a method of an instance made at the top of the
+#: module: the class that asks is named only by the assignment, which the command's own
+#: code names in turn. `tells` uses neither the instance nor the class.
+_AN_INSTANCE_AT_THE_TOP = """
+from helpers import confirm
+
+
+class Wizard:
+    def run(self):
+        return confirm("Apply these fixes?")
+
+
+_wizard = Wizard()
+
+
+def asks():
+    return _wizard.run()
+
+
+def tells():
+    return "done"
+"""
+
+#: The same module with the instance annotated, as a typed module writes it.
+_AN_ANNOTATED_INSTANCE_AT_THE_TOP = _AN_INSTANCE_AT_THE_TOP.replace(
+    "_wizard = Wizard()", "_wizard: Wizard = Wizard()"
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(_AN_INSTANCE_AT_THE_TOP, id="assigned"),
+        pytest.param(_AN_ANNOTATED_INSTANCE_AT_THE_TOP, id="annotated"),
+    ],
+)
+def test_a_command_is_judged_by_the_class_of_an_instance_it_uses(source):
+    """`asks` calls `_wizard.run()`, and `_wizard` is `Wizard()`, made once at the top
+    of the module. The class holds the prompt and no function of the module names it:
+    only the assignment does. A scan that followed functions and classes alone stopped
+    at `_wizard` and read `asks` as a command that prompts nowhere.
+
+    The control is `tells`, in the same module: the assignment is a statement outside
+    any definition, so its text is in every command's, but the class it makes is
+    reached only from a command that names the instance, and `tells` does not."""
+    assert "confirm(" in source
+    assert STDIN_READER.search(_text_the_function_acts_on(source, "asks"))
+    assert not STDIN_READER.search(_text_the_function_acts_on(source, "tells"))
 
 
 @pytest.mark.unit

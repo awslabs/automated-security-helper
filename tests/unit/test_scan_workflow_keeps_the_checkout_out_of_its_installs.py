@@ -635,22 +635,34 @@ class TestTheLocatorReadsCommandsNotComments:
             f"the locator misses a step that runs {fragment!r} from a #! line:\n{run}"
         )
 
-    def test_every_step_found_holds_its_fragment_on_a_command_line(self):
-        """Each step found in the workflow holds its fragment on a command line.
+    #: Steps of the real workflow that run a ``uv run`` helper, found by the lines the
+    #: workflow holds today: the config-ref tool-config reader, the cache-key
+    #: computation and the grype database age check. Not a list of every such step.
+    _STEPS_THAT_RUN_UV = (
+        "Read the tool config files the config names from config-ref",
+        "Compute cache keys",
+        "Check the grype database may be saved (default branch only)",
+    )
 
-        So every row of the parametrized checks above is about a command the step
-        runs. A command line is one ``_is_searched`` keeps, the rule the locator uses,
-        so this row and the locator cannot disagree about a ``#!`` line. A failure
-        names the step and the fragment.
+    def test_the_locator_finds_the_steps_that_run_uv_and_python(self):
+        """The floor of the lists the parametrized checks above are built from.
+
+        Each of those checks has one row per step the locator finds, and a parametrized
+        check with no row is skipped, so a locator that found none of them would leave
+        every step unchecked and pass. The steps named here run a ``uv run`` helper on a
+        command line of their own, and each of those commands also starts python, so
+        each is in both lists. The locator reads command lines only
+        (``test_a_fragment_only_on_a_comment_line_does_not_find_the_step``), so a step
+        is found here by a command it runs. Only ``INSTALL_STEPS`` had a floor
+        (``test_the_install_steps_found_install_grype_and_syft``).
         """
-        stray = []
-        for fragment in ("ash dependencies install", "uv run", "python"):
-            for name in _steps_whose_run_contains(fragment):
-                lines = str(_step(name).get("run") or "").split("\n")
-                commands = [line for line in lines if _is_searched(line)]
-                if not any(fragment in line for line in commands):
-                    stray.append(f"step {name!r} for {fragment!r}")
-        assert not stray, (
-            "the locator finds steps that hold the fragment only in a comment, so "
-            "their rows check a command the step does not run:\n  " + "\n  ".join(stray)
-        )
+        assert set(self._STEPS_THAT_RUN_UV) <= set(UV_RUN_STEPS), UV_RUN_STEPS
+        assert set(self._STEPS_THAT_RUN_UV) <= set(PYTHON_STEPS), PYTHON_STEPS
+
+    def test_every_step_the_floor_names_is_a_step_of_the_workflow(self):
+        """Control for the floor: each step it names exists, so a renamed step is
+        named here and not read as a locator that lost it."""
+        names = {str(step.get("name")) for step in _workflow_and_job()[1]["steps"]}
+        missing = set(self._STEPS_THAT_RUN_UV) - names
+
+        assert not missing, sorted(missing)

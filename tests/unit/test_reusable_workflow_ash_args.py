@@ -55,12 +55,17 @@ What is asserted
   command line strictly, as the scan of that workspace with its policy file. An ASH
   that does not have the subject keeps ash-args as it was written, on the spelling it
   has, where `ash scan fs` refuses `--workspace` by name or hands it on to the engine;
-  it is never dropped. A workspace named beside a directory, an image or a clone is not
-  routed either: the options stay as written, for ASH to refuse. What else names what is
-  scanned and which `fs` takes beside its PATH (`--source-git`) is refused by `fs` or
-  handed on to the engine as it was typed, and never dropped.
-  tests/unit/test_reusable_workflow_scan_subject.py holds the rest of the routing, the
-  image and git subjects among it.
+  it is never dropped. A workspace that no scan takes is refused by the step itself,
+  by the position of its word, before the ASH is asked anything: one named twice, one
+  named beside --source-dir, and --workspace-config with no --workspace. A workspace
+  named beside a clone or an image is not routed: the options stay as written, for
+  ASH to refuse.
+* A clone or an image named in ash-args (`--source-git`, `--image`, `--image-archive`,
+  `--image-layout`) is what `ash scan fs` scans in place of the checkout: the step gives
+  `fs` no directory and ash-args as it was written, which this tree's own CLI accepts,
+  where a directory beside them is refused with a usage error. With a --source-dir named
+  as well the directory stays, and `fs` refuses the pair by name.
+  tests/unit/test_reusable_workflow_scan_subject.py holds the rest of the routing.
 * The step's list of options that take a value is the `ash` group's and `ash scan fs`'s:
   every option that is not a flag or a count, long and short spellings, each taking one
   word. `ash scan fs` takes two the group does not, `--archive` and `--cli-json-input`.
@@ -800,45 +805,77 @@ def test_a_workspace_in_ash_args_goes_to_the_workspace_subject_of_an_ash_with_it
     assert given["fail_on_findings"] is True, given
 
 
-def _fs_options_for(directory: str) -> list[str]:
+def _fs_options_for(directory: str | None) -> list[str]:
     """What the step passes before ash-args to an ASH that has the `fs` subject, for
-    the directory *directory*."""
-    return [*_SUBJECT_OPTIONS[:6], directory, *_SUBJECT_OPTIONS[7:]]
+    the directory *directory*, or with none: a clone or an image is scanned in place of
+    a directory, and `fs` refuses one beside it."""
+    where = [] if directory is None else [directory]
+    return [*_SUBJECT_OPTIONS[:6], *where, *_SUBJECT_OPTIONS[7:]]
 
 
 @pytest.mark.integration
 @posix_only
 @pytest.mark.parametrize(
-    ("ash_args", "directory", "words", "refused"),
+    ("ash_args", "position", "said"),
     [
         pytest.param(
             f"--source-dir sub --workspace {_WORKSPACE}",
-            "sub",
-            ["--workspace", _WORKSPACE],
-            "--workspace",
+            3,
+            "--workspace, named beside --source-dir",
             id="a-directory-and-a-workspace",
         ),
         pytest.param(
-            f"--workspace {_WORKSPACE} --source-git {_CLONE}",
-            ".",
-            ["--workspace", _WORKSPACE, "--source-git", _CLONE],
-            "--workspace",
-            id="a-workspace-and-a-clone",
+            f"--workspace {_WORKSPACE} --workspace other.code-workspace",
+            3,
+            "--workspace for the second time",
+            id="two-workspaces",
+        ),
+        pytest.param(
+            "--workspace-config policy.yaml",
+            1,
+            "--workspace-config with no --workspace",
+            id="a-policy-file-and-no-workspace",
         ),
     ],
 )
-def test_a_workspace_named_with_something_else_is_left_for_fs_to_refuse(
-    tmp_path, monkeypatch, ash_args, directory, words, refused
+def test_a_workspace_no_scan_takes_is_refused_by_position_before_the_ash_is_asked(
+    tmp_path, ash_args, position, said
 ):
-    """No scan has a directory or a clone and a workspace, so the step does not take
-    the workspace for the subject of an ASH that has it: the words stay as typed on
-    `ash scan fs`, which refuses the one it lacks by name. Nothing is dropped, and
-    nothing scans one of the two in place of both."""
+    """No scan takes these. `ash scan fs` has neither --workspace nor
+    --workspace-config, the spelling an ASH older than 3.9 gets carries the step's own
+    --source-dir, which that ASH refuses beside a workspace, and a policy file belongs
+    to a workspace scan. Left to ASH, each would end the step after the help was asked
+    and the scan installed, so the step refuses the word itself, by position as it
+    refuses a bare word, before it asks the ASH anything."""
+    result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
+
+    _assert_refused(result, argv)
+    (command,) = command_lines(result.stdout + result.stderr)
+    assert command.startswith(f"::error::ash-args word {position} is --workspace"), (
+        command
+    )
+    assert said in command, command
+    # The stand-in writes where it was started whenever it is asked for a help.
+    assert not (tmp_path / "uvx-help-cwd").exists()
+
+
+@pytest.mark.integration
+@posix_only
+def test_a_workspace_named_beside_a_clone_is_left_for_fs_to_refuse(
+    tmp_path, monkeypatch
+):
+    """No scan has a clone and a workspace, so the step does not take the workspace for
+    the subject of an ASH that has it: the words stay as typed on `ash scan fs`, which
+    has no workspace option and refuses it by name. The clone takes the directory's
+    place, so `fs` is given none. Nothing is dropped, and nothing scans one of the two
+    in place of both."""
+    ash_args = f"--workspace {_WORKSPACE} --source-git {_CLONE}"
+
     result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert argv == _fs_options_for(directory) + words, argv
-    with pytest.raises(UsageError, match=refused):
+    assert argv == _fs_options_for(None) + ash_args.split(), argv
+    with pytest.raises(UsageError, match="--workspace"):
         _what_the_scan_is_given(argv, monkeypatch)
 
 
@@ -854,19 +891,72 @@ def test_a_source_git_in_ash_args_reaches_the_older_spelling_as_typed(
     assert _what_the_scan_is_given(argv, monkeypatch)["source_git"] == _CLONE
 
 
+def _listed(value):
+    """*value* as a list when the CLI hands it over as a list or a tuple."""
+    return list(value) if isinstance(value, (list, tuple)) else value
+
+
+#: What a caller can put in ash-args to have a clone or an image scanned in place of the
+#: checkout, with what this tree's `ash scan fs` hands the engine for it.
+_CLONE_OR_IMAGE = [
+    pytest.param(f"--source-git {_CLONE}", {"source_git": _CLONE}, id="clone"),
+    pytest.param("--image alpine:3.20", {"image": ["alpine:3.20"]}, id="image"),
+    pytest.param(
+        "--image-archive images/app.tar",
+        {"image_archive": "images/app.tar"},
+        id="image-archive",
+    ),
+    pytest.param(
+        "--image-layout images/app-layout",
+        {"image_layout": "images/app-layout"},
+        id="image-layout",
+    ),
+]
+
+
 @pytest.mark.integration
 @posix_only
-def test_a_source_git_in_ash_args_is_refused_beside_the_path_of_fs(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(("ash_args", "handed"), _CLONE_OR_IMAGE)
+def test_a_clone_or_an_image_in_ash_args_is_what_fs_scans_with_no_directory(
+    tmp_path, monkeypatch, ash_args, handed
 ):
-    """The clone is the directory `ash scan fs` scans, so it refuses a PATH beside
-    --source-git, or an option it does not have: a caller's clone stops the scan with an
-    error that names it, and is not scanned in place of the checkout or dropped."""
-    result, argv = _run(tmp_path, f"--source-git {_CLONE}", help_text=SUBJECT_HELP)
+    """The clone or the image is what `ash scan fs` scans in place of a directory, and
+    `fs` refuses a PATH beside it, so the step gives it none: this tree's CLI reads the
+    command line as that scan, behind the workflow's findings gate. A step that named
+    the checkout as well made every such scan end with a usage error before anything
+    was cloned or scanned."""
+    result, argv = _run(tmp_path, ash_args, help_text=SUBJECT_HELP)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert argv == _SUBJECT_OPTIONS + ["--source-git", _CLONE], argv
-    with pytest.raises(UsageError, match="--source-git"):
+    assert argv == _fs_options_for(None) + ash_args.split(), argv
+    given = _what_the_scan_is_given(argv, monkeypatch)
+    for name, value in handed.items():
+        assert _listed(given[name]) == value, given
+    assert given["fail_on_findings"] is True, given
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    ("ash_args", "option"),
+    [
+        pytest.param(f"--source-git {_CLONE}", "--source-git", id="clone"),
+        pytest.param("--image alpine:3.20", "--image", id="image"),
+    ],
+)
+def test_a_directory_named_beside_a_clone_or_an_image_is_refused_by_fs(
+    tmp_path, monkeypatch, ash_args, option
+):
+    """A --source-dir in ash-args keeps the directory on `fs`, which refuses it beside a
+    clone or an image and names the option: the step does not choose between the two,
+    since dropping either would scan something the caller did not mean."""
+    result, argv = _run(
+        tmp_path, f"--source-dir sub {ash_args}", help_text=SUBJECT_HELP
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert argv == _fs_options_for("sub") + ash_args.split(), argv
+    with pytest.raises(UsageError, match=option):
         _what_the_scan_is_given(argv, monkeypatch)
 
 
@@ -1022,6 +1112,22 @@ def test_a_value_spelled_like_the_document_option_is_that_value(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert argv == _SUBJECT_OPTIONS + ["--config", "--cli-json-input"], argv
+
+
+@pytest.mark.unit
+def test_the_ash_args_input_says_what_makes_the_step_fail():
+    """A caller reads the input's description before writing ash-args, so it names the
+    words the step refuses: one that is no option or value, `--`, a document of
+    parameters in either spelling, and an option that takes a value and has none."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    # PyYAML reads the key `on` as a Boolean.
+    description = workflow[True]["workflow_call"]["inputs"]["ash-args"]["description"]
+    text = " ".join(description.split())
+
+    assert "fails on any other word" in text, text
+    assert "or on --," in text, text
+    assert "--cli-json-input in either spelling" in text, text
+    assert "an option that takes a value and has none" in text, text
 
 
 @pytest.mark.integration
