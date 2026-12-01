@@ -1326,10 +1326,17 @@ def _agreed_support_notice(
         f"paths.{path_id}" for path_id in sorted(set.union(*offered) - common)
     )
     if left_out:
+        # The notice id and the path ids come from the runs' results files, which
+        # another ASH version or anyone else wrote: shown as one line, so a newline in
+        # one cannot start a log line of its own (a CI runner reads a line that begins
+        # with "::" as a command).
         ASH_LOGGER.warning(
-            f"Support notice '{first.id}' was recorded by {_joined(runs)}, and they "
-            "did not read it alike. The combined record leaves out "
-            f"{_joined(left_out)}, so it holds only what every one of them recorded.",
+            shown_on_one_line(
+                f"Support notice '{first.id}' was recorded by {_joined(runs)}, and "
+                "they did not read it alike. The combined record leaves out "
+                f"{_joined(left_out)}, so it holds only what every one of them "
+                "recorded."
+            ),
             extra=NO_MARKUP,
         )
     return first.model_copy(update=update, deep=True)
