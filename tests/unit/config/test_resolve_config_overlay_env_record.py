@@ -17,7 +17,9 @@ chain placed its references. A project reference at a place the overlay writes
 leaves the record and the displayed set, as a base's reference under a later
 file of the chain does: the configuration holds the operator's value there, and
 the record keeps it as the operator wrote it, whatever the project's variable
-holds. The project's reads still mask their values.
+holds. The project's reads still mask their values. The project name the
+results' metadata carries, which the reports print and which a scan sets from
+the configuration's field, is recorded the same way as the field.
 """
 
 from __future__ import annotations
@@ -203,6 +205,21 @@ def _recorded(config) -> dict[str, Any]:
     )["ash_config"]
 
 
+def _metadata_project_names(config) -> dict[str, str]:
+    """The project name the results carry in their metadata once a scan has named
+    the project after the configuration (ScanExecutionEngine sets
+    ``metadata.project_name`` from ``config.project_name``): as the results file
+    holds it and as the payload an off-host reporter sends holds it. Both record
+    the metadata through ``config_validator.record_of_metadata``."""
+    results = AshAggregatedResults(ash_config=config)
+    results.metadata.project_name = config.project_name
+    in_the_file = json.loads(results.model_dump_json(by_alias=True))
+    return {
+        "file": in_the_file["metadata"]["project_name"],
+        "payload": results.to_simple_dict()["metadata"]["project_name"],
+    }
+
+
 def _view(config) -> dict[str, Any]:
     """The configuration as the get_config view writes it: the view function
     over the config's displayed references, with no route that layers an
@@ -284,9 +301,10 @@ def test_a_projects_text_the_operators_file_writes_over_is_recorded_as_the_opera
     tmp_path, monkeypatch, held
 ):
     """A project reads ``project_name`` from a variable and the operator's file
-    writes ``acme-prod-7c1e`` there. The record and the payload hold that text as
-    written, whatever the variable holds (``equal``: it is that text; ``inside``:
-    it is part of it; ``control``: it is neither), never ``${...}`` or
+    writes ``acme-prod-7c1e`` there. The record, the payload, the displayed set
+    and the project name the results' metadata carries hold that text as written,
+    whatever the variable holds (``equal``: it is that text; ``inside``: it is
+    part of it; ``control``: it is neither), never ``${...}`` or
     ``acme-${...}``."""
     monkeypatch.setenv("ASH_PROBE_S2_PN", held)
     where = _workspace(
@@ -304,6 +322,18 @@ def test_a_projects_text_the_operators_file_writes_over_is_recorded_as_the_opera
     assert _recorded(config)["project_name"] == "acme-prod-7c1e"
     payload = AshAggregatedResults(ash_config=config).to_simple_dict()["ash_config"]
     assert payload["project_name"] == "acme-prod-7c1e"
+    # The view marks a place by the references the displayed set holds there, and
+    # the project's reference left it, so the name shows as the operator wrote it:
+    # no marker for the variable, and none inside the operator's text.
+    shown = _view(config)["project_name"]
+    assert shown == "acme-prod-7c1e", shown
+    # The reports print the name from the metadata, which a scan sets from the
+    # configuration's field: the results file and the payload record it as they
+    # record the field.
+    assert _metadata_project_names(config) == {
+        "file": "acme-prod-7c1e",
+        "payload": "acme-prod-7c1e",
+    }
 
 
 def test_a_projects_reference_the_operators_file_leaves_alone_is_still_recorded(
@@ -342,7 +372,9 @@ def test_a_projects_reference_beside_its_own_keys_twin_the_operators_file_writes
     so ``rule-set.limit`` keeps the project's value: the record holds the project's
     reference there and the operator's text under ``rule_set``, whatever the
     variable holds (``inside``: its value is part of the operator's text;
-    ``equal``: it is that text; ``control``: it is neither)."""
+    ``equal``: it is that text; ``control``: it is neither). The displayed set
+    keeps the project's reference at ``rule-set`` alone, so the view marks that
+    place and shows the operator's text under ``rule_set`` as written."""
     monkeypatch.setenv("ASH_PROBE_S2_LIMIT", held)
     where = _workspace(
         tmp_path,
@@ -362,3 +394,10 @@ def test_a_projects_reference_beside_its_own_keys_twin_the_operators_file_writes
     options = _recorded(config)["scanners"]["my-scanner"]["options"]
     assert options["rule-set"]["limit"] == "${ASH_PROBE_S2_LIMIT}", options
     assert options["rule_set"] == {"other": 1, "limit": "op-3b1e"}, options
+    # The view reads the reference into its own key only, as the record does:
+    # ``rule-set.limit`` shows the marker for the variable, and the operator's
+    # text under its twin shows as written, whatever the variable holds.
+    shown = _view(config)["scanners"]["my-scanner"]["options"]
+    marker = environment_marker("${ASH_PROBE_S2_LIMIT}")
+    assert shown["rule-set"]["limit"] == marker, shown
+    assert shown["rule_set"] == {"other": 1, "limit": "op-3b1e"}, shown

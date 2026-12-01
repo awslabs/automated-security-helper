@@ -394,22 +394,26 @@ def test_nonexistent_configured_config_file_warns_and_passes_an_empty_ini(
 
 
 @pytest.mark.parametrize(
-    "held, canary",
+    "held, canaries",
     [
-        pytest.param("../shared-6d0a/x-6d0a.yaml", "shared-6d0a", id="parent-dir"),
-        pytest.param("./conf-8e2b/x.yaml", "conf-8e2b", id="dot-dir"),
-        pytest.param("conf-1f4c/x.yaml", "conf-1f4c", id="kept-whole"),
+        pytest.param("../shared-6d0a/x-6d0a.yaml", ("6d0a",), id="parent-dir"),
+        pytest.param("./conf-8e2b/x-7b3e.yaml", ("conf-8e2b", "7b3e"), id="dot-dir"),
+        pytest.param("conf-1f4c/x-2d9a.yaml", ("conf-1f4c", "2d9a"), id="kept-whole"),
     ],
 )
 def test_a_missing_config_file_a_variable_folded_is_warned_without_its_text(
-    tmp_path, monkeypatch, caplog, held, canary
+    tmp_path, monkeypatch, caplog, held, canaries
 ):
     """A relative ``config_file`` read from a variable is taken from its file's
     directory, and the load folds a ``..`` or a ``./`` out of it (``parent-dir``,
     ``dot-dir``). Where the file it names is not there, the warning names the path
     with the variable's text hidden: the folded text no longer contains what the
     variable gave, so it is hidden as the text the load made of it
-    (``kept-whole``, which the load keeps after the directory, is the control)."""
+    (``kept-whole``, which the load keeps after the directory, is the control).
+    The variable gives the file name as well as the directory, so each canary is a
+    token of the directory or of the file name that the warning must not print:
+    ``6d0a`` appears in both segments of the ``parent-dir`` text, and the other
+    two texts give each segment a token of its own."""
     from automated_security_helper.config.resolve_config import resolve_config
 
     monkeypatch.delenv("ASH_CONFIG", raising=False)
@@ -441,7 +445,8 @@ def test_a_missing_config_file_a_variable_folded_is_warned_without_its_text(
         if "Configured bandit config file does not exist" in message
     ]
     assert warned, "no warning for the missing config file was logged"
-    assert all(canary not in message for message in warned)
+    for canary in canaries:
+        assert all(canary not in message for message in warned), canary
 
 
 @pytest.mark.parametrize(
