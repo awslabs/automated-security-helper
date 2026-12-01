@@ -29,6 +29,7 @@ copy holds. Six readings that went wrong before:
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import os
 import re
@@ -592,10 +593,10 @@ class TestAnEarlierRunsOutputDirectory:
     (``earlier_output_upload_refusal``), as ggshield's is. So it is when git names the
     directory when the copy is staged but does not list a file of the scan set there:
     the walk's own git call can have failed, and git answered since. The refusal
-    counts the files the copy would send, not every file the scan set holds. What git
-    says is replaced here: ``_outside_a_checkout`` answers as for a directory in no
-    repository, ``_inside_a_checkout`` as for one below a repository that lists the
-    files it is given.
+    counts the files the copy would try to send, not every file the scan set holds.
+    What git says is replaced here: ``_outside_a_checkout`` answers as for a
+    directory in no repository, ``_inside_a_checkout`` as for one below a repository
+    that lists the files it is given.
     """
 
     @pytest.fixture
@@ -637,13 +638,16 @@ class TestAnEarlierRunsOutputDirectory:
         module imported inside ``_stage_source``, so the name is looked up on the
         ``tempfile`` module at the call. A run refused before the copy leaves no
         entry with that prefix; other code may make directories of its own, so only
-        the copy's prefix is looked for.
+        the copy's prefix is looked for. The spy binds each call to ``mkdtemp``'s own
+        signature, so the prefix is recorded whether the caller gives it by keyword
+        or by position.
         """
         made: List[str] = []
         real = tempfile.mkdtemp
+        signature = inspect.signature(real)
 
         def spy(*args, **kwargs):
-            made.append(kwargs.get("prefix"))
+            made.append(signature.bind(*args, **kwargs).arguments.get("prefix"))
             return real(*args, **kwargs)
 
         monkeypatch.setattr(tempfile, "mkdtemp", spy)
@@ -743,7 +747,7 @@ class TestAnEarlierRunsOutputDirectory:
     def test_a_committed_file_under_an_earlier_output_in_a_checkout_is_sent(
         self, context, tested, monkeypatch
     ):
-        """Control: git lists the file as committed there, so it is the repository's
+        """Control: git lists the file as tracked there, so it is the repository's
         own and the copy holds it with the rest of the tree."""
         self._inside_a_checkout(
             monkeypatch, context.source_dir, tracked=["reports/x.json"]
@@ -776,6 +780,16 @@ class TestAnEarlierRunsOutputDirectory:
         with pytest.raises(ScannerError) as raised:
             _scan(context)
 
-        assert ".ash/ash_output" in str(raised.value)
+        message = str(raised.value)
+        assert ".ash/ash_output" in message
+        # The wording for a directory git names, with the file it does not list; the
+        # wording for a directory git cannot speak for does not satisfy these.
+        assert (
+            "git does not list 1 file snyk-code would try to send under it as "
+            "tracked there, '.ash/ash_output/reports/x.json'"
+        ) in message
+        assert "is an earlier ASH run's output directory" in message
+        assert "or run the scan again" in message
+        assert "holds an earlier ASH run's output" not in message
         assert tested.get("runs", 0) == 0
         assert snyk_code_scanner._COPY_PREFIX not in made, made

@@ -38,10 +38,17 @@ statement, not something ASH checks). Because of that:
   repository above it (``utils/scan_output_dirs.py``, ``classified_output_dirs``).
   Outside a checkout, or where git gives no list, ASH scans it with a warning, so a
   run whose files to send hold a file under it is refused, naming the directory,
-  and ggshield is not started. Only ``.ash/ash_output`` under the scanned root and
-  under the working directory is recognized as an earlier run's output: a directory
-  with another name is sent like any other. Remove the directory, or name it in an
-  ignore file the scan set honors, to run ggshield on the tree.
+  and ggshield is not started. A directory git does name is looked at again when the
+  copy is made (``earlier_output_upload_refusal``): a scan set built while git did
+  not answer holds an earlier run's untracked files, and git has answered by then. A
+  run whose files to send hold a file under it that git does not list as tracked is
+  refused too, naming the directory and the first such file. When git gives no list
+  then, every file to send under it is held, and the error carries git's. Only
+  ``.ash/ash_output`` under the scanned root and under the working directory is
+  recognized as an earlier run's output: a directory with another name is sent like
+  any other. Remove the directory, or name it in an ignore file the scan set honors,
+  to run ggshield on the tree; for a directory git names, running the scan again
+  reads git's answer when it builds the scan set.
 
 What ggshield is given
 ----------------------

@@ -1209,14 +1209,15 @@ def earlier_output_upload_refusal(
     ``names`` are the files the scanner would try to send, as POSIX paths relative to
     ``target``. A link and a file that cannot be read are told apart from the rest only
     by opening them, so one the scanner then leaves out is counted too, which fails
-    closed. They are the run's scan set, classed when the walk ran; git is asked again
-    here, when the scanner stages, and the two answers can differ. Only the
-    directories :func:`classified_output_dirs` gives are looked for, which are
-    ``.ash/ash_output`` under the scanned root and under the working directory: a
-    directory with another name is sent like any other. ``output_dir`` and
-    ``workspace_output_dir`` are the run's, as :func:`classified_output_dirs` takes
-    them. ``tool`` names the scanner's tool in the message and ``service`` where it
-    sends what it reads.
+    closed. ggshield drops a link before it makes this call (``_scan_set_names``), so
+    the names it gives hold none. They are the run's scan set, classed when the walk
+    ran; git is asked again here, when the scanner stages, and the two answers can
+    differ. Only the directories :func:`classified_output_dirs` gives are looked for,
+    which are ``.ash/ash_output`` under the scanned root and under the working
+    directory: a directory with another name is sent like any other. ``output_dir``
+    and ``workspace_output_dir`` are the run's, as :func:`classified_output_dirs`
+    takes them. ``tool`` names the scanner's tool in the message and ``service``
+    where it sends what it reads.
 
     For a directory the scan set scans (the second list of
     :func:`classified_output_dirs`), every name under it is held. ASH leaves an
@@ -1226,19 +1227,28 @@ def earlier_output_upload_refusal(
     holds it, with a warning, and a scanner that uploads what it is given would send
     an earlier run's reports and logs with the rest.
 
-    For a directory git named, a name under it that git does not list as committed
+    For a directory git named, a name under it that git does not list as tracked
     there now is held, and when git gives no list now, every name under it is: that
     fails closed. The scan set holds only the files git tracks in a directory it
     names, so a name that git does not list was put in the list while git did not
     answer, when the walk's ``git ls-files`` timed out or failed and the walk scanned
     the directory, and git has answered since. Only this check, made against git's
-    answer when the scanner stages, closes that gap. This run's own output
+    answer when the scanner stages, closes that gap. The names below the directory
+    are compared with git's exactly, not as :func:`output_name_key` compares them:
+    git's list is an allowlist, so a comparison that equates two spellings could only
+    let a file through, and on a case-sensitive volume a tracked ``REPORTS/ASH.SARIF``
+    would stand for an untracked ``reports/ash.sarif``. The directory itself is
+    matched with :func:`output_name_key`, as everywhere else. This run's own output
     directory is not looked at: it is always named, and the scan set holds only the
     files git tracks in it.
 
-    Every path in the message is escaped (:func:`escape_controls`), and it names two
-    remedies: removing the directory, or listing it in an ignore file the scan set
-    honors.
+    Every path in the message is escaped (:func:`escape_controls`), and so is git's
+    error. For a directory git names, the message gives the first file held, as a
+    path below *target*, and how many more there are. When git gave no list now it
+    says so and carries git's error. It names the remedies: removing the directory
+    (the files, for one git names), or listing it in an ignore file the scan set
+    honors, and for one git names, running the scan again, which reads git's answer
+    when it builds the scan set.
 
     Returns:
         The refusal message, naming the directory and the remedies (it says the tool
@@ -1254,19 +1264,19 @@ def earlier_output_upload_refusal(
         for name in names
     ]
     for directory in scanned:
-        listed = _listed_below(directory, root_parts, keys)
+        listed = _listed_below(directory, root_parts, names, keys)
         if listed:
             return _earlier_output_refusal(
                 target,
                 directory,
-                len(listed),
+                [name for name, _ in listed],
                 git_names_it=False,
                 tool=tool,
                 service=service,
             )
     this_runs: Optional[List[Path]] = None
     for directory in named:
-        listed = _listed_below(directory, root_parts, keys)
+        listed = _listed_below(directory, root_parts, names, keys)
         if not listed:
             continue
         # Read only for a directory that holds a name: the usual run has none.
@@ -1274,14 +1284,19 @@ def earlier_output_upload_refusal(
             this_runs = _this_runs_output_dirs(target, output_dir, workspace_output_dir)
         if any(_same_directory(directory, mine) for mine in this_runs):
             continue
-        tracked = _tracked_now(directory)
-        held = sum(1 for rest in listed if tracked is None or rest not in tracked)
+        # The names below the directory are compared with git's exactly, not as
+        # output_name_key compares them (see _tracked_now): git's list is an
+        # allowlist, so the comparison must fail closed, and one that equates two
+        # spellings can only let a file through.
+        tracked, no_list = _tracked_now(directory)
+        held = [name for name, rest in listed if tracked is None or rest not in tracked]
         if held:
             return _earlier_output_refusal(
                 target,
                 directory,
                 held,
                 git_names_it=True,
+                no_list=no_list,
                 tool=tool,
                 service=service,
             )
@@ -1291,42 +1306,58 @@ def earlier_output_upload_refusal(
 def _listed_below(
     directory: Path,
     root_parts: Tuple[str, ...],
+    names: Sequence[str],
     keys: Sequence[Tuple[str, ...]],
-) -> List[Tuple[str, ...]]:
-    """The names of *keys* below *directory*, each as its components below it.
+) -> List[Tuple[str, Tuple[str, ...]]]:
+    """The *names* below *directory*, each with its components below it as spelled.
 
-    *keys* are names relative to the scanned root, each component as its filesystem
-    compares it (:func:`output_name_key`); *root_parts* are the root's own components,
-    which *directory* is spelled under. Empty for the root itself.
+    *keys* are the *names* split into components, in the same order, each component as
+    its filesystem compares it (:func:`output_name_key`); *root_parts* are the root's
+    own components, which *directory* is spelled under. The directory is matched
+    through the keys, so a name under it is found whatever its case where the
+    filesystem ignores case. The components returned are the name's own, with no
+    change of case: they are what git's list is compared with (:func:`_tracked_now`).
+    Empty for the root itself.
     """
     below = tuple(output_name_key(part) for part in directory.parts[len(root_parts) :])
     if not below:
         return []
     return [
-        key[len(below) :]
-        for key in keys
+        (name, PurePosixPath(name).parts[len(below) :])
+        for name, key in zip(names, keys)
         if len(key) > len(below) and key[: len(below)] == below
     ]
 
 
-def _tracked_now(directory: Path) -> Optional[Set[Tuple[str, ...]]]:
-    """What git lists below *directory* now, each entry as its name keys, or None.
+def _tracked_now(
+    directory: Path,
+) -> Tuple[Optional[Set[Tuple[str, ...]]], Optional[str]]:
+    """What git lists below *directory* now, or why it gave no list.
 
     "Lists" as :func:`_an_enclosing_repository_lists` takes it: git gave a list for
-    a repository above *directory*. None when it gave none, and when the repository
-    is *directory* itself, whose index says nothing about the tree.
+    a repository above *directory*. The first value is then every name it lists, as
+    its components below *directory*, spelled as git spells them, and the second is
+    None. Otherwise the first is None and the second is why git gave no list: its own
+    error when it could not list the index, that no repository holds *directory*, or
+    that the repository is *directory* itself, whose index says nothing about the
+    tree.
+
+    The components are not passed through :func:`output_name_key`. The set is an
+    allowlist: a name in it is a file the repository holds, and the refusal lets it
+    through. A comparison that equates two spellings can only let a file through, so
+    on a case-sensitive volume a tracked ``REPORTS/ASH.SARIF`` would stand for an
+    untracked ``reports/ash.sarif``. Compared exactly, two spellings of one file on a
+    volume that ignores case read as two files and the refusal holds it: that fails
+    closed.
     """
     answer = git_index_below(directory)
-    if (
-        answer.names is None
-        or answer.repository is None
-        or answer.repository == _resolved(answer.base)
-    ):
-        return None
-    return {
-        tuple(output_name_key(part) for part in name.split("/"))
-        for name in answer.names
-    }
+    if answer.repository is None:
+        return None, "no git repository holds it"
+    if answer.names is None:
+        return None, answer.error or "git gave no reason"
+    if answer.repository == _resolved(answer.base):
+        return None, "it is a git repository of its own"
+    return {tuple(name.split("/")) for name in answer.names}, None
 
 
 def _this_runs_output_dirs(
@@ -1355,40 +1386,66 @@ def _this_runs_output_dirs(
 def _earlier_output_refusal(
     target: Path,
     directory: Path,
-    held: int,
+    held: Sequence[str],
     *,
     git_names_it: bool,
+    no_list: Optional[str] = None,
     tool: str,
     service: str,
 ) -> str:
-    """The message that refuses *held* files to send under *directory*, an earlier run's.
+    """The refusal of the files *held* to send under *directory*, an earlier run's.
 
-    *git_names_it* is whether git names the directory and does not list the files
-    as committed there, or cannot speak for the directory at all. The paths are
-    escaped: a directory name is the scanned tree's author's, and an escape sequence
-    in one acted on the terminal that showed the message.
+    *held* are the files, as POSIX paths relative to *target*, in the order the
+    scanner gave them. *git_names_it* is whether git names the directory and does not
+    list the files as tracked there, or cannot speak for the directory at all. For a
+    directory git names, the message gives the first file held and how many more
+    there are; *no_list* is then why git gave no list for the directory when the
+    scanner staged its copy, or None when it did, and the message says which. The
+    paths and git's error are escaped: a directory name is the scanned tree's
+    author's, and an escape sequence in one acted on the terminal that showed the
+    message.
     """
-    noun = "file" if held == 1 else "files"
+    count = len(held)
+    noun = "file" if count == 1 else "files"
     shown = escape_controls(directory.as_posix())
     if git_names_it:
-        pronoun = "it" if held == 1 else "them"
-        why = (
-            f"'{shown}' is an earlier ASH run's output directory, and git does not "
-            f"list {held} {noun} under it as committed there, so ASH cannot tell "
-            f"{pronoun} from that run's output"
+        first = f"'{escape_controls(held[0])}'"
+        if count > 1:
+            first += f" and {count - 1} more"
+        if no_list is None:
+            pronoun = "it" if count == 1 else "them"
+            why = (
+                f"'{shown}' is an earlier ASH run's output directory, and git does "
+                f"not list {count} {noun} {tool} would try to send under it as "
+                f"tracked there, {first}, so ASH cannot tell {pronoun} from that "
+                "run's output"
+            )
+        else:
+            why = (
+                f"'{shown}' is an earlier ASH run's output directory, and git gave "
+                f"no list for it when {tool} staged its copy "
+                f"({escape_controls(no_list)}), so ASH cannot tell the {count} "
+                f"{noun} {tool} would try to send under it, {first}, from that "
+                "run's output"
+            )
+        remedy = (
+            f"Remove the {noun}, list the directory in .gitignore or .ignore with "
+            "honor_ignore_files on, or run the scan again"
         )
-        remedy = f"Remove the {noun}, or list the directory"
     else:
         why = (
             f"'{shown}' holds an earlier ASH run's output, which ASH could not tell "
-            f"from the repository's own files, so {held} {noun} under it would be sent"
+            f"from the repository's own files, so {tool} would try to send {count} "
+            f"{noun} under it"
         )
-        remedy = "Remove that directory, or list it"
+        remedy = (
+            "Remove that directory, or list it in .gitignore or .ignore with "
+            "honor_ignore_files on"
+        )
     return (
         f"Not running {tool} on {escape_controls(Path(target).as_posix())}: {why}, and "
-        f"{tool} sends every file it reads to {service}. {remedy} in .gitignore or "
-        f".ignore with honor_ignore_files on, to run {tool} on the tree "
-        f"({tool} was not started)."
+        f"{tool} sends every file it reads to {service}. {remedy}, to run {tool} on "
+        f"the tree ({tool} was not started)."
     )
 
 

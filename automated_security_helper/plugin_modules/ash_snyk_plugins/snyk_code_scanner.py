@@ -882,9 +882,9 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         (:meth:`_upload_ignore_paths`). For the source target, snyk then tests a copy of
         the scan set that leaves out those ignore paths (see :meth:`_stage_source`), so
         what ASH excludes is not sent to Snyk. The source target is refused too, before
-        the copy is made, when the files the copy would send hold a file of an earlier
-        run's output (``.ash/ash_output``): one under a directory git cannot speak for,
-        or one that git does not list as committed under a directory it names.
+        the copy is made, when the files the copy would try to send hold a file of an
+        earlier run's output (``.ash/ash_output``): one under a directory git cannot
+        speak for, or one that git does not list as tracked under a directory it names.
 
         Args:
             target: Target file or directory to scan
@@ -1249,7 +1249,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                 Or ``earlier_output_upload_refusal`` refused the run: a file of an
                 earlier run's output is among the files to send, under a directory
                 git cannot speak for or under one it names but does not list the
-                file in as committed. Raised before the copy directory is made.
+                file as tracked. Raised before the copy directory is made.
 
         Returns:
             The copy, or None when no file is left to send: every file is under an
@@ -1296,10 +1296,10 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             # Never the scan's own directories, whatever they are named.
             keep=(root, Path(context_output_dir)),
         )
-        # The files the copy would send, listed once and before anything is copied:
-        # the scan set less every name the copy leaves out by its name alone, which
-        # are the files outside the scanned directory, the files under an ignore path
-        # and, when the ignore files are not honored, every .gitignore (snyk would
+        # The files the copy would try to send, listed once and before anything is
+        # copied: the scan set less every name the copy leaves out by its name alone,
+        # which are the files outside the scanned directory, the files under an ignore
+        # path and, when the ignore files are not honored, every .gitignore (snyk would
         # apply it to the copy). The refusal below and the copy loop both read this
         # list, so the refusal counts what the loop copies, and they cannot disagree.
         # The switch is read from the config at the call, the shape every scan-set
@@ -1348,7 +1348,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         # An earlier run's output directory is among the files to send when git could
         # not speak for it (outside a checkout, say), so its reports and logs would be
         # copied and sent, and when git names it but does not list one of them as
-        # committed there (the walk's own git call can have failed). The run is
+        # tracked there (the walk's own git call can have failed). The run is
         # refused before anything is copied, as ggshield's is
         # (earlier_output_upload_refusal). A link and a file that cannot be read are
         # told apart only by opening them, so they stay in the count, and that fails
@@ -1375,7 +1375,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         # (utils/scan_output_dirs.py), which are the repository's own, and a
         # repository must not be able to hide one from Snyk by committing it under the
         # output directory. Where git cannot (outside a checkout), or does not list a
-        # file there as committed, the run was refused above, before the copy.
+        # file there as tracked, the run was refused above, before the copy.
         copied = refused = 0
 
         def _not_copied(shown: str | Path, why: object) -> None:

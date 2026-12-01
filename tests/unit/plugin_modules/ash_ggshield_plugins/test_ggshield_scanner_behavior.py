@@ -1160,6 +1160,46 @@ class TestAnEarlierRunsOutputDirectory:
 
         assert "reports/earlier/report.txt" in call["given"]
 
+    def test_an_untracked_file_under_a_named_earlier_output_is_refused_before_the_copy(
+        self, tree, earlier, tmp_path, monkeypatch
+    ):
+        """git gives no answer while the scan set is built, so the walk scans the
+        earlier run's directory and lists its report. By the time the files to send
+        are checked git answers: it names the directory and does not list the report.
+        Naming the directory alone does not leave the report out of what ggshield is
+        given, so the run is refused, with the wording for a directory git names."""
+        walk = get_scan_set.scan_set
+
+        def walk_while_git_is_down(*args, **kwargs):
+            self._outside_a_checkout(monkeypatch)
+            try:
+                return walk(*args, **kwargs)
+            finally:
+                self._inside_a_checkout(monkeypatch, tree)
+
+        # Before the walk runs git is outside a checkout as well, so nothing that asks
+        # it earlier reads the host's own repositories.
+        self._outside_a_checkout(monkeypatch)
+        monkeypatch.setattr(get_scan_set, "scan_set", walk_while_git_is_down)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        message = str(raised.value)
+        assert earlier.as_posix() in message
+        # The wording for a directory git names, with the file it does not list; the
+        # wording for a directory git cannot speak for does not satisfy these.
+        assert (
+            "git does not list 1 file ggshield would try to send under it as "
+            "tracked there, '.ash/ash_output/report.txt'"
+        ) in message
+        assert "is an earlier ASH run's output directory" in message
+        assert "or run the scan again" in message
+        assert "holds an earlier ASH run's output" not in message
+        assert "ggshield was not started" in message
+        assert fake.calls == []
+
 
 @pytest.mark.usefixtures("deps_ok")
 class TestIgnorePathsUnderIgnoreSuppressions:
@@ -2916,6 +2956,25 @@ class TestModuleText:
             "directory is recognized as an earlier run's output" in text
         )
         assert "a directory with another name is sent like any other" in text
+
+    def test_it_says_when_a_directory_git_names_refuses_the_run(self):
+        text = self._text()
+
+        assert (
+            "A directory git does name is looked at again when the copy is made" in text
+        )
+        assert (
+            "a scan set built while git did not answer holds an earlier run's "
+            "untracked files, and git has answered by then"
+        ) in text
+        assert (
+            "A run whose files to send hold a file under it that git does not list "
+            "as tracked is refused too, naming the directory and the first such file"
+        ) in text
+        assert (
+            "When git gives no list then, every file to send under it is held, and "
+            "the error carries git's"
+        ) in text
 
     def test_it_says_the_link_rules_are_for_a_non_source_target_only(self):
         assert "so what follows applies to a non-source target only" in self._text()

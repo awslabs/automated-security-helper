@@ -49,13 +49,11 @@
 ### Behavior changes
 
 - **snyk-code refuses to send an earlier run's output to Snyk, as ggshield does, and
-  both now also refuse a file git does not list as committed under an earlier run's
-  output directory that git names.** A scan whose `git ls-files` call timed out while
-  the scan set was built had scanned that directory and listed its reports, and git
-  answering by the time the scanner staged its copy let them through. The error names
-  the directory and the number of files the tool would send, and now also says that
-  listing the directory in `.gitignore` or `.ignore` with `honor_ignore_files` on lets
-  the tool run.
+  both refuse a file git does not list as tracked under an earlier run's output
+  directory that git names.** The error names the directory and the number of files the
+  tool would try to send. To run the tool, remove the files or the directory, list the
+  directory in `.gitignore` or `.ignore` with `honor_ignore_files` on, or, for a
+  directory git names, run the scan again.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run
