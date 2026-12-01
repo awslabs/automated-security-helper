@@ -629,8 +629,11 @@ starts, so a call meets that case only when the file changed after the server st
 
 Under the default `denied_paths`, a delivered config's sandbox settings may restrict the
 server's own but not widen them, and its plugin module list may add only the modules the
-last item below allows. A file whose own `sandbox` section or `ash_plugin_modules` list
-asks for more in one of these ways is refused with `config_field_denied`, naming the
+last item below allows. A delivered module list also replaces the server's: a module the
+server's own list names is then not loaded unless the delivered list names it too, except
+the modules of the AWS, Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin
+packages, which stay loaded. A file whose own `sandbox` section or `ash_plugin_modules`
+list asks for more in one of these ways is refused with `config_field_denied`, naming the
 setting; an equal or tighter sandbox value, and a module list that adds only what that item
 allows, scans:
 
@@ -730,10 +733,13 @@ default list: delivered suppressions, ignore paths and exclusions are applied an
 as client-supplied, a delivered `sandbox` section may restrict the server's settings but not
 widen them, and a delivered module list may add only the modules the `ash_plugin_modules`
 item above allows. Whatever your list says, a delivered config that asks for more `sandbox`
-access than the server's, or for a plugin module that item keeps out, is refused. To refuse
-every module list other than the server's, name `/ash_plugin_modules` in your list. The three
-entries in the example above are enough on their own, because a list of your own is added to
-the default list and they name the three fields.
+access than the server's, or for a plugin module that item keeps out, is refused. A
+delivered module list also replaces the server's: a module the server's own list names is
+then not loaded unless the delivered list names it too, except the modules of the AWS,
+Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which stay loaded.
+To refuse every module list other than the server's, name `/ash_plugin_modules` in your
+list. The three entries in the example above are enough on their own, because a list of
+your own is added to the default list and they name the three fields.
 
 An entry matches a key spelled with `-` or `_`. Under `/scanners`, `/reporters`, and
 `/converters`, an entry for a plugin's section also matches every spelling ASH reads as that
