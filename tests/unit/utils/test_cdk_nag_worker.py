@@ -140,6 +140,34 @@ def _patch_spawn(monkeypatch, fake) -> None:
 
 
 @pytest.mark.unit
+def test_the_child_stand_in_touches_no_path_of_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the cdk-nag child's own command line has its request read and its
+    response written. Another command line, run from the working directory, reads
+    nothing and creates nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"templates": []}), encoding="utf-8")
+    read: List[Path] = []
+    read_text = Path.read_text
+
+    def spy(file, *args, **kwargs):
+        read.append(file)
+        return read_text(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy)
+    other = ["python", "-c", "pass", str(request), "response.jsonl"]
+
+    _fake_child({}, [])(other)
+
+    assert read == []
+    assert sorted(path.name for path in cwd.iterdir()) == []
+
+
+@pytest.mark.unit
 def test_one_child_answers_the_whole_batch(tmp_path, monkeypatch):
     templates = _templates(tmp_path, 3)
     answers = {t.as_posix(): NOT_CFN for t in templates}
@@ -461,6 +489,18 @@ def test_the_scanner_passes_its_scan_timeout():
     assert "timeout=self._effective_scan_timeout()" in source
 
 
+def _child_writing(content: str, calls: List[List[str]]):
+    """A stand-in for run_command_with_output_handling whose child writes ``content``
+    as its response, whatever the request holds."""
+
+    def fake(command, **kwargs):
+        calls.append(command)
+        Path(command[-1]).write_text(content, encoding="utf-8")
+        return {"returncode": 0}
+
+    return fake
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("content", ["{not json", "[]", '{"protocol": 999}\n'])
 def test_a_malformed_response_fails_the_batch_after_two_tries(
@@ -470,11 +510,7 @@ def test_a_malformed_response_fails_the_batch_after_two_tries(
     template."""
     templates = _templates(tmp_path, 3)
     calls: List[List[str]] = []
-
-    def fake(command, **kwargs):
-        calls.append(command)
-        Path(command[-1]).write_text(content, encoding="utf-8")
-        return {"returncode": 0}
+    fake = _child_writing(content, calls)
 
     _patch_spawn(monkeypatch, fake)
     outdir = tmp_path / "out"
@@ -485,6 +521,34 @@ def test_a_malformed_response_fails_the_batch_after_two_tries(
             with pytest.raises(RuntimeError):
                 _call(t, outdir)
     assert len(calls) == 2
+
+
+@pytest.mark.unit
+def test_the_malformed_response_stand_in_creates_nothing_for_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the cdk-nag child's own command line gets a response written at the path
+    it ends with. Another command line, run from the working directory, creates
+    nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    other = ["python", "-c", "pass", "request.json", "response.jsonl"]
+
+    _child_writing("{not json", [])(other)
+
+    assert sorted(path.name for path in cwd.iterdir()) == []
+
+
+def _child_linking_its_response_to(target: Path):
+    """A stand-in for run_command_with_output_handling whose child makes its response
+    file a link to ``target``."""
+
+    def fake(command, **kwargs):
+        Path(command[-1]).symlink_to(target)
+        return {"returncode": 0}
+
+    return fake
 
 
 @pytest.mark.unit
@@ -500,16 +564,32 @@ def test_a_symlinked_response_is_not_followed(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     template = _templates(tmp_path, 1)[0]
-
-    def fake(command, **kwargs):
-        Path(command[-1]).symlink_to(target)
-        return {"returncode": 0}
+    fake = _child_linking_its_response_to(target)
 
     _patch_spawn(monkeypatch, fake)
     outdir = tmp_path / "out"
     with cdk_nag_worker.cdk_nag_worker_batch([str(template)], outdir, values=()):
         with pytest.raises(RuntimeError):
             _call(template, outdir)
+
+
+@pytest.mark.unit
+def test_the_symlinking_stand_in_creates_nothing_for_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the cdk-nag child's own command line gets a link made at the path it
+    ends with. Another command line, run from the working directory, creates
+    nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    target = tmp_path / "elsewhere.jsonl"
+    target.write_text("", encoding="utf-8")
+    other = ["python", "-c", "pass", "request.json", "response.jsonl"]
+
+    _child_linking_its_response_to(target)(other)
+
+    assert sorted(path.name for path in cwd.iterdir()) == []
 
 
 @pytest.mark.unit
@@ -1529,6 +1609,23 @@ def _header_only_outcome(outcome):
         return dict(outcome)
 
     return fake
+
+
+@pytest.mark.unit
+def test_the_header_only_stand_in_creates_nothing_for_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the cdk-nag child's own command line gets the protocol header written at
+    the path it ends with. Another command line, run from the working directory,
+    creates nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    other = ["python", "-c", "pass", "request.json", "response.jsonl"]
+
+    _header_only_outcome({"returncode": 0})(other)
+
+    assert sorted(path.name for path in cwd.iterdir()) == []
 
 
 @pytest.mark.unit

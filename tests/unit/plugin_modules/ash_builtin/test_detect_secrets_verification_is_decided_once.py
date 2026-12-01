@@ -88,6 +88,20 @@ def _checkouts_below(monkeypatch, root: Path) -> None:
     )
 
 
+def _worker_stand_in(requests: list[dict], environments: list[dict]):
+    """A process runner that plays the worker's part: it keeps the request the
+    scanner wrote and the environment it was started with, and writes an empty
+    result."""
+
+    def record(*, command, **kwargs):
+        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
+        environments.append(dict(kwargs["env"]))
+        Path(command[-1]).write_text("[]", encoding="utf-8")
+        return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
+
+    return record
+
+
 @pytest.mark.parametrize(
     ("case", "expected"),
     [
@@ -169,12 +183,7 @@ def test_sandbox_requirements_and_the_worker_decision_agree(
     )
     requests: list[dict] = []
     environments: list[dict] = []
-
-    def record(*, command, **kwargs):
-        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
-        environments.append(dict(kwargs["env"]))
-        Path(command[-1]).write_text("[]", encoding="utf-8")
-        return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
+    record = _worker_stand_in(requests, environments)
 
     monkeypatch.setattr(subprocess_utils, "run_command_with_output_handling", record)
 
@@ -190,3 +199,24 @@ def test_sandbox_requirements_and_the_worker_decision_agree(
     assert environments[0][REFUSE_HTTP_ENV] == ("0" if expected else "1")
     assert DetectSecretsScanner._verifies(filters) is expected
     assert scanner.sandbox_requirements.network is request["verify"]
+
+
+def test_the_worker_stand_in_touches_no_path_of_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the worker's own command line has its request read and its result
+    written. Another command line, run from the working directory, reads nothing
+    and creates nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"verify": True}), encoding="utf-8")
+    requests: list[dict] = []
+    environments: list[dict] = []
+    other = ["python", "-m", "another.module", str(request), "result.json"]
+
+    _worker_stand_in(requests, environments)(command=other, env={})
+
+    assert (requests, environments) == ([], [])
+    assert sorted(path.name for path in cwd.iterdir()) == []
