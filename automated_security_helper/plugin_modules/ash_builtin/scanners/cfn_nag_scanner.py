@@ -255,6 +255,60 @@ def _rule_exception_lines(stderr: str) -> List[str]:
     return raised
 
 
+def _results_the_tool_wrote(document: object) -> int:
+    """How many results cfn_nag printed in *document*, its SARIF as read from stdout.
+
+    Counted before the ingest, which leaves out a result it cannot repair. The count
+    that cfn_nag's exit status is compared with is the tool's own: a template whose
+    document holds a result was evaluated, whatever the ingest kept of it.
+    """
+    runs = document.get("runs") if isinstance(document, dict) else None
+    if not isinstance(runs, list):
+        return 0
+    return sum(
+        len(run["results"])
+        for run in runs
+        if isinstance(run, dict) and isinstance(run.get("results"), list)
+    )
+
+
+def _what_the_report_does_not_say(report: SarifReport) -> str | None:
+    """The phrase for a report that says nothing about its template, or None.
+
+    cfn_nag prints a run for every template it rendered, a clean one included, and the
+    run lists its results: an empty list for a template with no finding. Every field of
+    a SARIF log is optional, so a document can hold no run (``{}``), or a run that never
+    says whether it found anything. SARIF leaves ``results`` out of a run that only
+    exports rules and requires the list, empty if need be, in a run that is a scan, and
+    cfn_nag always writes it. Neither document is a template that was evaluated and
+    found clean, at any exit status.
+    """
+    runs = report.runs or []
+    if not runs:
+        return "SARIF that holds no run"
+    if all(run.results is None for run in runs):
+        return (
+            "SARIF whose run has no results list (cfn_nag writes an empty one for a "
+            "template with no finding)"
+        )
+    return None
+
+
+def _no_template_evaluated_sentence(attempted: int, silent: int) -> str:
+    """The row's line for a run in which no template's output was read.
+
+    ``silent`` of the ``attempted`` templates printed nothing; the rest never reached
+    the tool or printed something that is not a document. Not one was evaluated, so the
+    line says that first and then says for how many the tool printed nothing.
+    """
+    if attempted == 1:
+        return "no rule was evaluated against its template; its tool printed nothing"
+    return (
+        f"no rule was evaluated against any of its {attempted} templates; "
+        f"its tool printed nothing for {silent} of them"
+    )
+
+
 #: One known cause of the run :meth:`CfnNagScanner._evaluated_no_rule` detects (a
 #: non-zero exit with no SARIF result), named so the error :meth:`CfnNagScanner.scan`
 #: reports for it is actionable. cfn-nag 0.8.10 pins ``psych ~> 3``; on a Homebrew
@@ -986,7 +1040,7 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
         return super()._process_config_options()
 
     @staticmethod
-    def _evaluated_no_rule(file_sarif: SarifReport, returncode) -> bool:
+    def _evaluated_no_rule(returncode, written: int) -> bool:
         """Whether this per-file run failed without rendering a single result.
 
         cfn_nag's exit status is its count of failing violations, and every violation a
@@ -1006,6 +1060,13 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
         Deliberately not gated on the rule driver being populated. An empty driver
         alongside a non-zero exit is a stronger reason to distrust the run, not a
         reason to exempt it.
+
+        ``written`` is how many results cfn_nag printed in its document, counted
+        before ASH's ingest could leave any out (``_results_the_tool_wrote``). The
+        count of what the ingest kept is not the tool's: a result that is out of spec
+        and left out was rendered all the same, so a template with one failing
+        violation whose one result was left out is no FATAL, and was refused as one,
+        with a hint to rebuild Ruby, when this read the count after the ingest.
         """
         if returncode is None:
             return False
@@ -1016,7 +1077,22 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
             return True
         if code == 0:
             return False
-        return not any(run.results for run in (file_sarif.runs or []))
+        return written == 0
+
+    def _refuse_template(
+        self, cfn_file: str, reason: str, checkpoint: Dict[str, object]
+    ) -> None:
+        """Count a template whose report says it was not evaluated, and name it.
+
+        The repairs noted while its report was read are forgotten, as for any template
+        that is not read: it keeps none of them. It is a failed target and is recorded
+        as one no rule was evaluated against. The caller goes on to the next template.
+        """
+        ASH_LOGGER.error(f"CFN Nag did not evaluate {cfn_file}: {reason}")
+        self._ingest_record.rollback(checkpoint)
+        self.targets_failed += 1
+        self.errors.append(f"{cfn_file}: {reason}")
+        self.record_unevaluated_target(cfn_file)
 
     def _sarif_exit_code_accepted(self) -> bool:
         """cfn_nag's exit status is its count of failing violations (the rule
@@ -1473,13 +1549,20 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                     # other findings are kept. The pointers name the template by
                     # its ordinal. A lone-surrogate escape anywhere in the text was
                     # refused whole by the parse that read it as JSON; it is kept.
+                    #
+                    # The count of results the tool printed is taken from the
+                    # document as read, before the ingest can leave any out: the
+                    # exit status is compared with the tool's count, not with what
+                    # ASH kept of it (_evaluated_no_rule).
                     with self._ingest_record.scoped(
                         f"template {self.targets_attempted}"
                     ):
+                        document = read_json_text_tolerant(
+                            sarif_text, self._ingest_record
+                        )
+                        written = _results_the_tool_wrote(document)
                         file_sarif = ingest_sarif(
-                            read_json_text_tolerant(sarif_text, self._ingest_record),
-                            self._ingest_record,
-                            isolate=True,
+                            document, self._ingest_record, isolate=True
                         )
                     parsed_sarif += 1
                     _restore_cfn_nag_uris(
@@ -1512,8 +1595,34 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                         failed_counted = True
                     # Counted once: a template whose rules raised is already a
                     # failed target above, whatever its exit code and result set.
+                    #
+                    # cfn_nag's report holds a run for every template it rendered, a
+                    # clean one included, and the run lists its results, so a
+                    # document with no run, or a run that does not say whether it
+                    # found anything, says nothing about the template. Every field
+                    # of a SARIF log is optional, which makes ``{}`` a valid one:
+                    # with no result counted against it and an exit status of 0 it
+                    # read as a template that was evaluated and clean, and the
+                    # merge below returns on a report with no run. The template is
+                    # refused as cfn-guard refuses the same document, at every exit
+                    # status and before the check for a failure cfn_nag could not
+                    # render, which reads a report that holds a run: the FATAL
+                    # cfn_nag writes does, with an empty list of results. It still
+                    # counts toward parsed_sarif (above): its output was a document,
+                    # so a sibling that printed nothing is one template's failure,
+                    # not the tool's.
+                    unsaid = (
+                        None if raised else _what_the_report_does_not_say(file_sarif)
+                    )
+                    if unsaid is not None:
+                        reason = (
+                            f"cfn_nag exited {proc_resp.get('returncode', '?')} with "
+                            f"{unsaid}, so the template was not evaluated"
+                        )
+                        self._refuse_template(cfn_file, reason, checkpoint)
+                        continue
                     if not raised and self._evaluated_no_rule(
-                        file_sarif, proc_resp.get("returncode")
+                        proc_resp.get("returncode"), written
                     ):
                         reason = (
                             "cfn_nag reported a failure it could not render "
@@ -1524,38 +1633,7 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                             "`cfn_nag_scan --output-format json` on this template "
                             f"shows it. {_PSYCH_FATAL_HINT}"
                         )
-                        ASH_LOGGER.error(
-                            f"CFN Nag did not evaluate {cfn_file}: {reason}"
-                        )
-                        self._ingest_record.rollback(checkpoint)
-                        self.targets_failed += 1
-                        self.errors.append(f"{cfn_file}: {reason}")
-                        self.record_unevaluated_target(cfn_file)
-                        continue
-                    # cfn_nag's report holds a run for every template it rendered, a
-                    # clean one included, so a document with no run says nothing
-                    # about the template. Every field of a SARIF log is optional,
-                    # which makes ``{}`` a valid one: with no result counted
-                    # against it and an exit status of 0 it read as a template that
-                    # was evaluated and clean, and the merge below returns on a
-                    # report with no run. The template is refused as cfn-guard
-                    # refuses the same document. It still counts toward
-                    # parsed_sarif (above): its output was a document, so a sibling
-                    # that printed nothing is one template's failure, not the
-                    # tool's.
-                    if not raised and not file_sarif.runs:
-                        reason = (
-                            f"cfn_nag exited {proc_resp.get('returncode', '?')} with "
-                            "SARIF that holds no run, so the template was not "
-                            "evaluated"
-                        )
-                        ASH_LOGGER.error(
-                            f"CFN Nag did not evaluate {cfn_file}: {reason}"
-                        )
-                        self._ingest_record.rollback(checkpoint)
-                        self.targets_failed += 1
-                        self.errors.append(f"{cfn_file}: {reason}")
-                        self.record_unevaluated_target(cfn_file)
+                        self._refuse_template(cfn_file, reason, checkpoint)
                         continue
                     # cfn_nag writes its whole rule list into every report, so the
                     # first parsed one supplies the rules the merged results name.
@@ -1653,6 +1731,11 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                 #
                 # Raised here, after _post_scan and after the report is on disk, so
                 # the timings are recorded.
+                #
+                # No template parsed, so none was evaluated, and the line the row
+                # shows says that: it said "N of its M templates" for the ones
+                # that printed nothing, which reads as if the rest were evaluated
+                # (the rest were rejected before the tool or printed no document).
                 raise ScannerError(
                     "cfn_nag_scan produced no output for "
                     f"{len(unrendered)} of {self.targets_attempted} template(s), so "
@@ -1660,8 +1743,9 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                     f"scan: {', '.join(unrendered)}",
                     reason=FailureReason(
                         ReasonCode.NOT_EVALUATED,
-                        f"no rule was evaluated against {len(unrendered)} of its "
-                        f"{self.targets_attempted} templates",
+                        _no_template_evaluated_sentence(
+                            self.targets_attempted, len(unrendered)
+                        ),
                     ),
                 )
             for cfn_file in unrendered:
