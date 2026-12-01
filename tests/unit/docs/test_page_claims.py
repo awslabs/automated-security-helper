@@ -4210,6 +4210,126 @@ def test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so(
     assert not marked, f"a repository's own entries are marked as a client's: {marked}"
 
 
+# --------------------------------------------------------------------------- #
+# The pages that list what the client mark covers and what the flag lifts
+# --------------------------------------------------------------------------- #
+#
+# ``global_settings.exclusions`` holds the rule+path exclusions, and where a page lists
+# what is marked or lifted the code treats them as it treats suppressions and ignore
+# paths. A config an MCP client delivered has each suppression, ignore path and
+# exclusion it supplies marked ``client_supplied`` (``_mark_client_supplied``), and the
+# results' ``ash_config`` carries the flag on all three. The SARIF suppression of a
+# marked ignore path or exclusion has ``kind: external`` and the client mark in its
+# justification. ``--ignore-suppressions`` lifts the exclusions with the suppressions
+# and the ignore paths, and in a CLI scan a repository's own exclusions apply, unmarked,
+# as its suppressions and ignore paths do.
+
+#: (page, the sentence that names the rule+path exclusions among what the page lists).
+_RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED = [
+    pytest.param(
+        "concepts/glossary.md",
+        "The mark ASH puts on a suppression, ignore path, or rule+path exclusion set by "
+        "a config file an MCP client delivered, rather than by the operator. Scanner "
+        "exclusions from that file are handled the same way. A client-supplied ignore "
+        "path or exclusion keeps the finding in the results as a suppressed finding "
+        "instead of dropping it.",
+        id="glossary-client-supplied",
+    ),
+    pytest.param(
+        "reference/output-files.md",
+        "### Suppressions, ignore paths, and exclusions in `ash_config` "
+        "{#suppressions-and-ignore-paths-in-ash_config}",
+        id="output-files-ash-config-heading",
+    ),
+    pytest.param(
+        "reference/output-files.md",
+        "Each entry under `ash_config.global_settings.suppressions`, "
+        "`ash_config.global_settings.ignore_paths`, and "
+        "`ash_config.global_settings.exclusions` (the rule+path exclusions) has a "
+        "`client_supplied` flag. ASH sets it to `true` on entries that came from the "
+        "config file of a tree an MCP client delivered, and marks the findings they "
+        "hide in the SARIF (below).",
+        id="output-files-ash-config",
+    ),
+    pytest.param(
+        "reference/output-files.md",
+        "| An ignore path, rule+path exclusion, or scanner exclusion from such a "
+        "config | `external` | `(ASH, client-supplied config)` |",
+        id="output-files-sarif-kinds",
+    ),
+    pytest.param(
+        "how-to/suppress-findings.md",
+        "When an MCP client delivers the config, its suppressions, ignore paths, "
+        "rule+path exclusions, and scanner exclusions are marked client-supplied in the "
+        "results; see Configuration trust model. ASH applies all of them itself, so in "
+        "a local scan with `--ignore-suppressions` none of them applies, and the "
+        "findings they would have marked are ordinary findings.",
+        id="suppress-findings-client-supplied",
+    ),
+    pytest.param(
+        TRUST_MODEL,
+        "disable scanners and reporters, and add suppressions, ignore paths, rule+path "
+        "exclusions, and per-scanner exclusions. None of this is marked.",
+        id="trust-model-repository-tier",
+    ),
+    pytest.param(
+        TRUST_MODEL,
+        "`--ignore-suppressions` stops the repository's suppressions, ignore paths, and "
+        "rule+path exclusions from applying.",
+        id="trust-model-flag-stops",
+    ),
+    pytest.param(
+        TRUST_MODEL,
+        "With `--ignore-suppressions`, every scanner reads the files under the "
+        "repository's ignore paths, and their findings come back; so do the findings "
+        "that the repository's rule+path exclusions would drop.",
+        id="trust-model-flag-brings-back",
+    ),
+    pytest.param(
+        SET_THE_GATE,
+        "Pass `--ignore-suppressions` to report findings that suppressions, ignore "
+        "paths, rule+path exclusions, and `ash-ignore` comments would hide.",
+        id="set-the-gate-ignore-suppressions",
+    ),
+    pytest.param(
+        "concepts/suppressions.md",
+        "In a CLI scan, a repository's own suppressions, ignore paths, rule+path "
+        "exclusions, and inline suppressions apply the same way yours do, which matters "
+        "when the repository is not yours; see Scanning untrusted code.",
+        id="suppressions-cli-scan",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "page, sentence", _RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED
+)
+@pytest.mark.unit
+def test_the_pages_that_list_what_is_marked_or_lifted_name_rule_path_exclusions(
+    page: str, sentence: str
+) -> None:
+    """Page half, one cell per place: glossary.md (Client-supplied), output-files.md
+    (the ``client_supplied`` flag in ``ash_config``, and the table of the SARIF
+    suppressions a client's entries make), suppress-findings.md (See every finding),
+    trust-model.md (What the trust model does not protect against), set-the-gate.md
+    (Who can change the gate) and suppressions.md (Client-supplied entries).
+
+    Every cell names the rule+path exclusions (``global_settings.exclusions``) beside
+    the suppressions and the ignore paths where its page lists what the client mark
+    covers or what ``--ignore-suppressions`` lifts. The code half is held elsewhere.
+    test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so resolves a
+    delivered tree and a repository's: it marks each of the three kinds in the first,
+    leaves the three unmarked, and applied, in the second, and the SARIF suppression of
+    its exclusion has ``kind: external`` and the client mark in its justification.
+    ``TestExclusionScoping`` in tests/unit/utils/test_global_exclusions.py holds that
+    ``--ignore-suppressions`` lifts an exclusion
+    (``test_ignore_suppressions_lifts_exclusions_too``) and that a client-supplied one
+    marks the result instead of dropping it
+    (``test_a_client_supplied_exclusion_marks_instead_of_dropping``).
+    """
+    assert_on_page(page, sentence)
+
+
 def _one(items: Iterable[Any], what: str) -> Any:
     found = list(items)
     assert len(found) == 1, f"expected one {what}, found {len(found)}"
