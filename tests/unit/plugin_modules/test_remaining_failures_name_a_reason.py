@@ -1110,7 +1110,13 @@ CASES_CFN_NAG = [
         _cfn_nag_no_template_output_read,
         _drop_in(cfn_nag_module),
         ReasonCode.NOT_EVALUATED,
-        holds=("no rule was evaluated against 1 of its 2 templates",),
+        # One of the two printed nothing and the other was rejected before the tool
+        # ran, so no template was evaluated: the sentence says so and says for how
+        # many the tool printed nothing, where it said "1 of its 2 templates".
+        holds=(
+            "no rule was evaluated against any of its 2 templates",
+            "its tool printed nothing for 1 of them",
+        ),
         never=("printed-nothing.yaml",),
     ),
 ]

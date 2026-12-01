@@ -15,19 +15,37 @@ is named as one no rule was evaluated against, and the scan goes on to the next
 template. The reason stays the one that path gives, ``not_evaluated``: cfn-nag reads
 standard output, so none of the codes for a results file applies to it.
 
+A run that does not say whether it found anything is the same document. SARIF lets a run
+leave ``results`` out when it only exports rules and requires the list, empty when need
+be, when the run is a scan, and cfn_nag always writes it, so a run with no ``results``
+key, or a null one, is no more a scan of the template than ``{}`` is. It read as
+evaluated and clean at exit 0 for the same reason and is refused on the same path.
+
+Both checks come before the one for a failure cfn_nag could not render, which is a
+non-zero exit beside a run with an empty list of results and is cfn_nag's FATAL. Until
+they did, a report with no run at a failing exit status was refused as a FATAL and its
+reader was told to rebuild Ruby for a document the tool's FATAL does not produce, and
+the exit status in the message could only ever read 0. The report is now refused as what
+it is at every exit status, and the message names the status it had.
+
 The cases drive :class:`CfnNagScanner` through the scan phase's executor with the
 tool's subprocess call replaced underneath the plugin's own bookkeeping, as
 test_unevaluated_targets_refuse_passed.py does. What they pin:
 
 * a lone template whose report holds no run is ``ERROR`` with ``not_evaluated`` and is
-  named on the row, for each shape of a document with no run;
+  named on the row, for each shape of a document with no run and at each exit status;
+* a run with no list of results is refused the same way, at exit 0 and at a failing
+  exit status, and its message says the list is missing and not that cfn_nag FATALed;
 * a template next to it that rendered is graded as any other partial loss is: ``ERROR``
   when what survives is clean, ``FAILED`` (no reason, the finding kept) when it is not;
 * a template that printed nothing beside it is a per-template failure and not a failure
   of the whole run, because the report that holds no run did parse as a document;
+* a run in which no template's output was read says that no rule was evaluated against
+  any of its templates, not against some of them, and says for how many the tool printed
+  nothing, with the singular where there is one template;
 * the controls: a run with an empty list of results is still ``PASSED``, and a report
-  with no run that an earlier check already refused (a failing exit status, or a rule
-  that raised) is counted as one failed target, not two.
+  with no run that a rule that raised already refused is counted as one failed target,
+  not two.
 """
 
 from __future__ import annotations
@@ -74,12 +92,39 @@ TEMPLATES = {
 ONE_TARGET = "no rule was evaluated against 1 of its target(s)"
 TWO_TARGETS = "no rule was evaluated against 2 of its target(s)"
 
+#: The sentence of the row for a run in which no template's output was read: none was
+#: evaluated, and the tool printed nothing for the one template or for both.
+ONE_SILENT = "no rule was evaluated against its template; its tool printed nothing"
+TWO_SILENT = (
+    "no rule was evaluated against any of its 2 templates; "
+    "its tool printed nothing for 2 of them"
+)
+
 #: A document that validates as SARIF and holds no run, in each of the ways a tool
 #: leaves one.
 NO_RUN = {
     "an empty object": "{}",
     "a log whose list of runs is empty": json.dumps({"version": "2.1.0", "runs": []}),
     "a log that names a version and no runs": json.dumps({"version": "2.1.0"}),
+}
+
+#: A document with a run that does not say whether it found anything. cfn_nag always
+#: writes the list of results, an empty one for a template with no finding.
+NO_RESULTS = {
+    "a run with no results key": json.dumps(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "cfn_nag", "rules": []}}}],
+        }
+    ),
+    "a run whose results are null": json.dumps(
+        {
+            "version": "2.1.0",
+            "runs": [
+                {"tool": {"driver": {"name": "cfn_nag", "rules": []}}, "results": None}
+            ],
+        }
+    ),
 }
 
 #: What cfn_nag prints to stderr when a rule raises under
@@ -228,13 +273,19 @@ def test_the_control_a_run_with_an_empty_list_of_results_is_still_passed(
     assert _unevaluated_errors(row) == []
 
 
-def test_the_control_a_report_with_no_run_at_a_failing_exit_status_is_counted_once(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("code", [1, 2, 7])
+@pytest.mark.parametrize("kind", sorted(NO_RUN))
+def test_a_report_with_no_run_at_a_failing_exit_status_is_refused_as_one_and_counted_once(
+    kind, code, tmp_path, monkeypatch
 ):
-    """A failing exit status beside an empty report was already refused, by the check
-    for a failure cfn_nag could not render. The new check comes after it and must not
-    count the template a second time."""
-    row, scanner = _row(tmp_path, monkeypatch, {"aaa.yaml": _printed("{}", code=1)})
+    """A failing exit status beside a document with no run was refused by the check for
+    a failure cfn_nag could not render, which told its reader to rebuild Ruby for a FATAL
+    the tool did not write: cfn_nag's FATAL comes with a run. The check for a report
+    with no run comes first, so the template is refused as what it is, once, and the
+    message names the exit status it had."""
+    row, scanner = _row(
+        tmp_path, monkeypatch, {"aaa.yaml": _printed(NO_RUN[kind], code=code)}
+    )
 
     assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
     assert (row.error_reason_code, row.error_reason) == (
@@ -242,9 +293,41 @@ def test_the_control_a_report_with_no_run_at_a_failing_exit_status_is_counted_on
         ONE_TARGET,
     ), (row.error_reason_code, row.error_reason)
     assert (scanner.targets_attempted, scanner.targets_failed) == (1, 1)
-    assert any("could not render" in str(error) for error in scanner.errors), (
+    assert any(
+        f"cfn_nag exited {code} with SARIF that holds no run" in str(error)
+        for error in scanner.errors
+    ), scanner.errors
+    assert not any("could not render" in str(error) for error in scanner.errors), (
         scanner.errors
     )
+
+
+@pytest.mark.parametrize("code", [0, 1])
+@pytest.mark.parametrize("kind", sorted(NO_RESULTS))
+def test_a_run_that_lists_no_results_is_a_template_no_rule_was_evaluated_against(
+    kind, code, tmp_path, monkeypatch
+):
+    """The run is there and says nothing about the template. At exit 0 it read as
+    evaluated and clean and was merged; at a failing exit status it was refused as a
+    FATAL cfn_nag does not write, because a FATAL's run lists its results, empty."""
+    row, scanner = _row(
+        tmp_path, monkeypatch, {"aaa.yaml": _printed(NO_RESULTS[kind], code=code)}
+    )
+
+    assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+    assert (row.error_reason_code, row.error_reason) == (
+        ReasonCode.NOT_EVALUATED,
+        ONE_TARGET,
+    ), (row.error_reason_code, row.error_reason)
+    assert (scanner.targets_attempted, scanner.targets_failed) == (1, 1)
+    assert any(
+        f"cfn_nag exited {code} with SARIF whose run has no results list" in str(error)
+        for error in scanner.errors
+    ), scanner.errors
+    assert not any("could not render" in str(error) for error in scanner.errors), (
+        scanner.errors
+    )
+    assert any("aaa.yaml" in line for line in _unevaluated_errors(row)), row.errors
 
 
 def test_the_control_a_report_with_no_run_after_a_rule_raised_is_counted_once(
@@ -329,3 +412,37 @@ def test_a_report_with_no_run_beside_a_template_that_printed_nothing_is_not_a_wh
     assert (scanner.targets_attempted, scanner.targets_failed) == (2, 2)
     assert any("aaa.yaml" in line for line in _unevaluated_errors(row)), row.errors
     assert any("bbb.yaml" in line for line in _unevaluated_errors(row)), row.errors
+
+
+def test_a_run_whose_one_template_printed_nothing_says_no_rule_was_evaluated_against_it(
+    tmp_path, monkeypatch
+):
+    """No template's output was read, which the run refuses as a failure of the tool.
+    The line the row shows said "1 of its 1 templates", a count and a plural that read as
+    if a template had been evaluated."""
+    row, scanner = _row(tmp_path, monkeypatch, {"aaa.yaml": _printed("")})
+
+    assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+    assert (row.error_reason_code, row.error_reason) == (
+        ReasonCode.NOT_EVALUATED,
+        ONE_SILENT,
+    ), (row.error_reason_code, row.error_reason)
+    assert (scanner.targets_attempted, scanner.targets_failed) == (1, 1)
+
+
+def test_a_run_whose_templates_all_printed_nothing_says_no_rule_was_evaluated_against_any(
+    tmp_path, monkeypatch
+):
+    """The line says "2 of its 2 templates", as it said "1 of its 2" where one template
+    printed nothing and the other was never run: it reads as if one of them was
+    evaluated, and none was."""
+    row, scanner = _row(
+        tmp_path, monkeypatch, {"aaa.yaml": _printed(""), "bbb.yaml": _printed("")}
+    )
+
+    assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+    assert (row.error_reason_code, row.error_reason) == (
+        ReasonCode.NOT_EVALUATED,
+        TWO_SILENT,
+    ), (row.error_reason_code, row.error_reason)
+    assert (scanner.targets_attempted, scanner.targets_failed) == (2, 2)
