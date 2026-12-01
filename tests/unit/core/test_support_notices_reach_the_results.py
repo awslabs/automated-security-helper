@@ -121,7 +121,7 @@ def a_notice_the_results_refuse(row_id: str) -> sr.Evaluation:
         facts=decided.facts,
         paths=decided.paths,
         polyfill=None,
-        matched={"arch": "/home/planted-user/arch"},
+        matched={"arch": "/Users/planted-user/arch"},
     )
 
 

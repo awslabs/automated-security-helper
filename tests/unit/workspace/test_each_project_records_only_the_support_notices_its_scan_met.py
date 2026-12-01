@@ -83,8 +83,8 @@ class ScanPhaseOfAProject:
 
 
 class ProjectOrchestrator:
-    """The orchestrator of one project: a real engine over the scan phase above, with
-    the notices it recorded kept by project, as the project's results hold them."""
+    """The runner of one project: a real engine over the scan phase above, with the
+    notices it recorded kept by project, as the project's results hold them."""
 
     recorded: Dict[str, List[Any]] = {}
 

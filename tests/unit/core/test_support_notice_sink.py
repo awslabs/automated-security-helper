@@ -638,7 +638,7 @@ class TestTheRecordsForTheResults:
         monkeypatch.setattr(
             "automated_security_helper.utils.ash_install.install_command",
             lambda *requirements: (
-                "/home/planted-user/.local/bin/planted-python -m planted-install "
+                "/Users/planted-user/.local/bin/planted-python -m planted-install "
                 + " ".join(requirements)
                 + " --index https://planted-host.example/simple"
             ),
@@ -698,7 +698,7 @@ class TestTheRecordsForTheResults:
             facts=facts(),
             paths=(),
             polyfill=None,
-            matched={"arch": "/home/planted-user/arch"},
+            matched={"arch": "/Users/planted-user/arch"},
         )
         sink.raise_notices([cpu_evaluation()], raised="start")
         sink.raise_notices([unrecordable], raised="decision")
@@ -714,7 +714,7 @@ class TestTheRecordsForTheResults:
             text for text in recorder.texts("log") if "left out of the results" in text
         ]
         assert "host.test.unrecordable" in warning
-        assert "/home/planted-user" not in warning
+        assert "/Users/planted-user" not in warning
 
     def test_a_refusal_is_said_once_however_often_the_records_are_read(self, tmp_path):
         n = notices()
