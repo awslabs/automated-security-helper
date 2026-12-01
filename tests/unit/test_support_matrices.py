@@ -1665,6 +1665,51 @@ def test_the_gate_function_is_green_on_the_real_tree():
     assert gate().check_support_matrices() == []
 
 
+#: The gate's loaders that register a module in ``sys.modules`` before they run it: the
+#: loader, the name the module is registered under, the constant that names its file and
+#: the attribute that caches it once it has loaded.
+REGISTERING_LOADERS = (
+    ("_docs_checks", "_ash_docs_checks", "DOCS_CHECKS", "_docs_checks_module"),
+    ("_journey_pages", "_ash_journey_pages", "JOURNEY_PAGES", "_journey_pages_module"),
+    (
+        "_support_matrices",
+        "_ash_support_matrices",
+        "SUPPORT_MATRICES",
+        "_support_matrices_module",
+    ),
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("loader,name,path_constant,cache", REGISTERING_LOADERS)
+def test_a_gate_loader_whose_module_fails_to_run_leaves_nothing_registered(
+    tmp_path, monkeypatch, loader, name, path_constant, cache
+):
+    """A first load that fails must not hand the next caller a half-loaded module.
+
+    The loader registers the module before it runs, so its dataclasses resolve their
+    annotations. When running it fails (a sibling import is missing, say) the entry has
+    to go: left in place, the next call finds it, caches it and returns a module that
+    holds half its names, and the real error is never raised again.
+    """
+    module = gate()
+    planted = tmp_path / f"{name}.py"
+    planted.write_text("import _a_sibling_that_does_not_exist\n", encoding="utf-8")
+    monkeypatch.setattr(module, path_constant, planted)
+    monkeypatch.setattr(module, cache, None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    try:
+        for attempt in (1, 2):
+            with pytest.raises(ModuleNotFoundError, match="_a_sibling_that_does_not"):
+                getattr(module, loader)()
+            assert name not in sys.modules, (
+                f"attempt {attempt} left a half-loaded module"
+            )
+    finally:
+        sys.modules.pop(name, None)
+
+
 # ---------------------------------------------------------------------------
 # The self-test and the command line
 # ---------------------------------------------------------------------------
