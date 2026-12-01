@@ -678,7 +678,7 @@ Options, under `scanners.ggshield.options`. An option not listed here refuses th
 - Install: pinned, checksum-verified release of `gosec` by `ash dependencies install`, for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, windows/arm64
 - Offline strategy: `bundled`
 - Network in the sandbox, by default: no
-- Environment passed into the sandbox: none beyond the baseline
+- Environment passed into the sandbox: `GOWORK`
 - Environment set under sandbox-exec: none
 
 Options, under `scanners.gosec.options`. An option not listed here refuses the configuration.
