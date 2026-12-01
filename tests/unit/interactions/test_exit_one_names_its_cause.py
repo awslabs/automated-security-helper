@@ -578,10 +578,39 @@ def test_a_whole_run_that_dropped_nothing_prints_no_note(
 #
 # The record holds a row per module, so two modules an environment entry names (both
 # shown as ``<value>``) are two rows and the count says two. A row can also be a module
-# whose plugins ran: the operator names a package, ASH matches module names exactly,
-# and a submodule of that package is still recorded. The console does not say of a row
-# that its plugins did not run, and its advice names every cause a row can have, not
-# only a package that sends data off the host.
+# whose plugins ran: a config file in the scanned tree names a submodule of a package
+# the operator names with --ash-plugin-modules, and that option clears a module a
+# config file named only under its exact name, so the submodule is still recorded. The
+# console does not say of a row that its plugins did not run, and its advice names
+# every cause a row can have, not only a package that sends data off the host. It
+# states the exact-name rule of that option for a module a config file named, and for
+# nothing else: the module that defines a plugin class ASH left out is kept once the
+# operator names it or a package around it, so no row is told that naming a package
+# fails to clear it.
+
+#: What the advice says of the exact-name rule: ``--ash-plugin-modules`` and
+#: ``ASH_PLUGIN_MODULES`` clear a module a config file named only under its exact
+#: name. Nothing says it of a module that defines a plugin class ASH left out, which
+#: naming its package clears, or of the ``--config-overrides`` and ``--config`` ways.
+_EXACT_NAME_RULE = (
+    "a module that a config file named is cleared by --ash-plugin-modules "
+    "(or ASH_PLUGIN_MODULES) only under its exact name"
+)
+
+#: The sentence that gives the ways to load a listed module opens with these words, in
+#: the message printed with the gate on and in the note printed with it off.
+_WAYS_OUT_OPENING = "To load a module that is installed"
+
+#: The one way only the message printed with the gate on has, which ends its list.
+_GATE_WAY = "pass --no-fail-on-incomplete-scanners to accept a partial scan"
+
+
+def _ways_out_sentence(out: str) -> str:
+    """The sentence of *out* that gives the ways to load a listed module, without its
+    full stop. It holds no other full stop, so it runs to the first one."""
+    start = out.find(_WAYS_OUT_OPENING)
+    assert start >= 0, out
+    return out[start:].partition(".")[0]
 
 
 def _run_the_scan_that_recorded(monkeypatch, tmp_path, record, *, gate):
@@ -630,18 +659,42 @@ def test_a_module_the_operators_package_can_load_is_not_said_not_to_have_run(con
 def test_the_advice_names_every_cause_a_row_can_have(console):
     """Red at the base: the advice said the cause was a package that sends data off
     the host, for every row, and a row can be a module that lies inside the scanned
-    tree or is not installed. Naming a package does not clear a submodule of it."""
+    tree or is not installed. --ash-plugin-modules clears a module a config file named
+    only under its exact name, and the advice says that of such a module, not of
+    every row. The sentence that says what makes a plugin class left out is whole."""
     print_incompleteness_message([], [], dropped_plugin_modules=[_DROPPED_ROW])
     out = _flat(console)
 
     assert "that it lies inside the scanned tree" in out, out
     assert "that it is not installed" in out, out
     assert "name the module itself" in out, out
-    assert "ASH matches module names exactly" in out, out
+    assert _EXACT_NAME_RULE in out, out
+    assert "ASH matches module names exactly" not in out, out
     assert "ran without the plugins in it" not in out, out
+    assert (
+        "and no module the operator names loads it. The plugins of a listed module "
+        "may not have run."
+    ) in out, out
     # The ways to load it are as they were.
     assert "--ash-plugin-modules" in out, out
     assert "outside every git checkout and the scanned directory" in out, out
+
+
+def test_a_left_out_class_is_not_told_its_package_fails_to_clear_it(console):
+    """Red at the base: the advice said that ASH matches module names exactly, so that
+    naming a package does not clear a submodule, whatever row it was printed for. A
+    plugin class ASH left out is kept once the operator names its module or a package
+    around it (the warning of the same run says to load the package), so the advice
+    printed for such a row says the exact-name rule only of a module a config file
+    named."""
+    print_incompleteness_message([], [], dropped_plugin_modules=[_LEFT_OUT_CLASS_ROW])
+    out = _flat(console)
+
+    assert _LEFT_OUT_CLASS_ROW[0] in out, out
+    assert _EXACT_NAME_RULE in out, out
+    assert "ASH matches module names exactly" not in out, out
+    assert "does not clear" not in out, out
+    assert "fails to clear" not in out, out
 
 
 def test_a_declined_gate_counts_two_modules_shown_as_value_as_two(
@@ -662,13 +715,14 @@ def test_a_declined_gate_counts_two_modules_shown_as_value_as_two(
 def test_the_note_does_not_say_a_module_the_operators_package_can_load_did_not_run(
     monkeypatch, console, tmp_path
 ):
-    """Red at the base: the note says its plugins did not run."""
-    _run_the_scan_that_recorded(
-        monkeypatch,
-        tmp_path,
-        record_of_a_submodule_of_an_operator_package(),
-        gate=False,
-    )
+    """Red at the base: the note says its plugins did not run. Its ways to load the
+    module were the bare options, so for a submodule of the operator's package it
+    asked for the option the operator had passed, with no word that the option clears
+    a module a config file named only under its exact name. The note gives the
+    ways-out sentence of the message printed with the gate on, less the one way only
+    that message has."""
+    record = record_of_a_submodule_of_an_operator_package()
+    _run_the_scan_that_recorded(monkeypatch, tmp_path, record, gate=False)
 
     out = _flat(console)
     note = (
@@ -677,6 +731,17 @@ def test_the_note_does_not_say_a_module_the_operators_package_can_load_did_not_r
     )
     assert "plugins did not run" not in out, out
     assert note in out, out
+
+    ways_out = _ways_out_sentence(out)
+    assert _EXACT_NAME_RULE in ways_out, ways_out
+    assert _GATE_WAY not in ways_out, ways_out
+    # The same record, printed with the gate on, ends with the same sentence and the
+    # gate's way besides. The "or" that goes before the last way moves with it.
+    print_incompleteness_message([], [], dropped_plugin_modules=list(record.items()))
+    gated = _ways_out_sentence(_flat(console))
+    assert gated.endswith(f", or {_GATE_WAY}"), gated
+    without_the_gate_way = gated.removesuffix(f", or {_GATE_WAY}")
+    assert without_the_gate_way == ways_out.replace(", or ", ", "), (gated, ways_out)
 
 
 def test_a_whole_run_with_the_gate_on_still_fails_over_a_module_its_package_can_load(

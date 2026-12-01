@@ -18,6 +18,7 @@ import pytest
 
 import automated_security_helper
 from automated_security_helper.models.asharp_model import ReportMetadata
+from automated_security_helper.models.workspace import WorkspaceProjectResult
 
 pytestmark = pytest.mark.unit
 
@@ -55,6 +56,41 @@ def test_a_submodule_of_a_package_the_operator_names_is_said_to_stay_recorded():
     assert "a submodule of a package the operator names stays recorded" in text, text
 
 
+#: How both descriptions open their account of the operator's own names: a module a
+#: config file named is not recorded when the operator also names it with the two
+#: options that clear it. The rest of that sentence is as each description had it.
+_A_MODULE_A_CONFIG_FILE_NAMED = (
+    "A module that a config file named is not recorded when the operator also names "
+    "it with `--ash-plugin-modules` or `ASH_PLUGIN_MODULES`, because the scan imports "
+    "it as the operator's"
+)
+
+#: What both say after it: the exact name is the rule of that match, and the module of
+#: a plugin class ASH left out is cleared by naming it or a package around it.
+_THE_EXACT_NAME_AND_THE_LEFT_OUT_CLASS = (
+    "The match is on the module's exact name, so a submodule of a package the "
+    "operator names stays recorded although the package's own import can run its "
+    "plugins. The module that defines a plugin class ASH left out is not recorded "
+    "when the operator names that module or a package around it."
+)
+
+
+@pytest.mark.parametrize(
+    "model", [ReportMetadata, WorkspaceProjectResult], ids=["results", "workspace"]
+)
+def test_the_exact_name_match_is_said_only_of_a_module_a_config_file_named(model):
+    """Red at the base: the descriptions said that a module the operator also names is
+    not recorded, and that the match is on the exact name, of every key. A module that
+    defines a plugin class ASH left out is kept once the operator names that module or
+    a package around it, so the exact name is the rule of a module a config file named
+    and of the two options that clear it."""
+    text = model.model_fields["dropped_plugin_modules"].description
+
+    assert _A_MODULE_A_CONFIG_FILE_NAMED in text, text
+    assert _THE_EXACT_NAME_AND_THE_LEFT_OUT_CLASS in text, text
+    assert "A module the operator also names" not in text, text
+
+
 def test_the_numbered_keys_of_modules_shown_as_value_are_described():
     """Red at the base: several modules shown as ``<value>`` shared one key, and the
     description says nothing of how they are told apart now."""
@@ -73,3 +109,20 @@ def test_the_committed_schema_carries_the_description_the_model_gives():
     properties = schema["$defs"]["ReportMetadata"]["properties"]
 
     assert properties["dropped_plugin_modules"]["description"] == _description()
+
+
+def test_the_committed_schema_carries_the_workspace_description_the_model_gives():
+    """Guard, green at the base and after: the workspace project's description reaches
+    the schema as the results' does, so one changed in a place and not in the other
+    fails the gate that regenerates the schema."""
+    schema_file = Path(automated_security_helper.__file__).parent.joinpath(
+        "schemas", "AshAggregatedResults.json"
+    )
+    schema = json.loads(schema_file.read_text(encoding="utf-8"))
+
+    properties = schema["$defs"]["WorkspaceProjectResult"]["properties"]
+
+    assert (
+        properties["dropped_plugin_modules"]["description"]
+        == WorkspaceProjectResult.model_fields["dropped_plugin_modules"].description
+    )

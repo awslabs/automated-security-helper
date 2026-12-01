@@ -172,9 +172,10 @@ class TestADroppedPluginModuleIsNotACleanPass:
 
 class TestTheSummaryCountsAndWordsEveryRowOfTheRecord:
     """The record holds a row per module, so two modules an environment entry names
-    are counted as two. A row can also be a module whose plugins ran (the operator
-    names its package, and ASH matches module names exactly), so the summary does not
-    say that the plugins of a listed module did not run."""
+    are counted as two. A row can also be a module whose plugins ran (a config file
+    names a submodule of a package the operator names with --ash-plugin-modules, and
+    that option clears a module a config file named only under its exact name), so
+    the summary does not say that the plugins of a listed module did not run."""
 
     @staticmethod
     def _summary_of(record):

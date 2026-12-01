@@ -539,9 +539,10 @@ class TestACoverageThatCannotBeReadIsNotVouchedFor:
 
 class TestADroppedPluginModuleGetsOneMessageThatSaysOnlyWhatHolds:
     """The record holds a row per module, so two modules an environment entry names
-    get two messages. A row can also be a module whose plugins ran (the operator names
-    its package, and ASH matches module names exactly), so a message does not say the
-    plugins of a listed module did not run."""
+    get two messages. A row can also be a module whose plugins ran (a config file
+    names a submodule of a package the operator names with --ash-plugin-modules, and
+    that option clears a module a config file named only under its exact name), so a
+    message does not say the plugins of a listed module did not run."""
 
     @staticmethod
     def _messages_of(record):
