@@ -2007,12 +2007,24 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 "its tool was ended by a signal ASH did not send",
             )
         if kept_flag == "timed_out":
-            return FailureReason(
-                ReasonCode.COULD_NOT_STOP
-                if self.scan_could_not_stop is not None
-                else ReasonCode.TIMED_OUT
-            )
+            return self._timeout_failure_reason()
         return self._rejected_exit_code_reason()
+
+    def _timeout_failure_reason(self) -> FailureReason:
+        """The reason a run that timed out is recorded with.
+
+        ``could_not_stop`` when ASH's stop of its tool failed (the tool may still be
+        running), ``timed_out`` when the stop worked. The one place the choice is
+        made, for the template's flagged-run refusal, a refused exit code under a
+        kept timeout flag, and a scanner that runs its tool a second time (the
+        gitleaks re-scan) and refuses the run itself; the scan phase reads a
+        recorded timeout the same way (``_timeout_reason``).
+        """
+        return FailureReason(
+            ReasonCode.COULD_NOT_STOP
+            if self.scan_could_not_stop is not None
+            else ReasonCode.TIMED_OUT
+        )
 
     def _rejected_exit_code_reason(self) -> FailureReason:
         """The reason a tool's exit code outside the accepted set is recorded with.
@@ -3353,7 +3365,13 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         finally:
             self._image_scan_in_progress = False
 
-    def _refuse_flagged_response(self, response: Any, timeout: float | None) -> None:
+    def _refuse_flagged_response(
+        self,
+        response: Any,
+        timeout: float | None,
+        *,
+        never_started: bool = False,
+    ) -> None:
         """Raise for a run the subprocess layer flagged, before its file is read.
 
         The four readings ``scan()`` makes for every template scanner, and the
@@ -3376,7 +3394,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
           read once, guarded: a hook that raised or gave no usable answer must
           not replace the timeout as the scan's error, and cannot be trusted to
           hide the limit or the option's name, so a value-free note takes their
-          place.
+          place. ``never_started`` is for a scanner that runs its tool once per
+          group of targets under one budget (hadolint): a run whose turn came
+          after the budget was spent timed out without starting, so no tool was
+          killed and none was left running, and the message says neither.
         * Could not start: the headline carries none of the run's text. Each
           spawn-failure path in ``_run_subprocess`` goes through
           ``_process_command_response`` before it reaches this check, which
@@ -3402,17 +3423,23 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             return
         name = self.__class__.__name__
         if response.get("timed_out"):
-            if self.scan_could_not_stop is not None:
+            if never_started:
+                # No run was made, so nothing was killed or left running: a record
+                # of a stop that failed belongs to an earlier run and is not this
+                # one's.
+                ending = ", before its tool started this run. It produced no"
+                timed_out_reason = FailureReason(
+                    ReasonCode.TIMED_OUT,
+                    "its scan ran out of time before its tool started this run",
+                )
+            elif self.scan_could_not_stop is not None:
                 ending = f"{COULD_NOT_STOP_ENDING}. It produced no"
+                timed_out_reason = self._timeout_failure_reason()
             else:
                 ending = f"{WAS_KILLED_ENDING}, so it produced no"
-            # The code the executor reads the same run as, whichever of the two
-            # endings the message above chose.
-            timed_out_reason = FailureReason(
-                ReasonCode.COULD_NOT_STOP
-                if self.scan_could_not_stop is not None
-                else ReasonCode.TIMED_OUT
-            )
+                # The code the executor reads the same run as, whichever of the
+                # endings the message chose.
+                timed_out_reason = self._timeout_failure_reason()
             read = guarded_values_read(self)
             if read.values is None:
                 raise ScannerError(

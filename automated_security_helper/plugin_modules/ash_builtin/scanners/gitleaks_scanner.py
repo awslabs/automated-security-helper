@@ -163,6 +163,7 @@ from pydantic import Field, PrivateAttr, model_validator
 
 from automated_security_helper.base.options import ScannerOptionsBase
 from automated_security_helper.base import scanner_operational_facets as opsf
+from automated_security_helper.base.uv_tool_mixin import guarded_values_read
 from automated_security_helper.base.scanner_facets import (
     FacetDecl,
     FacetState,
@@ -200,6 +201,7 @@ from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
+from automated_security_helper.utils.error_text import timeout_limit_phrase
 from automated_security_helper.config.confinement_remedy import KEEP_A_SETTING
 from automated_security_helper.utils.config_trust import (
     LEADS_OUT_OF_THE_TREE,
@@ -1610,13 +1612,30 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             level=logging.INFO,
         )
 
-    @staticmethod
-    def _rescan_timeout_error(timeout: Optional[float]) -> ScannerError:
-        """The error for a re-scan that ran out of the shared deadline."""
+    def _rescan_limit_phrase(self, limit: Optional[float]) -> str:
+        """The ``scan_timeout`` limit as every timeout message names it.
+
+        The shared phrase (``timeout_limit_phrase``): ``scan_timeout of '100' s``,
+        or ``configured scan_timeout`` where an environment value typed the limit,
+        which keeps that number out of the text. A values hook that raised or gave
+        no usable answer cannot be trusted to hide it, and leaves the option's name
+        without a number (the template reads the hook once, guarded, the same way).
+        """
+        read = guarded_values_read(self)
+        if read.values is None:
+            return "scan_timeout"
+        return timeout_limit_phrase(limit, read.values)
+
+    def _rescan_timeout_error(self, timeout: Optional[float]) -> ScannerError:
+        """The error for a re-scan that ran out of the shared deadline.
+
+        No re-scan run was started past it, so nothing was killed, and the reason
+        is ``timed_out`` whatever an earlier run's stop did.
+        """
         return ScannerError(
             "gitleaks timed out re-scanning the files the scanned "
-            f"tree's {IGNORE_FILE_NAME} names: scan_timeout "
-            f"({timeout}s) covers every re-scan run",
+            f"tree's {IGNORE_FILE_NAME} names: {self._rescan_limit_phrase(timeout)} "
+            "covers every re-scan run",
             reason=FailureReason(
                 ReasonCode.TIMED_OUT,
                 "its re-scan of the files its ignore file names timed out",
@@ -2012,18 +2031,28 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         self.exit_code = exit_code
         code = response.get("returncode", 1) if isinstance(response, dict) else 1
         why: Optional[str] = None
+        reason = FailureReason(
+            ReasonCode.RESCAN_FAILED,
+            "its tool failed re-scanning the files its ignore file names",
+        )
         if not isinstance(response, dict):
             why = "no response from the run"
         elif response.get("timed_out"):
             # The base's _run_subprocess recorded this run's share of the
             # deadline as the limit; the limit is scan_timeout.
-            self._record_timeout(response, self._effective_scan_timeout())
+            limit = self._effective_scan_timeout()
+            self._record_timeout(response, limit)
             why = (
-                f"it timed out: scan_timeout ({self._effective_scan_timeout()}s) "
-                "covers every re-scan run"
+                f"it timed out: {self._rescan_limit_phrase(limit)} covers every "
+                "re-scan run"
             )
+            # What the scan phase files for the same run (it reads the recorded
+            # timeout first), so the error and the row agree: could_not_stop when
+            # ASH's stop of the tool failed, and timed_out when it worked.
+            reason = self._timeout_failure_reason()
         elif response.get("spawn_failed"):
             why = "gitleaks could not be started"
+            reason = FailureReason(ReasonCode.COULD_NOT_START)
         elif code not in self.success_exit_codes:
             why = f"exit {code}"
         elif not report.is_file():
@@ -2037,10 +2066,7 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 f"{IGNORE_FILE_NAME} names ({why}); without that run the "
                 "findings the file hides would go unreported. gitleaks' log is "
                 f"not quoted here; see {self._rescan_failure_log.as_posix()}",
-                reason=FailureReason(
-                    ReasonCode.RESCAN_FAILED,
-                    "its tool failed re-scanning the files its ignore file names",
-                ),
+                reason=reason,
             )
         try:
             text = report.read_text(encoding="utf-8")

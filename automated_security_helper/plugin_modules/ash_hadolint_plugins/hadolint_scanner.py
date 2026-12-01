@@ -937,7 +937,9 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
         else:
             remaining = deadline - _now()
             if remaining <= 0:
-                return {"timed_out": True}
+                # The budget was spent before this run's turn: no tool was started,
+                # so none was killed (``_refuse_flagged_response`` says so).
+                return {"timed_out": True, "never_started": True}
         response = self._run_subprocess(
             command=argv,
             results_dir=results_dir,
@@ -954,17 +956,15 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
         timeout: Optional[float],
         config_file: Path,
     ) -> None:
-        if response.get("timed_out"):
-            raise ScannerError(
-                f"hadolint timed out after {timeout}s and was killed, so it "
-                "produced no report. Raise scanners.hadolint.options.scan_timeout "
-                "if these Dockerfiles legitimately need longer.",
-                reason=FailureReason(
-                    ReasonCode.COULD_NOT_STOP
-                    if self.scan_could_not_stop is not None
-                    else ReasonCode.TIMED_OUT
-                ),
-            )
+        # The reading every template scanner makes of a flagged run, before its exit
+        # code: a timeout (said killed only when the stop worked, and its limit
+        # printed as the shared token), a tool that never started, one a signal
+        # ASH did not send ended, and one whose output ASH could not record. A run
+        # flagged spawn_failed read here as "exited 127, which means it did not
+        # complete", and one whose output ASH could not record was not refused.
+        self._refuse_flagged_response(
+            response, timeout, never_started=bool(response.get("never_started"))
+        )
         stderr = response.get("stderr") or ""
         if _CONFIG_PARSE_ERROR_MARKER in stderr:
             raise ScannerError(
