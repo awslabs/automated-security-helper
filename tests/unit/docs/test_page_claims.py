@@ -1585,6 +1585,74 @@ def test_a_delivered_module_list_loads_only_what_it_names_and_the_servers_off_ho
         assert other == [_GUARDDOG_MODULE, package], (package, other)
 
 
+@pytest.mark.unit
+def test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set), trust-model.md (What each
+    tier may set), plugins/index.md (Who may load a module) and scanner-sandbox.md
+    (Plugin modules).
+
+    The pages keep a delivered or repository-written list from adding a module of an
+    off-host package, and name one exception: a module the server's own list names, or
+    whose package it names. ``_widenings`` skips an entry the server's list names and
+    refuses a module of an off-host package only when that list does not name the
+    package (``off_host_package`` returns the package's full dotted name, the key of
+    ``OFF_HOST_PLUGIN_SENDS``). An entry it does not refuse for that reason still goes
+    to ``refusal_reason``, which accepts a module of ASH's own package.
+
+    So, under a server list that names the AWS package, a delivered list that adds a
+    module inside it is not refused, and one that adds a module inside the Snyk
+    package is, with the Snyk package's sentence. Under a server list that names one
+    module of the AWS package, the delivered list may add that module and no other
+    module inside the package. The control is a server list that names nothing: the
+    module of the AWS package is refused. ``confine_plugin_modules`` keeps the same
+    exception for a repository's list (``trusted_names`` in
+    ``config/plugin_module_trust.py``).
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+    )
+
+    aws = "automated_security_helper.plugin_modules.ash_aws_plugins"
+    snyk = "automated_security_helper.plugin_modules.ash_snyk_plugins"
+    assert aws in OFF_HOST_PLUGIN_SENDS and snyk in OFF_HOST_PLUGIN_SENDS
+    reporter = f"{aws}.s3_reporter"
+    other_reporter = f"{aws}.security_hub_reporter"
+
+    def denials(server_list: List[str], module: str) -> List[Any]:
+        """The denials a delivered list adding ``module`` meets under a server list."""
+        rules = ccp.rules_from(
+            AshConfig.model_validate({"ash_plugin_modules": server_list})
+        )
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": {"ash_plugin_modules": [module]}},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial for _, entries in found for denial in entries]
+
+    # The server's list names the package: a module inside it is not refused, and the
+    # package itself is not either.
+    assert denials([aws], reporter) == []
+    assert denials([aws], aws) == []
+    # A module inside another off-host package is refused, with that package's sentence.
+    [refused] = denials([aws], f"{snyk}.snyk_code_scanner")
+    assert refused.key == "ash_plugin_modules", refused
+    assert OFF_HOST_PLUGIN_SENDS[snyk] in refused.reason, refused.reason
+    # The server's list names one module, not the package: that module is not refused,
+    # and no other module inside the package is.
+    assert denials([reporter], reporter) == []
+    [refused] = denials([reporter], other_reporter)
+    assert OFF_HOST_PLUGIN_SENDS[aws] in refused.reason, refused.reason
+    # The control: a server list that names nothing refuses the module.
+    [refused] = denials([], reporter)
+    assert OFF_HOST_PLUGIN_SENDS[aws] in refused.reason, refused.reason
+
+
 _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED = (
     "Sandbox settings may restrict the server's own but not widen them, and a "
     "delivered module list may add only what the table above allows: a delivered "
@@ -24030,6 +24098,20 @@ _PLUGIN_MODULE_RULE_SENTENCE = (
     "plugin modules and installed modules outside the tree and outside every git "
     "checkout are imported (see What each tier may set)"
 )
+#: The exception to the off-host rule as the sandbox page and the plugins overview word
+#: it, in a sentence after the rule: a module the operator's own list names, or whose
+#: package it names, keeps the file's entry for it.
+_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION = (
+    "The exception is a module that the operator's own list names, or whose package "
+    "it names: ASH keeps the file's entry for it."
+)
+#: The trust page's table row says the same inside the sentence that names the rule.
+_THE_TRUST_ROW_ON_THE_OFF_HOST_PACKAGES = (
+    "Never one of ASH's off-host packages, `ash_aws_plugins`, "
+    "`ash_dependency_check_plugins`, `ash_ggshield_plugins`, `ash_kics_plugins`, "
+    "`ash_kingfisher_plugins` or `ash_snyk_plugins`, or any module inside one, unless "
+    "the operator's own list names the module or its package."
+)
 
 
 @pytest.mark.unit
@@ -24051,6 +24133,12 @@ def test_the_sandbox_page_states_the_plugin_module_rule_as_the_code_keeps_it() -
     gives (see test_the_plugins_overview_names_every_package_a_repo_config_cannot_load):
     their plugins send data off the host, in some cases with the operator's
     credentials, or hold sends that ASH turns off.
+
+    Both pages also name the one exception to the off-host rule: a module the
+    operator's own list names, or whose package it names, keeps its entry. The trust
+    page's row says it inside the sentence, and the sandbox page in a sentence after
+    the reason. That the code keeps such an entry is held by
+    test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule.
     """
     assert_on_page(_SANDBOX_HOW_TO, _PLUGIN_MODULE_RULE_SENTENCE)
     assert_on_page(
@@ -24063,6 +24151,8 @@ def test_the_sandbox_page_states_the_plugin_module_rule_as_the_code_keeps_it() -
         "Only ASH's own plugin modules and modules installed outside every git "
         "checkout and the scanned directory.",
     )
+    assert_on_page(TRUST_MODEL, _THE_TRUST_ROW_ON_THE_OFF_HOST_PACKAGES)
+    assert_on_page(_SANDBOX_HOW_TO, _THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION)
 
 
 @pytest.mark.unit
@@ -24621,6 +24711,10 @@ def test_the_plugins_overview_names_every_package_a_repo_config_cannot_load() ->
     package lookups and an npm audit payload, and kingfisher candidate credentials, in
     some cases with the operator's credentials (AWS, Snyk, GitGuardian, and the NVD key
     dependency-check uses when one is set); kics holds sends that ASH turns off.
+
+    The sentence after it names the exception, as the sandbox page's does: a module the
+    operator's own list names, or whose package it names, keeps its entry. The code half
+    is test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule.
     """
     from automated_security_helper.config.plugin_module_trust import (
         OFF_HOST_PLUGIN_PACKAGES,
@@ -24632,6 +24726,7 @@ def test_the_plugins_overview_names_every_package_a_repo_config_cannot_load() ->
         "the host, in some cases with your credentials, or hold sends that ASH turns "
         "off.",
     )
+    assert_on_page(_PLUGINS_INDEX, _THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION)
     listed = re.search(
         r"may never add (.*?), or any module inside one",
         _normalize(_page_text(_PLUGINS_INDEX)),
@@ -26615,6 +26710,13 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
     file exists, it has the heading (``_heading_ids`` gives the ids), and it lists the
     package among the modules a delivered config may never add. The code half is the
     route a delivered file takes, ``apply_client_config_rules``.
+
+    The item also names two limits on that rule: the server's own list is the
+    exception (a module it names, or whose package it names, is not refused), and a
+    module whose file an MCP client delivered is refused too, even outside every git
+    checkout. The first is held by
+    test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule, the second
+    by tests/unit/config/test_plugin_module_trust_words_a_delivered_location_as_delivered.py.
     """
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.config.client_config_policy import (
@@ -26651,7 +26753,9 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
         "`ash_plugin_modules` may add only ASH's own plugin modules and modules "
         "installed outside every git checkout and the scanned directory, and never "
         f"the {', '.join(denied[:-1])} or {denied[-1]} plugin modules, or a module "
-        "inside one.",
+        "inside one, unless the server's own list names the module or its package. A "
+        "module whose file an MCP client delivered is refused too, even when that "
+        "file sits outside every git checkout and the scanned directory.",
     )
 
     # The route a delivered file takes: ``resolve_config`` and the MCP tools call
