@@ -627,8 +627,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
     # Every pass derives the settings from the configuration again
     # (``_start_from_the_configuration``), so a later pass refuses the same entries
     # again and would log the same lines again. As with the settings report above,
-    # the same text is not logged twice by one scanner; the key is the text that
-    # is logged (``_is_new_refusal``).
+    # the same line is not logged twice by one scanner. The key is the log level,
+    # the refused entry as the configuration wrote it, and the text
+    # (``_is_new_refusal``), the way ``_first_warning`` (config/path_trust.py)
+    # keys on a setting and a path: a refusal's text names the setting and never
+    # the entry, which can come from the environment, so two refused entries of
+    # one kind have one text and each still gets its line. The entry goes into the
+    # hash and is never logged.
     _reported_refusals: Set[str] = PrivateAttr(default_factory=set)
 
     # Each ``filters_used`` entry of the configuration as it was written, by the
@@ -638,8 +643,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
     # list's name becomes absolute), and the report that compares a baseline's
     # entries with them reads them as written, so that nothing the baseline lists
     # is resolved on the filesystem (``_baseline_settings_differences``). One
-    # pass's record: it is emptied when the next pass starts, which puts fresh
-    # copies of the configuration's entries in the lists.
+    # pass's record: the next pass reads it to tell the configuration's entries
+    # from the ones this pass merged in when a caller changed the list, and
+    # empties it once it has put fresh copies of the configuration's entries in
+    # the lists. A pass whose restore failed does not empty it
+    # (``_start_from_the_configuration``).
     _filters_as_written: Dict[int, Tuple[Any, Dict[str, Any]]] = PrivateAttr(
         default_factory=dict
     )
@@ -647,9 +655,17 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
     # The ``plugins_used`` entries this scanner put in the settings itself, the
     # baseline's or the default set (``_plugins_named_by_configuration``). The
     # entries are kept, not their ``id()`` values, so that an id is not reused
-    # while the record stands. One pass's record, emptied when the next pass
-    # starts.
+    # while the record stands. One pass's record, read and emptied by the next
+    # pass as ``_filters_as_written`` is.
     _plugins_filled_here: List[Any] = PrivateAttr(default_factory=list)
+
+    # The ``filters_used`` entries this scanner merged in from the baseline
+    # itself, kept as objects, not their ``id()`` values, so that an id is not
+    # reused while the record stands. One pass's record, read and emptied by the
+    # next pass as the two above are: a pass that finds the list changed by a
+    # caller tells the baseline's merged entries (which the pass derives again)
+    # from the entries the caller added (which are configuration) by this.
+    _filters_filled_here: List[Any] = PrivateAttr(default_factory=list)
 
     # The configuration's ``plugins_used`` and ``filters_used`` as a pass found
     # them, each entry as its dump, with the config object they were read from:
@@ -658,17 +674,21 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
     # configuration's, a ``file://`` path is rewritten, a refused entry is
     # dropped, the default plugins are filled in), so a pass that started from the
     # lists as the last one left them read the baseline's merged entries as the
-    # configuration's own. A pass over settings that still hold what the last
-    # pass left starts from fresh copies of these dumps instead; a pass over
-    # anything else takes the dumps again (``_start_from_the_configuration``).
-    # None until a pass has taken them.
+    # configuration's own. Each list of a later pass starts from the
+    # configuration instead: from these dumps when nobody changed the list, from
+    # the entries still in it that the configuration holds when a caller did
+    # (``_start_from_the_configuration``). Only a pass that put new lists in the
+    # settings replaces these dumps, never one that failed to. None until a pass
+    # has taken them.
     _settings_as_configured: Optional[
         Tuple[Any, List[Dict[str, Any]], List[Dict[str, Any]]]
     ] = PrivateAttr(default=None)
 
     # The same two lists, each entry as its dump, as the last pass left them: what
-    # tells settings that pass derived from settings changed since (a config
-    # swapped in, a list a caller rewrote).
+    # tells a list that pass derived from one a caller changed since (a config
+    # swapped in is told by the config object kept above). None between the start
+    # of a pass and its end, so that a pass which raised midway leaves it None
+    # while the dumps above are set.
     _settings_derived_dump: Optional[
         Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]
     ] = PrivateAttr(default=None)
@@ -882,10 +902,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             List[DetectSecretsScanSettingsFiltersUsed],
         ]
     ]:
-        """New entries validated from dumped ones; None when one does not validate.
+        """New entries validated from dumped ones; None when one does not validate
+        or cannot be copied.
 
         Each dump is copied first: an extra that holds a list or a mapping is
-        kept by reference, and the rules rewrite entries in place.
+        kept by reference, and the rules rewrite entries in place. A dump that
+        ``copy.deepcopy`` refuses (``copy.Error``) fails the restore as one that
+        does not validate does, instead of raising out of the pass.
         """
         try:
             return (
@@ -902,7 +925,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     for dump in filters
                 ],
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, copy.Error):
             return None
 
     def _start_from_the_configuration(self, settings: Any) -> None:
@@ -920,52 +943,180 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         baseline's entries, and a ``file://`` entry whose path the pass rewrites
         was merged once more.
 
-        So a pass over settings that still hold what the last pass left (the dump
-        in ``_settings_derived_dump``, the same config object) puts back new
-        entries made from the dumps the configuration was taken as
-        (``_settings_as_configured``). They are new objects, not the kept ones,
-        because the rules rewrite entries in place. A pass over anything else
-        takes the lists as they stand as the configuration and dumps them: the
-        first pass, a config swapped in by ``_pre_scan``, or lists a caller
-        rewrote before running the pass again. Only ``plugins_used`` and
-        ``filters_used`` are taken and put back; the pass leaves the settings'
-        ``version``, ``generated_at`` and other keys as they are.
+        So each list starts again from the configuration, and each is judged on
+        its own against the dump the last pass left it as
+        (``_settings_derived_dump``). A list that still holds what the last pass
+        left is put back as new entries made from the dumps the configuration was
+        taken as (``_settings_as_configured``). A list a caller changed since is
+        rebuilt from the entries still in it, each told apart by object identity
+        against the last pass's records, which are read here and emptied only
+        afterwards. A filter the configuration wrote (``_filters_as_written``) is
+        taken at the dump it was written as, never its rewritten state. A filter
+        the last pass merged in from the baseline (``_filters_filled_here``) and a
+        plugin it filled in (``_plugins_filled_here``) are not configuration and
+        are left out: the pass derives them again when the baseline still applies.
+        Any other entry is one the caller added, taken as it stands, which is as
+        written because no pass has rewritten it. Two limits are named. An entry
+        the last pass's rules dropped (a refused path, the verification filter
+        offline) is no longer in the list, so the configuration rebuilt from a
+        changed list does not hold it. Plugins have no per-entry as-written
+        record, so a configured plugin that survives a caller's change to the
+        plugins list is taken as it stands, which for a ``file://`` path the pass
+        rewrote is the honored spelling and not the text the operator wrote.
 
-        The records of one pass start empty here (``_filters_as_written``,
-        ``_plugins_filled_here`` and the derived dump). The records keyed by an
-        entry's ``id()`` (``_operator_filter_ids`` and its positions) are not
-        touched: the pass computes them again from the entries it holds after the
-        trust rules, and nothing between here and there reads them.
+        New entries are put in both lists on every restore or rebuild (the list a
+        caller changed and the one nobody touched alike), never the kept ones,
+        because the rules rewrite entries in place and a dump must not be aliased
+        by an entry; so an entry a caller added is replaced by an equal new
+        object. Once they are in, the snapshot becomes the dumps this pass used
+        (the old slice for a list nobody changed, the rebuilt one for a list a
+        caller changed), so that a pass over what this one leaves repeats it, and
+        the records of one pass (``_filters_as_written``, ``_plugins_filled_here``
+        and ``_filters_filled_here``) are emptied for this pass to fill.
+
+        A pass that finds the snapshot but no derived dump follows one that raised
+        midway (every pass that completes sets the dump). It restores both lists
+        from the snapshot, ignoring their partial contents, and leaves the
+        snapshot as it was. A change a caller made between the raise and the retry
+        cannot be told from the partial derivation, and the snapshot overrides it.
+
+        When the entries cannot be made from the dumps (one does not validate or
+        cannot be copied), the pass keeps the snapshot and the three records as the
+        last pass left them, leaves both lists as they stand, says so in one DEBUG
+        line that names neither a path nor a value, and derives over the lists as
+        they are. The snapshot is never replaced by derived state, so the next
+        pass tries the restore again and no later pass adopts what this one
+        derived as the configuration. Two limits are named. The pass itself reads
+        the lists the last pass derived as the configuration, for its own trust
+        rules and report, since it has no valid dumps to start from; and
+        ``_record_filters_as_written`` adds the derived entries it has no record of
+        to the kept record. Both end at the next restore that works.
+
+        The first pass, a config swapped in by ``_pre_scan`` (the snapshot names
+        another config object) and lists that cannot be dumped take the lists as
+        they stand as the configuration and empty the records, leaving the lists
+        alone. Only ``plugins_used`` and ``filters_used`` are taken and put back;
+        the pass leaves the settings' ``version``, ``generated_at`` and other keys
+        as they are. The records keyed by an entry's ``id()``
+        (``_operator_filter_ids`` and its positions) are not touched: the pass
+        computes them again from the entries it holds after the trust rules, and
+        nothing between here and there reads them.
         """
         config = self._require_config()
         current = self._settings_lists_dump(settings)
         configured = self._settings_as_configured
         derived = self._settings_derived_dump
-        self._filters_as_written = {}
-        self._plugins_filled_here = []
+        # Set again at the end of every pass that completes, so a pass that raised
+        # midway leaves it None while the configuration is recorded.
         self._settings_derived_dump = None
-        if (
-            configured is not None
-            and configured[0] is config
-            and current is not None
-            and current == derived
-        ):
-            fresh = self._entries_from_dumps(configured[1], configured[2])
+        if configured is None or configured[0] is not config or current is None:
+            self._empty_the_pass_records()
+            self._settings_as_configured = (
+                None if current is None else (config, current[0], current[1])
+            )
+            return
+        plugins: Optional[List[Dict[str, Any]]] = configured[1]
+        filters: Optional[List[Dict[str, Any]]] = configured[2]
+        if derived is not None:
+            if current[0] != derived[0]:
+                plugins = self._plugin_dumps_the_configuration_holds(
+                    settings.plugins_used
+                )
+            if current[1] != derived[1]:
+                filters = self._filter_dumps_the_configuration_holds(
+                    settings.filters_used
+                )
+        if plugins is not None and filters is not None:
+            fresh = self._entries_from_dumps(plugins, filters)
             if fresh is not None:
                 settings.plugins_used = fresh[0]
                 settings.filters_used = fresh[1]
+                self._settings_as_configured = (config, plugins, filters)
+                self._empty_the_pass_records()
                 return
-        self._settings_as_configured = (
-            None if current is None else (config, current[0], current[1])
+        ASH_LOGGER.debug(
+            "Could not rebuild the detect-secrets settings lists from the recorded "
+            "configuration; kept the recorded configuration, and this pass reads the "
+            "lists as they stand."
         )
 
-    def _is_new_refusal(self, text: str) -> bool:
-        """Whether this scanner has not logged *text* yet, and records it as logged.
+    def _empty_the_pass_records(self) -> None:
+        """Empty the records of one pass: ``_filters_as_written``,
+        ``_plugins_filled_here`` and ``_filters_filled_here``."""
+        self._filters_as_written = {}
+        self._plugins_filled_here = []
+        self._filters_filled_here = []
+
+    def _plugin_dumps_the_configuration_holds(
+        self, plugins: Iterable[Any]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The dumps of the entries of *plugins* the configuration named, for a
+        list a caller changed since the last pass; None when one cannot be dumped.
+
+        An entry this scanner filled in on the last pass (``_plugins_filled_here``,
+        by identity) is not the configuration's and is left out. Any other is a
+        plugin somebody named, at its dump as it stands: there is no record of how
+        a plugin was written (``_start_from_the_configuration`` names the limit).
+        """
+        filled = {id(item) for item in self._plugins_filled_here}
+        try:
+            return [
+                item.model_dump(exclude_none=True)
+                for item in plugins
+                if id(item) not in filled
+            ]
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def _filter_dumps_the_configuration_holds(
+        self, filters: Iterable[Any]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The dumps of the entries of *filters* the configuration holds, for a
+        list a caller changed since the last pass; None when one cannot be dumped.
+
+        An entry with a record in ``_filters_as_written`` is the configuration's
+        own, and its dump is the one recorded: what it was written as, not the
+        state the rules left it in. An entry this scanner merged in from the
+        baseline (``_filters_filled_here``) is not the configuration's and is left
+        out. Any other entry is one the caller added, at its dump as it stands,
+        which no pass has rewritten yet. All three are told apart by identity.
+        """
+        filled = {id(item) for item in self._filters_filled_here}
+        dumps: List[Dict[str, Any]] = []
+        try:
+            for item in filters:
+                recorded = self._filters_as_written.get(id(item))
+                if recorded is not None and recorded[0] is item:
+                    dumps.append(recorded[1])
+                elif id(item) not in filled:
+                    dumps.append(item.model_dump(exclude_none=True))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return dumps
+
+    def _is_new_refusal(
+        self, text: str, *, entry: Any = None, level: int = logging.WARNING
+    ) -> bool:
+        """Whether this scanner has not logged *text* at *level* for *entry* yet,
+        and records it as logged.
 
         A refusal line is the same on every pass over the same configuration, so
         the caller logs it only when this answers True (``_reported_refusals``).
+        The key is the level, the entry and the text. A refusal's text names the
+        setting and never the entry, which can come from the environment, so the
+        text alone took the second of two refused entries of one kind for a repeat
+        of the first; and a note logged at INFO under one mode and at WARNING
+        under another is a different line at each level. *entry* is the refused
+        entry as the configuration wrote it (its path text, or its dump), or None
+        for a line that names no entry. It is serialized with its keys sorted, so
+        the same entry gives the same key on every pass, and it is hashed into the
+        key and never logged.
         """
-        key = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+        try:
+            serialized = json.dumps([level, entry, text], sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            serialized = repr((level, entry, text))
+        key = hashlib.sha256(serialized.encode("utf-8", "replace")).hexdigest()
         if key in self._reported_refusals:
             return False
         self._reported_refusals.add(key)
@@ -1514,14 +1665,19 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     if "filters_used" in baseline_data:
                         config_filters = list(scan_settings.filters_used)
                         config_paths = {item.path for item in config_filters}
-                        scan_settings.filters_used = [
+                        merged_in = [
                             item
                             for item in (
                                 DetectSecretsScanSettingsFiltersUsed(**f)
                                 for f in baseline_data["filters_used"]
                             )
                             if item.path not in config_paths
-                        ] + config_filters
+                        ]
+                        scan_settings.filters_used = merged_in + config_filters
+                        # What this pass merged in, as objects: a later pass that
+                        # finds a caller changed the list tells these from the
+                        # caller's additions by identity.
+                        self._filters_filled_here = merged_in
                         loaded_from_baseline.add("filters_used")
                     ASH_LOGGER.debug(
                         f"Loaded settings from baseline: "
@@ -1540,6 +1696,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 scan_settings.plugins_used = settings_before[0]
                 scan_settings.filters_used = settings_before[1]
                 loaded_from_baseline.clear()
+                self._filters_filled_here = []
                 ASH_LOGGER.warning(
                     text_without_values(
                         f"Failed to read baseline file settings: {error_text(e)}. "
@@ -1645,15 +1802,19 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
 
         A pass over the operator's own baseline fills the list with the
         baseline's plugins, and a pass with no baseline fills it with the
-        default set (``_plugins_filled_here``). Every pass starts from the
-        configuration as written (``_start_from_the_configuration``), so the list
-        holds the configuration's plugins and no earlier pass's when this is
-        asked, and ``_plugins_filled_here``, a record of the current pass, is
-        still empty. The entries this scanner made during the pass are not the
-        configuration's; any other is. Read from the list the last pass left, a
-        second pass met the entries the first had filled in and took them for
-        plugins the operator had named, which kept the baseline applied on the
-        first pass out of use and reported it as overridden.
+        default set (``_plugins_filled_here``). Every pass starts with the list
+        holding the configuration's plugins and no earlier pass's
+        (``_start_from_the_configuration``): a list nobody changed is put back
+        from the recorded configuration, and a list a caller changed is rebuilt
+        without the entries the last pass recorded as filled in. So when this is
+        asked, ``_plugins_filled_here``, a record of the current pass, is empty
+        (after a restore that failed it still names the entries the last pass
+        filled in, which are the ones in the list it left). The entries this
+        scanner made during the pass are not the configuration's; any other is.
+        Read from the list the last pass left, a second pass met the entries the
+        first had filled in and took them for plugins the operator had named,
+        which kept the baseline applied on the first pass out of use and reported
+        it as overridden.
         """
         filled = {id(item) for item in self._plugins_filled_here}
         return any(
@@ -1898,9 +2059,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         ``_apply_settings_trust`` would have kept it. Naming the filter lists a
         filter, so that sentence carries the caveat the exclusion advice
         carries (once any filter is listed, detect-secrets' default filters no
-        longer apply unless they are listed too, and copying the baseline's whole
-        ``filters_used`` keeps them), always, also when the verification filter
-        is the one difference and the exclusion advice is not given. A filter
+        longer apply unless they are listed too), always, also when the
+        verification filter is the one difference and the exclusion advice is
+        not given. Its last clause says that copying the baseline's whole
+        ``filters_used`` keeps the default filters only when the baseline lists
+        the ones that are running (``_baseline_lists_the_running_defaults``),
+        and otherwise says to list the default filters too. A filter
         the scan applies with another level is running, and gets neither. A word
         list the baseline names with a relative name gets the absolute path to
         name it by (``_wordlist_name_advice``) when the operator's copy of the
@@ -1950,14 +2114,25 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             # file from turning verification on does not apply to it, and
             # ``_apply_settings_trust`` would have kept the filter. It was left
             # out with the rest of the baseline's settings, because the plugin
-            # list took precedence.
+            # list took precedence. Copying the baseline's whole filters_used
+            # keeps the default filters only when it lists the ones that run, so
+            # the clause that promises it is given only for such a baseline.
+            if self._baseline_lists_the_running_defaults(filter_entries):
+                defaults_clause = (
+                    ", and copying the baseline's whole filters_used keeps them. "
+                )
+            else:
+                defaults_clause = (
+                    ", and this baseline does not list all of them: when you copy "
+                    "its filters_used, list the default filters too. "
+                )
             advice.append(
                 "The baseline's verification filter was not loaded either. To "
                 "verify candidates with the configured plugins, name the "
                 "verification filter in scan_settings.filters_used of your own "
                 "settings; once any filter is listed there, detect-secrets' "
-                "default filters no longer apply unless you list them too, and "
-                "copying the baseline's whole filters_used keeps them. "
+                "default filters no longer apply unless you list them too"
+                f"{defaults_clause}"
                 "Verification runs only online, and it sends each candidate "
                 "secret to the service that issued it."
             )
@@ -2462,9 +2637,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         rewrite any of them in place, so each is kept as written. The record
         starts empty on every pass (``_start_from_the_configuration``): a later
         pass works on fresh copies of the entries, and the record of an earlier
-        pass names objects that are no longer in the settings. An entry that
-        cannot be dumped is left out, which reads as an entry the scan does not
-        run.
+        pass names objects that are no longer in the settings. The exception is a
+        pass whose restore failed: it keeps the last pass's record, and the
+        entries it has no record of (the last pass's derived list, the baseline's
+        merged entries among them) are added here, until the next restore that
+        works empties the record. An entry that cannot be dumped is left out,
+        which reads as an entry the scan does not run.
         """
         for item in filters:
             if id(item) in self._filters_as_written:
@@ -2538,6 +2716,30 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         except Exception:
             return listed
         return {**running, **listed}
+
+    @staticmethod
+    def _baseline_lists_the_running_defaults(
+        filter_entries: List[Dict[str, Any]],
+    ) -> bool:
+        """Whether the baseline's ``filters_used`` lists every default filter that
+        runs while ``scan_settings`` lists none.
+
+        Listing any filter in ``scan_settings.filters_used`` drops detect-secrets'
+        default filters but its two always-on ones (``_applied_filter_entries``),
+        so a copy of the baseline's whole list keeps the defaults only when the
+        baseline lists the ones that are running. Read from detect-secrets'
+        ``Settings`` class as ``_applied_filter_entries`` reads it, and a release of
+        the library can change that class: a model that cannot be read answers
+        False, because the advice must not say that copying keeps them when that
+        is not shown.
+        """
+        try:
+            from detect_secrets.settings import Settings
+
+            running = set(Settings().filters) - set(Settings.DEFAULT_FILTERS)
+            return running <= {entry["path"] for entry in filter_entries}
+        except Exception:
+            return False
 
     def _baseline_redaction_needles(self, values: Collection[str]) -> Tuple[str, ...]:
         """What a line that names the baseline hides, besides the environment values.
@@ -2620,7 +2822,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "and filters may be named by module path. Name another one "
                     "with an absolute file:// path outside the scanned tree."
                 )
-                if self._is_new_refusal(refusal):
+                # The text names the key, so the entry's path as written tells
+                # this refusal from another entry's (it is hashed, never logged).
+                if self._is_new_refusal(refusal, entry=value):
                     ASH_LOGGER.warning(refusal)
                 return False, value
             file_part, separator, function = value[len("file://") :].partition("::")
@@ -2630,7 +2834,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "because detect-secrets resolves a relative one from its own "
                     "working directory."
                 )
-                if self._is_new_refusal(refusal):
+                if self._is_new_refusal(refusal, entry=value):
                     ASH_LOGGER.warning(refusal)
                 return False, value
             honored = honored_path(
@@ -2761,7 +2965,17 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 f"{reason}. Candidates its word list would have excluded are "
                 "reported."
             )
-            if self._is_new_refusal(refusal):
+            # The entry as the configuration wrote it: the operator's own entry
+            # at its recorded dump, the baseline's at its dump now (a refused
+            # entry has not been rewritten). Every pass derives the same entries
+            # from the same configuration, so the key is the same on every pass.
+            recorded = self._filters_as_written.get(id(item))
+            as_written = (
+                recorded[1]
+                if recorded is not None and recorded[0] is item
+                else item.model_dump(exclude_none=True)
+            )
+            if self._is_new_refusal(refusal, entry=as_written):
                 ASH_LOGGER.warning(refusal)
         settings.filters_used = kept
 
@@ -3150,10 +3364,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "names a baseline that does, outside the scanned tree and the "
                     "git checkout holding it (another checkout counts)."
                 )
-                if self._is_new_refusal(line):
-                    self._plugin_log(
-                        line, level=logging.INFO if offline else logging.WARNING
-                    )
+                # Keyed on the level it is logged at: the same text logged at
+                # INFO offline is a new line when it is logged at WARNING online.
+                level = logging.INFO if offline else logging.WARNING
+                if self._is_new_refusal(line, level=level):
+                    self._plugin_log(line, level=level)
             if files:
                 line = (
                     f"Not loading the detect-secrets plugin or filter files "
@@ -3163,7 +3378,8 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "it, and only from a file outside the scanned tree and every git "
                     "checkout."
                 )
-                if self._is_new_refusal(line):
+                # The text carries the file list, so it needs no entry in the key.
+                if self._is_new_refusal(line, level=logging.WARNING):
                     self._plugin_log(line, level=logging.WARNING)
 
     @staticmethod
