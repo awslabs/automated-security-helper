@@ -54,6 +54,19 @@
   tool would try to send. To run the tool, remove the files or the directory, list the
   directory in `.gitignore` or `.ignore` with `honor_ignore_files` on, or, for a
   directory git names, run the scan again.
+- **gosec no longer refuses a scan for load errors in files ASH itself wrote, and
+  writes its error map to a file.** With the output directory inside the scanned tree,
+  or an earlier run's `.ash/ash_output` left in it, gosec could not load the Go files
+  ASH had extracted there from an archive (no `go.mod` comes with them), and the scan
+  was refused with remedies (`go mod download`, `go mod vendor`) that clear nothing
+  there. Entries of gosec's `Golang errors` map for files under ASH's own output
+  directories are now left out the way results in those files are dropped, and a file
+  the repository committed there still counts. The whole map is written to
+  `gosec.golang-errors.json` beside `gosec.sarif`, and the refusal names that file and
+  counts entries, each a file, a package directory or an unnamed package, where it said
+  gosec did not scan that many files. The advice to run with `--output-dir` outside
+  the tree now follows ASH's classification of whose output directory it is, so a
+  container or workspace scan is no longer told to remove the reports it is writing.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run

@@ -2356,6 +2356,56 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 found.append(relative)
         return found
 
+    def _own_output_dirs_inside(self, target: "Path") -> Optional[List["Path"]]:
+        """This run's own output directories inside ``target``, relative to it.
+
+        Which of ASH's output directories are this run's is the output-directory
+        classifier's ``owned`` flag (``_output_dir_candidates_with_owner`` in
+        ``utils/scan_output_dirs.py``), read for the run this context belongs to: this
+        run's output directory, in a workspace scan the workspace's output directory,
+        and inside ASH's container the host's output directory as the tree holds it,
+        each under any link or case spelling of the same directory. An earlier run's
+        ``.ash/ash_output`` is on the list only when it is the same directory as one
+        of those; otherwise it is nobody's own.
+
+        ``_output_dir_inside`` compares ``context.output_dir`` as given, so it misses
+        this run's directory wherever that path is not the tree's own spelling of it:
+        the container's ``/out``, whose directory the tree holds under the host's
+        relative path, and a workspace project's output directory inside the
+        workspace's. A scanner that tells the operator what to do about a directory
+        ASH wrote (gosec's refusal advises ``--output-dir`` for this run's output and
+        removing it for an earlier run's) reads this and not that.
+
+        None when ownership cannot be read: the scanner has no context, or the
+        classifier raised an error of the kinds ``_ash_output_dirs_inside`` also
+        answers for, logged by type. That is not an empty list, which says none of this
+        run's output directories is inside ``target``; a caller treats None as not
+        knowing and keeps the advice that deletes nothing.
+        """
+        from automated_security_helper.utils import scan_output_dirs
+
+        context = getattr(self, "context", None)
+        if context is None:
+            return None
+        try:
+            candidates = scan_output_dirs._output_dir_candidates_with_owner(
+                context.source_dir,
+                getattr(context, "output_dir", None),
+                getattr(context, "workspace_output_dir", None),
+            )
+        except (OSError, TypeError, ValueError) as unreadable:
+            # Logged by type only: the error's text can quote a path.
+            self._plugin_log(
+                "ASH's output directories could not be worked out for this scan "
+                f"({type(unreadable).__name__}); which of them is this run's is not "
+                "known.",
+                level=logging.WARNING,
+            )
+            return None
+        return scan_output_dirs.output_dirs_inside(
+            [candidate for candidate, owned in candidates if owned], target
+        )
+
     def _drop_results_under_output_dir(
         self, sarif_report: SarifReport, target: "Path"
     ) -> None:
@@ -2363,12 +2413,15 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         For a scanner that hands a whole directory to a tool with no exclude
         option, so the tool reads ASH's own files, the converted copies the
-        converted target's run reports among them. Nothing is removed when the
-        output directory is not inside ``target`` (``_output_dir_inside``): when
-        it is outside, and for the converted target, which lives under it. A
-        location is joined to the target and normalized lexically, without
-        resolving symlinks, as ``_output_dir_inside`` compares the two
-        directories.
+        converted target's run reports among them. Nothing is removed only when
+        none of ASH's output directories is inside ``target``
+        (``_output_dirs_inside_target`` is empty). This run's output directory
+        being outside ``target`` does not stop the drop: an earlier run's
+        ``.ash/ash_output`` inside it is still removed from. For the converted
+        target, which lives under the output directory, none is inside it, and
+        nothing is removed. A location is joined to the target and normalized
+        lexically, without resolving symlinks, as ``_output_dir_inside``
+        compares the two directories.
 
         A result in a file the repository committed under the output directory is
         kept (``_committed_file_test``): only what ASH wrote there is dropped.
@@ -2400,12 +2453,15 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         result was located: the entries of ``_output_dirs_inside_target`` that hold the
         file of a removed result, each once, in that list's order. A result under a
         directory nested in another that the list also names counts for both. Empty
-        when nothing was removed, which is also the answer when the output directory
-        is outside ``target`` and there is nothing to remove from.
+        when nothing was removed, which is also the answer when none of ASH's output
+        directories is inside ``target`` (the converted target's case) and there is
+        nothing to remove from. This run's output directory being outside ``target``
+        does not make it empty: a result in an earlier run's ``.ash/ash_output``
+        inside ``target`` is removed, and that directory is named.
 
         A scanner that refuses a scan whose results were all dropped says which
-        directories held them (gosec), and whether this run's own output directory
-        was one of them.
+        directories held them (gosec), and whether one of them is this run's own
+        output directory, which ``_own_output_dirs_inside`` answers.
         """
         if self.context is None:
             return []

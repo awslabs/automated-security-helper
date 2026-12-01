@@ -28,7 +28,16 @@ Flags, read from gosec v2.30.0 ``cmd/gosec/main.go`` (the pinned version)
     it: it names the directories those results were in and, when one is this run's
     own output directory, says to run with ``--output-dir`` set to a directory outside
     the tree. When only an earlier run's directory held them, it says to remove that
-    output or move it out of the tree.
+    output or move it out of the tree. The same message is given when gosec reported
+    no result in the tree and its map of load errors (see "Offline") lists only files
+    ASH wrote there: the directories of those files are named like those of dropped
+    results. An entry of that map for a file of the tree is not hidden behind it, and
+    the scan is refused for it as for any package that did not load. Whether a
+    directory is this run's own is the output-directory classifier's answer
+    (``ScannerPluginBase._own_output_dirs_inside``): the host's output directory in a
+    container scan, a workspace's output directory, and a link or case spelling of
+    this run's directory count as this run's, which a comparison of
+    ``context.output_dir`` as given missed.
 
 Severity
     gosec's SARIF result level comes from the issue severity only: LOW is
@@ -167,11 +176,25 @@ Offline
     clean scan. gosec scans the packages that did load and its SARIF does not say which
     it skipped, so ASH runs it with ``-stdout=true`` and ``-verbose=json`` too: gosec
     then prints its report as JSON on stdout as well, and that report's
-    ``"Golang errors"`` key lists each file whose package did not load. The scan fails
-    when that list holds a file, or when ASH cannot read the report, whether or not
-    gosec reported findings (``packages_not_loaded``). The report quotes source, so it
-    is kept out of the logs, the output and the errors, and the message counts the
-    files without naming them. ``go env -w`` settings are not read, so a
+    ``"Golang errors"`` key maps each file, package directory or unnamed package (an
+    empty key) that gosec recorded errors for while it loaded or checked packages to
+    those errors (``golang_errors``). ASH writes the whole map to
+    ``gosec.golang-errors.json`` beside the SARIF report
+    (``GOLANG_ERRORS_FILE_NAME``). The scan fails when the map has an entry other
+    than one for a file ASH wrote under its own output directory inside the tree, or
+    when ASH cannot read the report, whether or not gosec reported findings
+    (``load_errors_refusal``, ``UNREADABLE_GOLANG_REPORT``). A file ASH wrote there
+    fails to load by construction: the archive converter writes the Go files of an
+    archive under the output directory and never a go.mod, and an earlier run's
+    ``.ash/ash_output`` holds copies of them. An entry for such a file is left out the
+    way the drop leaves out a result in it (``_split_golang_errors``): its key is
+    joined to the target and normalized like a result's URI, a file the repository
+    committed there counts, and the empty key, which cannot be placed, counts. The
+    directories that held an entry left out join those of the dropped results in the
+    refusal for an exit 1 (see the paragraph on exit 1 above). The report quotes
+    source, so it is kept out of the logs, the output and the errors: the message
+    counts the entries that count and names the map file, and names no entry and
+    quotes no error, which the map file holds. ``go env -w`` settings are not read, so a
     ``GOMODCACHE`` or ``GOPATH`` set only that way has to be set in the environment
     instead, and a ``go`` line newer than the installed Go needs that Go installed.
 
@@ -201,6 +224,7 @@ from typing import (
     List,
     Literal,
     Mapping,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
@@ -209,7 +233,7 @@ from typing import (
 
 from typing import Annotated
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.options import ScannerOptionsBase
@@ -243,8 +267,12 @@ from automated_security_helper.utils.link_exclusions import (
 )
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.process_env import snapshot_environ
-from automated_security_helper.utils.sandbox.fs_guard import read_bytes_at_most
+from automated_security_helper.utils.sandbox.fs_guard import (
+    open_for_write_bytes,
+    read_bytes_at_most,
+)
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from automated_security_helper.utils.scan_output_dirs import output_name_key
 from automated_security_helper.utils.subprocess_utils import (
     OutputPreference,
     find_executable,
@@ -597,10 +625,17 @@ def gosec_go_work(env: Mapping[str, str], target: Path) -> Dict[str, str]:
     return out
 
 
-#: The key of gosec's JSON report that maps each file whose package did not load to
-#: the errors met in it (``ReportInfo.Errors`` in gosec v2.30.0). gosec makes the map
-#: empty and fills it as it loads, so a run that loaded every package prints ``{}``.
+#: The key of gosec's JSON report that maps each file, package directory or unnamed
+#: package gosec recorded errors for to the errors met there (``ReportInfo.Errors`` in
+#: gosec v2.30.0). gosec makes the map empty and fills it as it loads and checks
+#: packages, so a run that met none prints ``{}``. A key is the part of an error's
+#: position before its first colon, or the path of the package gosec was loading when
+#: it failed as a whole, so it is not always a file and can be empty.
 GOLANG_ERRORS_KEY = "Golang errors"
+
+#: Where a scan writes the whole map, beside the SARIF report. gosec's stdout is never
+#: logged, so the map is the one record of what gosec could not load.
+GOLANG_ERRORS_FILE_NAME = "gosec.golang-errors.json"
 
 #: What a run whose packages did not load needs: named by both refusals that say so.
 LOAD_REMEDIES = (
@@ -617,39 +652,93 @@ LOAD_REMEDIES = (
 )
 
 
-def packages_not_loaded(report: Any) -> Optional[str]:
-    """The refusal for a run that left packages unloaded, read from gosec's stdout.
+#: The refusal for a report ASH cannot read as gosec's: a scan whose loading ASH cannot
+#: check is not a complete one.
+UNREADABLE_GOLANG_REPORT = (
+    "ASH could not read gosec's record of the packages it could not load (the "
+    "JSON report gosec prints on stdout), so it cannot tell whether every package "
+    "was scanned, and the scan is not treated as complete"
+)
+
+
+def golang_errors(report: Any) -> Optional[Dict[str, Any]]:
+    """gosec's ``"Golang errors"`` map, read from what it printed on stdout.
 
     ``report`` is what gosec printed on stdout: with ``-stdout=true`` and
     ``-verbose=json`` that is its report as JSON, beside the SARIF it writes to
-    ``-out``. None when its ``"Golang errors"`` map is empty, or ``null``. Anything
-    else is a refusal: a map that lists a file, counted by file, and a report ASH
-    cannot read (not text, not JSON, not an object, no such key, or a value that is not
-    a map), since a scan whose loading ASH cannot check is not a complete one. The
-    refusal names no path and quotes no error, since both come from the scanned code.
+    ``-out``. The answer is the map (each key with the errors met there), ``{}`` when
+    the map is empty or ``null``, and None for a report ASH cannot read: not text, not
+    JSON, not an object, no such key, or a value that is neither a map nor ``null``.
+    None is the caller's refusal to make (``UNREADABLE_GOLANG_REPORT``), since a scan
+    whose loading ASH cannot check is not a complete one.
     """
-    unreadable = (
-        "ASH could not read gosec's record of the packages it could not load (the "
-        "JSON report gosec prints on stdout), so it cannot tell whether every package "
-        "was scanned, and the scan is not treated as complete"
-    )
     if not isinstance(report, str):
-        return unreadable
+        return None
     try:
         parsed = json.loads(report)
     except (ValueError, RecursionError):
-        return unreadable
-    if not isinstance(parsed, dict) or GOLANG_ERRORS_KEY not in parsed:
-        return unreadable
-    errors = parsed[GOLANG_ERRORS_KEY]
-    if errors is None or errors == {}:
         return None
+    if not isinstance(parsed, dict) or GOLANG_ERRORS_KEY not in parsed:
+        return None
+    errors = parsed[GOLANG_ERRORS_KEY]
+    if errors is None:
+        return {}
     if not isinstance(errors, dict):
-        return unreadable
-    return (
-        f"gosec could not load the packages of {len(errors)} file(s), so it did not "
-        f"scan them, and the scan is not treated as complete. {LOAD_REMEDIES}"
+        return None
+    return errors
+
+
+def load_errors_refusal(count: int, map_file: Optional[Path]) -> str:
+    """The refusal for a map with ``count`` entries that count.
+
+    A key of the map is a file, a package directory or nothing (an unnamed package),
+    and what gosec recorded is an error in loading or checking it, so the message says
+    what an entry can be and does not call each a file gosec did not scan. ``map_file``
+    is where ``GosecScanner`` wrote the whole map, named so that the entries and their
+    errors can be read; it is None when the map could not be written, and the message
+    says so instead of naming a file that is not there. The message names no entry and
+    quotes no error, since both come from the scanned code.
+    """
+    noun = "entry" if count == 1 else "entries"
+    where = (
+        f"The map of every entry, with its errors, is in {map_file.as_posix()}."
+        if map_file is not None
+        else (
+            "ASH could not write that map to a file, so the entries and their "
+            "errors are not kept."
+        )
     )
+    return (
+        f"gosec recorded errors for {count} {noun} while it loaded or checked "
+        "packages, not counting files ASH wrote under its own output directory. Each "
+        "is a file, a package directory or an unnamed package, and the scan is not "
+        f"treated as complete. {where} {LOAD_REMEDIES}"
+    )
+
+
+class GolangErrorsRead(NamedTuple):
+    """What one run's ``"Golang errors"`` map came to, held while the run is graded."""
+
+    #: gosec's stdout could not be read as its report (``golang_errors`` gave None).
+    unreadable: bool
+    #: The entries that count: every one but those for a file ASH wrote under one of
+    #: its output directories inside the tree. An entry for a file the repository
+    #: committed there, and one with no name, are kept.
+    kept: Dict[str, Any]
+    #: The entries of ``_output_dirs_inside_target`` that held a key left out, each
+    #: once, in that list's order: the directories the exit 1 refusal names, as it
+    #: names those of dropped results.
+    ash_own_dirs: List[Path]
+    #: Where the whole map was written. None when it was empty or could not be written.
+    map_file: Optional[Path]
+
+
+def _at_or_below(path: Path, directory: Path) -> bool:
+    """Whether ``path`` is ``directory`` or below it, each name compared as the
+    filesystem compares it (``output_name_key``), never as raw ``Path`` equality."""
+    keys = tuple(output_name_key(part) for part in path.parts)
+    prefix = tuple(output_name_key(part) for part in directory.parts)
+    return keys[: len(prefix)] == prefix
 
 
 class GosecScannerConfigOptions(ScannerOptionsBase):
@@ -931,6 +1020,11 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
     quote_tool_stderr: ClassVar[bool] = False
     unquoted_failure_tool_name: ClassVar[Optional[str]] = "gosec"
 
+    #: What the run being graded made of gosec's "Golang errors" map. ``_graded_results``
+    #: sets it before the template grades the run, since ``_post_process_sarif`` never
+    #: sees the response, and clears it when grading ends; None between runs.
+    _golang_errors_read: Optional[GolangErrorsRead] = PrivateAttr(default=None)
+
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
             self.config = GosecScannerConfig()
@@ -982,8 +1076,8 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         """The full gosec argv; every option is one ``-flag=value`` token.
 
         ``-stdout=true`` with ``-verbose=json`` makes gosec print its report as JSON on
-        stdout as well, which ``packages_not_loaded`` reads (see "Offline" in the
-        module docstring).
+        stdout as well, which ``golang_errors`` reads (see "Offline" in the module
+        docstring).
         """
         args: List[str] = [
             self.command or "gosec",
@@ -1094,8 +1188,11 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             Path(self.results_dir).absolute().joinpath(target_type, "gosec.sarif")
         )
         results_file.parent.mkdir(exist_ok=True, parents=True)
-        # A report left by an earlier run must not be read as this run's.
+        # A report left by an earlier run must not be read as this run's. Nor must its
+        # map of load errors beside it: this run writes one only when gosec prints a map
+        # with an entry in it, and a leftover would name errors of another run.
         results_file.unlink(missing_ok=True)
+        results_file.with_name(GOLANG_ERRORS_FILE_NAME).unlink(missing_ok=True)
         final_args = self._build_arguments(target, results_file)
         self._plugin_log(
             f"Running: {' '.join(final_args)}",
@@ -1133,6 +1230,33 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         ]
         return ", ".join(f"'{directory.as_posix()}'" for directory in outermost)
 
+    def _names_this_runs_own_output(
+        self, target: Path, dropped_from: Sequence[Path]
+    ) -> bool:
+        """Whether a directory in ``dropped_from`` is this run's own output.
+
+        The output-directory classifier says which of ASH's output directories inside
+        ``target`` are this run's (``_own_output_dirs_inside``). Comparing
+        ``context.output_dir`` as given (``_output_dir_inside``) misses this run's
+        output wherever that path is not the tree's own spelling of the directory: the
+        container's host output directory, a workspace's output directory, and a link
+        or case spelling of either. A directory counts when it is at or below one of
+        this run's, each name compared as the filesystem compares it: when the output
+        directory holds a file the repository committed, the drop lists ASH's own
+        subdirectories of it (``reports`` and the like) and not the directory whole.
+
+        True when ownership cannot be read, and when ``_output_dir_inside`` is itself
+        one of the directories. Both fail toward the advice to run with
+        ``--output-dir`` outside the tree, which deletes nothing, and away from the
+        advice to remove the output, which deletes this run's reports when it is wrong.
+        """
+        own = self._own_output_dirs_inside(target)
+        if own is None or self._output_dir_inside(target) in dropped_from:
+            return True
+        return any(
+            _at_or_below(directory, mine) for directory in dropped_from for mine in own
+        )
+
     def _refuse_exit_one_with_no_findings(
         self, sarif_report: SarifReport, target: Path, dropped_from: Sequence[Path]
     ) -> None:
@@ -1144,41 +1268,53 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         run whose only results were in files ASH wrote is not taken for a clean scan.
 
         ``dropped_from`` is the directories the drop removed results from, relative to
-        ``target`` (``_drop_results_naming_dirs``). When it is empty, gosec reported
-        nothing, and the message gives the remedies for packages that did not load.
-        When it is not, every result was in a file ASH wrote under one of them: those
-        remedies cannot clear the refusal, so the message names the directories. The
-        ``--output-dir`` that gets this run's output out of the tree is advised only
-        when this run's own output directory (``_output_dir_inside``) is one of them,
-        since that is the directory it moves. When only an earlier run's directory
-        held the results, the advice is to remove that output or move it out of the
-        tree: ``--output-dir`` would change nothing there.
+        ``target`` (``_drop_results_naming_dirs``), and the directories that held an
+        entry of gosec's "Golang errors" map left out for being a file ASH wrote
+        (``_post_process_sarif``). The refusals, in this order:
+
+        * The map holds an entry that counts (``GolangErrorsRead.kept``): the count
+          refusal (``load_errors_refusal``). A load error in the tree is real, and the
+          advice about an output directory must not hide it.
+        * ``dropped_from`` is not empty: everything gosec reported is in a file ASH
+          wrote under one of those directories. The remedies for packages that did not
+          load cannot clear that, so the message names the directories. The
+          ``--output-dir`` that gets this run's output out of the tree is advised when
+          one of them is this run's own (``_names_this_runs_own_output``, which reads
+          ownership from the output-directory classifier and keeps the advice when it
+          cannot). Only when every one is shown not to be this run's is the advice to
+          remove that output or move it out of the tree, since ``--output-dir`` would
+          change nothing there.
+        * Otherwise gosec reported nothing, and the message gives the remedies for
+          packages that did not load.
         """
         if self.exit_code != 1:
             return
         if any(run.results for run in sarif_report.runs or []):
             return
+        read = getattr(self, "_golang_errors_read", None)
+        if read is not None and read.kept:
+            raise ScannerError(load_errors_refusal(len(read.kept), read.map_file))
         if dropped_from:
             named = self._named_output_dirs(dropped_from)
-            if self._output_dir_inside(target) in dropped_from:
+            if self._names_this_runs_own_output(target, dropped_from):
                 raise ScannerError(
-                    "gosec exited 1, and every result it reported is in a file ASH "
-                    "wrote under its own output directory inside the scanned tree "
-                    f"({named}). ASH drops those results, and gosec exits 1 for a "
-                    "processing error as well as for a finding, so with no result "
-                    "left in the tree its exit 1 cannot be read and the scan is not "
-                    "treated as clean. Run ASH with --output-dir set to a directory "
-                    "outside the scanned tree, and remove the output an earlier run "
-                    "left in the tree."
+                    "gosec exited 1, and every result and every load error it "
+                    "reported is in a file ASH wrote under its own output directory "
+                    f"inside the scanned tree ({named}). ASH leaves those out, and "
+                    "gosec exits 1 for a processing error as well as for a finding, "
+                    "so with nothing left in the tree its exit 1 cannot be read and "
+                    "the scan is not treated as clean. Run ASH with --output-dir set "
+                    "to a directory outside the scanned tree, and remove the output "
+                    "an earlier run left in the tree."
                 )
             raise ScannerError(
-                "gosec exited 1, and every result it reported is in a file an "
-                f"earlier ASH run wrote under {named}, inside the scanned tree. ASH "
-                "drops those results, and gosec exits 1 for a processing error as "
-                "well as for a finding, so with no result left in the tree its exit "
-                "1 cannot be read and the scan is not treated as clean. Remove the "
-                "output an earlier run left in the tree, or move it out of the "
-                "scanned tree."
+                "gosec exited 1, and every result and every load error it reported "
+                f"is in a file an earlier ASH run wrote under {named}, inside the "
+                "scanned tree. ASH leaves those out, and gosec exits 1 for a "
+                "processing error as well as for a finding, so with nothing left in "
+                "the tree its exit 1 cannot be read and the scan is not treated as "
+                "clean. Remove the output an earlier run left in the tree, or move "
+                "it out of the scanned tree."
             )
         raise ScannerError(
             "gosec exited 1 but reported no findings in the scanned tree: it exits 1 "
@@ -1200,9 +1336,10 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         """Run gosec with its stdout handed back to ASH, not written to a log.
 
         gosec prints its JSON report there (``-stdout=true -verbose=json``), and
-        ``_graded_results`` reads the packages that did not load from it. The report
-        quotes source, so it is never written to the stdout log, and the stdout
-        preference the caller passed is not used.
+        ``_graded_results`` reads its "Golang errors" map from it and writes the map
+        to ``gosec.golang-errors.json``. The report quotes source, so it is never
+        written to the stdout log, and the stdout preference the caller passed is not
+        used.
         """
         return super()._run_subprocess(
             command,
@@ -1214,6 +1351,97 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             timeout=timeout,
         )
 
+    def _write_golang_errors(
+        self, errors: Dict[str, Any], results_file: Path
+    ) -> Optional[Path]:
+        """Write ``errors``, the map and nothing else of gosec's report, beside the SARIF.
+
+        The file is ``gosec.golang-errors.json`` in ``results_file``'s directory, and
+        the one record of the paths and errors, which come from the scanned code and
+        are kept out of the logs, the output and the failure text. It is written
+        through ``open_for_write_bytes``, as the scanner's other files under the
+        output directory are. The file, or None when it could not be written: the
+        refusal then says so and does not name a file that is not there.
+        """
+        map_file = results_file.with_name(GOLANG_ERRORS_FILE_NAME)
+        text = json.dumps(errors, indent=2, sort_keys=True) + "\n"
+        try:
+            with open_for_write_bytes(map_file) as handle:
+                handle.write(text.encode("utf-8"))
+        except OSError as unwritten:
+            # Only the error's type: its text can quote a path.
+            self._plugin_log(
+                "The map of gosec's load errors could not be written "
+                f"({type(unwritten).__name__}).",
+                level=logging.DEBUG,
+            )
+            return None
+        return map_file
+
+    def _split_golang_errors(
+        self, errors: Dict[str, Any], target: Path
+    ) -> Tuple[Dict[str, Any], List[Path]]:
+        """The entries of ``errors`` that count, and the directories of those left out.
+
+        An entry is left out when its key is a file ASH wrote under one of its output
+        directories inside ``target`` (``_output_dirs_inside_target``). Such a file
+        fails to load by construction: the archive converter writes the Go files of an
+        archive there and never a go.mod, and an earlier run's ``.ash/ash_output``
+        holds copies of them. The key is placed as the drop places a result's URI,
+        joined to ``target`` and normalized without resolving links, and compared with
+        the same roots; a file the repository committed there stays
+        (``_committed_file_test``), as a result in it does. The empty key names nothing
+        and cannot be placed, so it stays too.
+
+        The second answer is the entries of ``_output_dirs_inside_target`` that held a
+        key left out, each once, in that list's order, as ``_drop_results_naming_dirs``
+        answers for the results it drops.
+        """
+        outputs_inside = self._output_dirs_inside_target(target)
+        if not outputs_inside:
+            return dict(errors), []
+        target_abs = Path(target).absolute()
+        roots = [
+            Path(os.path.normpath(target_abs / inside)) for inside in outputs_inside
+        ]
+        committed = self._committed_file_test()
+        kept: Dict[str, Any] = {}
+        held: Set[int] = set()
+        for key, entries in errors.items():
+            if key:
+                path = Path(os.path.normpath(target_abs / key))
+                under = [
+                    index
+                    for index, root in enumerate(roots)
+                    if path.is_relative_to(root)
+                ]
+                if under and not committed(path):
+                    held.update(under)
+                    continue
+            kept[key] = entries
+        return kept, [outputs_inside[index] for index in sorted(held)]
+
+    def _read_golang_errors(
+        self, stdout: Any, results_file: Path, target: Path
+    ) -> GolangErrorsRead:
+        """What gosec's "Golang errors" map, read from ``stdout``, comes to.
+
+        A map with an entry is written whole to ``gosec.golang-errors.json`` beside
+        ``results_file`` (``_write_golang_errors``) before the run is graded, so the
+        record exists whichever refusal fires. Its entries are then split into those
+        that count and those for files ASH wrote (``_split_golang_errors``). An empty
+        map writes no file, and an unreadable report (``golang_errors`` gave None) is
+        for the caller to refuse.
+        """
+        errors = golang_errors(stdout)
+        if errors is None:
+            return GolangErrorsRead(True, {}, [], None)
+        if not errors:
+            return GolangErrorsRead(False, {}, [], None)
+        map_file = self._write_golang_errors(errors, results_file)
+        kept, ash_own_dirs = self._split_golang_errors(errors, target)
+        return GolangErrorsRead(False, kept, ash_own_dirs, map_file)
+
     def _graded_results(
         self,
         response: Any,
@@ -1222,20 +1450,34 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         target: Path,
         effective_timeout: float | None,
     ) -> Any | SarifReport:
-        """Grade the run as the template does, then refuse one that left packages out.
+        """Grade the run as the template does, then refuse one whose load errors count.
 
-        The template grades first, so a run it refuses (an exit code other than 0 or 1,
-        no report, an exit 1 with no finding) keeps its own message. A run it accepts
-        is refused when gosec's JSON report (the response's ``stdout``) lists a file
-        whose package did not load, or cannot be read (``packages_not_loaded``).
+        gosec's JSON report is the response's ``stdout``, and its "Golang errors" map
+        is read before the template grades the run (``_read_golang_errors``): the map
+        file is then written whichever refusal fires, and ``_post_process_sarif``, which
+        never sees the response, can read which entries were for files ASH wrote.
+
+        The template grades first for what it refuses (an exit code other than 0 or 1,
+        no report, an exit 1 with no finding left), and keeps its own message for those.
+        A run it accepts is refused when the map has an entry that counts
+        (``load_errors_refusal``) or the report cannot be read
+        (``UNREADABLE_GOLANG_REPORT``).
         """
-        graded = super()._graded_results(
-            response, results_file, final_args, target, effective_timeout
-        )
         stdout = response.get("stdout") if isinstance(response, dict) else None
-        refusal = packages_not_loaded(stdout)
-        if refusal is not None:
-            raise ScannerError(refusal)
+        read = self._read_golang_errors(stdout, results_file, target)
+        self._golang_errors_read = read
+        try:
+            graded = super()._graded_results(
+                response, results_file, final_args, target, effective_timeout
+            )
+        finally:
+            # Nothing of this run is left for the next one, or for a call that never
+            # came through here, to read.
+            self._golang_errors_read = None
+        if read.unreadable:
+            raise ScannerError(UNREADABLE_GOLANG_REPORT)
+        if read.kept:
+            raise ScannerError(load_errors_refusal(len(read.kept), read.map_file))
         return graded
 
     def _process_command_response(self, response: Dict[str, Any]) -> None:
@@ -1254,6 +1496,28 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             }
         )
 
+    def _with_dirs_of_left_out_errors(
+        self, dropped_from: Sequence[Path], target: Path
+    ) -> List[Path]:
+        """``dropped_from`` and the directories that held an entry of the map left out.
+
+        Both are entries of ``_output_dirs_inside_target``, so the answer keeps that
+        list's order and names each directory once. The directories of an entry left
+        out for being a file ASH wrote (``_split_golang_errors``) join those of the
+        results the drop removed, so an exit 1 that only files ASH wrote explain gets
+        the same refusal, with the same way out. ``_graded_results`` sets the record
+        this reads; a call that did not come through it has none, and nothing joins.
+        """
+        read = getattr(self, "_golang_errors_read", None)
+        if read is None or not read.ash_own_dirs:
+            return list(dropped_from)
+        wanted = [*dropped_from, *read.ash_own_dirs]
+        merged: List[Path] = []
+        for directory in [*self._output_dirs_inside_target(target), *wanted]:
+            if directory in wanted and directory not in merged:
+                merged.append(directory)
+        return merged
+
     def _post_process_sarif(
         self,
         sarif_report: SarifReport,
@@ -1264,11 +1528,13 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
 
         The exit 1 check reads what the drop leaves, so a run whose only results were
         in files ASH wrote is not taken for a clean scan. The directories the drop
-        removed results from are passed to it, so that run is refused with the way out
-        of it for the directory that held them, and not with the advice for a run
-        that reported nothing.
+        removed results from are passed to it, with those that held an entry of gosec's
+        "Golang errors" map left out for being a file ASH wrote, so that run is refused
+        with the way out of it for the directory that held them, and not with the
+        advice for a run that reported nothing.
         """
         dropped_from = self._drop_results_naming_dirs(sarif_report, target)
+        dropped_from = self._with_dirs_of_left_out_errors(dropped_from, target)
         self._refuse_exit_one_with_no_findings(sarif_report, target, dropped_from)
         rule_severities = _rule_severities(sarif_report)
         for result in sarif_report.get_all_results():

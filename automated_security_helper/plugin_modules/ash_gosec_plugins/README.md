@@ -33,11 +33,14 @@ run does not use that cache, because by default it is passed no Go environment
 variable and does not see your home directory) or in a `vendor/`
 directory (`go mod vendor`); ASH runs neither. A scan in which any package fails to
 load fails, with a message that names both, instead of passing as clean, even when
-gosec reports findings in the packages that did load. `go env -w` settings are not
-read, so a `GOMODCACHE` or `GOPATH` set only that way has to be set in the
-environment, and a `go` line newer than the installed Go needs that Go installed. A
-`go.work` in a directory above the scanned tree is not used: when the tree has no
-`go.work` of its own, ASH runs the `go` command with `GOWORK=off`.
+gosec reports findings in the packages that did load. A package that fails to load in
+a file ASH itself wrote under an output directory inside the scanned tree does not
+fail the scan, and gosec's map of the errors it recorded is written to
+`gosec.golang-errors.json` beside the report, which the message names. `go env -w`
+settings are not read, so a `GOMODCACHE` or `GOPATH` set only that way has to be set
+in the environment, and a `go` line newer than the installed Go needs that Go
+installed. A `go.work` in a directory above the scanned tree is not used: when the
+tree has no `go.work` of its own, ASH runs the `go` command with `GOWORK=off`.
 
 ## Configuration
 
