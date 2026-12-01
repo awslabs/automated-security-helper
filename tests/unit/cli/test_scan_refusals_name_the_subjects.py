@@ -5,7 +5,9 @@ prints a deprecation line of its own, and one that says "via --source-dir" or "'
 merge'" names spellings that are deprecated. The endings pinned here name what
 replaces them:
 
-* a workspace option given with no workspace file says to run ``ash scan workspace``;
+* a workspace option given with no workspace file says to run ``ash scan workspace``,
+  and the deprecation line printed before the refusal names that subject too, not the
+  directory subject, whose ``ash scan fs`` has none of these options;
 * ``auto`` with no workspace file in the directory, or with more than one, says to name
   one with ``ash scan workspace <file>`` and, for the empty directory, to scan a single
   directory with ``ash scan fs <path>``;
@@ -102,6 +104,63 @@ def test_a_workspace_option_with_no_file_says_to_run_the_workspace_subject(args)
     assert "`ash scan workspace <file>`" in text, text
     assert "`ash scan workspace auto`" in text, text
     _names_no_legacy_spelling(text)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["scan", "--dry-run"], id="scan-dry-run"),
+        pytest.param(["--dry-run"], id="bare-dry-run"),
+        pytest.param(
+            ["scan", "--allow-missing-projects"], id="scan-allow-missing-projects"
+        ),
+        pytest.param(
+            ["scan", "--workspace-config", "policy.yaml"], id="scan-workspace-config"
+        ),
+        pytest.param(
+            ["scan", "--allow-missing-projects", "--workspace-config", "policy.yaml"],
+            id="scan-two-workspace-options",
+        ),
+    ],
+)
+def test_the_line_before_the_refusal_names_the_subject_the_refusal_names(args):
+    """The line printed first names ``ash scan workspace``, as the refusal does.
+
+    ``ash scan fs`` takes none of the three options, so the line that said to use it
+    sent the reader to "No such option".
+    """
+    result = _invoke(args)
+
+    text = _one_line(result.output)
+    assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR, result.output
+    assert (
+        "Deprecated: A workspace scan without the `workspace` subject is deprecated "
+        "and will be removed in ASH v4.0. Use `ash scan workspace <file>`." in text
+    ), text
+    assert text.count("Deprecated:") == 1, text
+    assert "`ash scan fs <path>`" not in text, text
+
+
+@pytest.mark.parametrize(
+    ("args", "sentence"),
+    [
+        pytest.param(
+            ["scan", "--dry-run"],
+            "--dry-run only applies in workspace mode",
+            id="one-option",
+        ),
+        pytest.param(
+            ["scan", "--allow-missing-projects", "--workspace-config", "policy.yaml"],
+            "--allow-missing-projects and --workspace-config only apply in workspace "
+            "mode",
+            id="two-options",
+        ),
+    ],
+)
+def test_the_refusal_agrees_in_number_with_the_options_it_names(args, sentence):
+    text = _one_line(_invoke(args).output)
+
+    assert sentence in text, text
 
 
 def test_auto_with_no_workspace_file_names_the_subject_and_fs(tmp_path):

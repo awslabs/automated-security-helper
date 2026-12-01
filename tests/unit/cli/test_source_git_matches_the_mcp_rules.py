@@ -3,20 +3,22 @@
 
 """``ash scan --source-git`` takes a remote repository on the MCP tool's rules.
 
-The MCP ``set_source_git`` tool's request rules are the contract: the CLI runs
-the same function (``source_delivery.validated_remote_clone_request``), and the
-rows below hold the two surfaces together. Every request goes to both, with the
-operator's host allowlist opened wide for the tool (the allowlist is the one rule
-that differs: the MCP server acts for a remote client, so its operator lists the
-hosts; on the command line the person typing the URL is the operator). A request
-one refuses, the other refuses with the same ``error_type``; one the tool
-accepts, the CLI accepts. No git runs and no host is contacted: the clone itself
-is replaced by a fake at the one seam each surface has.
+The MCP ``set_source_git`` tool's request rules are the contract: the tool runs
+them one by one, the CLI runs them through one function
+(``source_delivery.validated_remote_clone_request``), and the rows below hold the
+two surfaces together. Every request goes to both, with the operator's host
+allowlist opened wide for the tool (the allowlist is the one rule that differs:
+the MCP server acts for a remote client, so its operator lists the hosts; on the
+command line the person typing the URL is the operator). A request one refuses,
+the other refuses with the same ``error_type``; one the tool accepts, the CLI
+accepts. No git runs and no host is contacted: the clone itself is replaced by a
+fake at the one seam each surface has.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -155,6 +157,12 @@ class TestTheCloneIsGitInTheSameEnvironment:
         assert seen["env"]["HOME"] == str(tmp_path / "home")
         assert seen["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
         assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        # The clone's ssh is the delivery's own, which reads no identity file, no
+        # agent and no configuration file: what the help of --source-git says of the
+        # operator's credentials is this command, not the operator's ssh.
+        ssh = seen["env"]["GIT_SSH_COMMAND"]
+        assert ssh == source_delivery._GIT_SSH_COMMAND
+        assert "IdentityFile=none" in ssh and "IdentityAgent=none" in ssh
 
     def test_a_refused_request_runs_nothing(self, tmp_path):
         with patch.object(source_delivery, "_clone") as clone:
@@ -188,6 +196,21 @@ def _scan_fs(tmp_path, values: dict, *options: str, clone=None):
     ):
         result = CliRunner().invoke(app, arguments)
     return result, cloned, run
+
+
+#: The side borders of the panels that hold the options in ``--help``, and the
+#: styling a console forced to a terminal writes. Both stand inside a help that
+#: wraps onto several lines, so a phrase of it is looked for with them cut out.
+_PANEL_BORDER = re.compile(r"[│|]")
+_ANSI_STYLE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _printed_help(*words: str) -> str:
+    """What ``ash <words> --help`` prints, on one line and without panel borders."""
+    result = CliRunner().invoke(app, [*words, "--help"], prog_name="ash")
+    assert result.exit_code == 0, result.output
+    plain = _PANEL_BORDER.sub(" ", _ANSI_STYLE.sub("", result.output))
+    return " ".join(plain.split())
 
 
 class TestTheCommandLine:
@@ -231,6 +254,109 @@ class TestTheCommandLine:
         result = _scan("--source-git", URL, *other)
         assert result.exit_code == ASH_EXIT_USAGE_ERROR
         assert other[0] in result.output
+
+    @pytest.mark.parametrize(
+        ("other", "flag"),
+        [
+            pytest.param(("--staged",), "--staged", id="staged"),
+            pytest.param(
+                ("--changed-files-only", "--mode", "container"),
+                "--changed-files-only",
+                id="changed-files-only",
+            ),
+        ],
+    )
+    def test_the_conflict_is_named_before_the_mode_checks_of_the_option(
+        self, other, flag, tmp_path, monkeypatch
+    ):
+        # Each of these is also refused by a check of its own mode: --staged outside
+        # --mode precommit, --changed-files-only with --mode container. The advice
+        # of either check (give the mode it wants) leads back to the refusal here,
+        # so the conflict is what the operator is told first.
+        for name in ("ASH_STAGED", "ASH_CHANGED_FILES_ONLY"):
+            monkeypatch.delenv(name, raising=False)
+
+        result, clone, run = _scan_fs(tmp_path, {}, "--source-git", URL, *other)
+
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        assert f"--source-git cannot be combined with {flag}" in result.output
+        assert clone.call_count == 0
+        assert run.call_count == 0
+
+    @pytest.mark.parametrize(
+        ("variable", "flag"),
+        [
+            pytest.param(
+                "ASH_CHANGED_FILES_ONLY",
+                "--changed-files-only",
+                id="changed-files-only",
+            ),
+            pytest.param("ASH_STAGED", "--staged", id="staged"),
+        ],
+    )
+    def test_a_flag_that_a_variable_set_is_named_by_the_variable(
+        self, variable, flag, tmp_path, monkeypatch
+    ):
+        # A pull request job exports ASH_CHANGED_FILES_ONLY and the operator never
+        # typed the flag, so the refusal names what set it, as the image refusals
+        # do, and says what to unset.
+        for name in ("ASH_STAGED", "ASH_CHANGED_FILES_ONLY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(variable, "true")
+
+        result, clone, run = _scan_fs(tmp_path, {}, "--source-git", URL)
+
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        text = " ".join(result.output.split())
+        assert (
+            f"{variable} is set, and --source-git cannot be combined with {flag}"
+            in text
+        ), text
+        assert f"Unset {variable} to scan the repository on its own." in text, text
+        assert clone.call_count == 0
+        assert run.call_count == 0
+
+    def test_a_flag_typed_beside_its_variable_is_named_as_typed(
+        self, tmp_path, monkeypatch
+    ):
+        # The control for the row above: the variable is named for what it set, and
+        # a flag on the command line wins over it, so it is named as typed.
+        monkeypatch.delenv("ASH_STAGED", raising=False)
+        monkeypatch.setenv("ASH_CHANGED_FILES_ONLY", "true")
+
+        result, clone, run = _scan_fs(
+            tmp_path, {}, "--source-git", URL, "--changed-files-only"
+        )
+
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        text = " ".join(result.output.split())
+        assert "--source-git cannot be combined with --changed-files-only" in text, text
+        assert "ASH_CHANGED_FILES_ONLY is set" not in text, text
+        assert clone.call_count == 0
+        assert run.call_count == 0
+
+    def test_a_workspace_file_that_a_variable_names_is_named_by_the_variable(
+        self, tmp_path, monkeypatch
+    ):
+        # `ash scan` with no subject still has the --workspace option, and
+        # ASH_WORKSPACE fills it; `ash scan fs` has neither.
+        monkeypatch.setenv("ASH_WORKSPACE", str(tmp_path / "dev.code-workspace"))
+        with (
+            patch(
+                "automated_security_helper.cli.mcp.source_delivery.clone_remote_source"
+            ) as clone,
+            patch("automated_security_helper.cli.scan.run_ash_scan") as run,
+        ):
+            result = CliRunner().invoke(app, ["scan", "--source-git", URL])
+
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        text = " ".join(result.output.split())
+        assert (
+            "ASH_WORKSPACE is set, and --source-git cannot be combined with --workspace"
+            in text
+        ), text
+        assert clone.call_count == 0
+        assert run.call_count == 0
 
     @pytest.mark.parametrize(
         ("values", "options"),
@@ -421,6 +547,45 @@ class TestTheCommandLine:
         assert "--source-git: could not remove all of the temporary clone" in output
         assert f"delete this directory by hand: {root}" in output
 
+    def test_a_clone_whose_removal_raises_is_named_and_the_exit_code_stays(
+        self, tmp_path, monkeypatch
+    ):
+        """A removal that raises is answered like one that could not finish.
+
+        ``_remove_tree`` suppresses ``OSError`` around ``shutil.rmtree`` and nothing
+        else, so any other error leaves it, and the command runs it from the click
+        context's close callback: the error replaced the scan's exit code with a
+        traceback and exit 1, and the operator was not told where the clone stayed.
+        The double raises ``RecursionError``, an error that is not an ``OSError``.
+        """
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        roots = []
+
+        def fake_clone(url, ref, *, depth, destination):
+            roots.append(Path(destination))
+            source = Path(destination) / "source"
+            source.mkdir()
+            return source
+
+        with (
+            patch(
+                "automated_security_helper.cli.mcp.source_delivery.clone_remote_source",
+                side_effect=fake_clone,
+            ),
+            patch(
+                "automated_security_helper.cli.mcp.source_delivery._remove_tree",
+                side_effect=RecursionError("maximum recursion depth exceeded"),
+            ),
+            patch("automated_security_helper.cli.scan.run_ash_scan"),
+        ):
+            result = _scan("--source-git", URL)
+
+        assert result.exit_code == 0, result.output
+        (root,) = roots
+        output = result.output
+        assert "--source-git: could not remove all of the temporary clone" in output
+        assert f"delete this directory by hand: {root}" in output
+
     def test_a_clone_git_refused_exits_one_and_leaves_nothing(self):
         from automated_security_helper.cli.mcp.source_delivery import (
             GitCommandError,
@@ -445,3 +610,38 @@ class TestTheCommandLine:
         assert "no such repo" in result.output
         assert run.call_count == 0
         assert roots and not roots[0].exists()
+
+    def test_the_request_is_checked_once_by_the_command(self, tmp_path):
+        # The command settles the request before anything is made, with the depth
+        # the clone will use. The clone (``clone_remote_source``, replaced here) is the
+        # one other place that applies the rules, and it is not a second check made by
+        # the command: a request already refused never reaches it.
+        def fake_clone(url, ref, *, depth, destination):
+            source = Path(destination) / "source"
+            source.mkdir()
+            return source
+
+        with patch.object(
+            source_delivery,
+            "validated_remote_clone_request",
+            wraps=validated_remote_clone_request,
+        ) as checked:
+            result, _clone, _run = _scan_fs(
+                tmp_path, {}, "--source-git", URL, "--git-ref", "v1", clone=fake_clone
+            )
+
+        assert result.exit_code == 0, result.output
+        checked.assert_called_once_with(URL, "v1", 1)
+
+    def test_the_help_does_not_promise_a_key_ssh_finds(self):
+        # git runs with an ssh command that reads no identity file, no agent and no
+        # configuration file (the environment row above), so a repository cannot be
+        # read "by a key a non-interactive ssh finds", which the help used to say.
+        text = _printed_help("scan", "fs")
+
+        assert "a key a non-interactive ssh finds" not in text, text
+        assert (
+            "no ssh key, ssh agent, credential helper, proxy, or ssh or git "
+            "configuration of yours reaches it" in text
+        ), text
+        assert "an ssh host must be in the system-wide known-hosts file" in text, text
