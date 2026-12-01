@@ -901,9 +901,10 @@ def test_a_re_scan_report_nested_deeper_than_the_decoder_reads_fails_the_scan(
 def test_a_re_scan_report_whose_runs_is_not_a_list_fails_the_scan(
     tmp_path, monkeypatch, text
 ):
-    """The merge read it as a report with no run to take a finding from."""
+    """The merge read it as a report with no run to take a finding from. It is not a
+    report with no run: the template refuses the same document as not SARIF."""
     scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
-    with pytest.raises(ScannerError, match="no SARIF run"):
+    with pytest.raises(ScannerError, match="is not SARIF ASH can read"):
         _add_back(scanner, source, _report(), tmp_path)
 
 
@@ -928,16 +929,19 @@ def test_a_re_scan_report_with_a_run_the_merge_cannot_read_fails_the_scan(
     """The merge skipped such a run with nothing said, so the findings the ignore file
     hides went unreported."""
     scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
-    with pytest.raises(ScannerError, match="holds a run"):
+    with pytest.raises(ScannerError, match="is not SARIF ASH can read"):
         _add_back(scanner, source, _report(), tmp_path)
+
+
+_A_TOOL = '"tool": {"driver": {"name": "gitleaks"}}'
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        '{"runs": [{"tool": {}}]}',
-        '{"runs": [{"results": null}]}',
-        '{"runs": [{"results": []}]}',
+        '{"runs": [{' + _A_TOOL + "}]}",
+        '{"runs": [{' + _A_TOOL + ', "results": null}]}',
+        '{"runs": [{' + _A_TOOL + ', "results": []}]}',
     ],
     ids=["no_results", "results_null", "results_an_empty_list"],
 )
@@ -946,6 +950,21 @@ def test_a_re_scan_report_with_a_run_that_found_nothing_adds_nothing(
 ):
     scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
     assert _add_back(scanner, source, _report(), tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"runs": [{"results": []}]}', '{"runs": [{"tool": {}, "results": []}]}'],
+    ids=["no_tool", "no_driver"],
+)
+def test_a_re_scan_report_with_a_run_that_names_no_tool_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """gitleaks writes its tool into every run. The template refuses a run without one,
+    and the re-scan read it as a run that found nothing."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="is not SARIF ASH can read"):
+        _add_back(scanner, source, _report(), tmp_path)
 
 
 # --------------------------------------------------------------------------- #

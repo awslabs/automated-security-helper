@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from automated_security_helper.base import scanner_plugin
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.default_config import get_default_config
@@ -901,7 +902,10 @@ def test_hadolint_still_fails_the_scan_when_a_run_did_not_complete(
 def test_the_control_hadolint_without_the_step_loses_the_chunk(hadolint, monkeypatch):
     """With the model alone the line-0 region costs the chunk its finding and its
     Dockerfile is not evaluated; the other chunk's finding is all that is left."""
-    monkeypatch.setattr(hs, "ingest_sarif", _strict)
+    # The step is the template's shared reader, which hadolint calls; a build that
+    # still read the report in hadolint's own module is held to the same control.
+    monkeypatch.setattr(scanner_plugin, "ingest_sarif", _strict)
+    monkeypatch.setattr(hs, "ingest_sarif", _strict, raising=False)
 
     report = _hadolint_scan(
         hadolint,

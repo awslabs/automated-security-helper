@@ -606,9 +606,9 @@ _RESCAN_UNREADABLE = (
 )
 
 
-def _rescan(work: Path, text: Optional[bytes]) -> Any:
-    """What the re-scan reader gives for a report file holding *text*, or for a re-scan
-    that leaves no report when *text* is None."""
+def _rescan_by(work: Path, text: Optional[bytes]) -> tuple[Any, Any]:
+    """The scanner and what its re-scan reader gives for a report file holding *text*,
+    or for a re-scan that leaves no report when *text* is None."""
     module = importlib.import_module(f"{BUILTIN}.gitleaks_scanner")
     scanner = module.GitleaksScanner(
         context=_context(work), config=module.GitleaksScannerConfig()
@@ -624,7 +624,14 @@ def _rescan(work: Path, text: Optional[bytes]) -> Any:
 
     command = ["gitleaks", "dir", f"--report-path={report.as_posix()}", "."]
     with patch.object(scanner, "_run_subprocess", side_effect=run):
-        return scanner._run_rescan(command, work, ".", report, rescan_dir, None)
+        data = scanner._run_rescan(command, work, ".", report, rescan_dir, None)
+    return scanner, data
+
+
+def _rescan(work: Path, text: Optional[bytes]) -> Any:
+    """What the re-scan reader gives for a report file holding *text*, or for a re-scan
+    that leaves no report when *text* is None."""
+    return _rescan_by(work, text)[1]
 
 
 def test_a_rescan_report_with_results_is_read_whole(work: Callable[[], Path]) -> None:
@@ -636,41 +643,21 @@ def test_a_rescan_report_with_results_is_read_whole(work: Callable[[], Path]) ->
     assert data["runs"][0]["results"]
 
 
-@pytest.mark.parametrize("text", [b"", b" \n\t "], ids=["empty", "blank"])
+@pytest.mark.parametrize(
+    "text", [b"", b" \n\t ", b"null"], ids=["empty", "blank", "null"]
+)
 def test_an_empty_rescan_report_is_refused_and_says_so(
     text: bytes, work: Callable[[], Path]
 ) -> None:
-    with pytest.raises(ScannerError, match="empty report"):
+    """``null`` holds nothing, as the template reads a file of it."""
+    with pytest.raises(ScannerError, match="empty report") as refusal:
         _rescan(work(), text)
 
+    assert refusal.value.reason is not None
+    assert refusal.value.reason.code == ReasonCode.RESULTS_EMPTY
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        b"{}",
-        b'{"runs": []}',
-        b'{"runs": null}',
-        b"[]",
-        b'"x"',
-        b"5",
-        b"null",
-        b'{"runs": "x"}',
-        b'{"runs": 1}',
-        b'{"runs": {"a": 1}}',
-    ],
-    ids=[
-        "object",
-        "no-runs",
-        "runs-null",
-        "list",
-        "text",
-        "number",
-        "null",
-        "runs-text",
-        "runs-number",
-        "runs-object",
-    ],
-)
+
+@pytest.mark.parametrize("text", [b"{}", b'{"runs": []}'], ids=["object", "no-runs"])
 def test_a_rescan_report_with_no_run_is_refused_and_says_so(
     text: bytes, work: Callable[[], Path]
 ) -> None:
@@ -679,6 +666,40 @@ def test_a_rescan_report_with_no_run_is_refused_and_says_so(
 
     assert refusal.value.reason is not None
     assert refusal.value.reason.code == ReasonCode.RESULTS_NO_RUN
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"[]",
+        b'"x"',
+        b"5",
+        b'{"runs": null}',
+        b'{"runs": "x"}',
+        b'{"runs": 1}',
+        b'{"runs": {"a": 1}}',
+    ],
+    ids=[
+        "list",
+        "text",
+        "number",
+        "runs-null",
+        "runs-text",
+        "runs-number",
+        "runs-object",
+    ],
+)
+def test_a_rescan_report_that_is_not_a_sarif_log_is_refused_and_says_so(
+    text: bytes, work: Callable[[], Path]
+) -> None:
+    """The template says ``results_unreadable`` for each. These were reports with no
+    run here, so the same bytes had two reasons."""
+    with pytest.raises(ScannerError, match="is not SARIF ASH can read") as refusal:
+        _rescan(work(), text)
+
+    assert refusal.value.reason == FailureReason(
+        ReasonCode.RESULTS_UNREADABLE, _RESCAN_UNREADABLE
+    )
 
 
 def test_a_rescan_report_that_is_not_json_is_refused_and_quotes_nothing(
@@ -693,16 +714,41 @@ def test_a_rescan_report_that_is_not_json_is_refused_and_quotes_nothing(
     )
 
 
-def test_a_rescan_report_that_is_not_utf8_is_refused_and_quotes_nothing(
+def test_a_rescan_report_that_is_not_utf8_is_read_and_the_repair_is_noted(
     work: Callable[[], Path],
 ) -> None:
-    with pytest.raises(ScannerError, match="is not UTF-8 text") as refusal:
-        _rescan(work(), b'{"runs": [{"x": "' + BAD.encode("utf-8") + b'\x80"}]}')
+    """The template reads such a file, as the tool meant it, and notes that it did. The
+    re-scan refused it, so the one finding that report held was lost for bytes ASH
+    reads in every other report."""
+    report = {
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": {"name": "gitleaks"}},
+                "properties": {"note": "@@BAD@@"},
+                "results": [],
+            }
+        ],
+    }
+    document = json.dumps(report).encode("utf-8").replace(b"@@BAD@@", b"\x80")
 
-    assert BAD not in str(refusal.value)
-    assert refusal.value.reason == FailureReason(
-        ReasonCode.RESULTS_UNREADABLE, _RESCAN_UNREADABLE
-    )
+    scanner, data = _rescan_by(work(), document)
+
+    assert data["runs"][0]["results"] == []
+    noted = scanner.output_ingest_record
+    assert noted is not None
+    assert [change["code"] for change in noted["changes"]] == ["bytes_not_utf8"]
+
+
+def test_a_rescan_report_that_begins_with_a_byte_order_mark_is_read(
+    work: Callable[[], Path],
+) -> None:
+    """json refuses the mark, so a report the template reads was ``not valid JSON``."""
+    text = _GITLEAKS_SARIF.read_bytes()
+
+    data = _rescan(work(), b"\xef\xbb\xbf" + text)
+
+    assert data == json.loads(text)
 
 
 def test_a_rescan_report_nested_deeper_than_the_decoder_reads_is_not_called_invalid(
@@ -718,23 +764,24 @@ def test_a_rescan_report_nested_deeper_than_the_decoder_reads_is_not_called_inva
     )
 
 
-_NOT_AN_OBJECT = "holds a run that is not an object"
-_RESULTS_NOT_A_LIST = "holds a run whose results are not a list"
+_A_TOOL = '"tool": {"driver": {"name": "gitleaks"}}'
 
 
 @pytest.mark.parametrize(
-    ("text", "problem"),
+    "text",
     [
-        (b'{"runs": [1]}', _NOT_AN_OBJECT),
-        (b'{"runs": ["x"]}', _NOT_AN_OBJECT),
-        (b'{"runs": [null]}', _NOT_AN_OBJECT),
-        (b'{"runs": [[]]}', _NOT_AN_OBJECT),
-        (b'{"runs": [{"results": []}, 1]}', _NOT_AN_OBJECT),
-        (b'{"runs": [{"results": 5}]}', _RESULTS_NOT_A_LIST),
-        (b'{"runs": [{"results": "x"}]}', _RESULTS_NOT_A_LIST),
-        (b'{"runs": [{"results": {}}]}', _RESULTS_NOT_A_LIST),
-        (b'{"runs": [{"results": false}]}', _RESULTS_NOT_A_LIST),
-        (b'{"runs": [{"results": []}, {"results": 5}]}', _RESULTS_NOT_A_LIST),
+        b'{"runs": [1]}',
+        b'{"runs": ["x"]}',
+        b'{"runs": [null]}',
+        b'{"runs": [[]]}',
+        b'{"runs": [{"results": []}, 1]}',
+        b'{"runs": [{"results": 5}]}',
+        b'{"runs": [{"results": "x"}]}',
+        b'{"runs": [{"results": {}}]}',
+        b'{"runs": [{"results": false}]}',
+        b'{"runs": [{"results": []}, {"results": 5}]}',
+        ('{"runs": [{' + _A_TOOL + ', "results": 5}]}').encode(),
+        ('{"runs": [{' + _A_TOOL + ', "results": {}}]}').encode(),
     ],
     ids=[
         "run-number",
@@ -747,14 +794,17 @@ _RESULTS_NOT_A_LIST = "holds a run whose results are not a list"
         "results-empty-object",
         "results-false",
         "results-number-after-a-run",
+        "results-number-in-a-run-with-a-tool",
+        "results-empty-object-in-a-run-with-a-tool",
     ],
 )
 def test_a_rescan_report_with_a_run_the_merge_cannot_read_is_refused_and_says_so(
-    text: bytes, problem: str, work: Callable[[], Path]
+    text: bytes, work: Callable[[], Path]
 ) -> None:
     """The merge skipped such a run with nothing said, so the findings the ignore file
-    hides went unreported and the row graded on the first run's alone."""
-    with pytest.raises(ScannerError, match=problem) as refusal:
+    hides went unreported and the row graded on the first run's alone. The refusal is
+    the template's for the same document: not SARIF ASH can read."""
+    with pytest.raises(ScannerError, match="is not SARIF ASH can read") as refusal:
         _rescan(work(), text)
 
     assert refusal.value.reason == FailureReason(
@@ -765,9 +815,30 @@ def test_a_rescan_report_with_a_run_the_merge_cannot_read_is_refused_and_says_so
 @pytest.mark.parametrize(
     "text",
     [
-        b'{"runs": [{"tool": {}}]}',
-        b'{"runs": [{"results": null}]}',
         b'{"runs": [{"results": []}]}',
+        b'{"runs": [{"tool": {}, "results": []}]}',
+    ],
+    ids=["no-tool", "no-driver"],
+)
+def test_a_rescan_report_with_a_run_that_names_no_tool_is_refused(
+    text: bytes, work: Callable[[], Path]
+) -> None:
+    """gitleaks writes the tool into every run, and the template refuses a run without
+    one as not SARIF ASH can read."""
+    with pytest.raises(ScannerError, match="is not SARIF ASH can read") as refusal:
+        _rescan(work(), text)
+
+    assert refusal.value.reason == FailureReason(
+        ReasonCode.RESULTS_UNREADABLE, _RESCAN_UNREADABLE
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ('{"runs": [{' + _A_TOOL + "}]}").encode(),
+        ('{"runs": [{' + _A_TOOL + ', "results": null}]}').encode(),
+        ('{"runs": [{' + _A_TOOL + ', "results": []}]}').encode(),
     ],
     ids=["no-results", "results-null", "results-empty"],
 )
@@ -775,6 +846,24 @@ def test_a_rescan_report_with_a_run_that_found_nothing_is_read_whole(
     text: bytes, work: Callable[[], Path]
 ) -> None:
     assert _rescan(work(), text) == json.loads(text)
+
+
+def test_a_rescan_report_larger_than_ash_reads_is_refused_and_quotes_nothing(
+    work: Callable[[], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The template refuses a results file past its limit rather than read it without
+    bound, and so does the re-scan, which read a report of any size."""
+    from automated_security_helper.base import scanner_plugin
+
+    monkeypatch.setattr(scanner_plugin, "_RESULTS_FILE_READ_LIMIT", 256)
+    padded = {"runs": [{"tool": {"driver": {"name": BAD}}, "padding": "x" * 1024}]}
+
+    with pytest.raises(ScannerError, match="larger than ASH reads") as refusal:
+        _rescan(work(), json.dumps(padded).encode("utf-8"))
+
+    assert BAD not in str(refusal.value)
+    assert refusal.value.reason is not None
+    assert refusal.value.reason.code == ReasonCode.RESULTS_TOO_LARGE
 
 
 def test_a_rescan_that_leaves_no_report_is_still_a_failed_rescan(

@@ -178,6 +178,7 @@ from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scann
     TrivyRepoScannerConfigOptions,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.utils.config_trust import record_provenance
 from automated_security_helper.utils.short_reason import is_short_reason
 
@@ -1432,7 +1433,7 @@ def _hadolint_wrote_no_report(tmp_path, monkeypatch):
     # printed nothing.
     return _raised(
         lambda: HadolintScanner._parse_sarif(
-            {"returncode": 0, "stdout": "", "stderr": ""}
+            {"returncode": 0, "stdout": "", "stderr": ""}, IngestRecord()
         )
     )
 
