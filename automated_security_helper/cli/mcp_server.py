@@ -1650,7 +1650,7 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
           (cancelled or timed out) whose stop left a tool running.
         - dropped_plugin_modules: Present only when ASH left plugins of a
           plugin module out of the scan, one record each with `module` and
-          `reason`. Those plugins did not run.
+          `reason`. The plugins of a recorded module may not have run.
         - finished_scanners / total_scanners: How many scanners have ended,
           whatever their status, out of how many are known so far; the first
           reaches the second when every scanner has ended. Use these for a
