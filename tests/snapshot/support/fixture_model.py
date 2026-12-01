@@ -40,10 +40,12 @@ tests/test_data/snapshot_fixture/workspace, resolving the plan with
 ``workspace.reporting`` loads it for the merged reporters.
 
 The ``support-notices`` variant is the single-directory scan with
-:func:`support_notices_fixture` recorded in its metadata, which is what a run on a host
-ASH supports only in part writes into its results. It takes the same steps as the
-``single`` scan and differs from it in that one field, so a reporter's snapshot of this
-variant differs from its ``single`` one by what the reporter does with the notices.
+:func:`support_notices_fixture` recorded in its metadata, which is where a run writes
+the configurations it met that ASH supports only in part. The notices are a mix chosen
+so that one snapshot covers every shape a notice takes, and not the notices one run
+could record together. The variant takes the same steps as the ``single`` scan and
+differs from it in that one field, so a reporter's snapshot of this variant differs
+from its ``single`` one by what the reporter does with the notices.
 
 What is pinned, and how
 -----------------------
@@ -440,122 +442,33 @@ def build_fixture_model(
 def support_notices_fixture() -> list[Any]:
     """The support notices of the ``support-notices`` variant: one of each level.
 
-    The run is on an x86-64 Linux host whose processor lacks what polars is built
-    for (unsupported, noticed at the start of the run), whose kernel's Landlock ABI
-    is below 6 (degraded, noticed where the sandbox backend is chosen) and which
-    scans with GuardDog inside ASH's own sandbox (polyfilled, noticed where
-    GuardDog is run). The first lists upgrade paths on this machine and elsewhere,
-    the second only paths on this machine, and the third none, which are the three
-    shapes a notice's ``paths`` takes.
+    A mix chosen so that one snapshot covers every shape a notice takes, and not what
+    ASH could record in one run. Each ``level`` is there (unsupported, degraded,
+    polyfilled). ``found`` is set on the first two notices and null on the third.
+    ``paths`` holds paths on this machine and elsewhere on the first, paths on this
+    machine only on the second and none on the third. ``polyfill`` is set on the third
+    and null on the others.
 
-    Written out here, not built from the support register: the register's
-    sentences are the register's to change, and what a results file carries must
-    not move in these snapshots when one of them does.
+    The notices contradict each other and the rest of the scan, on purpose. The
+    Landlock notice records ``sandbox_mode`` as auto, while the fixture's
+    configuration leaves the sandbox off, so no sandbox decision would have raised it.
+    Landlock is a Linux backend, and ``sandbox-exec``, the confinement the GuardDog
+    notice names, is macOS's, so no one run uses both. The GuardDog notice is about a
+    scanner that is in neither the configuration the results record nor their scanner
+    results. The snapshots show how each report writes a notice of each shape; they are
+    not an example of what one run writes.
+
+    Written out in tests/utils/support_notice_plants.py, not built from the support
+    register: the register's sentences are the register's to change, and what a
+    results file carries must not move in these snapshots when one of them does.
     """
-    from automated_security_helper.models.asharp_model import SupportNotice
+    from tests.utils import support_notice_plants as plants
 
-    docs = "how-to/supported-configurations.md"
-    notices = [
-        {
-            "id": "host.cpu.below-polars-runtime",
-            "scope": "ash",
-            "dimension": "cpu",
-            "level": "unsupported",
-            "behavior": "continues",
-            "message": (
-                "This x86-64 processor lacks instructions the installed polars "
-                "runtime is built for, and polars warns that running on it will "
-                "likely crash."
-            ),
-            "found": "avx2, bmi2 and fma are missing (polars-runtime-32 1.44.2).",
-            "facts": {
-                "arch": "amd64",
-                "cpu_level": "compat-only",
-                "polars_runtime": "runtime-32",
-            },
-            "raised": "start",
-            "docs": f"{docs}#host-cpu-below-polars-runtime",
-            "paths": [
-                {
-                    "id": "polars-compat-runtime",
-                    "group": "this-machine",
-                    "kind": "same-os",
-                    "summary": (
-                        "Add polars' compatibility runtime (its rtcompat extra) to "
-                        "ASH's environment, at the polars version ASH uses."
-                    ),
-                    "docs": f"{docs}#polars-compat-runtime",
-                },
-                {
-                    "id": "arm64-host",
-                    "group": "elsewhere",
-                    "kind": "other-host",
-                    "summary": (
-                        "Run ASH on an arm64 machine: Linux on arm64 or a Mac with "
-                        "Apple silicon."
-                    ),
-                    "docs": f"{docs}#arm64-host",
-                },
-                {
-                    "id": "ci-runner",
-                    "group": "elsewhere",
-                    "kind": "ci-runner",
-                    "summary": (
-                        "Run the scan in CI on a hosted runner; ASH's reusable "
-                        "GitHub workflow runs on ubuntu-latest by default."
-                    ),
-                    "docs": f"{docs}#ci-runner",
-                },
-            ],
-        },
-        {
-            "id": "host.sandbox.landlock-below-6",
-            "scope": "ash",
-            "dimension": "sandbox",
-            "level": "degraded",
-            "behavior": "continues",
-            "message": (
-                "Abstract Unix sockets and signals to processes outside the sandbox "
-                "are not restricted, because the kernel's Landlock ABI is below 6."
-            ),
-            "found": "Landlock ABI 5.",
-            "facts": {
-                "sandbox_mode": "auto",
-                "sandbox_backend": "landlock",
-                "sandbox_loss": "landlock-below-6",
-            },
-            "raised": "decision",
-            "docs": f"{docs}#host-sandbox-landlock-below-6",
-            "paths": [
-                {
-                    "id": "newer-kernel-landlock",
-                    "group": "this-machine",
-                    "kind": "same-os",
-                    "summary": (
-                        "Use a Linux kernel whose Landlock ABI is 6 or later, or the "
-                        "bwrap backend."
-                    ),
-                    "docs": f"{docs}#newer-kernel-landlock",
-                },
-            ],
-        },
-        {
-            "id": "scanner.guarddog.sandbox-replaced",
-            "scope": "guarddog",
-            "dimension": "tool sandbox",
-            "level": "polyfilled",
-            "behavior": "continues",
-            "message": (
-                "GuardDog runs inside ASH's sandbox-exec confinement instead of its "
-                "own kernel sandbox."
-            ),
-            "polyfill": "guarddog-ash-sandbox",
-            "facts": {"tool_sandbox": "replaced"},
-            "raised": "decision",
-            "docs": f"{docs}#scanner-guarddog-sandbox-replaced",
-        },
+    return [
+        plants.cpu_notice_of_three_paths(),
+        plants.sandbox_notice_of_one_path(),
+        plants.polyfill_notice(),
     ]
-    return [SupportNotice.model_validate(notice) for notice in notices]
 
 
 # --------------------------------------------------------------------------- #

@@ -5,9 +5,13 @@ default runtime (unsupported, raised at the start of a run, with paths on this m
 and elsewhere), a Landlock kernel below ABI 6 (degraded, raised at a decision) and the
 sandbox GuardDog runs in instead of its own (polyfilled, raised at a decision). The
 tests of the model, of the workspace root and of ``ash merge`` share them, so each
-states only what it is about. ``cpu_notice_on`` builds the processor row from the
-register for one host, with the paths the register offers there: that is how two hosts
-come to be offered different paths.
+states only what it is about. The three are written out once, in
+tests/utils/support_notice_plants.py, which the snapshots of the reporters and the
+tests of the reports build from as well: ``cpu_notice``, ``sandbox_notice`` and
+``polyfill_notice`` here take that source with every path it lists and apply the
+changes a test asks for. ``cpu_notice_on`` builds the processor row from the register
+for one host, with the paths the register offers there: that is how two hosts come to
+be offered different paths.
 """
 
 from __future__ import annotations
@@ -23,15 +27,13 @@ from automated_security_helper.models.asharp_model import (
     SupportNotice,
     UpgradePathNotice,
 )
+from tests.utils import support_notice_plants as plants
 
-DOCS_PAGE = "how-to/supported-configurations.md"
+DOCS_PAGE = plants.DOCS_PAGE
 
-CPU_ID = "host.cpu.below-polars-runtime"
-SANDBOX_ID = "host.sandbox.landlock-below-6"
-POLYFILL_ID = "scanner.guarddog.sandbox-replaced"
-
-#: The path kinds that change this machine; every other kind moves the scan elsewhere.
-_THIS_MACHINE = ("same-os", "container", "wsl")
+CPU_ID = plants.CPU_ID
+SANDBOX_ID = plants.SANDBOX_ID
+POLYFILL_ID = plants.POLYFILL_ID
 
 #: What both hosts of ``cpu_notice_of_two_hosts`` read, and nothing else.
 AGREED_CPU_FACTS = {"arch": "amd64", "polars_runtime": "runtime-32"}
@@ -46,74 +48,16 @@ BELOW_COMPAT = {"cpu_level": "below-compat"}
 
 #: The path the register offers to the uv tool and to neither of the other two hosts,
 #: and the paths it offers to all three.
-COMPAT_RUNTIME = "polars-compat-runtime"
-OFFERED_EVERYWHERE = ["x86-host-with-features", "arm64-host", "ci-runner"]
+COMPAT_RUNTIME = plants.COMPAT_RUNTIME_ID
+OFFERED_EVERYWHERE = [plants.X86_HOST_ID, plants.ARM64_HOST_ID, plants.CI_RUNNER_ID]
 
-
-def upgrade_path(
-    path_id: str, kind: str, summary: str, **changes: Any
-) -> UpgradePathNotice:
-    """One upgrade path, in the group its kind belongs to, with ``changes`` applied."""
-    fields: dict[str, Any] = {
-        "id": path_id,
-        "group": "this-machine" if kind in _THIS_MACHINE else "elsewhere",
-        "kind": kind,
-        "summary": summary,
-        "docs": f"{DOCS_PAGE}#{path_id}",
-    }
-    fields.update(changes)
-    return UpgradePathNotice(**fields)
+#: One upgrade path, in the group its kind belongs to, with the changes applied.
+upgrade_path = plants.upgrade_path
 
 
 def cpu_notice(**changes: Any) -> SupportNotice:
     """An unsupported row raised at the start: the processor lacks what polars needs."""
-    fields: dict[str, Any] = {
-        "id": CPU_ID,
-        "scope": "ash",
-        "dimension": "cpu",
-        "level": "unsupported",
-        "behavior": "continues",
-        "message": (
-            "This x86-64 processor lacks instructions the installed polars runtime "
-            "is built for, and polars warns that running on it will likely crash."
-        ),
-        "found": "avx2, bmi2 and fma are missing (polars-runtime-32 1.44.2).",
-        "facts": {
-            "arch": "amd64",
-            "cpu_level": "compat-only",
-            "polars_runtime": "runtime-32",
-        },
-        "raised": "start",
-        "docs": f"{DOCS_PAGE}#host-cpu-below-polars-runtime",
-        "paths": [
-            upgrade_path(
-                "polars-compat-runtime",
-                "same-os",
-                "Add polars' compatibility runtime (its rtcompat extra) to ASH's "
-                "environment, at the polars version ASH uses.",
-            ),
-            upgrade_path(
-                "x86-host-with-features",
-                "other-host",
-                "Run ASH on an x86-64 processor with the instruction set polars is "
-                "built for (AVX2 and its companions).",
-            ),
-            upgrade_path(
-                "arm64-host",
-                "other-host",
-                "Run ASH on an arm64 machine: Linux on arm64 or a Mac with Apple "
-                "silicon.",
-            ),
-            upgrade_path(
-                "ci-runner",
-                "ci-runner",
-                "Run the scan in CI on a hosted runner; ASH's reusable GitHub "
-                "workflow runs on ubuntu-latest by default.",
-            ),
-        ],
-    }
-    fields.update(changes)
-    return SupportNotice(**fields)
+    return plants.with_changes(plants.cpu_notice(), **changes)
 
 
 def cpu_notice_of_two_hosts() -> tuple[SupportNotice, SupportNotice]:
@@ -188,62 +132,12 @@ def cpu_notices_of_two_installs() -> tuple[SupportNotice, SupportNotice]:
 
 def sandbox_notice(**changes: Any) -> SupportNotice:
     """A degraded row raised at a decision: the kernel's Landlock ABI is below 6."""
-    fields: dict[str, Any] = {
-        "id": SANDBOX_ID,
-        "scope": "ash",
-        "dimension": "sandbox",
-        "level": "degraded",
-        "behavior": "continues",
-        "message": (
-            "Abstract Unix sockets and signals to processes outside the sandbox are "
-            "not restricted, because the kernel's Landlock ABI is below 6."
-        ),
-        "found": "Landlock ABI 5.",
-        "facts": {
-            "sandbox_mode": "auto",
-            "sandbox_backend": "landlock",
-            "sandbox_loss": "landlock-below-6",
-        },
-        "raised": "decision",
-        "docs": f"{DOCS_PAGE}#host-sandbox-landlock-below-6",
-        "paths": [
-            upgrade_path(
-                "newer-kernel-landlock",
-                "same-os",
-                "Use a Linux kernel whose Landlock ABI is 6 or later, or the bwrap "
-                "backend.",
-            ),
-            upgrade_path(
-                "install-bubblewrap",
-                "same-os",
-                "Install bubblewrap and allow unprivileged user namespaces, or use "
-                "the firejail or landlock backend.",
-            ),
-        ],
-    }
-    fields.update(changes)
-    return SupportNotice(**fields)
+    return plants.with_changes(plants.sandbox_notice(), **changes)
 
 
 def polyfill_notice(**changes: Any) -> SupportNotice:
     """A polyfilled row raised at a decision: GuardDog runs in ASH's sandbox."""
-    fields: dict[str, Any] = {
-        "id": POLYFILL_ID,
-        "scope": "guarddog",
-        "dimension": "tool sandbox",
-        "level": "polyfilled",
-        "behavior": "continues",
-        "message": (
-            "GuardDog runs inside ASH's sandbox-exec confinement instead of its own "
-            "kernel sandbox."
-        ),
-        "polyfill": "guarddog-ash-sandbox",
-        "facts": {"tool_sandbox": "replaced"},
-        "raised": "decision",
-        "docs": f"{DOCS_PAGE}#scanner-guarddog-sandbox-replaced",
-    }
-    fields.update(changes)
-    return SupportNotice(**fields)
+    return plants.with_changes(plants.polyfill_notice(), **changes)
 
 
 def results_file_with_notices(directory: Path, *notices: Any, **fields: Any) -> Path:

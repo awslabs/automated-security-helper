@@ -1,12 +1,14 @@
 """Support notices and a clean scan, for the tests of the human-readable reports.
 
-Three notices stand for the three levels, as a run on an x86-64 Linux host meets them:
-the processor below polars' default runtime (unsupported, a notice about the whole run,
-with ways out on this machine and elsewhere), a Landlock kernel below ABI 6 (degraded,
-with a way out on this machine only) and the sandbox GuardDog runs in instead of its own
-(polyfilled, a notice about one scanner, with no way out to name). They are written out
-here and not built from the support register, so what a report prints does not move
-when the register's sentences do.
+Three notices stand for the three levels: the processor below polars' default runtime
+(unsupported, a notice about the whole run, with ways out on this machine and
+elsewhere), a Landlock kernel below ABI 6 (degraded, with a way out on this machine
+only) and the sandbox GuardDog runs in instead of its own (polyfilled, a notice about
+one scanner, with no way out to name). They are chosen for the shapes a notice takes,
+and are not the notices one run records together. They are written out once, in
+tests/utils/support_notice_plants.py, which the snapshots of the reporters read too,
+and not built from the support register, so what a report prints does not move when the
+register's sentences do.
 
 ``clean_model`` is a scan that completed on one scanner and found nothing at or above
 the gate, which is the run a reader would otherwise trust.
@@ -17,14 +19,19 @@ from __future__ import annotations
 from typing import Any
 
 from automated_security_helper.core.constants import ASH_DOCS_URL
+from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.models.asharp_model import (
     AshAggregatedResults,
     ScannerTargetStatusInfo,
     SupportNotice,
 )
+from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
+    ReportContentEmitter,
+)
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from tests.utils import support_notice_plants as plants
 
-DOCS_PAGE = "how-to/supported-configurations.md"
+DOCS_PAGE = plants.DOCS_PAGE
 
 #: Where the documentation puts the section a notice names.
 CPU_LINK = (
@@ -37,34 +44,17 @@ POLYFILL_LINK = (
     f"{ASH_DOCS_URL}/how-to/supported-configurations/#scanner-guarddog-sandbox-replaced"
 )
 
-CPU_MESSAGE = (
-    "This x86-64 processor lacks instructions the installed polars runtime is built "
-    "for, and polars warns that running on it will likely crash."
-)
-CPU_FOUND = "avx2, bmi2 and fma are missing (polars-runtime-32 1.44.2)."
-COMPAT_RUNTIME = (
-    "Add polars' compatibility runtime (its rtcompat extra) to ASH's environment, at "
-    "the polars version ASH uses."
-)
-ARM64_HOST = "Run ASH on an arm64 machine: Linux on arm64 or a Mac with Apple silicon."
-CI_RUNNER = (
-    "Run the scan in CI on a hosted runner; ASH's reusable GitHub workflow runs on "
-    "ubuntu-latest by default."
-)
+CPU_MESSAGE = plants.CPU_MESSAGE
+CPU_FOUND = plants.CPU_FOUND
+COMPAT_RUNTIME = plants.COMPAT_RUNTIME_SUMMARY
+ARM64_HOST = plants.ARM64_HOST_SUMMARY
+CI_RUNNER = plants.CI_RUNNER_SUMMARY
 
-SANDBOX_MESSAGE = (
-    "Abstract Unix sockets and signals to processes outside the sandbox are not "
-    "restricted, because the kernel's Landlock ABI is below 6."
-)
-SANDBOX_FOUND = "Landlock ABI 5."
-NEWER_KERNEL = (
-    "Use a Linux kernel whose Landlock ABI is 6 or later, or the bwrap backend."
-)
+SANDBOX_MESSAGE = plants.SANDBOX_MESSAGE
+SANDBOX_FOUND = plants.SANDBOX_FOUND
+NEWER_KERNEL = plants.NEWER_KERNEL_SUMMARY
 
-POLYFILL_MESSAGE = (
-    "GuardDog runs inside ASH's sandbox-exec confinement instead of its own kernel "
-    "sandbox."
-)
+POLYFILL_MESSAGE = plants.POLYFILL_MESSAGE
 
 #: The kinds of upgrade path that change this machine; the others move the scan elsewhere.
 _THIS_MACHINE_KINDS = ("same-os", "container", "wsl")
@@ -82,66 +72,17 @@ def _path(path_id: str, kind: str, summary: str) -> dict[str, str]:
 
 def cpu_notice(**changes: Any) -> SupportNotice:
     """Unsupported, about the whole run: one way out here and two elsewhere."""
-    fields: dict[str, Any] = {
-        "id": "host.cpu.below-polars-runtime",
-        "scope": "ash",
-        "dimension": "cpu",
-        "level": "unsupported",
-        "behavior": "continues",
-        "message": CPU_MESSAGE,
-        "found": CPU_FOUND,
-        "facts": {
-            "arch": "amd64",
-            "cpu_level": "compat-only",
-            "polars_runtime": "runtime-32",
-        },
-        "raised": "start",
-        "docs": f"{DOCS_PAGE}#host-cpu-below-polars-runtime",
-        "paths": [
-            _path("polars-compat-runtime", "same-os", COMPAT_RUNTIME),
-            _path("arm64-host", "other-host", ARM64_HOST),
-            _path("ci-runner", "ci-runner", CI_RUNNER),
-        ],
-    }
-    fields.update(changes)
-    return SupportNotice.model_validate(fields)
+    return plants.with_changes(plants.cpu_notice_of_three_paths(), **changes)
 
 
 def sandbox_notice(**changes: Any) -> SupportNotice:
     """Degraded, about the whole run: one way out on this machine, none elsewhere."""
-    fields: dict[str, Any] = {
-        "id": "host.sandbox.landlock-below-6",
-        "scope": "ash",
-        "dimension": "sandbox",
-        "level": "degraded",
-        "behavior": "continues",
-        "message": SANDBOX_MESSAGE,
-        "found": SANDBOX_FOUND,
-        "facts": {"sandbox_mode": "auto", "sandbox_backend": "landlock"},
-        "raised": "decision",
-        "docs": f"{DOCS_PAGE}#host-sandbox-landlock-below-6",
-        "paths": [_path("newer-kernel-landlock", "same-os", NEWER_KERNEL)],
-    }
-    fields.update(changes)
-    return SupportNotice.model_validate(fields)
+    return plants.with_changes(plants.sandbox_notice_of_one_path(), **changes)
 
 
 def polyfill_notice(**changes: Any) -> SupportNotice:
     """Polyfilled, about one scanner: nothing found, no way out."""
-    fields: dict[str, Any] = {
-        "id": "scanner.guarddog.sandbox-replaced",
-        "scope": "guarddog",
-        "dimension": "tool sandbox",
-        "level": "polyfilled",
-        "behavior": "continues",
-        "message": POLYFILL_MESSAGE,
-        "polyfill": "guarddog-ash-sandbox",
-        "facts": {"tool_sandbox": "replaced"},
-        "raised": "decision",
-        "docs": f"{DOCS_PAGE}#scanner-guarddog-sandbox-replaced",
-    }
-    fields.update(changes)
-    return SupportNotice.model_validate(fields)
+    return plants.with_changes(plants.polyfill_notice(), **changes)
 
 
 def clean_model(
@@ -203,3 +144,65 @@ def three_notices_model() -> AshAggregatedResults:
     return with_notices(
         clean_model(), cpu_notice(), sandbox_notice(), polyfill_notice()
     )
+
+
+def three_notices_in_reverse_model() -> AshAggregatedResults:
+    """The clean scan with the same three notices, recorded best first.
+
+    A run records a notice where it meets it, so the order of the record says nothing
+    about severity: a report that listed the notices as recorded would read the
+    stand-in before the configuration ASH does not support.
+    """
+    return with_notices(
+        clean_model(), polyfill_notice(), sandbox_notice(), cpu_notice()
+    )
+
+
+def elsewhere_only_notice(**changes: Any) -> SupportNotice:
+    """Unsupported, about the whole run: ways out elsewhere only, none on this machine.
+
+    ``cpu_notice`` without its way out on this machine, which leaves an arm64 host and
+    a CI runner.
+    """
+    elsewhere = [path for path in cpu_notice().paths if path.group == "elsewhere"]
+    return cpu_notice(paths=elsewhere, **changes)
+
+
+def cpu_notice_with_docs(docs: str) -> SupportNotice:
+    """``cpu_notice`` holding *docs* as its documentation reference, as written.
+
+    The model refuses some references (a protocol-relative address reads as a network
+    share) and strips the blanks around the others, so the reference is put in after
+    the notice is built, without a second validation. That asks a report what it prints
+    for a notice that holds the reference however it came to.
+    """
+    return cpu_notice().model_copy(update={"docs": docs})
+
+
+#: References no report turns into a link: only the page the support register writes,
+#: with or without a section of it, is an address. Each one is a notice's ``docs`` as
+#: ``cpu_notice_with_docs`` holds it.
+REFERENCES_THAT_ARE_NOT_A_PAGE = (
+    "javascript:run(1)",
+    "JavaScript:run(1)",
+    "https://evil.example/",
+    "//evil.example/x",
+    "data:text/html,x",
+    f" {DOCS_PAGE}#host-cpu-below-polars-runtime",
+    f"{DOCS_PAGE}#host-cpu-below-polars-runtime ",
+)
+
+
+def summary_of(model: AshAggregatedResults) -> dict[str, Any]:
+    """The scan summary the human-readable reports are written from."""
+    return ReportContentEmitter(model, human_presentation=True).get_scan_summary()
+
+
+def with_a_scanner_that_did_not_run(
+    model: AshAggregatedResults,
+) -> AshAggregatedResults:
+    """*model* with a scanner whose dependencies are missing, which a report names."""
+    model.scanner_results["npm-audit"] = ScannerTargetStatusInfo(
+        status=ScannerStatus.MISSING, dependencies_satisfied=False, duration=0.0
+    )
+    return model
