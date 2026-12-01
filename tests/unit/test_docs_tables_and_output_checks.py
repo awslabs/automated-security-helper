@@ -1898,8 +1898,21 @@ def test_the_page_module_child_keeps_the_names_a_windows_python_needs(
         expected = dict.fromkeys(WINDOWS_CHILD_START_NAMES, "stand-in")
         for name, value in expected.items():
             monkeypatch.setenv(name, value)
-    monkeypatch.setenv("AWS_PROFILE", "docs-check-test")
-    given = []
+    credentials = ("AWS_PROFILE", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN")
+    for name in credentials:
+        monkeypatch.setenv(name, "docs-check-test")
+
+    given = _child_environments(tmp_path, monkeypatch)
+
+    carried = {name: given[0].get(name) for name in expected}
+    assert carried == expected
+    names = set(given[0])
+    assert not names.intersection(credentials), sorted(names)
+
+
+def _child_environments(tmp_path, monkeypatch) -> list[dict[str, str]]:
+    """Check one page with the child's start replaced; the environments it was given."""
+    given: list[dict[str, str]] = []
     real_run = subprocess.run
 
     def run(argv, *args, **kwargs):
@@ -1917,10 +1930,29 @@ def test_the_page_module_child_keeps_the_names_a_windows_python_needs(
     # A failure shows the child's names, not its environment's values.
     count = len(given)
     assert count == 1, [sorted(each) for each in given]
-    carried = {name: given[0].get(name) for name in expected}
-    assert carried == expected
-    names = set(given[0])
-    assert "AWS_PROFILE" not in names
+    return given
+
+
+@pytest.mark.unit
+def test_the_page_module_child_has_one_private_home_for_posix_and_windows(
+    tmp_path, monkeypatch
+):
+    """The child is promised a private HOME. A Windows Python 3.8 or later does not
+    read HOME: ``expanduser("~")`` takes USERPROFILE, then HOMEDRIVE and HOMEPATH,
+    and ``Path.home()`` raises when none is set. The child carries none of the
+    caller's, so a module that looks up the home directory when it is imported
+    would fail on Windows alone. USERPROFILE names the same private directory as
+    HOME and TMPDIR, whatever the caller's own home is."""
+    monkeypatch.setenv("HOME", "caller-home-6d0a")
+    monkeypatch.setenv("USERPROFILE", "caller-profile-6d0a")
+    monkeypatch.setenv("HOMEDRIVE", "C:")
+    monkeypatch.setenv("HOMEPATH", "caller-path-6d0a")
+
+    child = _child_environments(tmp_path, monkeypatch)[0]
+
+    assert child["HOME"] == child["USERPROFILE"] == child["TMPDIR"]
+    assert "6d0a" not in child["USERPROFILE"]
+    assert "HOMEDRIVE" not in child and "HOMEPATH" not in child
 
 
 @pytest.mark.unit
