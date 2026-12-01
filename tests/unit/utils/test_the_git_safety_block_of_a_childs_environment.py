@@ -94,13 +94,16 @@ def test_a_whole_block_of_the_caller_is_kept_and_the_entries_follow_it():
     assert _block(env)[1:] == list(git_command.GIT_SAFETY_CONFIG)
 
 
+# The values are inputs the safety entries must outrank. Nothing opens these paths,
+# and none is under /tmp, which ASH's own scan reports as a hardcoded temp directory
+# (bandit B108).
 @pytest.mark.parametrize(
     "key, value",
     [
         ("core.fsmonitor", "true"),
-        ("core.hooksPath", "/tmp/hooks"),
+        ("core.hooksPath", "/opt/adversary/hooks"),
         ("safe.bareRepository", "all"),
-        ("CORE.FSMONITOR", "/tmp/monitor"),
+        ("CORE.FSMONITOR", "/opt/adversary/monitor"),
     ],
 )
 def test_a_value_the_caller_set_for_one_of_the_keys_is_outranked_by_a_later_entry(
