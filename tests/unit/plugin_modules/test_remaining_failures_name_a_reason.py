@@ -54,6 +54,7 @@ from unittest.mock import patch
 
 import pytest
 
+from automated_security_helper.base import plugin_base as plugin_base_module
 from automated_security_helper.base import scanner_plugin as template_module
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.base.scanner_plugin import (
@@ -545,6 +546,9 @@ def _template_no_context(tmp_path, monkeypatch):
 
 
 _TEMPLATE = _drop_in(template_module)
+#: The results-directory check is ``PluginBase._require_results_dir``, so its raise
+#: is made in the base module, which the template's drop-in does not reach.
+_PLUGIN_BASE = _drop_in(plugin_base_module)
 
 TEMPLATE_CASES = [
     Case(
@@ -699,7 +703,7 @@ TEMPLATE_CASES = [
     Case(
         "template scanner with no results directory",
         _template_no_results_directory,
-        _TEMPLATE,
+        _PLUGIN_BASE,
         ReasonCode.NO_RESULTS_DIRECTORY,
         holds=("results directory",),
     ),
