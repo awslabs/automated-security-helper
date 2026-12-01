@@ -2659,7 +2659,7 @@
       "properties": {
         "client_supplied": {
           "default": false,
-          "description": "Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored.",
+          "description": "Set by ASH: True when the entry came from an MCP client, so results show which suppressions, ignore paths and rule+path exclusions came from the client. When a client delivered a config file or sent config overrides, a config entry counts as the client's if it matches none from an operator source; a workspace policy entry counts when a client delivered the policy file. A value written in a file or set by an override is ignored.",
           "title": "Client Supplied",
           "type": "boolean"
         },
@@ -2908,7 +2908,7 @@
       "properties": {
         "client_supplied": {
           "default": false,
-          "description": "Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored.",
+          "description": "Set by ASH: True when the entry came from an MCP client, so results show which suppressions, ignore paths and rule+path exclusions came from the client. When a client delivered a config file or sent config overrides, a config entry counts as the client's if it matches none from an operator source; a workspace policy entry counts when a client delivered the policy file. A value written in a file or set by an override is ignored.",
           "title": "Client Supplied",
           "type": "boolean"
         },
@@ -10859,7 +10859,7 @@
       "properties": {
         "client_supplied": {
           "default": false,
-          "description": "Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored.",
+          "description": "Set by ASH: True when the entry came from an MCP client, so results show which suppressions, ignore paths and rule+path exclusions came from the client. When a client delivered a config file or sent config overrides, a config entry counts as the client's if it matches none from an operator source; a workspace policy entry counts when a client delivered the policy file. A value written in a file or set by an override is ignored.",
           "title": "Client Supplied",
           "type": "boolean"
         },
