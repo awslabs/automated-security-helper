@@ -889,6 +889,136 @@ def test_a_cwd_is_followed_only_as_a_plain_relative_path_inside_the_tree(row) ->
 
 
 # ---------------------------------------------------------------------------
+# A list entry that looks like a folder and is a bare name. ``~``, ``..`` and a drive
+# such as ``C:`` carry no slash, so each is a bare name and allows only a command
+# spelled exactly like it, not the folder it looks like. Matching is as it was; the
+# scan says so in a note, with the spelling that does allow the folder.
+# ---------------------------------------------------------------------------
+
+
+class FolderLike(NamedTuple):
+    """A list entry that looks like a folder, and the spelling that is one."""
+
+    name: str
+    entry: str
+    folder: str
+
+
+FOLDER_LIKE = [
+    FolderLike("the-home-folder", "~", "~/"),
+    FolderLike("the-parent-folder", "..", "../"),
+    FolderLike("a-drive", "C:", "C:/"),
+    FolderLike("a-lower-case-drive", "c:", "c:/"),
+]
+
+#: Entries with a slash, or that are more than the bare ``~``, ``..`` or one-letter drive
+#: the note is about, or that are plain names: none of them is noted. ``.`` allows
+#: nothing before the note and after it.
+NOT_FOLDER_LIKE = [
+    "npx",
+    "node.exe",
+    "~user",
+    "~~",
+    "~/",
+    "~/bin",
+    "...",
+    "../",
+    "../tools",
+    "C:/",
+    "C:/tools",
+    "C:\\",
+    "C:\\tools",
+    "C:tools",
+    "CC:",
+    "1:",
+    "/opt/mcp",
+    "tools/bin",
+    ".",
+]
+
+
+@pytest.mark.parametrize("row", FOLDER_LIKE, ids=lambda row: row.name)
+def test_an_entry_that_looks_like_a_folder_but_is_a_bare_name_is_noted(row) -> None:
+    notes = scanner_module.degenerate_prefix_notes(["npx", row.entry, "/opt/mcp"])
+    assert len(notes) == 1
+    assert f"'{row.entry}'" in notes[0]
+    assert f"'{row.folder}'" in notes[0]
+    assert "bare" in notes[0]
+
+
+@pytest.mark.parametrize("row", FOLDER_LIKE, ids=lambda row: row.name)
+def test_matching_an_entry_that_looks_like_a_folder_is_as_it_was(row) -> None:
+    """Exactly its own spelling is allowed, the folder it looks like is not, and the
+    spelling the note names is the one that allows the folder."""
+    bare = [row.entry]
+    assert rules(stdio(row.entry), allowed_command_prefixes=bare) == []
+    assert rules(stdio(row.entry + "/tool"), allowed_command_prefixes=bare) == [
+        RULE_COMMAND_PREFIX
+    ]
+    folder = [row.folder]
+    assert rules(stdio(row.folder + "tool"), allowed_command_prefixes=folder) == []
+
+
+@pytest.mark.parametrize("entry", NOT_FOLDER_LIKE)
+def test_any_other_entry_gets_no_note(entry) -> None:
+    assert scanner_module.degenerate_prefix_notes([entry]) == []
+
+
+def test_each_entry_is_noted_once_in_list_order_and_an_empty_list_is_quiet() -> None:
+    notes = scanner_module.degenerate_prefix_notes(["~", "~", "..", "~"])
+    assert len(notes) == 2
+    assert "'~'" in notes[0]
+    assert "'..'" in notes[1]
+    assert scanner_module.degenerate_prefix_notes([]) == []
+
+
+def test_the_note_reaches_the_scan_report(test_plugin_context, monkeypatch) -> None:
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text()},
+        allowed_command_prefixes=["~"],
+        **ALLOWLIST_ONLY,
+    )
+    description = report.runs[0].invocations[0].exitCodeDescription
+    assert "'~'" in description
+    assert "'~/'" in description
+    # The finding is the one the list gives for this command, as before.
+    assert rule_ids(report) == [RULE_COMMAND_PREFIX]
+
+
+def test_the_note_is_logged_as_a_warning(
+    test_plugin_context, monkeypatch, capture
+) -> None:
+    scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text()},
+        allowed_command_prefixes=["~"],
+        **ALLOWLIST_ONLY,
+    )
+    warned = [
+        record.getMessage()
+        for record in capture.records
+        if record.levelname == "WARNING"
+    ]
+    assert any("'~'" in text and "'~/'" in text for text in warned)
+
+
+def test_a_list_with_no_such_entry_adds_no_note(
+    test_plugin_context, monkeypatch
+) -> None:
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text()},
+        allowed_command_prefixes=["npx", "~/"],
+        **ALLOWLIST_ONLY,
+    )
+    assert not report.runs[0].invocations[0].exitCodeDescription
+
+
+# ---------------------------------------------------------------------------
 # flag_env_secrets
 # ---------------------------------------------------------------------------
 

@@ -64,6 +64,8 @@ Prefix matching is on path and URL boundaries. `/opt/mcp` allows `/opt/mcp/serve
 
 A bare name on the list is matched as written, and it names the program a client finds on PATH. A Windows client looks a bare name up in its working directory before it reads PATH, so a tree that ships `npx.exe`, `npx.com`, `npx.cmd` or `npx.bat` where the client runs would start that file and not the one on PATH. The scan reads the folder it scans and the entry's `cwd`, one level deep and on every host, because the client's system is what counts, and it reports the command under `MCP-COMMAND-PREFIX` when a program of that name is there. The finding names neither the command nor the file. A `cwd` is followed only as a plain relative path inside the tree. An absolute path, a drive, `~`, a reference such as `${workspaceFolder}`, a path that leaves the tree and a link that leads out of it are not read, and a program in any other folder is not seen. The two folders are read as they are on disk, so a program that an ignore file keeps out of the scan still counts.
 
+An entry that is only `~`, `..` or a drive such as `C:` has no slash, so it is a bare name too, and it allows only a command spelled exactly like it. The scan says so in a note that names the entry and the spelling that allows the folder: `~/`, `../` or `C:/`.
+
 A finding's rule id is one of `MCP-PRIVILEGE-ESCALATION`, `MCP-AUTO-APPROVAL`, `MCP-UNPINNED-RUNNER`, `MCP-REMOTE-NOT-LOCAL`, `MCP-REMOTE-URL-PREFIX`, `MCP-REMOTE-URL-INSECURE`, `MCP-COMMAND-PREFIX` or `MCP-ENV-SECRET`. Its file, line and column are the position of the field in the original config file.
 
 ### Example: a team policy

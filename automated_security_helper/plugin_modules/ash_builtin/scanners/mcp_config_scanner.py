@@ -78,6 +78,10 @@ before PATH, so the scanner also reads the scanned tree's root and the entry's `
 not let the entry allow a command when a ``.exe``, ``.com``, ``.cmd`` or ``.bat`` of
 that name is there. A finding says so without naming the command or the file.
 
+An entry that is only ``~``, ``..`` or a drive (``C:``) has no slash, so it is a bare
+name too, and it allows only a command spelled exactly like it. The scan says so in a
+note. Write ``~/``, ``../`` or ``C:/`` to allow a folder.
+
 Limits
 ------
 * ``.claude/settings.json`` is not a target (a policy file; an ``mcpServers`` block
@@ -800,6 +804,27 @@ def check_command_prefix(
     return []
 
 
+#: A list entry that looks like a folder and has no slash: ``~``, ``..`` or a drive.
+_FOLDER_LIKE_NAME = re.compile(r"~|\.\.|[A-Za-z]:")
+
+
+def degenerate_prefix_notes(prefixes: List[str]) -> List[str]:
+    """A note for each list entry that looks like a folder and is a bare name.
+
+    ``~``, ``..`` and a drive such as ``C:`` carry no slash, so they are bare names and
+    allow only a command spelled exactly like them (see ``_path_prefix_matches``). The
+    operator who wrote one meant a folder. Matching stays as it is; the note says what
+    the entry does and which spelling is the folder. Each entry is noted once.
+    """
+    return [
+        f"allowed_command_prefixes entry '{entry}' has no slash, so it is a bare "
+        "command name and allows only a command spelled exactly like it, not the "
+        f"folder it looks like. Write '{entry}/' to allow that folder."
+        for entry in dict.fromkeys(prefixes)
+        if _FOLDER_LIKE_NAME.fullmatch(entry)
+    ]
+
+
 def _name_words(name: str) -> List[str]:
     """The upper-case words of an env name: ``GITHUB_API_KEY`` and ``apiKey`` split."""
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
@@ -1211,6 +1236,7 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         """Results for ``{display path: absolute path}``, sorted by file then place."""
         options = self._options()
         tool_type = str(getattr(self.tool_type, "value", self.tool_type))
+        notes.extend(degenerate_prefix_notes(options.allowed_command_prefixes))
         # The tree is read only to judge a bare-name allowance, and only for a
         # bare command, so a scan with no allowlist never lists a folder.
         shipped = (
