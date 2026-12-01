@@ -6,6 +6,7 @@ Background scan-progress monitor for the ASH MCP server.
 """
 
 import asyncio
+import codecs
 import json
 import os
 import stat
@@ -28,6 +29,7 @@ from automated_security_helper.cli.mcp_tools import (
     mcp_get_scan_progress,
     mcp_get_scan_results,
 )
+from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.core.resource_management.scan_registry import (
     MCScanStatus,
 )
@@ -621,23 +623,58 @@ def _count_beyond_the_buckets(
     )
 
 
+#: The words for a status that is none of ASH's five, in a message about a file
+#: that counts no finding. The value the file wrote is never part of a message.
+_STATUS_NOT_RECOGNIZED = "not recognized"
+
+#: The statuses a scanner's results file records when the scanner did not pass,
+#: as ASH spells them.
+_NOT_PASSED = frozenset(
+    status.value for status in ScannerStatus if status is not ScannerStatus.PASSED
+)
+
+
+def _status_against_clean(recorded_status: Any) -> Optional[str]:
+    """What the status a results file records says against reading its zero counts
+    as a clean scan.
+
+    None when the counts speak for themselves: no status is recorded, or it is
+    PASSED in any letter case. Otherwise the words that name the status in a
+    message: one of ASH's other four (FAILED, ERROR, MISSING, SKIPPED), as ASH
+    spells it, or ``_STATUS_NOT_RECOGNIZED`` for any other value. A scanner that
+    did not pass, or whose status cannot be read, has not said that it found
+    nothing. The value the file wrote is never returned: a sandboxed scanner writes
+    this file, and what it wrote is not repeated to the client.
+    """
+    if recorded_status is None:
+        return None
+    if isinstance(recorded_status, str):
+        name = recorded_status.upper()
+        if name == ScannerStatus.PASSED.value:
+            return None
+        if name in _NOT_PASSED:
+            return name
+    return _STATUS_NOT_RECOGNIZED
+
+
 def _format_scanner_message(
     scanner_name: str,
     target_type: str,
     severity_counts: dict,
     unreadable: Sequence[str] = (),
-    failed: bool = False,
+    status_word: Optional[str] = None,
     unrecorded: bool = False,
 ) -> str:
     """Build the human-readable progress message for a single completed scanner.
 
     A scanner with a count that could not be read is never "No issues found":
-    the message says which counts were left out. Nor is one whose file records a
-    status of FAILED and counts no finding: a scanner that failed has findings or
-    has not said what it found, so its counts are named as unread. Nor is one
-    whose file records no count at all (*unrecorded*): only a recorded count
-    that reads zero is a clean scan, and the words are those of a completed
-    scan's reply that records none.
+    the message says which counts were left out. Nor is one whose file counts no
+    finding and records a status other than PASSED (*status_word*, the words
+    ``_status_against_clean`` gives for it): a scanner that did not pass has
+    findings or has not said what it found, so its counts are named as unread,
+    with the status. Nor is one whose file records no count at all
+    (*unrecorded*): only a recorded count that reads zero is a clean scan, and
+    the words are those of a completed scan's reply that records none.
     """
     prefix = f"{scanner_name} completed {target_type} scan: "
     finding_count = sum(severity_counts.values())
@@ -651,8 +688,8 @@ def _format_scanner_message(
         return prefix + parts[0]
     if unrecorded:
         return f"{prefix}its finding counts could not be read"
-    if failed:
-        return f"{prefix}its finding counts could not be read (status FAILED)"
+    if status_word is not None:
+        return f"{prefix}its finding counts could not be read (status {status_word})"
     return f"{prefix}No issues found"
 
 
@@ -687,17 +724,40 @@ async def _emit_scanner_progress(
     return connection_alive
 
 
+#: What a UTF-8 byte order mark decodes to when the file is read as plain UTF-8.
+_BYTE_ORDER_MARK = codecs.BOM_UTF8.decode("utf-8")
+
+
+def _more_text_cannot_cure(exc: json.JSONDecodeError) -> bool:
+    """True for a JSON syntax error that writing more of the file cannot fix.
+
+    "Extra data" is a whole document followed by more text: what is written
+    after it does not take it away. A byte order mark sits at the start, and the
+    file is read as plain UTF-8, so the mark reaches the parser, which refuses
+    it; text added at the end does not reach it either.
+    """
+    return exc.msg == "Extra data" or exc.doc.startswith(_BYTE_ORDER_MARK)
+
+
 def _is_cut_document(exc: BaseException) -> bool:
     """True when *exc* says a file's text ends before its document does.
 
-    A JSON syntax error is that. A repeated key is not: it is refused for good,
-    by name. Neither is a document that is not an object. UTF-8 cut off at the
-    very end of the input is that too: CPython says "unexpected end of data" only
-    for a sequence that stops there. Such a file is still being written.
+    A JSON syntax error is that, except the two that more text cannot cure
+    (``_more_text_cannot_cure``). A repeated key is not: it is refused for good,
+    by name, as a ``RepeatedKeyError`` that is no JSON syntax error. Neither is a
+    document that is not an object. UTF-8 cut off at the very end of the input is
+    that too: CPython says "unexpected end of data" only for a sequence that
+    stops there. Such a file may still be being written.
+
+    A repeated key in a document that is also cut, or is followed by text, raises
+    that syntax error and not the repeat: the repeat is looked for only in a
+    document that parses whole.
     """
     if isinstance(exc, UnicodeDecodeError):
         return exc.reason == "unexpected end of data"
-    return isinstance(exc, json.JSONDecodeError)
+    if isinstance(exc, json.JSONDecodeError):
+        return not _more_text_cannot_cure(exc)
+    return False
 
 
 async def _process_scanner_result(
@@ -714,11 +774,15 @@ async def _process_scanner_result(
     emitted progress). Errors during file parsing are logged and reported as a
     warning to the client without aborting the loop.
 
-    A file whose text ends before its document does is a file still being
-    written. It stays out of the completed-scanners set, so the next pass reads
-    it again and sends its line once it is whole, and it is named once per
-    version of the file, not once per pass. Every other refusal is final: the
-    scanner counts as finished and the file is not read again.
+    A file whose text ends before its document does may still be being written.
+    It stays out of the completed-scanners set, so the next pass reads it again
+    and sends its line once it is whole, and it is named once per version of the
+    file, not once per pass. A pass that meets the version it has already named
+    finds that nothing has written to the file since, and the refusal is final
+    then: a file that stays cut is read twice, not on every pass for the rest of
+    the scan. Every other refusal is final at once: the scanner counts as
+    finished and the file is not read again. That includes text after a whole
+    document and a byte order mark, which writing more of the file cannot cure.
     """
     scanner_name = result_path.parent.parent.name
     target_type = result_path.parent.name
@@ -765,18 +829,25 @@ async def _process_scanner_result(
                 f"Result file {result_path} records neither severity_counts nor "
                 "finding_count"
             )
-        # A file that says it failed and counts no finding is no clean scan. One
-        # that records no count is named above, and its status is not said again.
-        failed = (
-            isinstance(recorded_status, str)
-            and recorded_status.upper() == "FAILED"
-            and not unreadable
-            and not unrecorded
-            and sum(severity_counts.values()) == 0
+        # A file that counts no finding is a clean scan only when it says it
+        # passed or says nothing of its status. FAILED, ERROR, MISSING, SKIPPED
+        # and any other value are named, since that scanner has not said it found
+        # nothing. A file that records no count is named above, and one with an
+        # unreadable count says so in its line, so neither says its status again.
+        no_finding_counted = (
+            not unreadable and not unrecorded and sum(severity_counts.values()) == 0
         )
-        if failed:
+        status_word = (
+            _status_against_clean(recorded_status) if no_finding_counted else None
+        )
+        if status_word is not None:
+            status_text = (
+                "a status that is not recognized"
+                if status_word == _STATUS_NOT_RECOGNIZED
+                else f"status {status_word}"
+            )
             notes.append(
-                f"Result file {result_path} records status FAILED and counts no "
+                f"Result file {result_path} records {status_text} and counts no "
                 "finding, so it is not announced as a clean scan"
             )
         for note in notes:
@@ -787,7 +858,12 @@ async def _process_scanner_result(
                 "Failed to send warning message",
             )
         message = _format_scanner_message(
-            scanner_name, target_type, severity_counts, unreadable, failed, unrecorded
+            scanner_name,
+            target_type,
+            severity_counts,
+            unreadable,
+            status_word=status_word,
+            unrecorded=unrecorded,
         )
         progress = min(
             len(completed_scanners) / total_scanners_estimate, _PROGRESS_CEILING
@@ -805,15 +881,22 @@ async def _process_scanner_result(
         # because _safe_send invokes the callable before returning.
         warning_message = f"Error processing scanner results for {scanner_name}/{target_type}: {str(exc)}"
         # A read that failed on a cut file leaves the scanner out of the set: the
-        # file is named once per version and read again on the next pass. Any
-        # other refusal is final, and the scanner counts as finished.
+        # file is named once per version and read again on the next pass, since
+        # something may still be writing it. Any other refusal is final, and the
+        # scanner counts as finished.
         cut = scanner_key not in completed_scanners and _is_cut_document(exc)
         if cut:
             said = _report_once(result_path, warning_message, warning_message)
+            if not said:
+                # This version of the file was refused, and named, on an earlier
+                # pass, and nothing has written to it since: another read would
+                # find the same text. A cut file that stops changing is final.
+                cut = False
         else:
-            completed_scanners.add(scanner_key)
             logger.warning(warning_message)
             said = True
+        if not cut:
+            completed_scanners.add(scanner_key)
         if said:
             connection_alive = await _safe_send(
                 connection_alive,
