@@ -24,9 +24,12 @@ script reads: a cell that changes without a re-record, a member with no recorded
 a clean record, a backtracked pin, a resolution that fails, and an index that cannot
 be reached, which must never be recorded as a failed cell.
 
-The unit tests start no real tool, so nothing here runs ``uv``. That the ``uv`` the
-workflow installs accepts every flag and platform name the script passes is measured
-by the workflow's own runs.
+The tests of the script start no real tool, so nothing here runs ``uv``. That the
+``uv`` the workflow installs accepts every flag and platform name the script passes is
+measured by the workflow's own runs. One class does run real tools: the tests of the
+workflow's first step, ``TestTheStepThatReadsWhatChanged``, run that step's shell and
+``git`` for real, against a repository built in a sandbox. They need ``git`` and are
+skipped without it (``needs_git``). They never run ``uv`` or the script.
 
 What is not asserted
 --------------------
