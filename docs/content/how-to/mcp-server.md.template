@@ -652,8 +652,8 @@ environment is not the client's. The resolved config shows such a value as `<fro
 with `raw` the reference appears as the file wrote it. How each case is shown:
 
 - Text the file wrote after the reference follows the marker: `<from ${VAR}>-api`.
-- A list the load makes of the variable's text, such as `output_formats: ${VAR}`, shows the marker
-  for each entry.
+- A list the load makes of the variable's text, such as `output_formats: ${VAR}`, shows one marker,
+  followed by the entries a later step appended.
 - A relative path the load anchors at its file's directory shows that directory and the marker,
   also where a `patch` operation sets the path or moves it. When a variable named that file, as
   `extends: ${VAR}` does, the directory is shown as `<value>`, and so is the directory of each

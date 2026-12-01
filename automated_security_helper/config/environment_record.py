@@ -1245,13 +1245,16 @@ class _Index:
                     tail = "".join(f",{entry}" for entry in list(item)[count:])
                     return self._whole(replace(whole, written=whole.written + tail))
                 # A view of a list the load made of one reference's text
-                # (``output_formats`` splits "sarif,html" into names): each entry
-                # the text made is part of the value and is shown as the
-                # reference, and no such entry is shown in clear. An entry a
-                # later step appended (an appending ``--config-overrides``) is
-                # walked as any entry is.
+                # (``output_formats`` splits "sarif,html" into names): the
+                # names the text made are part of the value, so they are shown
+                # as the reference once, as ``list_as_reference`` writes it, and
+                # no such name is shown in clear. One marker, whatever the
+                # variable holds, so the length of the answer does not tell how
+                # many names its text splits into. An entry a later step
+                # appended (an appending ``--config-overrides``) follows the
+                # marker and is walked as any entry is.
                 return type(item)(
-                    [self._whole(whole) for _ in range(count)]
+                    [self._whole(whole)]
                     + [
                         self.record(
                             value,
