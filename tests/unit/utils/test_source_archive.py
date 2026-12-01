@@ -31,7 +31,8 @@ gives the two readers two trees: two zips end to end, a tar whose last member is
 a program before the archive, bytes after its end record, a member the central
 directory leaves out, and local headers (a name or a flag included) and data
 descriptors that disagree with the central directory, and a zip64 end record that its
-locator does not place where it lies. Some are written byte by byte (``_Raw``), since
+locator does not place where it lies, that gives a size other than 44, or whose central
+directory does not end where it starts. Some are written byte by byte (``_Raw``), since
 no zip writer makes them. The controls hand both entry points every layout a writer does
 make: data descriptors with and without their signature, in four-byte and eight-byte
 sizes, zip64 end records, an archive comment and an empty archive. They also hand them
@@ -474,6 +475,22 @@ def _with_zip64_record_at(payload: bytes, record_at: int) -> bytes:
     )
 
 
+#: Where the zip64 end record keeps three of its eight-byte fields, counted from where
+#: the record starts: its own length (after the signature), then the central
+#: directory's size and its offset.
+_ZIP64_FIELD_LENGTH = 4
+_ZIP64_FIELD_DIRECTORY_SIZE = 40
+_ZIP64_FIELD_DIRECTORY_OFFSET = 48
+
+
+def _with_zip64_record_field(payload: bytes, field_at: int, value: int) -> bytes:
+    """``payload``, a zip written with zip64 end records, whose zip64 end record has
+    ``value`` in the eight-byte field ``field_at`` bytes from where the record starts.
+    The record is still where its locator places it."""
+    record = _zip64_locator_at(payload) - 56
+    return _patched(payload, record + field_at, struct.pack("<Q", value))
+
+
 def _with_compressed_size(payload: bytes, size: int) -> bytes:
     """``payload``, a zip of one member, whose local header (at 18) and central entry
     (at 20) both give ``size`` for its compressed size."""
@@ -804,6 +821,13 @@ def over_the_member_count() -> bytes:
     return _empty_members(50_001)
 
 
+@pytest.fixture(scope="module")
+def a_zip64_archive_zipfile_wrote() -> bytes:
+    """65,536 empty members, one more than the end record can count: zipfile writes the
+    zip64 end record and its locator itself, as a writer does for a large archive."""
+    return _empty_members(65_536)
+
+
 #: A source tree with nested directories, an empty directory, an empty file, binary
 #: content, and two names whose dots are not a ``..`` component.
 NESTED: Dict[str, bytes] = {
@@ -946,6 +970,105 @@ _ZIP64_RECORD_AT = _ZIP64_LOCATOR_AT - 56
 #: The four values the zip64 end record of ``_ZIP64_ARCHIVE`` gives: the entries on
 #: this disk and in all, the central directory's size and its offset.
 _ZIP64_GIVES = struct.unpack_from("<4Q", _ZIP64_ARCHIVE, _ZIP64_RECORD_AT + 24)
+#: The central directory of ``_ZIP64_ARCHIVE`` as its zip64 end record gives it: its size
+#: and its offset, which add up to where the record starts.
+_ZIP64_DIRECTORY_SIZE = _ZIP64_GIVES[2]
+_ZIP64_DIRECTORY_OFFSET = _ZIP64_GIVES[3]
+
+
+def _zip64_archive_giving(
+    *,
+    length: int = 44,
+    size: int = _ZIP64_DIRECTORY_SIZE,
+    offset: int = _ZIP64_DIRECTORY_OFFSET,
+) -> bytes:
+    """``_ZIP64_ARCHIVE`` whose zip64 end record gives ``length`` as its own length, and
+    ``size`` and ``offset`` as its central directory's. With the defaults it is the
+    archive itself: a record with no extensible data, whose directory ends where the
+    record starts."""
+    patched = _with_zip64_record_field(_ZIP64_ARCHIVE, _ZIP64_FIELD_LENGTH, length)
+    patched = _with_zip64_record_field(patched, _ZIP64_FIELD_DIRECTORY_SIZE, size)
+    return _with_zip64_record_field(patched, _ZIP64_FIELD_DIRECTORY_OFFSET, offset)
+
+
+def _words_for_a_directory(offset: int, size: int) -> str:
+    """What the rule says of a zip64 end record that places its central directory at
+    ``offset`` for ``size`` bytes, though the record starts at ``_ZIP64_RECORD_AT``."""
+    return (
+        "the archive's zip64 end record places its central directory at byte "
+        f"{offset} for {size} bytes, so it ends at byte {offset + size}, and the "
+        f"zip64 end record starts at byte {_ZIP64_RECORD_AT}"
+    )
+
+
+def _words_for_a_length(length: int) -> str:
+    """What the rule says of a zip64 end record whose size field gives ``length``."""
+    return (
+        f"the archive's zip64 end record gives its own length as {length} bytes "
+        "after its size field, where a record with no zip64 extensible data gives 44"
+    )
+
+
+#: ``_ZIP64_ARCHIVE`` with the zip64 end record changed in one field, or in two where
+#: the id says so, the record staying where its locator places it: ``(id, the archive,
+#: the words the rule refuses it in)``. The zipfile releases that validate the record
+#: refuse each as they open the archive, in "Corrupt zip64 end of central directory
+#: record". The releases before them check neither field and open some of these, so a
+#: later rule refuses those in other words, or, for an encrypted member, the encryption
+#: rule does, as another kind. The rule decides each from the bytes, before zipfile is
+#: asked, so every Python gives the words below.
+_ZIP64_RECORD_DISAGREES = [
+    (
+        "a-directory-that-ends-past-the-record-by-its-offset",
+        _zip64_archive_giving(offset=_ZIP64_DIRECTORY_OFFSET + 5),
+        _words_for_a_directory(_ZIP64_DIRECTORY_OFFSET + 5, _ZIP64_DIRECTORY_SIZE),
+    ),
+    (
+        "a-directory-that-ends-short-of-the-record-by-its-offset",
+        _zip64_archive_giving(offset=_ZIP64_DIRECTORY_OFFSET - 5),
+        _words_for_a_directory(_ZIP64_DIRECTORY_OFFSET - 5, _ZIP64_DIRECTORY_SIZE),
+    ),
+    (
+        "a-directory-that-ends-past-the-record-by-its-size",
+        _zip64_archive_giving(size=_ZIP64_DIRECTORY_SIZE + 1),
+        _words_for_a_directory(_ZIP64_DIRECTORY_OFFSET, _ZIP64_DIRECTORY_SIZE + 1),
+    ),
+    (
+        "a-directory-that-ends-short-of-the-record-by-its-size",
+        _zip64_archive_giving(size=_ZIP64_DIRECTORY_SIZE - 1),
+        _words_for_a_directory(_ZIP64_DIRECTORY_OFFSET, _ZIP64_DIRECTORY_SIZE - 1),
+    ),
+    (
+        "a-length-that-claims-extensible-data-the-record-does-not-hold",
+        _zip64_archive_giving(length=45),
+        _words_for_a_length(45),
+    ),
+    (
+        "a-length-short-of-a-record-with-no-extensible-data",
+        _zip64_archive_giving(length=43),
+        _words_for_a_length(43),
+    ),
+    (
+        "a-wrong-length-and-a-wrong-directory-is-refused-for-the-length",
+        _zip64_archive_giving(length=45, offset=_ZIP64_DIRECTORY_OFFSET + 5),
+        _words_for_a_length(45),
+    ),
+    (
+        "an-encrypted-member-in-a-directory-that-ends-past-the-record",
+        _flagged_encrypted(_zip64_archive_giving(offset=_ZIP64_DIRECTORY_OFFSET + 5)),
+        _words_for_a_directory(_ZIP64_DIRECTORY_OFFSET + 5, _ZIP64_DIRECTORY_SIZE),
+    ),
+    (
+        "an-encrypted-member-in-a-directory-that-ends-short-of-the-record",
+        _flagged_encrypted(_zip64_archive_giving(offset=_ZIP64_DIRECTORY_OFFSET - 5)),
+        _words_for_a_directory(_ZIP64_DIRECTORY_OFFSET - 5, _ZIP64_DIRECTORY_SIZE),
+    ),
+    (
+        "an-encrypted-member-under-a-length-that-claims-extensible-data",
+        _flagged_encrypted(_zip64_archive_giving(length=45)),
+        _words_for_a_length(45),
+    ),
+]
 #: 128 KiB that deflate cannot make smaller, the same on every run: a deflated member of
 #: it holds more compressed data than one read of admission takes.
 _NOISE = b"".join(hashlib.sha256(at.to_bytes(2, "big")).digest() for at in range(4096))
@@ -1247,6 +1370,16 @@ REFUSED = [
         f"zip64 end record places it at byte {_ZIP64_GIVES[3]}",
         id="an-end-record-directory-offset-the-zip64-record-contradicts",
     ),
+    # The zip64 end record agrees with where it lies: its size field gives 44, the length
+    # of a record with no extensible data, and the central directory it gives ends where
+    # the record starts. The zipfile releases that validate the record refuse an archive
+    # that breaks either as they open it, and the releases before them check neither and
+    # open some of these. Red at the base: open_zip left these archives to zipfile,
+    # whose verdict, and for an encrypted member its kind, depends on its release.
+    *[
+        pytest.param(payload, Kind.NOT_A_ZIP, words, id=name)
+        for name, payload, words in _ZIP64_RECORD_DISAGREES
+    ],
     pytest.param(
         _raw_zip([], before=b"junk"),
         Kind.NOT_A_ZIP,
@@ -3607,6 +3740,109 @@ class TestTheZip64LocatorIsJudgedBeforeZipfileOpensTheArchive:
         from is opened."""
         with sa.open_zip(io.BytesIO(_ZIP64_ARCHIVE)) as archive:
             assert archive.namelist() == ["app.py"]
+
+
+def _a_zipfile_that_must_not_be_asked(monkeypatch: pytest.MonkeyPatch) -> List[object]:
+    """Make ``zipfile.ZipFile`` note each call and refuse it, and return the notes: what
+    they hold when ``open_zip`` returns is what zipfile was asked."""
+    asked: List[object] = []
+
+    def asking(*args, **kwargs):
+        asked.append(args)
+        raise zipfile.BadZipFile("zipfile was asked to open the archive")
+
+    monkeypatch.setattr(zipfile, "ZipFile", asking)
+    return asked
+
+
+class TestTheZip64RecordIsJudgedBeforeZipfileOpensTheArchive:
+    """Rule 6 decides from the bytes whether a zip64 end record agrees with where it
+    lies, as it does whether the locator places it there: the size field gives 44, and
+    the central directory the record gives ends where the record starts. The zipfile
+    releases that validate the record refuse an archive that breaks either as they open
+    it, and the releases before them check neither, so for those the verdict, and for
+    an encrypted member its kind, was whatever a later rule made of the archive.
+
+    Each row runs under a zipfile that refuses as the validating releases do, and under
+    one that must not be asked at all, which stands for every release at once: what
+    zipfile is never asked cannot change the verdict. Red at the base on every Python:
+    ``open_zip`` left these archives to zipfile."""
+
+    ROWS = [
+        pytest.param(payload, words, id=name)
+        for name, payload, words in _ZIP64_RECORD_DISAGREES
+    ]
+
+    @pytest.mark.parametrize("payload,words", ROWS)
+    def test_a_record_that_disagrees_with_where_it_lies_is_refused_in_the_rules_words(
+        self, monkeypatch, payload, words
+    ):
+        _a_zipfile_that_refuses_the_zip64_record_itself(monkeypatch)
+
+        with pytest.raises(sa.SourceArchiveRefused) as refused:
+            sa.open_zip(io.BytesIO(payload))
+
+        assert refused.value.kind is Kind.NOT_A_ZIP
+        assert str(refused.value) == words
+        assert isinstance(refused.value, zipfile.BadZipFile)
+
+    @pytest.mark.parametrize("payload,words", ROWS)
+    def test_zipfile_is_not_asked_about_it(self, monkeypatch, payload, words):
+        asked = _a_zipfile_that_must_not_be_asked(monkeypatch)
+
+        with pytest.raises(sa.SourceArchiveRefused) as refused:
+            sa.open_zip(io.BytesIO(payload))
+
+        assert (refused.value.kind, str(refused.value)) == (Kind.NOT_A_ZIP, words)
+        assert asked == [], "the verdict was left to zipfile"
+
+    def test_the_archive_the_rows_are_made_from_agrees_with_where_it_lies(self):
+        """Control: each row changes a field of this archive, whose size field gives 44
+        and whose central directory ends where its zip64 end record starts."""
+        handle = io.BytesIO(_ZIP64_ARCHIVE)
+
+        record = sa._zip64_end_record(
+            handle, sa._end_record_position(handle, len(_ZIP64_ARCHIVE))
+        )
+
+        assert record is not None
+        assert record[1] == 44
+        assert record[8] + record[9] == _ZIP64_RECORD_AT
+        assert _zip64_archive_giving() == _ZIP64_ARCHIVE
+
+    def test_a_directory_that_ends_where_the_record_starts_is_left_to_zipfile(
+        self, monkeypatch
+    ):
+        """Control: the rule compares where the directory ends with where the record
+        starts, so a directory of other numbers that ends there is not refused by it.
+        The same zipfile is what refuses it, in its own words."""
+        moved = _zip64_archive_giving(size=_ZIP64_RECORD_AT - 10, offset=10)
+        _a_zipfile_that_refuses_the_zip64_record_itself(monkeypatch)
+
+        with pytest.raises(sa.SourceArchiveRefused) as refused:
+            sa.open_zip(io.BytesIO(moved))
+
+        assert refused.value.kind is Kind.NOT_A_ZIP
+        assert str(refused.value) == _ZIPFILE_CORRUPT_RECORD
+
+    def test_an_archive_zipfile_wrote_with_zip64_end_records_is_admitted(
+        self, a_zip64_archive_zipfile_wrote
+    ):
+        """Control: what zipfile writes for more members than an end record counts has a
+        size field of 44 and a central directory that ends where the record starts, so
+        the rule admits it, under a limit that lets its members in."""
+        payload = a_zip64_archive_zipfile_wrote
+        handle = io.BytesIO(payload)
+        end = sa._end_record_position(handle, len(payload))
+
+        record = sa._zip64_end_record(handle, end)
+
+        assert record is not None
+        assert record[1] == 44
+        assert record[8] + record[9] == end - 20 - 56
+        with sa.open_zip(io.BytesIO(payload)) as archive:
+            admitted = sa.admit_zip_members(archive, sa.ZipRules(max_members=70_000))
+        assert len(admitted) == 65_536
 
 
 class TestTheRefusal:
