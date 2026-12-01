@@ -24,13 +24,15 @@ ash dependencies install \
   --tool gosec
 ```
 
-This installs the pinned gosec release. It does not install Go. ASH runs the `go`
-command that gosec starts with `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local` and
-`GOENV=off`, and with `GOPRIVATE` and `GONOPROXY` set to `none`, a pattern no module
-path matches, so a scan downloads nothing, online or offline. The `go` command reads
+This installs the pinned gosec release. It does not install Go. In a run without
+`--sandbox`, ASH runs the `go` command that gosec starts with `GOPROXY=off`,
+`GOSUMDB=off`, `GOTOOLCHAIN=local` and `GOENV=off`, and with `GOPRIVATE` and
+`GONOPROXY` set to `none`, a pattern no module path matches. The `go` command reads
 `$GOROOT/go.env` whatever `GOENV` says, and takes a variable that is unset or empty in
 its environment from that file. ASH sets both lists, so neither is taken from that
-file. gosec needs the project's module dependencies in the local module
+file. By default, a `--sandbox` run gets no Go environment variable and no network.
+Either way a scan downloads nothing, online or offline. gosec needs the project's
+module dependencies in the local module
 cache already (run `go mod download` in the module before the scan; a `--sandbox`
 run does not use that cache, because by default it is passed no Go environment
 variable and does not see your home directory) or in a `vendor/`
