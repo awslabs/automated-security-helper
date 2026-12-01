@@ -2047,7 +2047,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         The message names the code and, when the run's response carried them,
         the launch that produced it: the arm (uv-tool or direct) and the
-        program the spawn layer resolved (``_launch_clause``). With
+        program the spawn layer resolved (``_launch_clause``). For a run that
+        kept a flag the code is one ASH chose, so the message says ASH recorded
+        it and does not say the tool exited with it, and for a tool ASH could not
+        stop it names no code. With
         ``results_file``, for an override whose own
         handler does not describe the failure, it also carries the accepted set and
         the tool's stderr (``_describe_scan_failure``); the template's handler adds
@@ -2055,31 +2058,45 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         """
         if self._exit_code_accepted():
             return
-        # A cancelled run or a rejected result carries a code ASH chose for it
-        # (130, 125), not one the tool returned: saying the tool exited with it
-        # would name a code the tool never produced.
+        # A run that kept a flag carries a code ASH chose for it, not one the tool
+        # returned: 130 for a cancel, 125 for a rejected result, 128 plus the
+        # signal's number for a tool a signal ASH did not send ended, 124 for a
+        # timeout. Saying the tool exited with it would name a code the tool never
+        # produced. A tool ASH could not stop returned no code at all, since it may
+        # still be running, so the message names none (_describe_scan_failure says
+        # "no exit code" beside it).
         kept = self.scan_kept_flag
         kept_flag = kept[0] if kept is not None else ""
         ash_judged = {
             "cancelled": "was cancelled while its tool ran",
             "result_rejected": "returned a result ASH rejected",
+            "signaled": "was ended by a signal ASH did not send",
+            "timed_out": "timed out",
         }.get(kept_flag)
-        if ash_judged is not None:
-            origin = f"its run {ash_judged}, so ASH recorded exit code {self.exit_code}"
+        if self.scan_could_not_stop is not None:
+            message = (
+                f"its run {ash_judged or 'could not be ended'}, so it is not a "
+                "completed run and its results file is not graded"
+            )
         else:
-            origin = (
-                f"its tool{self._launch_clause()} exited with code {self.exit_code}"
+            if ash_judged is not None:
+                origin = (
+                    f"its run {ash_judged}, so ASH recorded exit code {self.exit_code}"
+                )
+            else:
+                origin = (
+                    f"its tool{self._launch_clause()} exited with code {self.exit_code}"
+                )
+            message = (
+                f"{origin}, which this scanner does not accept as a completed run, "
+                "so its results file is not graded"
             )
         # The reason the scan phase gives the same run: an explicit reason on the
         # error outranks the phase's own reading of the run's flag, so it says what
-        # that reading would, and the code ASH chose for a cancelled or rejected
-        # run is not the cause the row should name.
+        # that reading would, and the code ASH chose for a flagged run is not the
+        # cause the row should name.
         reason = self._rejected_run_reason(kept_flag)
-        rejected = _RejectedResultError(
-            f"{origin}, which this scanner "
-            "does not accept as a completed run, so its results file is not graded",
-            reason=reason,
-        )
+        rejected = _RejectedResultError(message, reason=reason)
         if results_file is None:
             raise rejected
         raise ScannerError(
