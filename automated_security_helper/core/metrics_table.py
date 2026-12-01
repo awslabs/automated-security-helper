@@ -394,6 +394,39 @@ def print_converter_refusals(
         )
 
 
+def print_suppressed_information(
+    asharp_model: AshAggregatedResults, console: Console
+) -> None:
+    """One line per scanner whose suppressions accepted results that state no finding.
+
+    Such a result counts in no figure of the table, the Suppressed column included,
+    so a suppression that quiets the check for rules that were not evaluated showed
+    nowhere. Printed after the table; nothing is printed when there is none.
+    """
+    from automated_security_helper.core.scanner_statistics_calculator import (
+        ScannerStatisticsCalculator,
+    )
+    from automated_security_helper.utils.sarif_utils import (
+        is_result_suppressed,
+        result_states_no_finding,
+    )
+
+    if not asharp_model.sarif:
+        return
+    counts: Dict[str, int] = {}
+    for result in asharp_model.sarif.get_all_results():
+        if not (result_states_no_finding(result) and is_result_suppressed(result)):
+            continue
+        name = ScannerStatisticsCalculator._get_scanner_name_from_result(result)
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    for name, count in sorted(counts.items()):
+        console.print(
+            f"Suppressed information: {escape(name, one_line=True)} holds {count} "
+            "suppressed result(s) that state no finding; no figure counts them."
+        )
+
+
 def display_metrics_table(
     asharp_model: AshAggregatedResults,
     source_dir: str | Path | None = None,
@@ -489,6 +522,7 @@ def display_metrics_table(
                 print_requested_scanners_not_run,
                 print_stale_content_databases,
                 print_converter_refusals,
+                print_suppressed_information,
             ):
                 try:
                     printer(asharp_model, console)
