@@ -839,7 +839,7 @@ def _managed_module_dirs(target: str, environment: Mapping[str, str]) -> List[st
 def _external_modules_folders(
     target: str, environment: Mapping[str, str], configured: Sequence[str]
 ) -> List[Tuple[str, bool]]:
-    """The folders below ``target`` that checkov may use as its external modules folder.
+    """The external modules folders joined to ``target``, and whether each stays inside.
 
     checkov keeps the modules it downloads in a folder it names by joining a name to
     the directory it scans, and with module downloads on it uses a module that is
@@ -1343,10 +1343,10 @@ def module_source_refusal(
     ``--skip-path`` value would drop it. A folder that a link takes out of
     ``target`` is refused, as is a link to a directory below it that leads outside
     ``boundary``; one that leads inside ``boundary`` is followed, and a directory
-    that more than one link reaches is read once. A directory below the folder that
-    cannot be listed is refused, since checkov reaches the modules below it by
-    their paths. So is an entry below the folder whose type cannot be read: it may
-    be a directory, or a link to one.
+    that more than one link reaches is read once. The folder, or a directory below
+    it, that cannot be listed is refused, since checkov reaches the modules below it
+    by their paths. So is an entry below the folder whose type cannot be read: it
+    may be a directory, or a link to one.
 
     ``plan_enrichment_directories`` are the directories checkov's
     ``repo-root-for-plan-enrichment`` option names, as absolute paths (the option is
