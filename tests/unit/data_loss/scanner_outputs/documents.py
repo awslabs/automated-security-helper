@@ -55,6 +55,11 @@ class DocCase:
     #: The text the bad value carries, which no output may repeat.
     bad: str = ""
     findings: str = SAME
+    #: For a case that leaves an entry out: the key of the one finding the entry holds,
+    #: where the keys of the format tell its findings apart. ``None`` where they do not
+    #: (a level or a rule that many findings share): the case then owes only that one
+    #: finding is lost, and the record's place says which entry it was.
+    lost: Optional[Hashable] = None
 
 
 @dataclass
@@ -211,23 +216,45 @@ def check_doc_refused_and_named(trial: DocTrial) -> None:
 
 def check_doc_left_out(trial: DocTrial) -> None:
     """The case where the branch leaves the unreadable part out and says so: every
-    other finding survives, and the record counts the part and names it."""
-    case, outcome = trial.case, trial.outcome
+    other finding survives, and the record counts the part and names it, once, with the
+    action and the code the case owes and the place the case broke.
+
+    The place is the entry that was left out, as the record writes it. A case that
+    leaves out the wrong entry, writes the wrong place, notes a second part or gives
+    another code does not pass: the check read only the first element, required the code
+    to be anything, and tested the place with ``startswith`` of a scope that is empty for
+    every converter, so every place passed.
+    """
+    case, outcome, expect = trial.case, trial.outcome, trial.case.expect
     assert not outcome.refused, (
         f"{case.id}: one unreadable part cost the whole read: {outcome.describe()}"
     )
     got = Counter(outcome.findings)
-    lost = trial.baseline.findings
-    assert sum((Counter(lost) - got).values()) == 1, (
+    lost = Counter(trial.baseline.findings) - got
+    assert sum(lost.values()) == 1, (
         f"{case.id}: exactly the finding of the bad part should be left out: "
         f"{outcome.describe()}"
     )
+    if case.lost is not None:
+        assert lost == Counter([case.lost]), (
+            f"{case.id}: the finding left out is {dict(lost)}, owed {case.lost!r}"
+        )
     record = outcome.record
     assert record is not None, f"{case.id}: nothing was reported"
     assert record["left_out"] == 1, f"{case.id}: left out {record['left_out']}, owed 1"
-    (action, code, pointer) = _elements(record)[0]
-    assert action == "left_out" and code, record
-    assert pointer.startswith(trial.scope), pointer
+    elements = _elements(record)
+    assert len(elements) == 1, (
+        f"{case.id}: the record names {len(elements)} parts, owed one part: {elements}"
+    )
+    (action, code, pointer) = elements[0]
+    assert action == expect.action and code.startswith(expect.code), (
+        f"{case.id}: the record names {action} {code}, "
+        f"owed {expect.action} {expect.code}"
+    )
+    owed = trial.scope + trial.pointer
+    assert pointer == owed, (
+        f"{case.id}: the record names the place {pointer!r}, owed {owed!r}"
+    )
     assert not _leaks(trial), f"{case.id}: the bad value reached {_leaks(trial)}"
 
 

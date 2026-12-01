@@ -96,19 +96,21 @@ def _purl_number(document: dict[str, Any]) -> str:
     return _at("purl")
 
 
+#: The three parts below break a field the component cannot be read without, so the
+#: component is left out whole and the record names it, not the field that broke it.
 def _type_unknown(document: dict[str, Any]) -> str:
     _component(document)["type"] = BAD
-    return _at("type")
+    return _at()
 
 
 def _type_missing(document: dict[str, Any]) -> str:
     del _component(document)["type"]
-    return _at("type")
+    return _at()
 
 
 def _name_missing(document: dict[str, Any]) -> str:
     del _component(document)["name"]
-    return _at("name")
+    return _at()
 
 
 def _description_big(document: dict[str, Any]) -> str:

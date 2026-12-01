@@ -10,7 +10,12 @@ a file name that is not Unicode) used to cost the scanner every finding of the r
 Each format here starts from the tool's captured JSON (an authored report for cdk-nag,
 whose report has no capture) and is read through the function the scanner converts it
 with. The finding of a converter is identified by a key the cases of its format do not
-change: the level for npm, the rule for GuardDog, actionlint and cdk-nag.
+change: the level for npm, the rule for GuardDog and actionlint, and the construct's
+path for cdk-nag, where every finding of a validation report is ``Non-Compliant`` and a
+rule's name is what the cases of the format rewrite. A key that many findings share
+cannot say which finding a case lost, so a case of such a format that leaves an entry
+out is held to the place its record names and the code it gives; one of cdk-nag is held
+to the finding as well (``DocCase.lost``).
 """
 
 from __future__ import annotations
@@ -627,6 +632,12 @@ def _cdk_at(field: str) -> str:
     return f"pluginReports/0/violations/{_VIOLATION}/{field}"
 
 
+#: The key of the one finding the broken violation holds: its only construct's path,
+#: which no case changes (a case that rewrites a rule's name or description changes the
+#: rule). Every finding of a validation report is ``Non-Compliant``, so that is no key.
+_CDK_LOST = (f"Stack/Template/Resource{_VIOLATION}",)
+
+
 def _cdk_violation_replaced(value: Any) -> Mutate:
     def mutate(document: Any) -> str:
         document["pluginReports"][0]["violations"][_VIOLATION] = value
@@ -638,7 +649,11 @@ def _cdk_violation_replaced(value: Any) -> Mutate:
 def _cdk_construct_replaced(value: Any) -> Mutate:
     def mutate(document: Any) -> str:
         _cdk_violation(document)["violatingConstructs"][0] = value
-        return _cdk_at("violatingConstructs/0")
+        # The record writes ``violatingConstructs`` as ``*``: the SARIF and CycloneDX
+        # models define no such field, and a name the models do not define is written
+        # as the tool's own key would be (scanner_output_ingest._TOOL_FIELDS lists
+        # ``pluginReports``, ``violations`` and ``ruleName`` for cdk-nag, not this).
+        return _cdk_at("*/0")
 
     return mutate
 
@@ -683,6 +698,7 @@ def _cdk_nag_cases() -> tuple[DocCase, ...]:
             _cdk_violation_replaced(BAD),
             LEFT_OUT,
             bad=BAD,
+            lost=_CDK_LOST,
         ),
         DocCase(
             "N-construct-not-an-object",
@@ -690,6 +706,7 @@ def _cdk_nag_cases() -> tuple[DocCase, ...]:
             _cdk_construct_replaced(BAD),
             LEFT_OUT,
             bad=BAD,
+            lost=_CDK_LOST,
         ),
         DocCase(
             "M-construct-path-missing",
@@ -697,6 +714,7 @@ def _cdk_nag_cases() -> tuple[DocCase, ...]:
             _cdk_construct_replaced({"constructFqn": BAD}),
             LEFT_OUT,
             bad=BAD,
+            lost=_CDK_LOST,
         ),
     )
 
@@ -708,7 +726,9 @@ def _read_cdk_nag(document: Any, work: Callable[[], Path]) -> DocOutcome:
     per_pack, failure = _violations_from_validation_report(path, record=record)
     if failure is not None:
         return DocOutcome(refused=True, error=str(failure))
-    findings = [(finding.compliance,) for pack in per_pack.values() for finding in pack]
+    findings = [
+        (finding.resource_id,) for pack in per_pack.values() for finding in pack
+    ]
     return DocOutcome(findings=findings, record=record.summary())
 
 
