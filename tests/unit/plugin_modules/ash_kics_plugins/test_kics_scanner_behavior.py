@@ -460,10 +460,22 @@ def _warnings(caplog) -> List[str]:
     ]
 
 
+#: What the directory of a copy made for a kics run starts with: ``ks._COPY_PREFIX``
+#: once its run holds a lock on it, and ``ks._UNSWEPT_COPY_PREFIX`` until then, and for
+#: good where no lock is taken. A check that no copy is left, or that none is named in a
+#: report, has to know both.
+COPY_PREFIXES = (ks._COPY_PREFIX, ks._UNSWEPT_COPY_PREFIX)
+
+
+def _names_a_copy(text: str) -> bool:
+    """Whether ``text`` holds the name of a copy made for a kics run, by either prefix."""
+    return any(prefix in text for prefix in COPY_PREFIXES)
+
+
 def _copies_in(directory: Path) -> List[str]:
     """The names in ``directory`` that are copies made for a kics run."""
     return sorted(
-        path.name for path in directory.iterdir() if path.name.startswith("ash-kics-")
+        path.name for path in directory.iterdir() if path.name.startswith(COPY_PREFIXES)
     )
 
 
@@ -759,7 +771,7 @@ class TestTheCopy:
         assert fake.argv[-1] == "--path=."
         for text in (" ".join(fake.argv), report.model_dump_json()):
             assert Path(copy).as_posix() not in text
-            assert "ash-kics-" not in text
+            assert not _names_a_copy(text)
 
     def test_the_copy_is_made_outside_the_scanned_directory_and_the_output_directory(
         self, tree, tmp_path, kics_install, monkeypatch, temp_root
@@ -2358,7 +2370,7 @@ class TestReportPaths:
         assert [finding[3] for finding in _findings(report)] == [
             f"{tree.as_posix()}/deploy/main.tf"
         ] * 5
-        assert "ash-kics-" not in report.model_dump_json()
+        assert not _names_a_copy(report.model_dump_json())
 
     def test_a_message_that_names_the_copy_names_the_tree_instead(
         self, tree, tmp_path, kics_install, monkeypatch
@@ -2376,7 +2388,7 @@ class TestReportPaths:
 
         dumped = report.model_dump_json()
         assert f"see {tree.as_posix()}/main.tf" in dumped
-        assert "ash-kics-" not in dumped
+        assert not _names_a_copy(dumped)
 
     @pytest.mark.skipif(
         sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
@@ -2418,7 +2430,7 @@ class TestReportPaths:
         dumped = report.model_dump_json()
         assert f"see {tree.as_posix()}/main.tf" in dumped
         assert f'"in {tree.as_posix()}"' in dumped
-        assert "ash-kics-" not in dumped
+        assert not _names_a_copy(dumped)
 
     @pytest.mark.parametrize(
         "text",
@@ -2429,6 +2441,56 @@ class TestReportPaths:
         self, tree, tmp_path, kics_install, monkeypatch, text
     ):
         """It is another path, not the copy's, so it does not name the tree."""
+        named: List[str] = []
+
+        def written(copy: Path) -> Dict[str, Any]:
+            named.append(text.format(copy=copy.as_posix()))
+            document = _sarif_document()
+            document["runs"][0]["results"][0]["message"]["text"] = named[0]
+            return document
+
+        report = _run(
+            _scanner(tree, tmp_path), FakeKics(sarif_for_copy=written), monkeypatch
+        )
+
+        assert named[0] in report.model_dump_json()
+
+    @pytest.mark.parametrize(
+        "text",
+        ["see {copy}.", "see {copy}. It names the file.", "(see {copy}.)"],
+        ids=["end-of-message", "end-of-sentence", "in-parentheses"],
+    )
+    def test_a_copy_path_that_ends_a_sentence_names_the_tree_instead(
+        self, tree, tmp_path, kics_install, monkeypatch, text
+    ):
+        """A period after the copy's path ends a sentence, as in a message that ends on
+        a path, and does not start a longer name, so the path is the copy's own."""
+
+        def written(copy: Path) -> Dict[str, Any]:
+            document = _sarif_document()
+            document["runs"][0]["results"][0]["message"]["text"] = text.format(
+                copy=copy.as_posix()
+            )
+            return document
+
+        report = _run(
+            _scanner(tree, tmp_path), FakeKics(sarif_for_copy=written), monkeypatch
+        )
+
+        dumped = report.model_dump_json()
+        assert text.format(copy=tree.as_posix()) in dumped
+        assert not _names_a_copy(dumped)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["{copy}.old/main.tf", "{copy}.tf", "see {copy}.d"],
+        ids=["dotted-name", "file-extension", "single-letter"],
+    )
+    def test_a_longer_name_that_starts_with_the_copys_path_and_a_dot_is_left_as_it_is(
+        self, tree, tmp_path, kics_install, monkeypatch, text
+    ):
+        """Control: a name character after the period makes it another name, as one
+        after a hyphen does, so the text does not name the tree."""
         named: List[str] = []
 
         def written(copy: Path) -> Dict[str, Any]:

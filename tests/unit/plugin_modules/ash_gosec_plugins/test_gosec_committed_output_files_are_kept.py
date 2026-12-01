@@ -13,24 +13,44 @@ gosec wrote it, before the drop, so a run whose only results were files ASH wrot
 out of the drop empty with exit 1 and read as clean. The check now reads what is left
 after the drop.
 
+The two refusals say different things. A report with no result at all is gosec failing
+to load its packages, and the message gives the remedies for that: the module cache
+and a vendor directory. A report whose results were all in files ASH wrote is not
+that, and those remedies cannot clear it, so its message names ASH's output directory
+inside the scanned tree and says that ``--output-dir`` with a directory outside the
+tree is the way out.
+
+The check for a ``go.work``, or a ``go.mod`` with a local ``replace``, which makes
+every link to a directory leaving the tree a refusal, left out this run's whole output
+directory. It leaves out ASH's own directories in it (``_ash_output_dirs_inside``), as
+the other scanners do, so a ``go.work`` the repository committed there is looked at
+like the same file anywhere else, and one ASH wrote is still left out.
+
 These tests run the scan with the subprocess replaced by one that writes a report, so
 no gosec binary and no Go toolchain is needed.
 
 Three tests fail with the former drop and the former check:
 
 - ``test_a_finding_in_a_file_committed_under_the_output_dir_is_kept``
-- ``test_exit_one_with_only_files_ash_wrote_is_not_a_clean_scan``
+- ``test_exit_one_with_only_files_ash_wrote_is_not_a_clean_scan``; with the check
+  fixed it still fails while the message is the one for packages that did not load
 - ``test_exit_one_with_only_a_committed_file_is_a_finding_and_not_an_error``
 
+Two more fail with the former link check, one for the ``go.work`` and one for the
+``go.mod``:
+``test_a_committed_go_work_or_local_replace_under_the_output_dir_refuses_a_link``.
+
 The others pass with either. They pin what must not weaken: a result in a file ASH
-wrote under the output directory is still dropped, a run that exits 0 stays clean, and
-outside a git checkout, where nothing counts as committed, everything under the output
-directory is still ASH's.
+wrote under the output directory is still dropped, a run that exits 0 stays clean, a
+report with no result keeps its message, and outside a git checkout, where nothing
+counts as committed, everything under the output directory is still ASH's. A
+``go.work`` ASH wrote under the output directory is still left out.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -213,13 +233,45 @@ def test_a_finding_in_a_file_ash_wrote_under_the_output_dir_is_dropped(
 def test_exit_one_with_only_files_ash_wrote_is_not_a_clean_scan(tmp_path, monkeypatch):
     """gosec exits 1 for a processing error too. With nothing left after the drop,
     the run has shown no finding in the tree, so it is refused as it is when the
-    report holds no result at all."""
+    report holds no result at all.
+
+    The report held a result, so the remedies for packages that did not load (the
+    module cache, a vendor directory) cannot clear this refusal. The message names
+    ASH's output directory inside the tree, where gosec's only findings were, and the
+    ``--output-dir`` that gets it out of the tree. The scan wraps the message with the
+    path of gosec's log, which is under the output directory too, so the directory is
+    looked for in the quotes the message puts around it.
+    """
     source = _tree(tmp_path)
 
     with pytest.raises(ScannerError) as raised:
         _scan(_scanner(source), monkeypatch, _sarif(ASH_WROTE), exit_code=1)
 
-    assert "not treated as clean" in str(raised.value), raised.value
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert f"'{DEFAULT_OUTPUT}'" in text, text
+    assert "--output-dir" in text, text
+    assert "go mod download" not in text, text
+    assert "go mod vendor" not in text, text
+
+
+def test_exit_one_with_a_report_holding_no_result_keeps_the_remedies_message(
+    tmp_path, monkeypatch
+):
+    """The other refusal, as it was: gosec wrote a report with no result at all, so
+    the packages may not have loaded, and the message gives the module cache and the
+    vendor directory as the remedies. Nothing in it is about the output directory."""
+    source = _tree(tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(_scanner(source), monkeypatch, _sarif(), exit_code=1)
+
+    text = str(raised.value)
+    assert "gosec exited 1 but reported no findings in the scanned tree" in text, text
+    for remedy in ("go mod download", "go mod vendor", "GOPROXY=off", "GOTOOLCHAIN"):
+        assert remedy in text, text
+    assert "not treated as clean" in text, text
+    assert "--output-dir" not in text, text
 
 
 def test_exit_one_with_only_a_committed_file_is_a_finding_and_not_an_error(
@@ -247,5 +299,96 @@ def test_outside_a_git_checkout_everything_under_the_output_dir_is_dropped(
     sarif = _sarif(SOURCE, COMMITTED, ASH_WROTE)
 
     report = _scan(_scanner(source), monkeypatch, sarif, exit_code=1)
+
+    assert _uris(report) == [SOURCE]
+
+
+#: A go.work and a go.mod with a local ``replace``, written as the refusal tests of
+#: test_gosec_scanner_behavior.py write them. A ``use`` line and the right side of a
+#: ``replace`` that is a file path both name module directories by file path.
+GO_WORK = "go 1.22\n\nuse .\n"
+GO_MOD_WITH_A_LOCAL_REPLACE = (
+    "module example.com/demo\n\ngo 1.22\n\nrequire m v0.0.0\n\nreplace m => ./y@v1\n"
+)
+
+#: The link the tests below put in the tree, to a directory beside it. No Go import
+#: path can spell its name (it holds a space), so a link of that name is run on unless
+#: a go.work or a local replace names it.
+LINK = "docs/my docs"
+
+#: Where the tests below commit a file: a directory ASH never creates under its
+#: output directory, the one ``COMMITTED`` is in.
+COMMITTED_DIR = ".ash/ash_output/hidden"
+#: Where they leave one ASH wrote, git listing nothing there: a directory ASH creates,
+#: the one ``ASH_WROTE`` is in.
+ASH_DIR = ".ash/ash_output/reports"
+
+
+def _commit(source: Path, relative: str, text: str) -> None:
+    """Write ``relative`` below ``source`` and stage it, as a repository commits a file."""
+    path = source / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    added = _git(source, "add", "--", relative)
+    assert added.returncode == 0, added.stderr
+
+
+def _link_outside(tmp_path: Path, source: Path) -> None:
+    """Put ``LINK`` in the tree, a link to a directory beside it."""
+    outside = tmp_path / "outside" / "dir"
+    outside.mkdir(parents=True)
+    link = source / LINK
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside, target_is_directory=True)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+@pytest.mark.parametrize(
+    "name, text",
+    [("go.work", GO_WORK), ("go.mod", GO_MOD_WITH_A_LOCAL_REPLACE)],
+    ids=["go.work", "go.mod-with-a-local-replace"],
+)
+def test_a_committed_go_work_or_local_replace_under_the_output_dir_refuses_a_link(
+    tmp_path, monkeypatch, name, text
+):
+    """A ``use`` line in a go.work and the right side of a ``replace`` in a go.mod name
+    module directories by file path, so the go command reads a link to a directory
+    under any name, and the scan refuses one that leaves the tree. A file of either
+    kind that the repository committed under ASH's output directory is the tree's own:
+    the check looks at it as it does at the same file anywhere else (the refusal tests
+    of test_gosec_scanner_behavior.py), so the link is refused and gosec is never
+    started. The check left out this run's whole output directory, found neither file,
+    and the scan went on.
+    """
+    source = _tree(tmp_path)
+    _commit(source, f"{COMMITTED_DIR}/{name}", text)
+    _link_outside(tmp_path, source)
+
+    with pytest.raises(ScannerError) as refused:
+        _scan(_scanner(source), monkeypatch, _sarif(SOURCE), exit_code=1)
+
+    message = str(refused.value)
+    assert f"'{LINK}': link leaves the scanned tree" in message, message
+    assert "names module directories by file path" in message, message
+    assert "gosec was not started" in message, message
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+def test_a_go_work_ash_wrote_under_the_output_dir_is_still_left_out(
+    tmp_path, monkeypatch
+):
+    """Control: the go.work of the test above, in a directory ASH creates under its
+    output directory and that git lists nothing in, is a file ASH wrote and not the
+    tree's own. The check leaves it out, so the link is run on and gosec's finding is
+    reported."""
+    source = _tree(tmp_path)
+    (source / ASH_DIR / "go.work").write_text(GO_WORK, encoding="utf-8")
+    _link_outside(tmp_path, source)
+
+    report = _scan(_scanner(source), monkeypatch, _sarif(SOURCE), exit_code=1)
 
     assert _uris(report) == [SOURCE]

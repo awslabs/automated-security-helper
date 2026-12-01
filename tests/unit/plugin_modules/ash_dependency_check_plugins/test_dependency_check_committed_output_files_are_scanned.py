@@ -22,6 +22,16 @@ Two tests fail when the scanner excludes the run's whole output directory:
   check that refuses a lock file naming a path outside the tree leaves out the same
   directories
 
+Two more fail when the scanner works the directories out twice in a scan, once for the
+link and lock check and once for ``--exclude``, and the second answer is shorter than
+the first. ``ScannerPluginBase._ash_output_dirs_inside`` asks git each time, and it
+answers ``[]`` when it cannot work the directories out, so two asks can differ. A tool
+told to skip fewer directories than the check skipped walks directories the check never
+looked at. ``_execute_scan`` asks once and gives the answer to both:
+
+- ``test_the_excludes_name_the_directories_the_link_check_skipped``
+- ``test_the_output_dirs_are_worked_out_once_per_scan``
+
 The rest pass either way. They pin what must not weaken: every directory ASH creates
 in its output directory is still excluded, the output directory is still excluded
 whole when it holds nothing the repository committed, and a file committed under an
@@ -38,6 +48,7 @@ from typing import List
 import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
+from automated_security_helper.base.scanner_plugin import ScannerPluginBase
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
@@ -196,3 +207,83 @@ def test_a_lock_file_committed_under_the_output_dir_is_checked_like_any_other(tm
 
     with pytest.raises(ScannerError, match="leaves the scanned tree"):
         scanner._refuse_links_leaving(source)
+
+
+def _answer_once(monkeypatch) -> List[Path]:
+    """Make ``_ash_output_dirs_inside`` answer as it really does the first time it is
+    asked of a scan, and with nothing after that: the answer it gives when it cannot
+    work ASH's output directories out (an ``OSError`` reading git, say). Returns the
+    targets it is asked about, one per ask."""
+    real = ScannerPluginBase._ash_output_dirs_inside
+    asked: List[Path] = []
+
+    def answer(self, target):
+        asked.append(target)
+        return real(self, target) if len(asked) == 1 else []
+
+    monkeypatch.setattr(DependencyCheckScanner, "_ash_output_dirs_inside", answer)
+    return asked
+
+
+def _spy_on_the_link_check(monkeypatch) -> List[List[str]]:
+    """Record the directories the link and lock check is told to skip.
+
+    ``_refuse_links_leaving`` gives them to ``reachable_link_refusal``, which finds
+    the links, and to ``_npm_lock_files``, which finds the lock files, as one list.
+    Returns one list per run of the check, each directory as ``--exclude`` names it.
+    """
+    real = ds.reachable_link_refusal
+    skipped: List[List[str]] = []
+
+    def spy(target, tool, because, reaches, skip_directories=(), *args, **kwargs):
+        skip_directories = list(skip_directories)
+        skipped.append([Path(rel).as_posix().strip("/") for rel in skip_directories])
+        return real(target, tool, because, reaches, skip_directories, *args, **kwargs)
+
+    monkeypatch.setattr(ds, "reachable_link_refusal", spy)
+    return skipped
+
+
+def _exclude_directories(argv: List[str]) -> List[str]:
+    """The directories an argv leaves out, as each of its ``--exclude`` values names one."""
+    directories = []
+    for token in argv:
+        if not token.startswith("--exclude="):
+            continue
+        pattern = token.removeprefix("--exclude=")
+        assert pattern.startswith("**/") and pattern.endswith("/**"), pattern
+        directories.append(pattern[len("**/") : -len("/**")])
+    return directories
+
+
+def test_the_excludes_name_the_directories_the_link_check_skipped(
+    tmp_path, monkeypatch
+):
+    """The tool is told to skip the directories the check skipped, and no others.
+
+    The second ask of ``_ash_output_dirs_inside`` here answers nothing. Two asks made
+    the argv carry no ``--exclude`` while the check had left out ASH's own directories,
+    so the tool walked what the check never looked at: its link rule, and the lock
+    files whose names it reads, did not cover them.
+    """
+    source = _tree(tmp_path)
+    scanner = _scanner(source, source / DEFAULT_OUTPUT)
+    _answer_once(monkeypatch)
+    skipped = _spy_on_the_link_check(monkeypatch)
+
+    argv, _results_file, _env = scanner._execute_scan(source, "source", [])
+
+    assert len(skipped) == 1, skipped
+    assert skipped[0], "premise: the check was told to skip ASH's own directories"
+    assert _exclude_directories(argv) == skipped[0], argv
+
+
+def test_the_output_dirs_are_worked_out_once_per_scan(tmp_path, monkeypatch):
+    """One scan, one ask: the link and lock check and ``--exclude`` read the same list."""
+    source = _tree(tmp_path)
+    scanner = _scanner(source, source / DEFAULT_OUTPUT)
+    asked = _answer_once(monkeypatch)
+
+    scanner._execute_scan(source, "source", [])
+
+    assert len(asked) == 1, asked

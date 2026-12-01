@@ -15,6 +15,7 @@ that the check of a copy on PATH sends (``utils/pre_installed_tool``). No tool s
 from __future__ import annotations
 
 import os
+import re
 import subprocess  # nosec B404
 from pathlib import Path
 from typing import Callable, Iterator
@@ -326,3 +327,148 @@ def test_a_copy_on_path_that_cannot_be_checked_is_still_taken(
     assert scanner.use_uv_tool is False
     assert scanner.dependencies_satisfied is True
     assert scanner.dependency_unavailable_reason is None
+
+
+# ---------------------------------------------------------------------------
+# A copy on PATH that does not satisfy the requirement: the remedy the reason gives
+# ---------------------------------------------------------------------------
+
+#: The copy on PATH the resolver names in the tests below. Nothing exists at this path:
+#: the check of it is replaced, so no process starts for it.
+COPY = os.path.abspath("/fake/bin/credsweeper")
+
+#: How the reason of each test below begins its remedy.
+LEAD = "It is the only copy ASH can run here, so credsweeper is missing."
+
+
+def _requirement(scanner: CredSweeperScanner) -> str:
+    """The requirement the scan runs under, which the reason quotes."""
+    return pre_installed_tool.build_requirement(
+        scanner._uv_package(),
+        scanner._get_tool_package_extras(),
+        scanner._get_tool_version_constraint(),
+    )
+
+
+def _install_command(tmp_path: Path) -> str:
+    """The ``uv tool install`` command in the reason recorded for a missing credsweeper.
+
+    Read from the scanner that records that reason, so the tests below hold that a
+    remedy carries that command, and not a spelling of its own.
+    """
+    reference = _scanner(tmp_path)
+    reference._record_missing_reason()
+    reason = reference.dependency_unavailable_reason or ""
+    found = re.search(r"`(uv tool install [^`]+)`", reason)
+    assert found is not None, reason
+    return found.group(1)
+
+
+def _the_copy_does_not_satisfy(
+    monkeypatch: pytest.MonkeyPatch, *, uv: str | None
+) -> list[tuple[str, str | None]]:
+    """The resolver names the copy on PATH, and the check of it answers that it does not
+    satisfy the requirement. ``uv`` is the one ``find_uv_or_none`` finds, if any. No
+    process starts: the resolver and the check are both replaced.
+
+    Returns, for each question put to the check, the copy and the uv it was given.
+    """
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(CredSweeperScanner, "_resolve_command", lambda self: [COPY])
+    monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: uv)
+    asked: list[tuple[str, str | None]] = []
+
+    def verify(executable, package, extras=None, version_constraint=None, **kwargs):
+        asked.append((executable, kwargs.get("uv_executable")))
+        return pre_installed_tool.PreInstalledToolVerdict(
+            status=pre_installed_tool.ToolInstallStatus.UNSATISFIED,
+            executable=executable,
+            requirement=None,
+            detail="its version is below the requirement",
+            summary="its version is below the requirement",
+        )
+
+    monkeypatch.setattr(pre_installed_tool, "verify_pre_installed_tool", verify)
+    return asked
+
+
+def test_a_copy_that_fails_its_check_with_no_uv_is_told_to_install_a_copy_or_uv(
+    tmp_path, monkeypatch
+):
+    """With no uv there are two ways out and the reason offers both, as it did: a copy
+    that satisfies the requirement, or uv, so that ASH can run one."""
+    scanner = _scanner(tmp_path)
+    _uv_missing(monkeypatch)
+    asked = _the_copy_does_not_satisfy(monkeypatch, uv=None)
+    requirement = _requirement(scanner)
+    assert scanner._is_offline_mode() is False, "premise: ASH runs online"
+
+    assert scanner.validate_plugin_dependencies() is False
+
+    assert asked == [(COPY, None)]
+    reason = scanner.dependency_unavailable_reason or ""
+    remedy = (
+        f"{LEAD} Install a copy that satisfies {requirement!r}, or install uv so ASH "
+        "can run one."
+    )
+    assert remedy in reason, reason
+
+
+def test_a_copy_that_fails_its_check_with_uv_present_is_given_the_install_command(
+    tmp_path, monkeypatch
+):
+    """uv is there and its install of credsweeper just failed, so "install uv" is no
+    advice. The reason gives the command that installs a copy that satisfies the
+    requirement, the one the reason for a missing credsweeper gives.
+
+    Fails at the base: the reason said to install uv and gave no command.
+    """
+    scanner = _scanner(tmp_path)
+    _install_fails(monkeypatch)
+    asked = _the_copy_does_not_satisfy(monkeypatch, uv=UV_PATH)
+    requirement = _requirement(scanner)
+    command = _install_command(tmp_path)
+    assert scanner._is_offline_mode() is False, "premise: ASH runs online"
+
+    assert scanner.validate_plugin_dependencies() is False
+
+    assert asked == [(COPY, UV_PATH)]
+    reason = scanner.dependency_unavailable_reason or ""
+    remedy = f"{LEAD} Install a copy that satisfies {requirement!r} (`{command}`)."
+    assert remedy in reason, reason
+    assert "install uv" not in reason, reason
+
+
+@pytest.mark.parametrize(
+    "arrange, uv",
+    [(_uv_missing, None), (_install_fails, UV_PATH)],
+    ids=["uv-missing", "install-failed"],
+)
+def test_a_copy_that_fails_its_check_offline_is_told_to_install_before_going_offline(
+    tmp_path, monkeypatch, arrange, uv
+):
+    """Offline, ASH installs nothing, with a uv or without one. The reason says to
+    install a copy that satisfies the requirement before going offline, with the
+    command, or to leave the scanner disabled. "Install uv" is no advice there.
+
+    Fails at the base on both rows: the reason said to install uv and gave no command.
+    """
+    scanner = _scanner(tmp_path, offline=True)
+    arrange(monkeypatch)
+    asked = _the_copy_does_not_satisfy(monkeypatch, uv=uv)
+    requirement = _requirement(scanner)
+    command = _install_command(tmp_path)
+    assert scanner._is_offline_mode() is True, "premise: the option makes it offline"
+
+    assert scanner.validate_plugin_dependencies() is False
+
+    assert asked == [(COPY, uv)]
+    reason = scanner.dependency_unavailable_reason or ""
+    remedy = (
+        f"{LEAD} ASH installs nothing in offline mode. Install a copy that satisfies "
+        f"{requirement!r} before going offline (`{command}`), or leave the credsweeper "
+        "scanner disabled."
+    )
+    assert remedy in reason, reason
+    assert "install uv" not in reason, reason

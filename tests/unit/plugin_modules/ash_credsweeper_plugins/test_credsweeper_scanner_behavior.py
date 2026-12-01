@@ -16,6 +16,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -35,7 +36,12 @@ from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweepe
     rate_confidence,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
-from automated_security_helper.utils import link_exclusions, subprocess_utils
+from automated_security_helper.utils import (
+    link_exclusions,
+    pre_installed_tool,
+    subprocess_utils,
+    uv_tool_runner,
+)
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
@@ -899,8 +905,31 @@ class TestDependencyCheck:
         monkeypatch.setattr(
             cs, "get_uv_tool_command", lambda *a, **k: ["/fake/bin/credsweeper"]
         )
+        # The check of the copy is replaced, as the bandit route's tests replace it
+        # (test_the_recorded_version_follows_the_route_that_runs.py): with no uv to
+        # resolve the requirement against, the answer for a copy it cannot check. The
+        # test then starts nothing and reads nothing of the host's: not its uv, and
+        # not a file at the copy's path, which does not exist.
+        checked: List[str] = []
+
+        def cannot_be_checked(executable, *args, **kwargs):
+            checked.append(executable)
+            return SimpleNamespace(
+                status="unverifiable",
+                executable=executable,
+                detail="there is no uv to check it with",
+                summary="",
+                from_nix=False,
+                version=None,
+            )
+
+        monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: None)
+        monkeypatch.setattr(
+            pre_installed_tool, "verify_pre_installed_tool", cannot_be_checked
+        )
         assert scanner.validate_plugin_dependencies() is True
         assert scanner.use_uv_tool is False
+        assert checked == ["/fake/bin/credsweeper"]
 
 
 class TestInstall:
