@@ -11,9 +11,9 @@ the code that says it, with the CI evidence kept apart from the declaration:
 * Nix systems: one row for every system ``flake.nix`` declares, read by a parser that
   refuses any form of the ``systems`` binding it does not know.
 * Wrappers and shells: ``./ash``, the POSIX shell helper and the PowerShell helper with
-  its PowerShell 7 and Windows PowerShell 5.1 branches. The shell of a script is read
-  from its first line, and each PowerShell threshold is bound to the line of the helper
-  that holds it.
+  its PowerShell 7.3 and later, PowerShell 7.0 to 7.2 and Windows PowerShell 5.1
+  branches. The shell of a script is read from its first line, and each PowerShell
+  threshold is bound to the line of the helper that holds it.
 * Sandbox backends: every sandbox mode beyond off and auto, with its platforms, the CPU
   architectures of the socket filter the Linux backends share, what it needs and its
   position in the order the auto mode tries.
@@ -66,8 +66,8 @@ Limits
   which the scanner name check drops like any other note.
 * A workflow that is reached only through ``workflow_call`` has no event of its own, so
   it gives no evidence and its legs read as untested.
-* No workflow runs the helper under Windows PowerShell 5.1, so that row is declared and
-  untested by construction.
+* No workflow runs the helper under PowerShell 7.0 to 7.2 or under Windows PowerShell
+  5.1, so those rows are declared and untested by construction.
 * The column that says how each platform degrades is not here: the support register
   tokens it needs are not in this tree yet.
 """
@@ -402,18 +402,11 @@ _WRAPPERS = (
     _Wrapper(
         key="helper-ps1-7",
         entry="`Invoke-ASH`, after loading `utils/ash_helpers.ps1`",
-        shell="PowerShell 7",
+        shell="PowerShell 7.3 and later",
         script=None,
         shebang=None,
         method="powershell",
-        limit=(
-            Cited(
-                "before 7.3, argument values the legacy quoting rules cannot pass "
-                "whole are refused",
-                PS_HELPER,
-                "$legacyArgumentsOnly = $PSVersionTable.PSVersion -lt [version]'7.3'",
-            ),
-        ),
+        limit=(),
         binding=(
             Cited(
                 "the powershell scan method runs the helper under pwsh",
@@ -426,6 +419,25 @@ _WRAPPERS = (
                 ". ./utils/ash_helpers.ps1",
             ),
         ),
+    ),
+    # The branch below 7.3 is a row of its own because no workflow runs it, and a limit
+    # of that branch beside the tested row would read as tested.
+    _Wrapper(
+        key="helper-ps1-7-0",
+        entry="`Invoke-ASH`, after loading `utils/ash_helpers.ps1`",
+        shell="PowerShell 7.0 to 7.2",
+        script=None,
+        shebang=None,
+        method=None,
+        limit=(
+            Cited(
+                "before 7.3, argument values the legacy quoting rules cannot pass "
+                "whole are refused",
+                PS_HELPER,
+                "$legacyArgumentsOnly = $PSVersionTable.PSVersion -lt [version]'7.3'",
+            ),
+        ),
+        binding=(),
     ),
     _Wrapper(
         key="helper-ps1-5-1",
@@ -774,9 +786,10 @@ def evidence_phrase(observations: Sequence[Observation]) -> str | None:
     One part for each workflow, by workflow name, listing the runner labels by name
     with the events that start the job: "tested on macos-15 (push) in First;
     windows-latest (GitHub's current image; push) in Second with Python 3.12". A label
-    that ends in ``-latest`` is whichever image GitHub currently maps it to, and a
-    pull request is "path-filtered" when the workflow limits it to some files. The
-    Python versions close the phrase only when every leg names one.
+    that ends in ``-latest`` is whichever image GitHub currently maps it to, and an
+    event is "path-filtered" when the workflow limits it to some files, whether it is a
+    push or a pull request. The Python versions close the phrase only when every leg
+    names one.
     """
     if not observations:
         return None
@@ -802,8 +815,8 @@ def evidence_phrase(observations: Sequence[Observation]) -> str | None:
                     item.path_filtered for item in seen if item.event == event
                 )
                 words.append(
-                    "path-filtered pull request"
-                    if event == "pull_request" and filtered
+                    f"path-filtered {_EVENT_WORDS[event]}"
+                    if filtered
                     else _EVENT_WORDS[event]
                 )
             detail = ", ".join(words)
@@ -1923,8 +1936,9 @@ WRAPPER_COLUMNS = (
 
 WRAPPER_INTRO = (
     "One row for every way the repository starts a scan from a shell: the entry script, "
-    "its POSIX shell helper, and the PowerShell helper, whose PowerShell 7 and Windows "
-    "PowerShell 5.1 branches differ. A row is tested when a scan job runs it."
+    "its POSIX shell helper, and the PowerShell helper, whose PowerShell 7.3 and later, "
+    "PowerShell 7.0 to 7.2 and Windows PowerShell 5.1 branches differ. A row is tested "
+    "when a scan job runs it."
 )
 
 
@@ -2590,8 +2604,9 @@ _STATE_NOTES = {
     "tested on <runner label>": (
         "a workflow job runs it. The cell names each runner label, the events that "
         "start the job and the workflow. A label that ends in -latest names whichever "
-        "image GitHub currently maps it to, and a pull request marked path-filtered "
-        "starts the job only when the pull request changes a file the workflow lists. "
+        "image GitHub currently maps it to, and a push or a pull request marked "
+        "path-filtered starts the job only when the change touches a file the "
+        "workflow's path filter admits. "
         "A closing `with Python` names the interpreter versions of the legs."
     ),
     UNTESTED: "the code or the file declares it, and no workflow job runs it.",

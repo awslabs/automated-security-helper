@@ -752,6 +752,33 @@ def test_the_evidence_phrase_names_labels_events_and_workflow():
     )
 
 
+def test_a_path_filtered_push_is_named_as_one():
+    phrase = modes().evidence_phrase(
+        [
+            obs("CI", "push", "ubuntu-24.04", True),
+            obs("CI", "pull_request", "ubuntu-24.04"),
+        ]
+    )
+    assert phrase == "tested on ubuntu-24.04 (path-filtered push, pull request) in CI"
+
+
+def test_an_event_is_path_filtered_only_when_every_leg_on_it_is():
+    phrase = modes().evidence_phrase(
+        [
+            obs("CI", "push", "ubuntu-24.04", True),
+            obs("CI", "push", "ubuntu-24.04"),
+        ]
+    )
+    assert phrase == "tested on ubuntu-24.04 (push) in CI"
+
+
+def test_the_tested_on_note_explains_a_path_filtered_push_as_well():
+    note = modes()._STATE_NOTES["tested on <runner label>"]
+    assert "path-filtered" in note
+    assert "push" in note
+    assert "pull request" in note
+
+
 def test_a_latest_label_reads_as_githubs_current_image():
     phrase = modes().evidence_phrase(
         [
@@ -798,12 +825,13 @@ def test_the_evidence_phrase_is_a_state_phrase_of_the_closed_set():
 # ---------------------------------------------------------------------------
 
 
-def test_the_wrapper_rows_are_the_three_files_and_both_powershell_branches():
+def test_the_wrapper_rows_are_the_three_files_and_each_powershell_branch():
     matrix = real_matrices()["wrappers-and-shells"]
     assert {row.key for row in matrix.rows} == {
         "ash-bash",
         "helper-sh",
         "helper-ps1-7",
+        "helper-ps1-7-0",
         "helper-ps1-5-1",
     }
 
@@ -835,13 +863,30 @@ def test_windows_powershell_five_is_declared_and_not_tested():
     assert tested["helper-ps1-5-1"] == "declared, not tested"
 
 
+def test_powershell_before_7_3_is_declared_and_not_tested():
+    matrix = real_matrices()["wrappers-and-shells"]
+    tested = column(matrix, "tested")
+    assert tested["helper-ps1-7-0"] == "declared, not tested"
+    assert tested["helper-ps1-7"].startswith("tested on "), tested["helper-ps1-7"]
+
+
+def test_the_tested_powershell_row_states_no_limit_of_a_branch_no_job_runs():
+    matrix = real_matrices()["wrappers-and-shells"]
+    limit = column(matrix, "limit")
+    shell = column(matrix, "shell")
+    assert shell["helper-ps1-7"] == "PowerShell 7.3 and later"
+    assert shell["helper-ps1-7-0"] == "PowerShell 7.0 to 7.2"
+    assert "before 7.3" not in limit["helper-ps1-7"], limit["helper-ps1-7"]
+    assert "before 7.3" in limit["helper-ps1-7-0"], limit["helper-ps1-7-0"]
+
+
 def test_a_reworded_powershell_threshold_fails_the_binding(tree):
     m = modes()
     assert m.read_wrapper_inputs(tree), "the control must read before the edit"
     edit(tree, POWERSHELL_HELPER, "[version]'7.3'", "[version]'7.4'")
     with pytest.raises(model().ModelError) as error:
         m.read_wrapper_inputs(tree)
-    assert "helper-ps1-7" in str(error.value)
+    assert "helper-ps1-7-0" in str(error.value)
     assert POWERSHELL_HELPER in str(error.value)
 
 
