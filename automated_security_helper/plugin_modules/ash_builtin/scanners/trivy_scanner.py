@@ -782,9 +782,12 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         the detected engine's store first, then ``remote``), and a direct
         payload is ``--input=<path>`` in the target slot (trivy reads a saved
         tar of either format and an OCI image-layout directory through the
-        same flag), and
-        none of the fs-shaped plumbing applies -- no skip-dirs budget (nothing
-        of the source tree is walked), while ASH's own trivy.yaml, module-dir,
+        same flag), and the fs-shaped skip plumbing does not apply -- no
+        ``--skip-dirs`` (nothing of a source tree is walked, and trivy applies
+        none to an image), the ignore paths are ``--skip-files`` globs held, with
+        the operator's own skip entries, to the skip-token budget (the operator's
+        first: ``TrivyScannerBase._image_skip_args``), while ASH's own
+        trivy.yaml, module-dir,
         ignorefile and secret-config neutralizations carry over, because they
         exist to keep repository-written files from silencing findings and an
         image scan still runs from a working directory that may hold them.
@@ -820,12 +823,15 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         # The ignore paths the tool can be told to leave unread. --skip-files
         # carries them all: measured on trivy 0.76.2, --skip-dirs removes
         # nothing from an image scan, while --skip-files globs do (a directory
-        # is its "/**" glob; utils/image_ignore_paths).
+        # is its "/**" glob; utils/image_ignore_paths). The operator's own
+        # entries are sized first and ASH's globs take what they leave of the
+        # skip-token budget (TrivyScannerBase._image_skip_args).
         operator_skips = self._operator_skip_plan(extra)
-        extra.extend(
+        glob_tokens = [
             f"--skip-files={skip_files_glob_value(glob)}"
             for glob in self._image_exclude_globs()
-        )
+        ]
+        extra.extend(self._image_skip_args(glob_tokens, operator_skips, image.shown()))
         # The operator's own skip lists, which ASH's --skip-files flag would
         # otherwise replace -- trivy reads a list flag from one source only --
         # exactly as the fs resolution re-adds them.
