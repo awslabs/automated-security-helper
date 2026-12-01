@@ -206,7 +206,7 @@
     'stderr': '''
       Usage: ash scan fs [OPTIONS] [PATH]
       Try 'ash scan fs --help' for help.
-      Error: --cli-json-input: unknown key 'output_dirr' in params.json. Valid keys are the parameter names path, source_dir, archive, output_dir, scanners, exclude_scanners, only_scanners, add_scanners, ash_plugin_modules, config_overrides, offline, sandbox, offline_semgrep_rulesets, strategy, progress, output_formats, cleanup, phases, inspect, use_existing, version, mode, python_based_plugins_only, show_summary, quiet, log_level, config, verbose, debug, color, fail_on_findings, fail_on_incomplete_scanners, allow_stale_content_db, simple, ignore_suppressions, honor_ignore_files, min_severity, compact_report, annotate_duplicates, fold_duplicates, changed_files_only, base_ref, staged, allow_in_tree_tools, shard_index, shard_count, build, run, force, oci_runner, build_target, container_uid, container_gid, ash_revision_to_install, custom_containerfile, custom_build_arg, baseline, image, image_archive, image_layout, source_git, git_ref, git_depth; each option's long flag spelling is accepted as well. Run with --generate-cli-skeleton for a template.
+      Error: --cli-json-input: unknown key 'output_dirr' in params.json. Valid keys are the parameter names path, archive, output_dir, exclude_scanners, only_scanners, add_scanners, ash_plugin_modules, config_overrides, offline, sandbox, offline_semgrep_rulesets, strategy, progress, output_formats, cleanup, phases, inspect, use_existing, version, mode, python_based_plugins_only, show_summary, quiet, log_level, config, verbose, debug, color, fail_on_findings, fail_on_incomplete_scanners, allow_stale_content_db, simple, ignore_suppressions, honor_ignore_files, min_severity, compact_report, annotate_duplicates, fold_duplicates, changed_files_only, base_ref, staged, allow_in_tree_tools, shard_index, shard_count, build, run, force, oci_runner, build_target, container_uid, container_gid, ash_revision_to_install, custom_containerfile, custom_build_arg, baseline, image, image_archive, image_layout, source_git, git_ref, git_depth; each option's long flag spelling is accepted as well. Run with --generate-cli-skeleton for a template.
   
     ''',
     'stdout': '',
@@ -455,7 +455,7 @@
   dict({
     'exit_code': 4,
     'stderr': '''
-      Deprecated: `ash scan` without a subject is deprecated and will be removed in ASH v4.0. Use `ash scan fs <path>`.
+      Deprecated: A workspace scan without the `workspace` subject is deprecated and will be removed in ASH v4.0. Use `ash scan workspace <file>`.
       --dry-run only applies in workspace mode; run `ash scan workspace <file>` (or `ash scan workspace auto`) to scan a workspace.
   
     ''',
@@ -466,8 +466,8 @@
   dict({
     'exit_code': 4,
     'stderr': '''
-      Deprecated: `ash scan` without a subject is deprecated and will be removed in ASH v4.0. Use `ash scan fs <path>`.
-      --allow-missing-projects and --workspace-config only applies in workspace mode; run `ash scan workspace <file>` (or `ash scan workspace auto`) to scan a workspace.
+      Deprecated: A workspace scan without the `workspace` subject is deprecated and will be removed in ASH v4.0. Use `ash scan workspace <file>`.
+      --allow-missing-projects and --workspace-config only apply in workspace mode; run `ash scan workspace <file>` (or `ash scan workspace auto`) to scan a workspace.
   
     ''',
     'stdout': '',

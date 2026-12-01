@@ -168,25 +168,26 @@
 │                                                              reports under                       │
 │                                                              <output-dir>/<NN>-<image>-<hash>/,  │
 │                                                              and the exit code is the worst of   │
-│                                                              theirs. Exclusive with              │
-│                                                              --source-dir, --image-archive and   │
-│                                                              --image-layout; scanners that do    │
-│                                                              not declare container_image targets │
-│                                                              are reported SKIPPED.               │
+│                                                              theirs. Exclusive with the PATH     │
+│                                                              argument, --source-dir,             │
+│                                                              --image-archive and --image-layout; │
+│                                                              scanners that do not declare        │
+│                                                              container_image targets are         │
+│                                                              reported SKIPPED.                   │
 │ --image-archive             <str>                            Scan a saved container image (an    │
 │                                                              uncompressed docker save / OCI      │
 │                                                              archive tarball) instead of a       │
 │                                                              source directory. Needs no          │
 │                                                              container engine. Exclusive with    │
-│                                                              --source-dir, --image and           │
-│                                                              --image-layout.                     │
+│                                                              the PATH argument, --source-dir,    │
+│                                                              --image and --image-layout.         │
 │ --image-layout              <str>                            Scan a container image from an OCI  │
 │                                                              image-layout directory (the         │
 │                                                              directory holding the oci-layout    │
 │                                                              marker file) instead of a source    │
 │                                                              directory. Needs no container       │
-│                                                              engine. Exclusive with              │
-│                                                              --source-dir, --image and           │
+│                                                              engine. Exclusive with the PATH     │
+│                                                              argument, --source-dir, --image and │
 │                                                              --image-archive.                    │
 │ --source-git                URL                              Scan a remote git repository        │
 │                                                              instead of a source directory: ASH  │
@@ -195,14 +196,18 @@
 │                                                              into a temporary directory, scans   │
 │                                                              that, and removes it. git runs      │
 │                                                              without your configuration or       │
-│                                                              credentials, so the repository must │
-│                                                              be readable anonymously or by a key │
-│                                                              a non-interactive ssh finds. Same   │
-│                                                              request rules as the MCP            │
-│                                                              set_source_git tool. Exclusive with │
-│                                                              --source-dir, --workspace, the      │
-│                                                              image options, --staged,            │
-│                                                              --use-existing and                  │
+│                                                              credentials: no ssh key, ssh agent, │
+│                                                              credential helper, proxy, or ssh or │
+│                                                              git configuration of yours reaches  │
+│                                                              it, so the repository must be       │
+│                                                              readable anonymously, and an ssh    │
+│                                                              host must be in the system-wide     │
+│                                                              known-hosts file. Same request      │
+│                                                              rules as the MCP set_source_git     │
+│                                                              tool. Exclusive with the PATH       │
+│                                                              argument, --source-dir, a           │
+│                                                              workspace, the image options,       │
+│                                                              --staged, --use-existing and        │
 │                                                              --changed-files-only. The output    │
 │                                                              directory defaults to               │
 │                                                              .ash/ash_output in the working      │
@@ -640,6 +645,8 @@
 │                                        not be any project's own ASH config: workspace policy     │
 │                                        governs every project, so reading one project's config as │
 │                                        policy would apply its settings to its siblings.          │
+│                                        ASH_WORKSPACE_CONFIG also names it; that variable is      │
+│                                        deprecated and will be removed in ASH v4.0.               │
 │                                        [env var: ASH_WORKSPACE_CONFIG]                           │
 │ --allow-missing-projects               In workspace mode, skip project folders that are absent   │
 │                                        or unreadable instead of failing. Skipped projects are    │

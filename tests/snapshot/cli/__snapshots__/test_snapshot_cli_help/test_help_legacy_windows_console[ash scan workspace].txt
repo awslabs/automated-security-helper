@@ -541,6 +541,8 @@
 │                                        not be any project's own ASH config: workspace policy    │
 │                                        governs every project, so reading one project's config   │
 │                                        as policy would apply its settings to its siblings.      │
+│                                        ASH_WORKSPACE_CONFIG also names it; that variable is     │
+│                                        deprecated and will be removed in ASH v4.0.              │
 │                                        [env var: ASH_WORKSPACE_CONFIG]                          │
 │ --allow-missing-projects               In workspace mode, skip project folders that are absent  │
 │                                        or unreadable instead of failing. Skipped projects are   │
