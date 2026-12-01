@@ -93,6 +93,9 @@ def repaired(action: str, code: str) -> Expect:
 
 KEPT = Expect("kept")
 LEFT_OUT = Expect("left_out", "left_out", "result_unreadable")
+#: The code a CycloneDX component the ingest cannot read is left out under: the SARIF
+#: reader writes ``result_unreadable:<kind>``, the CycloneDX reader its own prefix.
+LEFT_OUT_COMPONENT = Expect("left_out", "left_out", "component_unreadable")
 REFUSED = Expect("refused")
 
 Build = Callable[[dict[str, Any], int], str]
