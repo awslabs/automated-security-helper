@@ -1,0 +1,206 @@
+"""The scan inside the container accepts what ``./ash`` hands it.
+
+``./ash`` starts the scan in a container with an inner command line and a few ``-e``
+variables. Two test files sit on either side of that hand-off:
+test_ash_bash_entrypoint_scan_subjects.py pins what the entrypoint hands over, and
+tests/unit/cli/test_image_options_name_one_subject.py pins what the CLI refuses. Each
+was right on its own while the pair was wrong together: ``./ash scan fs --image app:1``
+handed the container ``-e ASH_SOURCE_DIR=/src``, and the CLI refuses an image beside
+that variable, so every image scan through the entrypoint stopped on a usage error
+inside the container.
+
+Each row here runs the entrypoint with a fake runner, takes the inner ``ash`` argument
+list and the directory variables out of what the runner was given, and runs the CLI
+in-process with exactly those, the mounted directories replaced by temporary ones and
+the working directory set to the mounted source, where the container starts. The scan
+itself is replaced, so nothing is scanned: a row passes when the CLI does not refuse
+what it was handed.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from typer.testing import CliRunner
+
+from automated_security_helper.cli.main import app
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ASH_SCRIPT = REPO_ROOT / "ash"
+IMAGE = "automated-security-helper:non-root"
+IMAGE_REF = "registry.example.com/team/app:1.2.3"
+
+#: What the CLI says when it refuses the variable beside an image.
+VARIABLE_REFUSAL = "cannot be combined with ASH_SOURCE_DIR"
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.name == "nt",
+        reason="bash on Windows runners is the WSL stub; ./ash is the POSIX entrypoint",
+    ),
+    pytest.mark.skipif(
+        shutil.which("bash") is None, reason="the entrypoint under test is bash"
+    ),
+    pytest.mark.skipif(
+        not ASH_SCRIPT.is_file(),
+        reason="repository ash entrypoint not present (installed-package layout)",
+    ),
+]
+
+RECORDING_RUNNER = """#!/bin/bash
+echo "FAKE-RUNNER-INVOKED-WITH: $*"
+exit 0
+"""
+
+
+@pytest.fixture
+def runner(tmp_path):
+    path = tmp_path / "fake-oci-runner"
+    path.write_text(RECORDING_RUNNER)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+    return path
+
+
+@pytest.fixture
+def container(tmp_path, monkeypatch):
+    """Stands in for the container: ``/src`` and ``/out`` are temporary directories,
+    the working directory is the source one, and no ASH_* variable of the host is set,
+    so the only ones the CLI reads are the ones the entrypoint handed over."""
+    for name in list(os.environ):
+        if name.startswith("ASH_"):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.setenv("NO_COLOR", "1")
+    mounted_source = tmp_path / "mounted-src"
+    mounted_output = tmp_path / "mounted-out"
+    mounted_source.mkdir()
+    mounted_output.mkdir()
+    monkeypatch.chdir(mounted_source)
+    return {"/src": mounted_source, "/out": mounted_output}
+
+
+def _entrypoint_run_argv(runner, tmp_path, *words):
+    result = subprocess.run(  # nosec B603 B607 - fixed script path, list args, no shell
+        [
+            "bash",
+            str(ASH_SCRIPT),
+            "--no-build",
+            "--output-dir",
+            str(tmp_path / "out"),
+            *words,
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        env={**os.environ, "OCI_RUNNER": str(runner)},
+        timeout=180,
+        check=False,
+    )
+    lines = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("FAKE-RUNNER-INVOKED-WITH: run ")
+    ]
+    assert len(lines) == 1, result.stdout + result.stderr
+    return lines[0].split()
+
+
+def _variables_given_to_the_container(run_argv):
+    """The NAME=VALUE pairs handed to the container with ``-e``."""
+    return dict(
+        word.split("=", 1)
+        for flag, word in zip(run_argv, run_argv[1:])
+        if flag == "-e" and "=" in word
+    )
+
+
+def _scan_inside(run_argv, container):
+    """Runs the CLI as the container would: the inner argument list as it is, the
+    source and output variables as they are, the mounts' paths replaced by the stand-in
+    directories. Returns the CLI's result and the stand-in for the scan."""
+    inner = run_argv[run_argv.index(IMAGE) + 1 :]
+    assert inner[0] == "ash", inner
+    given = _variables_given_to_the_container(run_argv)
+    environment = {
+        name: str(container[given[name]])
+        for name in ("ASH_SOURCE_DIR", "ASH_OUTPUT_DIR")
+        if name in given
+    }
+    words = [str(container[word]) if word in container else word for word in inner[1:]]
+    with patch("automated_security_helper.cli.scan.run_ash_scan") as scan:
+        result = CliRunner().invoke(app, words, env=environment)
+    return result, scan
+
+
+@pytest.mark.parametrize(
+    ("words", "reaches_the_scan"),
+    [
+        pytest.param(["scan", "fs", "--image", IMAGE_REF], True, id="an-image"),
+        pytest.param(
+            ["scan", "fs", f"--image={IMAGE_REF}"],
+            True,
+            id="an-image-with-its-value-attached",
+        ),
+        pytest.param(
+            ["scan", "fs", "--image-archive", "image.tar"],
+            False,
+            id="a-saved-image",
+        ),
+        pytest.param(
+            ["scan", "fs", "--image-layout", "layout"], False, id="an-image-layout"
+        ),
+        pytest.param(
+            ["scan", "--image", IMAGE_REF], True, id="an-image-with-no-subject"
+        ),
+        pytest.param(
+            ["--image", IMAGE_REF], None, id="an-image-with-no-command-at-all"
+        ),
+        pytest.param(
+            [f"scan fs --image {IMAGE_REF}"],
+            None,
+            id="an-image-in-one-quoted-argument",
+        ),
+        pytest.param(
+            ["scan", "fs", "--cli-json-input", "scan.json"],
+            True,
+            id="a-document-that-names-an-image",
+        ),
+        pytest.param(["scan", "fs"], True, id="control-a-directory-scan"),
+    ],
+)
+def test_the_scan_inside_does_not_refuse_what_the_entrypoint_hands_it(
+    runner, tmp_path, container, words, reaches_the_scan
+):
+    if "scan.json" in words:
+        (container["/src"] / "scan.json").write_text(
+            f'{{"image": ["{IMAGE_REF}"]}}', encoding="utf-8"
+        )
+    run_argv = _entrypoint_run_argv(runner, tmp_path, *words)
+
+    result, scan = _scan_inside(run_argv, container)
+
+    assert VARIABLE_REFUSAL not in result.output, (run_argv, result.output)
+    if reaches_the_scan is not None:
+        assert (scan.call_count == 1) is reaches_the_scan, (run_argv, result.output)
+
+
+def test_the_cli_does_refuse_an_image_beside_the_variable(container):
+    """Control for the rows above: the harness sees the refusal when it is there. The
+    variable the entrypoint used to hand an image scan, set the way the container sets
+    it, is refused in the words the rows look for, and the scan is never reached."""
+    with patch("automated_security_helper.cli.scan.run_ash_scan") as scan:
+        result = CliRunner().invoke(
+            app,
+            ["scan", "fs", "--sandbox", "off", "--image", IMAGE_REF],
+            env={"ASH_SOURCE_DIR": str(container["/src"])},
+        )
+
+    assert VARIABLE_REFUSAL in result.output, result.output
+    assert scan.call_count == 0

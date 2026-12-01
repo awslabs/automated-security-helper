@@ -8,10 +8,12 @@ after the subject as its own source directory, mounts it, and does not forward i
 host path means nothing inside the container, where the scan is given the mount as
 ``/src``, the PATH argument of the subject, and no ASH_SOURCE_DIR. The forms that name no
 subject keep the variable: it is the only way they are told the directory, and a typed
-path is refused by the form with no subject. So does a scan that names a clone, an
-image or a ``--cli-json-input`` document: the CLI refuses a PATH beside a clone, and
-does not count the variable as the only name of the directory then. ``--source-dir``
-still names the directory, with one deprecation line on stderr.
+path is refused by the form with no subject. A scan that names a clone, an image or a
+``--cli-json-input`` document, in any of those forms, is given neither the path nor the
+variable: the CLI refuses a PATH beside a clone and refuses the variable beside an
+image, so such a scan reads its directory, when it needs one, from the container's
+working directory, which is ``/src``. ``--source-dir`` still names the directory, with
+one deprecation line on stderr.
 
 ``ash scan workspace <file>`` names no directory: the entrypoint mounts one, so it
 refuses the subject, and the older ``--workspace`` and ``--workspace-config`` spellings
@@ -327,23 +329,85 @@ CLONE = "https://example.com/org/repo.git"
             ["ash", "scan", "fs", *SANDBOX_OFF, "--cli-json-input", "scan.json"],
             id="a-document-that-can-name-either",
         ),
+        pytest.param(
+            ["scan", "--image", "app:1"],
+            ["ash", "scan", *SANDBOX_OFF, "--image", "app:1"],
+            id="an-image-with-no-subject",
+        ),
+        pytest.param(
+            ["scan", "--image-archive", "image.tar"],
+            ["ash", "scan", *SANDBOX_OFF, "--image-archive", "image.tar"],
+            id="a-saved-image-with-no-subject",
+        ),
+        pytest.param(
+            ["scan", "--image-layout=layout"],
+            ["ash", "scan", *SANDBOX_OFF, "--image-layout=layout"],
+            id="an-image-layout-with-no-subject",
+        ),
+        pytest.param(
+            ["scan", "--cli-json-input", "scan.json"],
+            ["ash", "scan", *SANDBOX_OFF, "--cli-json-input", "scan.json"],
+            id="a-document-with-no-subject",
+        ),
+        pytest.param(
+            ["scan", "--source-git", CLONE],
+            ["ash", "scan", *SANDBOX_OFF, "--source-git", CLONE],
+            id="a-clone-with-no-subject",
+        ),
+        pytest.param(
+            ["--image", "app:1"],
+            ["ash", *SANDBOX_OFF, "--image", "app:1"],
+            id="an-image-with-no-command-at-all",
+        ),
+        pytest.param(
+            ["--source-git", CLONE],
+            ["ash", *SANDBOX_OFF, "--source-git", CLONE],
+            id="a-clone-with-no-command-at-all",
+        ),
+        pytest.param(
+            ["scan fs --image app:1"],
+            ["ash", "scan", "fs", *SANDBOX_OFF, "--image", "app:1"],
+            id="an-image-in-one-quoted-argument",
+        ),
     ],
 )
-def test_a_scan_that_names_another_source_keeps_the_variable_and_gets_no_path(
+def test_a_scan_that_names_another_source_gets_no_variable_and_no_path(
     runner, tmp_path, words, inner
 ):
-    """The CLI inside refuses a PATH beside a clone, and it does not count the variable
-    as the only name of the directory when a clone, an image or a document is named, so
-    it prints no line about it. Such a scan is told its directory by the variable, as it
-    was before the mount became a PATH argument: a clone replaces it, and `/src` is not
-    among the scan's words."""
+    """The CLI inside refuses a PATH beside a clone, and it refuses the variable beside
+    an image, in the words of the variable, so a scan that names a clone, an image or a
+    document is told its directory by neither: `/src` is not among the scan's words and
+    ASH_SOURCE_DIR is not among the container's variables. What such a scan reads, it
+    reads from the container's working directory, which is `/src`."""
     result = _ash(runner, tmp_path, *words)
     run_argv = _run_argv(result)
 
     assert _inner_argv(run_argv) == inner
     assert "/src" not in _inner_argv(run_argv), run_argv
-    assert "ASH_SOURCE_DIR=/src" in run_argv, run_argv
+    assert not any(word.startswith("ASH_SOURCE_DIR") for word in run_argv), run_argv
+    assert "ASH_OUTPUT_DIR=/out" in run_argv, run_argv
     assert "Deprecated" not in result.stderr, result.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "words",
+    [
+        pytest.param(
+            ["scan", "--output-formats", "--image"], id="after-scan-with-no-subject"
+        ),
+        pytest.param(["--output-formats", "--image"], id="with-no-command-at-all"),
+    ],
+)
+def test_a_word_that_is_not_an_image_option_leaves_the_variable_alone(
+    runner, tmp_path, words
+):
+    """Control for the rows above: `--image` as the value of another option is that
+    option's value, not an image option, so the form with no subject keeps the variable
+    it is told its directory by."""
+    run_argv = _run_argv(_ash(runner, tmp_path, *words))
+
+    assert "ASH_SOURCE_DIR=/src" in run_argv, run_argv
 
 
 @pytest.mark.integration

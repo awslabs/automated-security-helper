@@ -2727,16 +2727,67 @@ _CLONE = "https://example.com/org/repo.git"
             ["scan", "fs", *SANDBOX_OFF, "--cli-json-input", "scan.json"],
             id="a-document-that-can-name-either",
         ),
+        pytest.param(
+            "-AshArgs 'scan --image app:1'",
+            ["scan", *SANDBOX_OFF, "--image", "app:1"],
+            id="an-image-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --image-archive image.tar'",
+            ["scan", *SANDBOX_OFF, "--image-archive", "image.tar"],
+            id="a-saved-image-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --image-layout=layout'",
+            ["scan", *SANDBOX_OFF, "--image-layout=layout"],
+            id="an-image-layout-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --cli-json-input scan.json'",
+            ["scan", *SANDBOX_OFF, "--cli-json-input", "scan.json"],
+            id="a-document-with-no-subject",
+        ),
+        pytest.param(
+            f"-AshArgs 'scan --source-git {_CLONE}'",
+            ["scan", *SANDBOX_OFF, "--source-git", _CLONE],
+            id="a-clone-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs '--image app:1'",
+            [*SANDBOX_OFF, "--image", "app:1"],
+            id="an-image-with-no-command-at-all",
+        ),
+        pytest.param(
+            f"-AshArgs '--source-git {_CLONE}'",
+            [*SANDBOX_OFF, "--source-git", _CLONE],
+            id="a-clone-with-no-command-at-all",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --source-dir services/api'",
+            ["scan", "fs", *SANDBOX_OFF, "--source-dir", "services/api"],
+            id="a-source-dir-typed-after-the-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --source-dir=services/api'",
+            ["scan", "fs", *SANDBOX_OFF, "--source-dir=services/api"],
+            id="a-source-dir-with-its-value-attached",
+        ),
+        pytest.param(
+            "-AshArgs '--source-dir services/api scan fs'",
+            ["--source-dir", "services/api", "scan", "fs", *SANDBOX_OFF],
+            id="a-source-dir-typed-before-scan",
+        ),
     ],
 )
-def test_a_scan_that_names_another_source_keeps_the_variable_and_gets_no_path(
+def test_a_scan_that_names_another_source_gets_no_variable_and_no_path(
     tmp_path, invocation, expected
 ):
-    """The CLI inside refuses a PATH beside a clone, and it does not count the variable
-    as the only name of the directory when a clone, an image or a document is named, so
-    it prints no line about it. Such a scan is told its directory by the variable, as it
-    was before the mount became a PATH argument: a clone replaces it, and `/src` is not
-    among the scan's words."""
+    """The CLI inside refuses a PATH beside a clone, the variable beside an image, and
+    a PATH beside a ``--source-dir`` ("Name the directory once"), so a scan that names a
+    clone, an image, a document or its own directory option is told its directory by
+    neither: `/src` is not among the scan's words and ASH_SOURCE_DIR is not among the
+    container's variables. What such a scan reads, it reads from the container's
+    working directory, which is `/src`."""
     result, calls = _invoke(
         tmp_path, f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out {invocation}"
     )
@@ -2744,7 +2795,31 @@ def test_a_scan_that_names_another_source_keeps_the_variable_and_gets_no_path(
     run = _run_call(result, calls)
     assert _inner_ash_args(run) == expected, run
     assert "/src" not in _inner_ash_args(run), run
-    assert _run_env(run).get("ASH_SOURCE_DIR") == "/src", run
+    assert "ASH_SOURCE_DIR" not in _run_env(run), run
+    assert _run_env(run).get("ASH_OUTPUT_DIR") == "/out", run
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "invocation",
+    [
+        pytest.param(
+            "-AshArgs 'scan --output-formats --image'", id="after-scan-with-no-subject"
+        ),
+        pytest.param("-AshArgs '--output-formats --image'", id="with-no-command"),
+    ],
+)
+def test_a_word_that_is_not_an_image_option_leaves_the_variable_alone(
+    tmp_path, invocation
+):
+    """Control for the rows above: `--image` as the value of another option is that
+    option's value, not an image option, so the form with no subject keeps the variable
+    it is told its directory by."""
+    result, calls = _invoke(
+        tmp_path, f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out {invocation}"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _run_env(_run_call(result, calls)).get("ASH_SOURCE_DIR") == "/src"
 
 
 @pytest.mark.integration

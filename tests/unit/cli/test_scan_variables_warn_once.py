@@ -14,9 +14,10 @@ What is pinned here:
 * a scan that was given the argument prints none: the PATH argument, an archive, a
   clone, ``--source-dir`` (which prints its own line), a ``--cli-json-input`` document
   that names the directory, the FILE argument and ``--workspace-config``;
-* a scan that names a ``--cli-json-input`` document prints no line for
-  ``ASH_SOURCE_DIR``, whatever the document holds: the container run of ``./ash``
-  hands the directory over in the variable and cannot give a PATH beside a document;
+* a ``--cli-json-input`` document that names no directory leaves the variable as the
+  only name of the directory, so the scan prints the line for it like any other:
+  ``./ash`` and ``Invoke-ASH`` hand a scan that names a document no variable at all,
+  so a variable that reaches the CLI beside a document is the caller's own;
 * a form with no subject prints the line of its own form and nothing more, so no run
   prints two;
 * ``ash config`` reads ``ASH_SOURCE_DIR`` for its own option and prints nothing.
@@ -222,14 +223,15 @@ def test_a_json_document_that_names_the_path_beside_the_variable_is_not_told(
     assert _deprecation_lines(result.stderr) == [], result.stderr
 
 
-def test_a_json_document_that_names_no_directory_beside_the_variable_is_not_told(
+def test_a_json_document_that_names_no_directory_beside_the_variable_is_told(
     engine, tmp_path, monkeypatch
 ):
-    """``./ash scan fs --cli-json-input DOC`` runs the scan inside its container with
-    ``ASH_SOURCE_DIR=/src`` and no PATH, since the document may name a clone or an
-    image, which a PATH would conflict with. A document that names none of them leaves
-    the variable as the only name of the directory, and the line that asks for a PATH
-    would tell its reader to type what the wrapper cannot pass."""
+    """A document that names no directory leaves the variable as the only name of the
+    directory, so the line that asks for a PATH is printed as it is for a scan with no
+    document. ``./ash`` and ``Invoke-ASH`` hand a scan that names a document no
+    variable, since the document may name an image, which the variable conflicts with:
+    a variable that reaches the CLI beside a document is the caller's own, and the
+    caller is told as any other."""
     monkeypatch.setenv("ASH_SOURCE_DIR", "/from/env")
     document = tmp_path / "scan.json"
     document.write_text(json.dumps({"only_scanners": ["bandit"]}), encoding="utf-8")
@@ -242,7 +244,30 @@ def test_a_json_document_that_names_no_directory_beside_the_variable_is_not_told
     call = engine.calls[-1]
     assert call["source_dir"] == "/from/env", "the variable still names the directory"
     assert list(call["only_scanners"]) == ["bandit"], "the document was read"
+    assert _deprecation_lines(result.stderr) == _deprecation_lines(told.stderr), (
+        result.stderr
+    )
+
+
+def test_a_json_document_that_names_an_image_beside_the_variable_is_refused(
+    no_scan, tmp_path, monkeypatch
+):
+    """The refusal an image scan gets for the variable reaches a document that names
+    the image as it reaches the option: this is the combination ``./ash`` used to hand
+    the container for such a document, and the reason it now hands it no variable."""
+    monkeypatch.setenv("ASH_SOURCE_DIR", str(tmp_path))
+    document = tmp_path / "scan.json"
+    document.write_text(
+        json.dumps({"image": ["registry.example.com/team/app:1.2.3"]}),
+        encoding="utf-8",
+    )
+
+    result = _invoke(["scan", "fs", "--cli-json-input", str(document)])
+
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert "--image cannot be combined with ASH_SOURCE_DIR" in result.output
     assert _deprecation_lines(result.stderr) == [], result.stderr
+    assert no_scan == []
 
 
 def test_the_form_with_no_subject_prints_the_line_of_its_own_form_only(
