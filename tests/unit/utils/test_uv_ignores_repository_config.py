@@ -2184,9 +2184,9 @@ def test_a_scanners_run_gives_uv_no_bare_uv_python_naming_a_directory_of_the_tre
     # The plugin's own check (plugin_base._uv_interpreter_inside) leaves out a
     # UV_PYTHON that is a path inside the tree, but a bare name is no path to it.
     # After the filter, the run's environment passes through
-    # python_child.uv_child_overrides, which names ASH's own interpreter for a uv
-    # command other than ``uv tool`` that names none, so what is pinned is that the
-    # planted value does not reach uv, not that the variable is absent.
+    # python_child.uv_child_overrides, which names ASH's own interpreter only for a uv
+    # command other than ``uv tool`` that names none. This one is ``uv tool run``, so
+    # uv gets what the filter leaves: no UV_PYTHON at all.
     (tree / ".venv" / "bin").mkdir(parents=True)
     monkeypatch.chdir(tree)
     scanner = _bandit(tree, tmp_path)
@@ -2196,7 +2196,7 @@ def test_a_scanners_run_gives_uv_no_bare_uv_python_naming_a_directory_of_the_tre
         runs = _tool_runs_of_one_run(scanner, spawns, tmp_path)
         assert runs, [run["command"] for run in spawns.runs]
         seen[value] = {_effective(run["env"]).get("UV_PYTHON") for run in runs}
-    assert ".venv" not in seen[".venv"], seen
+    assert seen[".venv"] == {None}, seen
     # Control: a version request reaches uv on the same run.
     assert seen["3.12"] == {"3.12"}, seen
 
@@ -2265,8 +2265,8 @@ def test_a_scanners_direct_run_gives_uv_no_bare_uv_python_naming_an_entry_where_
     # entry of that name, and a command the scanner starts itself starts in the
     # working directory its caller names: here a directory of the tree that holds
     # a ``.venv``. After the filter, python_child.uv_child_overrides names ASH's own
-    # interpreter for a ``uv pip`` command that names none, so what is pinned is
-    # that the planted value does not reach uv, not that the variable is absent.
+    # interpreter for a ``uv pip`` command that names none, so the command gets that
+    # interpreter in place of the planted name.
     app = tree / "app"
     (app / ".venv" / "bin").mkdir(parents=True)
     outside = tmp_path / "outside"
@@ -2288,7 +2288,7 @@ def test_a_scanners_direct_run_gives_uv_no_bare_uv_python_naming_an_entry_where_
             run["command"] for run in spawns.runs
         ]
         seen[label] = {_effective(run["env"]).get("UV_PYTHON") for run in runs}
-    assert ".venv" not in seen["in-the-tree"], seen
+    assert seen["in-the-tree"] == {sys.executable}, seen
     # Control: started outside the tree, in a directory that holds no such entry,
     # the same name is passed on.
     assert seen["outside"] == {".venv"}, seen
@@ -2611,8 +2611,8 @@ def test_a_scanners_own_run_started_at_the_filesystem_root_drops_a_bare_uv_pytho
     tree, tmp_path, spawns, monkeypatch
 ):
     # After the filter, python_child.uv_child_overrides names ASH's own interpreter
-    # for a ``uv pip`` command that names none, so what is pinned is that the bare
-    # name does not reach uv, not that the variable is absent.
+    # for a ``uv pip`` command that names none, so the command gets that interpreter
+    # in place of the bare name.
     start = Path(tmp_path.anchor)
     entry = _an_entry_of_the_filesystem_root(tmp_path)
     # ASH's own working directory is judged for a bare name too, so ASH works from
@@ -2632,7 +2632,7 @@ def test_a_scanners_own_run_started_at_the_filesystem_root_drops_a_bare_uv_pytho
         seen[value] = {_effective(run["env"]).get("UV_PYTHON") for run in runs}
     # Control: a version request reaches uv on the same route.
     assert seen["cpython@3.12"] == {"cpython@3.12"}, seen
-    assert entry not in seen[entry], seen
+    assert seen[entry] == {sys.executable}, seen
 
 
 @pytest.mark.unit
@@ -2666,7 +2666,8 @@ def test_a_runners_run_started_at_the_filesystem_root_drops_a_bare_uv_python_nam
         seen[value] = {_effective(run["env"]).get("UV_PYTHON") for run in runs}
     # Control: a version request reaches uv on the same route.
     assert seen["cpython@3.12"] == {"cpython@3.12"}, seen
-    assert entry not in seen[entry], seen
+    # A ``uv tool run`` gets no interpreter from ASH, so nothing reaches uv.
+    assert seen[entry] == {None}, seen
 
 
 # Spellings of a path that name the tree without lying under a root as written.
