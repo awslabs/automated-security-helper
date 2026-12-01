@@ -311,9 +311,10 @@ paths, or `dependencies unavailable, so it never ran`.
 Each entry under `ash_config.global_settings.suppressions`,
 `ash_config.global_settings.ignore_paths`, and `ash_config.global_settings.exclusions`
 (the rule+path exclusions) has a `client_supplied` flag. ASH sets it to `true` on
-entries that came from the config file of a tree an MCP client delivered, and marks the
-findings they hide in the SARIF (below). Treat the flag as a label for reading
-results, not as an access control. See
+entries that came from the config file of a tree an MCP client delivered, or from the
+`config_overrides` an MCP client sent to a workspace tool, and marks the findings they
+hide in the SARIF (below). Treat the flag as a label for reading results, not as an
+access control. See
 [Configuration trust model](../concepts/trust-model.md#client-supplied).
 
 ## SARIF {#sarif}
