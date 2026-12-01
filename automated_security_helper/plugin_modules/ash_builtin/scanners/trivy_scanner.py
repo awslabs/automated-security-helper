@@ -240,6 +240,23 @@ if TYPE_CHECKING:
 #: named once so the vocab drift gate can tell the two apart.
 _TRIVY_IMAGE_SUBCOMMAND = "image"
 
+#: The characters trivy reads as the start of a selector in an ``--input`` value
+#: (``tryOCI`` in trivy's pkg/fanal/image/oci.go): the value is cut at its first
+#: ``@`` (a digest) or, when it holds none, at its first ``:`` (a tag), and only
+#: the part before the cut is opened as the layout directory.
+_LAYOUT_SELECTOR_CHARACTERS = ("@", ":")
+
+
+def _layout_input_value(layout: Path) -> str:
+    """The ``--input`` value for the OCI layout directory *layout*.
+
+    Its absolute path in posix form. The one place the value is made: the shape
+    check (``TrivyScanner._unsupported_image_shape_reason``) judges it and the
+    argv build (``TrivyScanner._execute_image_scan``) hands it over, so the check
+    reads exactly what trivy is given.
+    """
+    return Path(layout).absolute().as_posix()
+
 
 class TrivyScannerConfigOptions(ScannerOptionsBase):
     scanners: Annotated[
@@ -711,6 +728,49 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         )
         return final_args, results_file, subprocess_env
 
+    def _unsupported_image_shape_reason(self, image: ImageLocator) -> Optional[str]:
+        """Why this OCI layout cannot be handed to ``trivy image``, or None.
+
+        A layout reaches trivy as ``--input=<its absolute path>``
+        (``_layout_input_value``), and trivy reads that value as a path with an
+        optional selector: it cuts the value at its first ``@``, or at its first
+        ``:`` when there is no ``@``, and opens the part before the cut as the
+        layout. With no selector it reads the first manifest the layout's index
+        lists. So a layout is handed over only when
+
+        * the value holds neither character, which would otherwise open another
+          directory than the layout (a directory named like an e-mail address or
+          an image reference, a workspace named ``app@2``, a Windows drive
+          letter), and
+        * its index names one manifest (``payload_digest``, the reading the scan's
+          identity is keyed on), which is then the one trivy reads.
+
+        Anything else is a clean skip whose sentence says which, and trivy is not
+        started. A saved archive and a reference are not judged here.
+        """
+        if image.oci_layout is None:
+            return None
+        value = _layout_input_value(image.oci_layout)
+        if any(character in value for character in _LAYOUT_SELECTOR_CHARACTERS):
+            return (
+                f"container image {image.shown()} was not scanned: trivy reads an "
+                "'@' or ':' in an --input path as the start of a tag or digest "
+                "selector, and the path of this OCI layout holds one; submit the "
+                "layout from a path without either character to scan it"
+            )
+        from automated_security_helper.utils.image_digest_resolver import (
+            payload_digest,
+        )
+
+        digest, why = payload_digest(image)
+        if digest is None:
+            return (
+                f"container image {image.shown()} was not scanned: trivy reads the "
+                "first manifest an OCI layout's index lists, so a layout is scanned "
+                f"only when its index names one manifest; {why}"
+            )
+        return None
+
     def _execute_image_scan(
         self, image: ImageLocator
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
@@ -776,8 +836,10 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             # saved tar (the v0.76.2 container-image target docs' OCI Layout
             # section), so the layout is handed over as it is: nothing is
             # re-packed, and no copy of the image is written into the results
-            # directory.
-            target_token = f"--input={Path(image.oci_layout).absolute().as_posix()}"
+            # directory. The value is the one the shape check judged
+            # (_unsupported_image_shape_reason): the scan template reaches this
+            # point for a layout whose path trivy opens whole.
+            target_token = f"--input={_layout_input_value(image.oci_layout)}"
         elif image.oci_archive is not None:
             target_token = f"--input={Path(image.oci_archive).absolute().as_posix()}"
         else:

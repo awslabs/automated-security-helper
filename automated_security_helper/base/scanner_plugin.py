@@ -2773,8 +2773,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         A scanner that claims the container_image kind but reads only some of
         the three locator shapes answers with one sentence; the scan is then a
         reported clean skip, not a tool failure. None, the default, means every
-        shape is readable, which holds for every wired scanner today: trivy
-        reads an OCI layout directory through --input, as it reads a saved tar.
+        shape is readable. trivy reads an OCI layout directory through --input,
+        as it reads a saved tar, and answers for the layouts it cannot be handed
+        as they are: a path it would cut at an '@' or ':', or an index that does
+        not name one manifest (TrivyScanner._unsupported_image_shape_reason).
         """
         return None
 
