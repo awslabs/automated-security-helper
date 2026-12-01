@@ -88,6 +88,13 @@ Failure modes and known limitations
   Under the MCP server ``checks`` and ``confidence_levels`` are default
   ``denied_paths`` entries, and an ``exclude_patterns`` entry a client's config
   adds is reported rather than applied (``config/client_scanner_exclusions.py``).
+* ``ash merge`` holds the config a shard recorded to the same rules, and a results
+  file records every option of every scanner, the ones nobody wrote at their
+  options models' own defaults. A recorded opengrep or semgrep ``config``,
+  ``metrics`` or ``patterns`` at that default is not named in the warning, so a
+  shard that wrote the default itself is not named either; a shard that chose
+  another value is, whether or not it is the operator's
+  (``UntrustedSource.dumps_defaults``).
 """
 
 from __future__ import annotations
@@ -703,7 +710,11 @@ def confine_scanner_config_files(
     option's default, and, for a list, other than what the operator's own appended
     override added), whether or not that value is the operator's: a warning that
     appeared only for a value unlike the operator's would tell the file's author
-    whether a guess of it was right.
+    whether a guess of it was right. The config a shard recorded
+    (``source.dumps_defaults``) holds every option its models have, written or
+    not, so an option whose recorded value is its options model's own default is
+    not named: a shard that left it out and one that wrote the default read the
+    same.
 
     Returns a ``ConfinedPlace`` for each option the trusted base decided: its
     place in ``config`` (``scanners``, the key of the section that holds it,
@@ -841,12 +852,21 @@ def confine_scanner_config_files(
                 # the model's own default (opengrep's config as ``p/ci``), which
                 # is not the file's choice, though it still gives way to the
                 # operator's value. A list that holds only what the operator's
-                # own appended override added is no choice of the file's.
+                # own appended override added is no choice of the file's. The
+                # config a shard recorded holds every option its models have,
+                # the unwritten ones at those defaults, and reads as written
+                # throughout, so for it a value equal to the model's own
+                # default is no choice either. A shard that wrote the default
+                # itself reads the same and is not named.
                 own_items = _with_appended(_MISSING, appended) if appended else None
                 names_it = (
                     wrote
                     and not _same_option_value(current, default)
                     and not _same_option_value(current, own_items)
+                    and not (
+                        source.dumps_defaults
+                        and _same_option_value(current, _field_default(options, name))
+                    )
                 )
                 if _same_option_value(current, _or_default(wanted, default)):
                     # The file's value is the trusted one, and it is named all
