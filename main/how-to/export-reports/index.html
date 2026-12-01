@@ -3999,9 +3999,15 @@ job. <a href="../ci/gitlab-ci/">Run ASH in GitLab CI</a> has the two jobs that d
 them out.</p>
 <h2 id="junit">JUnit<a class="headerlink" href="#junit" title="Permanent link">&para;</a></h2>
 <p><code>ash.junit.xml</code> has one test suite per scanner and one test case per finding. Suppressed
-findings and findings below the severity threshold are written as skipped test cases, so
-a CI test view shows the same verdict as the scan. Actionable findings are written as
-<code>&lt;error&gt;</code> elements. To report those below the threshold as errors too, set <code>reporters.junitxml.options.respect_severity_threshold: false</code>.</p>
+findings and findings below the severity threshold are written as skipped test cases,
+and actionable findings as <code>&lt;error&gt;</code> elements, with three exceptions where a CI test
+view and the scan disagree. A result of kind <code>pass</code> or <code>informational</code> at level <code>note</code>,
+or at level <code>none</code> or <code>null</code> with an <code>issue_severity</code> above INFO, is a passing test case
+where another finding would be an <code>&lt;error&gt;</code>, though the scan fails on it at or above the
+threshold. A <code>notApplicable</code> result is a skipped test case whatever its level, while
+the scan counts one whose level or <code>issue_severity</code> reports a problem. To report
+findings below the threshold as errors too, set
+<code>reporters.junitxml.options.respect_severity_threshold: false</code>.</p>
 <h2 id="sbom">CycloneDX and SPDX<a class="headerlink" href="#sbom" title="Permanent link">&para;</a></h2>
 <p><code>ash.cdx.json</code> is the software bill of materials that syft produces. When no SBOM
 scanner ran, for example because syft is not installed or <code>--scanners</code> left it out, the
@@ -4017,7 +4023,18 @@ GitLab's format. <code>ash.spdx.json</code> converts the same SBOM to SPDX 2.3 a
 when you enable the <code>spdx</code> reporter.</p>
 <h2 id="other">CSV, HTML, and the summaries<a class="headerlink" href="#other" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>ash.csv</code> has one row per finding, with suppression status and justification columns.</li>
+<li><code>ash.csv</code> has one row per finding, with suppression status and justification columns.
+  A <code>result_kind</code> column holds the SARIF kind of each row's result. A row whose result is
+  of kind <code>pass</code>, <code>notApplicable</code> or <code>informational</code> states no finding only when that
+  result's level is <code>none</code> or not stated and no <code>issue_severity</code> it declares is above
+  <code>INFO</code>; the reports count such a row in no total. A row of one of those kinds whose
+  result states the level <code>note</code>, <code>warning</code> or <code>error</code> is a finding, even when its
+  <code>severity</code> is <code>INFO</code>. The CSV has no column for the level or for whether a row states a
+  finding, so <code>result_kind</code> and <code>severity</code> alone cannot tell such a finding from a row
+  that states none; the <code>raw_data</code> column holds the result as SARIF JSON, and the <code>level</code>
+  in it can, unless the cell's text holds a CI command form, such as <code>##vso[</code>. The CSV
+  breaks each such form in every cell, so such a <code>raw_data</code> cell is not valid JSON;
+  <code>ash.flat.json</code> writes <code>raw_data</code> without the break.</li>
 <li><code>ash.html</code> is a single page with inline styles, suitable for an artifact viewer.</li>
 <li><code>ash.summary.md</code> is a Markdown summary for pull request comments. <code>--compact-report</code>
   shortens it.</li>

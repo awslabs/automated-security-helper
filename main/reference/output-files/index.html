@@ -4478,7 +4478,18 @@ code.</p>
 <p><code>ash.flat.json</code> holds <code>metadata</code> (the project name, the scan and report times, and ASH's
 version), <code>scanner_metrics</code> (one row per scanner with its counts, <code>status</code>, <code>excluded</code>,
 <code>dependencies_missing</code>, <code>missing_reason</code>, and <code>skipped_reason</code>), <code>content_databases</code>,
-<code>top_hotspots</code>, and <code>findings</code>, one record per finding. A finding's <code>id</code> is
+<code>top_hotspots</code>, and <code>findings</code>, one record per finding. Each record carries
+<code>result_kind</code>. A record whose kind is <code>pass</code>, <code>notApplicable</code> or <code>informational</code> states
+no finding only when its result states no level, or level <code>none</code>, and no
+<code>issue_severity</code> above <code>INFO</code>; such a record is counted in no total. One of those kinds
+graded above <code>INFO</code> reports a problem, and counts as a finding, unless its result sets
+its level to <code>null</code> and declares no <code>issue_severity</code> above <code>INFO</code>: such a record states
+no finding, yet its <code>severity</code> reads <code>MEDIUM</code>. One whose result states the level <code>note</code>,
+<code>warning</code> or <code>error</code> reports a problem too, and counts as a finding, even when its
+<code>severity</code> is <code>INFO</code>.
+A record has no field for the level or for whether it states a finding, so <code>result_kind</code>
+and <code>severity</code> alone cannot tell such a finding from a record that states none; its
+<code>raw_data</code> holds the result as SARIF JSON, and the <code>level</code> in it can. A finding's <code>id</code> is
 <code>&lt;scanner&gt;-&lt;rule&gt;-&lt;12 hex digits&gt;</code>, such as <code>bandit-B602-426afbe0ae52</code>, and no two
 findings in a scan share one. The digits are a hash of what identifies the finding: the
 SARIF fingerprints its scanner gives, when they tell findings apart, or else its file
@@ -4522,7 +4533,7 @@ its status.</p>
 </tr>
 <tr>
 <td><code>finding_count</code>, <code>severity_counts</code></td>
-<td>How many results the run produced, suppressed ones included, and their split by severity, with suppressed results under <code>suppressed</code>.</td>
+<td>How many findings the run produced, suppressed ones included, and their split by severity, with suppressed findings under <code>suppressed</code>. A result that states no finding is in neither.</td>
 </tr>
 <tr>
 <td><code>status</code></td>

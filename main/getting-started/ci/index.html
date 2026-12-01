@@ -3844,7 +3844,8 @@ written its reports, whether it passed or failed, a second job,
   scanner was turned off or found nothing in the repository to scan.</li>
 <li>The same summary in the scan job's summary page.</li>
 <li>A check run named <strong>ASH Scan JUnit Test Report</strong>, which lists each actionable finding as a
-  failed test.</li>
+  failed test, except some results of kind <code>pass</code>, <code>informational</code> or <code>notApplicable</code>
+  (see <a href="../../how-to/export-reports/#junit">JUnit</a>).</li>
 <li>An artifact named <code>ash_output</code> with every report, including <code>ash.html</code>.</li>
 </ul>
 <p>If the job fails, the end of its log says why:</p>

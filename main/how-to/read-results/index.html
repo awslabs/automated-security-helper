@@ -4210,6 +4210,12 @@ reads <code>ash_aggregated_results.json</code> from <code>.ash/ash_output</code>
 </table>
 <p>The Severity column uses the same severity as the summary table (see
 <a href="#counting">How ASH counts findings</a>).</p>
+<p>A result of kind <code>pass</code>, <code>notApplicable</code> or <code>informational</code> states no finding when its
+level is <code>none</code> or not stated and no <code>issue_severity</code> it declares is above INFO, and the
+summary line above the table counts it as information. The Show filter lists such
+results only when it is set to Only information, where each reads <code>INFORMATION</code> and no
+Severity value lists one. Every other view, the one shown at start included, leaves them
+out, and the status bar's <code>Showing N of M</code> line names how many it hides.</p>
 <p><code>x</code> asks for a reason and an optional expiration date, then adds a suppression for that
 rule, file, and line to a config file: the one <code>--config</code> or <code>ASH_CONFIG</code> names, else the
 config file a scan of the current directory would use, else <code>.ash.yaml</code> in the current

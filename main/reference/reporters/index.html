@@ -4519,7 +4519,7 @@ SOFTWARE.
 <td><a id="reporters.junitxml.options.respect_severity_threshold"></a><code>respect_severity_threshold</code></td>
 <td>boolean</td>
 <td><code>true</code></td>
-<td>When true, a finding below the severity threshold its scanner is judged against is written as a skipped test case (type <code>threshold</code>), and only findings at or above the threshold are errors, which matches the exit code. When false, no threshold is applied and findings are written as errors whatever their severity. Suppressed findings are skipped either way.</td>
+<td>When true, a finding below the severity threshold its scanner is judged against is written as a skipped test case (type <code>threshold</code>), and a finding at or above it as an error. When false, no threshold is applied and findings are written as errors whatever their severity. Either way a result of kind <code>pass</code> or <code>informational</code> at level <code>note</code>, <code>none</code> or <code>null</code> is a passing test case where another finding would be an error, and a <code>notApplicable</code> result is skipped as not evaluated, so the exit code can fail on a result this report does not show as an error. Suppressed findings are skipped either way.</td>
 </tr>
 </tbody>
 </table>
@@ -4554,7 +4554,7 @@ SOFTWARE.
 <td><a id="reporters.markdown.options.include_findings_table"></a><code>include_findings_table</code></td>
 <td>boolean</td>
 <td><code>false</code></td>
-<td>When true, the report has a Findings overview table with one row per finding, including suppressed findings and findings below the severity threshold. Off by default because the table can be long.</td>
+<td>When true, the report has a Findings overview table with one row per finding, including suppressed findings and findings below the severity threshold, and an Information table with one row per result that states no finding. Off by default because the tables can be long; with it off, the report lists no such result.</td>
 </tr>
 <tr>
 <td><a id="reporters.markdown.options.include_detailed_findings"></a><code>include_detailed_findings</code></td>
@@ -4649,7 +4649,7 @@ SOFTWARE.
 <td><a id="reporters.text.options.include_findings_table"></a><code>include_findings_table</code></td>
 <td>boolean</td>
 <td><code>false</code></td>
-<td>When true, the report has a FINDINGS OVERVIEW table with one row per finding, including suppressed findings and findings below the severity threshold. Off by default because the table can be long.</td>
+<td>When true, the report has a FINDINGS OVERVIEW table with one row per finding, including suppressed findings and findings below the severity threshold, and an INFORMATION table with one row per result that states no finding. Off by default because the tables can be long; with it off, the report lists no such result.</td>
 </tr>
 <tr>
 <td><a id="reporters.text.options.include_detailed_findings"></a><code>include_detailed_findings</code></td>

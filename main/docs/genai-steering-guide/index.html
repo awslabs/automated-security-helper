@@ -6817,9 +6817,21 @@ access:</p>
 </table>
 <p><code>reports/ash.flat.json</code> is an object. Its <code>findings</code> list holds one record per finding with
 these fields: <code>id</code>, <code>title</code>, <code>description</code>, <code>severity</code>, <code>scanner</code>, <code>rule_id</code>, <code>file_path</code>,
-<code>line_start</code>, <code>line_end</code>, <code>is_suppressed</code>, <code>code_snippet</code>, and, for suppressed findings,
-<code>suppression_kind</code> and <code>suppression_justification</code>. Fields with no value are left out, so
-read them with a default. <code>tags</code>, <code>properties</code>, and <code>raw_data</code> hold JSON encoded as strings.</p>
+<code>line_start</code>, <code>line_end</code>, <code>is_suppressed</code>, <code>result_kind</code>, <code>code_snippet</code>, and, for
+suppressed findings, <code>suppression_kind</code> and <code>suppression_justification</code>. Fields with no
+value are left out, so read them with a default. <code>tags</code>, <code>properties</code>, and <code>raw_data</code> hold
+JSON encoded as strings. A record whose <code>result_kind</code> is <code>pass</code>, <code>notApplicable</code> or
+<code>informational</code> states no finding only when its result states no level, or level <code>none</code>,
+and no <code>issue_severity</code> above <code>INFO</code> (the <code>ASH-container-image-not-scanned</code> note is one):
+read it as information. A record of one of those kinds with a <code>severity</code> above <code>INFO</code>
+reports a problem, and counts as a finding, unless its result sets its level to <code>null</code>
+and declares no <code>issue_severity</code> above <code>INFO</code>: such a record states no finding, yet its
+<code>severity</code> reads <code>MEDIUM</code>. One whose result states the level <code>note</code>, <code>warning</code> or <code>error</code>
+reports a problem too, and counts as a finding, even when its <code>severity</code> is <code>INFO</code>.
+A record has no field
+for the level or for whether it states a finding, so <code>result_kind</code> and <code>severity</code> alone
+cannot tell such a finding from a record that states none: read the <code>level</code> in <code>raw_data</code>,
+which holds the result as SARIF JSON.</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-71-1"><a id="__codelineno-71-1" name="__codelineno-71-1" href="#__codelineno-71-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 </span><span id="__span-71-2"><a id="__codelineno-71-2" name="__codelineno-71-2" href="#__codelineno-71-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 </span><span id="__span-71-3"><a id="__codelineno-71-3" name="__codelineno-71-3" href="#__codelineno-71-3"></a>
@@ -6827,14 +6839,25 @@ read them with a default. <code>tags</code>, <code>properties</code>, and <code>
 </span><span id="__span-71-5"><a id="__codelineno-71-5" name="__codelineno-71-5" href="#__codelineno-71-5"></a><span class="k">for</span> <span class="n">finding</span> <span class="ow">in</span> <span class="n">report</span><span class="p">[</span><span class="s2">&quot;findings&quot;</span><span class="p">]:</span>
 </span><span id="__span-71-6"><a id="__codelineno-71-6" name="__codelineno-71-6" href="#__codelineno-71-6"></a>    <span class="k">if</span> <span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;is_suppressed&quot;</span><span class="p">):</span>
 </span><span id="__span-71-7"><a id="__codelineno-71-7" name="__codelineno-71-7" href="#__codelineno-71-7"></a>        <span class="k">continue</span>
-</span><span id="__span-71-8"><a id="__codelineno-71-8" name="__codelineno-71-8" href="#__codelineno-71-8"></a>    <span class="nb">print</span><span class="p">(</span>
-</span><span id="__span-71-9"><a id="__codelineno-71-9" name="__codelineno-71-9" href="#__codelineno-71-9"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;severity&quot;</span><span class="p">],</span>
-</span><span id="__span-71-10"><a id="__codelineno-71-10" name="__codelineno-71-10" href="#__codelineno-71-10"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;scanner&quot;</span><span class="p">],</span>
-</span><span id="__span-71-11"><a id="__codelineno-71-11" name="__codelineno-71-11" href="#__codelineno-71-11"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;rule_id&quot;</span><span class="p">],</span>
-</span><span id="__span-71-12"><a id="__codelineno-71-12" name="__codelineno-71-12" href="#__codelineno-71-12"></a>        <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;file_path&#39;</span><span class="p">)</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;line_start&#39;</span><span class="p">)</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">,</span>
-</span><span id="__span-71-13"><a id="__codelineno-71-13" name="__codelineno-71-13" href="#__codelineno-71-13"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;id&quot;</span><span class="p">],</span>
-</span><span id="__span-71-14"><a id="__codelineno-71-14" name="__codelineno-71-14" href="#__codelineno-71-14"></a>    <span class="p">)</span>
+</span><span id="__span-71-8"><a id="__codelineno-71-8" name="__codelineno-71-8" href="#__codelineno-71-8"></a>    <span class="k">if</span> <span class="p">(</span>
+</span><span id="__span-71-9"><a id="__codelineno-71-9" name="__codelineno-71-9" href="#__codelineno-71-9"></a>        <span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;result_kind&quot;</span><span class="p">)</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;pass&quot;</span><span class="p">,</span> <span class="s2">&quot;notApplicable&quot;</span><span class="p">,</span> <span class="s2">&quot;informational&quot;</span><span class="p">)</span>
+</span><span id="__span-71-10"><a id="__codelineno-71-10" name="__codelineno-71-10" href="#__codelineno-71-10"></a>        <span class="ow">and</span> <span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;severity&quot;</span><span class="p">)</span> <span class="o">==</span> <span class="s2">&quot;INFO&quot;</span>
+</span><span id="__span-71-11"><a id="__codelineno-71-11" name="__codelineno-71-11" href="#__codelineno-71-11"></a>        <span class="ow">and</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;raw_data&quot;</span><span class="p">)</span> <span class="ow">or</span> <span class="s2">&quot;</span><span class="si">{}</span><span class="s2">&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;level&quot;</span><span class="p">)</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="s2">&quot;none&quot;</span><span class="p">)</span>
+</span><span id="__span-71-12"><a id="__codelineno-71-12" name="__codelineno-71-12" href="#__codelineno-71-12"></a>    <span class="p">):</span>
+</span><span id="__span-71-13"><a id="__codelineno-71-13" name="__codelineno-71-13" href="#__codelineno-71-13"></a>        <span class="k">continue</span>
+</span><span id="__span-71-14"><a id="__codelineno-71-14" name="__codelineno-71-14" href="#__codelineno-71-14"></a>    <span class="nb">print</span><span class="p">(</span>
+</span><span id="__span-71-15"><a id="__codelineno-71-15" name="__codelineno-71-15" href="#__codelineno-71-15"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;severity&quot;</span><span class="p">],</span>
+</span><span id="__span-71-16"><a id="__codelineno-71-16" name="__codelineno-71-16" href="#__codelineno-71-16"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;scanner&quot;</span><span class="p">],</span>
+</span><span id="__span-71-17"><a id="__codelineno-71-17" name="__codelineno-71-17" href="#__codelineno-71-17"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;rule_id&quot;</span><span class="p">],</span>
+</span><span id="__span-71-18"><a id="__codelineno-71-18" name="__codelineno-71-18" href="#__codelineno-71-18"></a>        <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;file_path&#39;</span><span class="p">)</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">finding</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;line_start&#39;</span><span class="p">)</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">,</span>
+</span><span id="__span-71-19"><a id="__codelineno-71-19" name="__codelineno-71-19" href="#__codelineno-71-19"></a>        <span class="n">finding</span><span class="p">[</span><span class="s2">&quot;id&quot;</span><span class="p">],</span>
+</span><span id="__span-71-20"><a id="__codelineno-71-20" name="__codelineno-71-20" href="#__codelineno-71-20"></a>    <span class="p">)</span>
 </span></code></pre></div>
+<p>The example prints, as a finding, a record that is not suppressed, whose <code>result_kind</code> is
+<code>pass</code>, <code>notApplicable</code> or <code>informational</code>, whose <code>severity</code> reads <code>MEDIUM</code>, and whose
+result sets its level to <code>null</code> and declares no <code>issue_severity</code> above <code>INFO</code>. Such a
+record states no finding, but the example's second check skips a record only when its
+<code>severity</code> is <code>INFO</code>.</p>
 <p>In <code>ash_aggregated_results.json</code>, <code>metadata.summary_stats</code> holds the totals:</p>
 <ul>
 <li><code>severity_counts</code> counts findings by severity (<code>critical</code>, <code>high</code>, <code>medium</code>, <code>low</code>,
