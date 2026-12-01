@@ -23881,9 +23881,9 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     )
     assert_on_page(
         GOSEC_PLUGIN,
-        "The scan fails when that map has an entry other than one for a file ASH "
-        "wrote under an output directory inside the scanned tree, or when ASH cannot "
-        "read the report, whether or not gosec reported findings.",
+        "The scan fails when that map has an entry other than one ASH leaves out as "
+        "its own (below), or when ASH cannot read the report, whether or not gosec "
+        "reported findings.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
