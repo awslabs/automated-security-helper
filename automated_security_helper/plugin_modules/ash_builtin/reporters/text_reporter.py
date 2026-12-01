@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from datetime import datetime, timezone
-from typing import Annotated, Any, Literal, TYPE_CHECKING
+from typing import Annotated, Literal, TYPE_CHECKING
 
 from pydantic import Field, field_validator
 
@@ -28,15 +28,13 @@ from automated_security_helper.plugin_modules.ash_builtin.reporters.report_conte
     INFORMATION_NOTE,
     SUMMARY_BELOW_THRESHOLD,
     SUMMARY_POLICY_NOT_GATING,
-    SUPPORT_LEVEL_LABELS,
-    SUPPORT_LEVEL_POLYFILLED,
     SUPPORT_NOTICES_INTRO,
-    SUPPORT_PATH_GROUPS,
     ReportContentEmitter,
+    SupportSectionLayout,
     coverage_shortfall_text,
     deduplicated_summary_text,
     refuse_negative_limit,
-    support_notice_rows,
+    support_section_layout,
 )
 from automated_security_helper.utils.display_text import escape_controls
 from automated_security_helper.core.unified_metrics import (
@@ -151,41 +149,42 @@ class TextReporterConfig(ReporterPluginConfigBase):
     options: TextReporterConfigOptions = TextReporterConfigOptions()
 
 
-def _support_notices_text(notices: list[dict[str, Any]]) -> list[str]:
+def _support_notices_text(section: SupportSectionLayout) -> list[str]:
     """The CONFIGURATION SUPPORT section, as lines.
 
-    One entry per notice, worst first as the summary lists them: the level, the
-    sentence, what ASH found, the ways out on this machine and elsewhere, and the
-    link to the documentation. A group with no way out is left out, and so is a link
-    the notice has no address for. A polyfilled notice names no way out, so it is one
-    line. Each line is the results file's text and is shown whole, on one line, so a
-    control character or a CI command in it is written out and not acted on.
+    One entry per notice, worst first as the summary lists them, laid out as the shared
+    ``support_notice_layout`` says. A notice with no way out is one line: the level, the
+    sentence, what ASH found and the link to the documentation. A notice with ways out
+    lists them under its sentence, each group under its heading, with what ASH found and
+    the link beside them. A group with no way out is left out, and so is a link the
+    notice has no address for. When the model refused some recorded notices, one line
+    says how many, after the list. Each line is the results file's text and is shown
+    whole, on one line, so a control character or a CI command in it is written out and
+    not acted on.
     """
     lines = ["CONFIGURATION SUPPORT", "---------------------", SUPPORT_NOTICES_INTRO]
-    for notice in notices:
-        label = SUPPORT_LEVEL_LABELS[notice["level"]].upper()
-        found = notice["found"]
-        link = notice["docs_link"]
-        if notice["level"] == SUPPORT_LEVEL_POLYFILLED:
-            line = f"- [{label}] {notice['message']}"
-            if found:
-                line += f" Found: {found}"
-            if link:
-                line += f" Details: {link}"
+    for notice in section.notices:
+        label = notice.label.upper()
+        if not notice.nested:
+            line = f"- [{label}] {notice.message}"
+            if notice.found:
+                line += f" Found: {notice.found}"
+            if notice.docs_link:
+                line += f" Details: {notice.docs_link}"
             lines.append(str(shown_on_one_line(line)))
             continue
-        lines.append(str(shown_on_one_line(f"- [{label}] {notice['message']}")))
-        if found:
-            lines.append(str(shown_on_one_line(f"    Found: {found}")))
-        for key, heading in SUPPORT_PATH_GROUPS:
-            if notice[key]:
-                lines.append(f"    {heading}:")
-                lines.extend(
-                    str(shown_on_one_line(f"      - {way_out}"))
-                    for way_out in notice[key]
-                )
-        if link:
-            lines.append(f"    Details: {link}")
+        lines.append(str(shown_on_one_line(f"- [{label}] {notice.message}")))
+        if notice.found:
+            lines.append(str(shown_on_one_line(f"    Found: {notice.found}")))
+        for heading, ways_out in notice.groups:
+            lines.append(f"    {heading}:")
+            lines.extend(
+                str(shown_on_one_line(f"      - {way_out}")) for way_out in ways_out
+            )
+        if notice.docs_link:
+            lines.append(f"    Details: {notice.docs_link}")
+    if section.refused:
+        lines.append(section.refused)
     lines.append("")
     return lines
 
@@ -193,18 +192,13 @@ def _support_notices_text(notices: list[dict[str, Any]]) -> list[str]:
 def _coverage_sections(model: "AshAggregatedResults") -> list[str]:
     """The sections that say what the scan did not examine, as lines.
 
-    The configuration the scan ran on when ASH supports it only in part, inputs
-    a scanner found and did not scan, stale content databases, and converter
-    inputs nobody read. No scanner status carries them, so they stay in the
-    report whether or not its summary tables are on.
+    Inputs a scanner found and did not scan, stale content databases, and converter
+    inputs nobody read. No scanner status carries them, so they stay in the report
+    whether or not its summary tables are on. The configuration support section is
+    not among them: the report prints it ahead of these, from the summary, right
+    after its headline.
     """
     lines: list[str] = []
-
-    # The run's own record of a configuration ASH supports only in part: it is
-    # the reason to read the rest of the report with care, so it comes first.
-    support_notices = support_notice_rows(model)
-    if support_notices:
-        lines.extend(_support_notices_text(support_notices))
 
     # See the matching section in the markdown reporter: no status value says
     # which input went unexamined.
@@ -300,6 +294,13 @@ class TextReporter(ReporterPluginBase[TextReporterConfig]):
                 "",
             ]
         )
+        # The run's own record of a configuration ASH supports only in part comes
+        # first: it is the reason to read the rest of the report with care, and the
+        # line above can send the reader to it. It is built from the summary, which
+        # has read the model's notices, and it stays whatever the options say.
+        support_section = support_section_layout(summary)
+        if support_section is not None:
+            text_parts.extend(_support_notices_text(support_section))
         deduplicated = deduplicated_summary_text(summary)
         if deduplicated:
             text_parts.extend([deduplicated, ""])

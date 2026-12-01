@@ -1,11 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import json
 import re
-from typing import Dict, List, Any, Sequence, TYPE_CHECKING
+from typing import Dict, Iterable, List, Any, Sequence, TYPE_CHECKING, get_args
 
 import polars as pl
 
@@ -20,6 +22,11 @@ from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.core.unified_metrics import get_unified_scanner_metrics
 from automated_security_helper.core.scanner_statistics_calculator import (
     ScannerStatisticsCalculator,
+)
+from automated_security_helper.models.asharp_model import (
+    SupportLevelText,
+    SupportNotice,
+    UpgradePathGroupText,
 )
 
 if TYPE_CHECKING:
@@ -109,10 +116,10 @@ def deduplicated_summary_text(summary: Dict[str, Any]) -> str | None:
     )
 
 
-#: The levels a support notice has, worst first, and what a report calls each. The
-#: notices of a report are listed in this order, so a configuration ASH does not support
-#: is read before a function it works without, and that before a stand-in it works
-#: through.
+#: The levels a support notice has and what a report calls each. They are the words
+#: ``SupportNotice.level`` allows (``SupportLevelText``), and the check below the tables
+#: refuses a table that names others, so a level the register gains fails when this
+#: module is imported and not in the first report that meets it.
 SUPPORT_LEVEL_UNSUPPORTED = "unsupported"
 SUPPORT_LEVEL_DEGRADED = "degraded"
 SUPPORT_LEVEL_POLYFILLED = "polyfilled"
@@ -121,6 +128,16 @@ SUPPORT_LEVEL_LABELS = {
     SUPPORT_LEVEL_DEGRADED: "Degraded",
     SUPPORT_LEVEL_POLYFILLED: "Polyfilled",
 }
+
+#: The levels worst first, which is the order a report lists its notices in: a
+#: configuration ASH does not support is read before a function it works without, and
+#: that before a stand-in it works through. A level this tuple does not name is listed
+#: after all of them.
+SUPPORT_LEVELS_WORST_FIRST = (
+    SUPPORT_LEVEL_UNSUPPORTED,
+    SUPPORT_LEVEL_DEGRADED,
+    SUPPORT_LEVEL_POLYFILLED,
+)
 
 #: The scope of a notice about the whole run. Any other scope names a scanner.
 SUPPORT_SCOPE_ASH = "ash"
@@ -133,8 +150,58 @@ SUPPORT_PATH_GROUPS = (
     ("elsewhere", "Upgrade paths elsewhere (another machine or operating system)"),
 )
 
-#: A notice's path groups as the results file writes them, and the row key of each.
+#: A notice's path groups as the results file writes them (``UpgradePathGroupText``),
+#: and the row key of each.
 _SUPPORT_PATH_GROUP_KEYS = {"this-machine": "this_machine", "elsewhere": "elsewhere"}
+
+#: The row key and the heading of the ways out whose group the two tables above do not
+#: name. The model allows no such group, so a notice it validated has none of them; a
+#: notice built without validation can, and its ways out are kept and listed last
+#: instead of being lost or stopping the report. A row has this key only when a way out
+#: is under it.
+SUPPORT_OTHER_PATHS = ("other", "Other upgrade paths")
+
+
+def _refuse_a_table_that_lags(
+    table: str, named: Iterable[str], against: str, declared: Iterable[str]
+) -> None:
+    """Refuse a table that does not name exactly the words it is keyed by elsewhere.
+
+    *named* are the words the report table *table* names and *declared* the words
+    *against* holds. A word either side lacks fails here, at import, with both lists, so
+    a level or a path group the support notice model gains is a failure of every test
+    run and never a ``KeyError`` in a report.
+    """
+    if sorted(named) != sorted(declared):
+        raise RuntimeError(
+            f"{table} names {sorted(named)} where {against} has {sorted(declared)}"
+        )
+
+
+_refuse_a_table_that_lags(
+    "SUPPORT_LEVEL_LABELS",
+    SUPPORT_LEVEL_LABELS,
+    "SupportLevelText",
+    get_args(SupportLevelText),
+)
+_refuse_a_table_that_lags(
+    "SUPPORT_LEVELS_WORST_FIRST",
+    SUPPORT_LEVELS_WORST_FIRST,
+    "SupportLevelText",
+    get_args(SupportLevelText),
+)
+_refuse_a_table_that_lags(
+    "_SUPPORT_PATH_GROUP_KEYS",
+    _SUPPORT_PATH_GROUP_KEYS,
+    "UpgradePathGroupText",
+    get_args(UpgradePathGroupText),
+)
+_refuse_a_table_that_lags(
+    "SUPPORT_PATH_GROUPS",
+    [key for key, _ in SUPPORT_PATH_GROUPS],
+    "_SUPPORT_PATH_GROUP_KEYS",
+    _SUPPORT_PATH_GROUP_KEYS.values(),
+)
 
 #: The sentence that opens the "Configuration support" section of every report.
 SUPPORT_NOTICES_INTRO = (
@@ -172,26 +239,82 @@ def support_docs_link(reference: str) -> str | None:
     return _SUPPORT_DOCS_PAGE_URL + (f"#{anchor}" if anchor else "")
 
 
-def support_notice_rows(model: "AshAggregatedResults") -> List[Dict[str, Any]]:
-    """The support notices *model* records, as the rows a human-readable report prints.
+#: The place of each level in a report's list of notices: its index in
+#: ``SUPPORT_LEVELS_WORST_FIRST``.
+_SUPPORT_LEVEL_PLACE = {
+    level: position for position, level in enumerate(SUPPORT_LEVELS_WORST_FIRST)
+}
 
-    Worst first: unsupported, then degraded, then polyfilled, and inside a level in the
-    order the run recorded them. A row has the notice's ``id``, ``scope``, ``level``,
-    ``message`` and ``found`` (None when it has none); the sentence of each way out on
-    this machine (``this_machine``) and elsewhere (``elsewhere``), in the order the
-    notice lists them; and ``docs_link``, the address of its documentation section, or
-    None when the notice names no page as ASH writes one. Empty when the run recorded no
-    notice, which is how a run on a fully supported configuration reads.
 
-    Only what the results hold is read. A report of saved results describes the scan
-    that wrote them, so the host it is rendered on is not asked. A recorded entry that
-    is not a valid notice is left out: the model refuses what a shared report must not
-    carry (a path on the machine that wrote it, a fact the register does not name), and
-    an entry it refuses is not printed.
+@dataclass(frozen=True)
+class SupportNoticesRead:
+    """The support notices a model records, as :func:`read_support_notices` read them.
+
+    ``rows`` are the valid notices, as :func:`support_notice_rows` returns them.
+    ``refused`` is how many recorded entries the model refused, and
+    ``refused_unsupported_run`` is whether one of those says, by its own scope and
+    level, that the whole run was unsupported.
     """
-    from automated_security_helper.models.asharp_model import SupportNotice
 
+    rows: List[Dict[str, Any]]
+    refused: int
+    refused_unsupported_run: bool
+
+
+def _names_an_unsupported_run(entry: Any) -> bool:
+    """Whether a recorded entry says, by its own scope and level, that the run was not
+    supported at all.
+
+    For an entry the model refused: only its ``scope`` and ``level`` are read, as the
+    model would read them (a blank around either is ignored), and nothing else of it.
+    """
+    if isinstance(entry, Mapping):
+        scope, level = entry.get("scope"), entry.get("level")
+    else:
+        scope, level = getattr(entry, "scope", None), getattr(entry, "level", None)
+    return (
+        isinstance(scope, str)
+        and scope.strip() == SUPPORT_SCOPE_ASH
+        and isinstance(level, str)
+        and level.strip() == SUPPORT_LEVEL_UNSUPPORTED
+    )
+
+
+def _support_notice_row(notice: SupportNotice) -> Dict[str, Any]:
+    """The row a report prints for *notice*, as :func:`support_notice_rows` describes.
+
+    A notice the model validated names a level and a path group the tables here name.
+    One built without validation (``SupportNotice.model_construct``) may not, and
+    neither raises: its level is kept as its own text, and a way out in a group the
+    tables do not name is listed under ``other``.
+    """
+    ways_out: Dict[str, List[str]] = {key: [] for key, _ in SUPPORT_PATH_GROUPS}
+    for path in notice.paths:
+        key = _SUPPORT_PATH_GROUP_KEYS.get(str(path.group), SUPPORT_OTHER_PATHS[0])
+        ways_out.setdefault(key, []).append(path.summary)
+    return {
+        "id": notice.id,
+        "scope": notice.scope,
+        "level": str(notice.level),
+        "message": notice.message,
+        "found": notice.found,
+        **ways_out,
+        "docs_link": support_docs_link(notice.docs),
+    }
+
+
+def read_support_notices(model: "AshAggregatedResults") -> SupportNoticesRead:
+    """The support notices *model* records, read once: the rows, and what was refused.
+
+    The rows are those of :func:`support_notice_rows`. An entry the model refuses is
+    left out of them and never printed, and it is counted: ``refused`` says how many,
+    and ``refused_unsupported_run`` whether one of them is, by its own scope and level,
+    a notice about the whole run at the unsupported level. Nothing else of a refused
+    entry is read, so none of its text reaches a report or a log.
+    """
     rows: List[Dict[str, Any]] = []
+    refused = 0
+    refused_unsupported_run = False
     for entry in getattr(model.metadata, "support_notices", None) or ():
         try:
             notice = (
@@ -200,24 +323,37 @@ def support_notice_rows(model: "AshAggregatedResults") -> List[Dict[str, Any]]:
                 else SupportNotice.model_validate(entry)
             )
         except ValueError:
+            refused += 1
+            if _names_an_unsupported_run(entry):
+                refused_unsupported_run = True
             continue
-        ways_out: Dict[str, List[str]] = {key: [] for key, _ in SUPPORT_PATH_GROUPS}
-        for path in notice.paths:
-            ways_out[_SUPPORT_PATH_GROUP_KEYS[path.group]].append(path.summary)
-        rows.append(
-            {
-                "id": notice.id,
-                "scope": notice.scope,
-                "level": notice.level,
-                "message": notice.message,
-                "found": notice.found,
-                **ways_out,
-                "docs_link": support_docs_link(notice.docs),
-            }
-        )
-    place = {level: position for position, level in enumerate(SUPPORT_LEVEL_LABELS)}
-    rows.sort(key=lambda row: place.get(row["level"], len(place)))
-    return rows
+        rows.append(_support_notice_row(notice))
+    unlisted = len(_SUPPORT_LEVEL_PLACE)
+    rows.sort(key=lambda row: _SUPPORT_LEVEL_PLACE.get(row["level"], unlisted))
+    return SupportNoticesRead(rows, refused, refused_unsupported_run)
+
+
+def support_notice_rows(model: "AshAggregatedResults") -> List[Dict[str, Any]]:
+    """The support notices *model* records, as the rows a human-readable report prints.
+
+    Worst first: unsupported, then degraded, then polyfilled, and inside a level in the
+    order the run recorded them; a level none of those names is listed after them. A
+    row has the notice's ``id``, ``scope``, ``level``, ``message`` and ``found`` (None
+    when it has none); the sentence of each way out on this machine (``this_machine``)
+    and elsewhere (``elsewhere``), in the order the notice lists them, and ``other`` for
+    the ways out in a group neither names (a row has that key only when it has one); and
+    ``docs_link``, the address of its documentation section, or None when the notice
+    names no page as ASH writes one. Empty when the run recorded no notice, which is
+    how a run on a fully supported configuration reads.
+
+    Only what the results hold is read. A report of saved results describes the scan
+    that wrote them, so the host it is rendered on is not asked. A recorded entry that
+    is not a valid notice is left out: the model refuses what a shared report must not
+    carry (a path on the machine that wrote it, a fact the register does not name), and
+    an entry it refuses is not printed. :func:`read_support_notices` counts the entries
+    it left out, which the scan summary reports.
+    """
+    return read_support_notices(model).rows
 
 
 def refuse_negative_limit(value: int) -> int:
@@ -269,6 +405,11 @@ SUMMARY_POLICY_NOT_GATING = Disposition.POLICY_NOT_GATING.summary_key
 #: keys it always had.
 SUMMARY_SUPPORT_NOTICES = "support_notices"
 
+#: The summary's key for how many recorded support notices the model refused, so that no
+#: report can list them. It is there only when there is at least one, so the summary of a
+#: run whose notices all read has the keys it always had.
+SUMMARY_SUPPORT_NOTICES_REFUSED = "support_notices_refused"
+
 #: The most characters of a result's message that an Information row holds.
 INFORMATION_MESSAGE_CHARS = 200
 
@@ -279,6 +420,97 @@ INFORMATION_NOTE = (
     "informational, with no level or severity that reports a problem. They are "
     "listed here and counted in no total."
 )
+
+
+def support_level_label(level: Any) -> str:
+    """What a report calls a support level: its label, or its own text.
+
+    Every level a notice the model validated can have has a label. A level no table here
+    names (a notice built without validation, or a word the register gained before the
+    tables did) is the text the results recorded, which the report shows on one line and
+    escapes as it does every other text of the results.
+    """
+    text = level if isinstance(level, str) else str(level)
+    return SUPPORT_LEVEL_LABELS.get(text, text)
+
+
+def refused_support_notices_text(count: int) -> str:
+    """The one line a report prints for the *count* recorded support notices it could
+    not show: the number, and nothing an entry said."""
+    noun = "support notice" if count == 1 else "support notices"
+    return f"{count} recorded {noun} could not be shown by this version of ASH."
+
+
+@dataclass(frozen=True)
+class SupportNoticeLayout:
+    """One support notice as every report lays it out, in plain pieces to escape.
+
+    The pieces are the ``label`` (the level's, or its own text when no label names it),
+    the ``message``, what ASH ``found``, the ``groups`` of ways out as ``(heading,
+    sentences)`` pairs (the two named groups first, ``Other upgrade paths`` last), and
+    the ``docs_link``. The data chooses the layout, at every level: a notice with ways
+    out lists them under its message, with its found text and its link nested beside
+    them, and a notice with none is one line that carries the found text and the link.
+    The text is the results file's, so a report shows each piece on one line and escapes
+    it for its own markup.
+    """
+
+    label: str
+    message: str
+    found: str | None
+    groups: tuple[tuple[str, tuple[str, ...]], ...]
+    docs_link: str | None
+
+    @property
+    def nested(self) -> bool:
+        """Whether the notice has ways out to list, and so takes the nested layout."""
+        return bool(self.groups)
+
+
+@dataclass(frozen=True)
+class SupportSectionLayout:
+    """The "Configuration support" section: its notices in the order of the summary, and
+    the line for the recorded notices the model refused (None when it refused none)."""
+
+    notices: tuple[SupportNoticeLayout, ...]
+    refused: str | None
+
+
+def support_notice_layout(row: Dict[str, Any]) -> SupportNoticeLayout:
+    """The layout of one summary row of :func:`support_notice_rows`.
+
+    The one place that decides how a notice is laid out, so the HTML, Markdown and text
+    reports cannot disagree about which notice is one line, which lists its ways out, and
+    what it calls its level.
+    """
+    groups = tuple(
+        (heading, tuple(row[key]))
+        for key, heading in (*SUPPORT_PATH_GROUPS, SUPPORT_OTHER_PATHS)
+        if row.get(key)
+    )
+    return SupportNoticeLayout(
+        label=support_level_label(row["level"]),
+        message=row["message"],
+        found=row["found"],
+        groups=groups,
+        docs_link=row["docs_link"],
+    )
+
+
+def support_section_layout(summary: Dict[str, Any]) -> SupportSectionLayout | None:
+    """The "Configuration support" section of *summary*, or None when it has nothing.
+
+    There is a section when the run recorded a notice, and when the model refused one:
+    a run whose only notice could not be read still says that it recorded one.
+    """
+    rows = summary.get(SUMMARY_SUPPORT_NOTICES) or []
+    refused = summary.get(SUMMARY_SUPPORT_NOTICES_REFUSED) or 0
+    if not rows and not refused:
+        return None
+    return SupportSectionLayout(
+        notices=tuple(support_notice_layout(row) for row in rows),
+        refused=refused_support_notices_text(refused) if refused else None,
+    )
 
 
 class OutcomeTone(str, Enum):
@@ -713,8 +945,12 @@ class ReportContentEmitter:
         Nor is it one when the scan ran on a configuration ASH does not support.
         The notices the run recorded are the summary's ``support_notices`` rows
         (see :func:`support_notice_rows`), present only when there are some, and
-        a result that is otherwise clean is titled for them. This is presentation
-        only: the exit policy never reads it.
+        a result that is otherwise clean is titled for them. A recorded notice the
+        model refuses is not in the rows; the summary's ``support_notices_refused``
+        says how many there were, only when there is one, and a refused notice that
+        says, by its own scope and level, that the whole run was unsupported moves
+        the title as a row does. This is presentation only: the exit policy never
+        reads it.
         """
         from automated_security_helper.core.unified_metrics import coverage_shortfalls
         from automated_security_helper.utils.content_db_staleness import (
@@ -885,11 +1121,23 @@ class ReportContentEmitter:
         gap_tone = (
             OutcomeTone.DANGER if actionable or rows_failed else OutcomeTone.WARNING
         )
-        support_notices = support_notice_rows(self.model)
+        support = read_support_notices(self.model)
+        support_notices = support.rows
+        if support.refused:
+            # Said once for each summary built, with the count and nothing of the
+            # entries: what a refused entry holds is the results file's text, which a
+            # log must not repeat.
+            ASH_LOGGER.warning(
+                f"{refused_support_notices_text(support.refused)} Results written by "
+                "another version of ASH can hold a notice this version cannot read."
+            )
         # Only a notice about the whole run, at the unsupported level, moves the
         # outcome. A polyfill, a loss and a notice about one scanner leave it as the
-        # scan's own results make it, as a skipped scanner always has.
-        on_unsupported_configuration = any(
+        # scan's own results make it, as a skipped scanner always has. A recorded
+        # notice this version cannot read moves it when it says, by its own scope and
+        # level, that it is that notice: a run that recorded one does not read as a
+        # success because the entry that said so could not be listed.
+        on_unsupported_configuration = support.refused_unsupported_run or any(
             row["scope"] == SUPPORT_SCOPE_ASH
             and row["level"] == SUPPORT_LEVEL_UNSUPPORTED
             for row in support_notices
@@ -968,6 +1216,10 @@ class ReportContentEmitter:
             # summary of a run on a fully supported configuration is the one it always
             # was.
             summary[SUMMARY_SUPPORT_NOTICES] = support_notices
+        if support.refused:
+            # Likewise only when the model refused a recorded notice: how many, so a
+            # report can say that some were left out.
+            summary[SUMMARY_SUPPORT_NOTICES_REFUSED] = support.refused
         if self.fold:
             # Beside the figures above, which stay as the scanners counted them.
             summary["deduplicated"] = self._deduplicated_counts()

@@ -14,11 +14,7 @@ import re
 import pytest
 
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core.enums import ScannerStatus
-from automated_security_helper.models.asharp_model import (
-    AshAggregatedResults,
-    ScannerTargetStatusInfo,
-)
+from automated_security_helper.models.asharp_model import AshAggregatedResults
 from automated_security_helper.plugin_modules.ash_aws_plugins.bedrock_summary_reporter import (
     BedrockSummaryReporter,
 )
@@ -31,15 +27,13 @@ from automated_security_helper.plugin_modules.ash_builtin.reporters.markdown_rep
     MarkdownReporterConfigOptions,
     coverage_markdown,
 )
-from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
-    ReportContentEmitter,
-)
 from automated_security_helper.plugin_modules.ash_builtin.reporters.text_reporter import (
     TextReporter,
     TextReporterConfig,
     TextReporterConfigOptions,
     _coverage_sections,
 )
+from automated_security_helper.utils import host_facts
 from tests.unit.reporters._support_notice_report_helpers import (
     ARM64_HOST,
     CI_RUNNER,
@@ -50,13 +44,19 @@ from tests.unit.reporters._support_notice_report_helpers import (
     NEWER_KERNEL,
     POLYFILL_LINK,
     POLYFILL_MESSAGE,
+    REFERENCES_THAT_ARE_NOT_A_PAGE,
     SANDBOX_FOUND,
     SANDBOX_LINK,
     SANDBOX_MESSAGE,
     clean_model,
     cpu_notice,
+    cpu_notice_with_docs,
+    elsewhere_only_notice,
     polyfill_notice,
+    summary_of,
+    three_notices_in_reverse_model,
     three_notices_model,
+    with_a_scanner_that_did_not_run,
     with_notices,
 )
 
@@ -149,14 +149,41 @@ HTML_SECTION = "".join(
     ]
 )
 
-#: Text a results file can hold that a report must show and never obey.
+#: Text a results file can hold that a report must show and never obey. Besides markup
+#: and a terminal sequence it holds each character a viewer reads as the end of a line:
+#: a line feed, a bare carriage return, a line separator, a paragraph separator and the
+#: next-line character. It holds the one-character control sequence introducer too. A
+#: word follows each of them, so a test can tell on which line the word was printed.
 HOSTILE = (
-    "**bold** [x](y) | @someone <img onerror=alert(1)> red \x1b[31mtext\nnext line"
+    "**bold** [x](y) | @someone <img onerror=alert(1)> red \x1b[31mtext"
+    "\nafter-line-feed"
+    "\rafter-carriage-return"
+    "\N{LINE SEPARATOR}after-line-separator"
+    "\N{PARAGRAPH SEPARATOR}after-paragraph-separator"
+    "\x85after-next-line"
+    "\x9bafter-control-sequence"
 )
 
+#: The word of HOSTILE after each line end, in the order it holds them.
+HOSTILE_WORDS = (
+    "after-line-feed",
+    "after-carriage-return",
+    "after-line-separator",
+    "after-paragraph-separator",
+    "after-next-line",
+    "after-control-sequence",
+)
 
-def _summary(model):
-    return ReportContentEmitter(model, human_presentation=True).get_scan_summary()
+#: What HOSTILE holds that must reach no report as it is. The line feed is not among
+#: them: the report's own lines end with one.
+HOSTILE_CONTROLS = (
+    "\x1b",
+    "\r",
+    "\N{LINE SEPARATOR}",
+    "\N{PARAGRAPH SEPARATOR}",
+    "\x85",
+    "\x9b",
+)
 
 
 def _markdown(model, context, **options):
@@ -184,23 +211,34 @@ def _html_section(report):
     return report[start : report.index("</div>", start) + len("</div>")]
 
 
+def _text_section(report):
+    """The "CONFIGURATION SUPPORT" section of a text report, as its lines.
+
+    From the heading to the blank line that closes it, the last line returned, wherever
+    the report puts the section.
+    """
+    lines = report.splitlines()
+    start = lines.index("CONFIGURATION SUPPORT")
+    return lines[start : lines.index("", start) + 1]
+
+
 #: What a polyfill that recorded something ASH read says on its one line.
 FOUND_BY_THE_POLYFILL = "bubblewrap 0.9.0"
 
 
-def _with_a_scanner_that_did_not_run(model):
-    """*model* with a scanner whose dependencies are missing, which a report names."""
-    model.scanner_results["npm-audit"] = ScannerTargetStatusInfo(
-        status=ScannerStatus.MISSING, dependencies_satisfied=False, duration=0.0
-    )
-    return model
-
-
 class TestMarkdown:
     def test_the_section_lists_every_notice_worst_first(self):
-        summary = _summary(three_notices_model())
+        summary = summary_of(three_notices_model())
 
         assert coverage_markdown(summary) == MARKDOWN_SECTION
+
+    def test_notices_recorded_best_first_are_listed_worst_first(
+        self, test_plugin_context
+    ):
+        report = _markdown(three_notices_in_reverse_model(), test_plugin_context)
+
+        assert report.count("### Configuration support") == 1
+        assert MARKDOWN_SECTION in report
 
     @pytest.mark.parametrize("include_summary", [True, False])
     @pytest.mark.parametrize("compact", [False, True])
@@ -218,7 +256,7 @@ class TestMarkdown:
         assert MARKDOWN_SECTION in report
 
     def test_a_polyfilled_notice_is_one_line(self):
-        section = coverage_markdown(_summary(three_notices_model()))
+        section = coverage_markdown(summary_of(three_notices_model()))
         expected = f"- **Polyfilled:** {POLYFILL_MESSAGE} [Details]({POLYFILL_LINK})"
 
         lines = [line for line in section.splitlines() if "GuardDog" in line]
@@ -232,7 +270,7 @@ class TestMarkdown:
             clean_model(), polyfill_notice(found=FOUND_BY_THE_POLYFILL)
         )
 
-        section = coverage_markdown(_summary(model))
+        section = coverage_markdown(summary_of(model))
 
         assert section.splitlines()[-1] == (
             f"- **Polyfilled:** {POLYFILL_MESSAGE} "
@@ -240,17 +278,30 @@ class TestMarkdown:
         )
 
     def test_a_group_with_no_path_is_left_out(self):
-        section = coverage_markdown(_summary(three_notices_model()))
+        section = coverage_markdown(summary_of(three_notices_model()))
 
         assert section.count(ON_THIS_MACHINE) == 2
         assert section.count(ELSEWHERE) == 1
 
+    def test_ways_out_only_elsewhere_leave_out_the_heading_for_this_machine(self):
+        model = with_notices(clean_model(), elsewhere_only_notice())
+
+        lines = coverage_markdown(summary_of(model)).splitlines()
+
+        assert not [line for line in lines if ON_THIS_MACHINE in line]
+        assert lines.count(f"  - {ELSEWHERE}:") == 1
+        heading = lines.index(f"  - {ELSEWHERE}:")
+        assert lines[heading + 1 : heading + 3] == [
+            f"    - {ARM64_HOST}",
+            f"    - {CI_RUNNER}",
+        ]
+
     def test_the_section_comes_before_the_other_coverage_notices(self):
         model = with_notices(
-            _with_a_scanner_that_did_not_run(clean_model()), cpu_notice()
+            with_a_scanner_that_did_not_run(clean_model()), cpu_notice()
         )
 
-        report = coverage_markdown(_summary(model))
+        report = coverage_markdown(summary_of(model))
 
         assert "Scanners needing attention" in report
         assert report.index("### Configuration support") < report.index(
@@ -258,7 +309,7 @@ class TestMarkdown:
         )
 
     def test_the_section_is_not_called_a_warning_or_a_list_of_paths(self):
-        report = coverage_markdown(_summary(three_notices_model()))
+        report = coverage_markdown(summary_of(three_notices_model()))
 
         headings = [line for line in report.splitlines() if line.startswith("#")]
         assert headings == ["### Configuration support"]
@@ -273,7 +324,7 @@ class TestMarkdown:
     def test_text_from_a_results_file_is_shown_and_not_obeyed(self):
         model = with_notices(clean_model(), cpu_notice(message=HOSTILE, found=HOSTILE))
 
-        section = coverage_markdown(_summary(model))
+        section = coverage_markdown(summary_of(model))
 
         assert "\\*\\*bold\\*\\*" in section
         assert "\\[x\\](y)" in section
@@ -281,24 +332,43 @@ class TestMarkdown:
         assert "`@someone`" in section
         assert "&lt;img onerror=alert(1)&gt;" in section
         assert "<img" not in section
-        assert "\x1b" not in section
-        # The line break is written as an escape, so the notice stays on its line.
-        unsupported = [line for line in section.splitlines() if "Unsupported" in line]
+        for character in HOSTILE_CONTROLS:
+            assert character not in section, repr(character)
+        # Each line end is written as an escape: the notice and what it found each
+        # stay on one line.
+        lines = section.splitlines()
+        unsupported = [line for line in lines if "Unsupported" in line]
+        found = [line for line in lines if "Found:" in line]
         assert len(unsupported) == 1
-        assert "next line" in unsupported[0]
+        assert len(found) == 1
+        for word in HOSTILE_WORDS:
+            assert word in unsupported[0], word
+            assert word in found[0], word
 
-    def test_a_docs_reference_that_is_not_a_page_gets_no_link(self):
-        model = with_notices(clean_model(), cpu_notice(docs="javascript:run(1)"))
+    @pytest.mark.parametrize("docs", REFERENCES_THAT_ARE_NOT_A_PAGE, ids=repr)
+    def test_a_docs_reference_that_is_not_a_page_gets_no_link(self, docs):
+        model = with_notices(clean_model(), cpu_notice_with_docs(docs))
 
-        section = coverage_markdown(_summary(model))
+        section = coverage_markdown(summary_of(model))
 
-        assert "javascript:" not in section
+        assert "### Configuration support" in section
         assert "Details" not in section
+        assert docs.strip() not in section
 
 
 class TestText:
-    def test_the_section_lists_every_notice_worst_first(self):
-        assert _coverage_sections(three_notices_model()) == TEXT_SECTION
+    def test_the_section_lists_every_notice_worst_first(self, test_plugin_context):
+        report = _text(three_notices_model(), test_plugin_context)
+
+        assert _text_section(report) == TEXT_SECTION
+
+    def test_notices_recorded_best_first_are_listed_worst_first(
+        self, test_plugin_context
+    ):
+        report = _text(three_notices_in_reverse_model(), test_plugin_context)
+
+        assert report.count("CONFIGURATION SUPPORT") == 1
+        assert _text_section(report) == TEXT_SECTION
 
     @pytest.mark.parametrize("include_summary", [True, False])
     def test_the_section_stays_in_both_branches(
@@ -312,34 +382,53 @@ class TestText:
         assert "\n".join(TEXT_SECTION) in report
         assert ("SUMMARY\n-------" in report) is include_summary
 
-    def test_a_polyfilled_notice_is_one_line(self):
-        lines = _coverage_sections(three_notices_model())
+    def test_a_polyfilled_notice_is_one_line(self, test_plugin_context):
+        lines = _text_section(_text(three_notices_model(), test_plugin_context))
 
         assert [line for line in lines if "GuardDog" in line] == [
             f"- [POLYFILLED] {POLYFILL_MESSAGE} Details: {POLYFILL_LINK}"
         ]
         assert lines[-2].startswith("- [POLYFILLED]")
 
-    def test_a_polyfilled_notice_keeps_what_it_found_on_its_line(self):
+    def test_a_polyfilled_notice_keeps_what_it_found_on_its_line(
+        self, test_plugin_context
+    ):
         model = with_notices(
             clean_model(), polyfill_notice(found=FOUND_BY_THE_POLYFILL)
         )
 
-        lines = _coverage_sections(model)
+        lines = _text_section(_text(model, test_plugin_context))
 
         assert lines[-2] == (
             f"- [POLYFILLED] {POLYFILL_MESSAGE} "
             f"Found: {FOUND_BY_THE_POLYFILL} Details: {POLYFILL_LINK}"
         )
 
-    def test_the_section_comes_before_the_other_coverage_sections(self, monkeypatch):
+    def test_ways_out_only_elsewhere_leave_out_the_heading_for_this_machine(
+        self, test_plugin_context
+    ):
+        model = with_notices(clean_model(), elsewhere_only_notice())
+
+        lines = _text_section(_text(model, test_plugin_context))
+
+        assert not [line for line in lines if ON_THIS_MACHINE in line]
+        assert lines.count(f"    {ELSEWHERE}:") == 1
+        heading = lines.index(f"    {ELSEWHERE}:")
+        assert lines[heading + 1 : heading + 3] == [
+            f"      - {ARM64_HOST}",
+            f"      - {CI_RUNNER}",
+        ]
+
+    def test_the_section_comes_before_the_other_coverage_sections(
+        self, monkeypatch, test_plugin_context
+    ):
         monkeypatch.setattr(
             "automated_security_helper.plugin_modules.ash_builtin.reporters"
             ".text_reporter.inputs_not_scanned",
             lambda model: [("bandit", "a.py", "too large")],
         )
 
-        lines = _coverage_sections(three_notices_model())
+        lines = _text(three_notices_model(), test_plugin_context).splitlines()
 
         assert "INPUTS NOT SCANNED" in lines
         assert lines.index("CONFIGURATION SUPPORT") < lines.index("INPUTS NOT SCANNED")
@@ -350,23 +439,39 @@ class TestText:
         assert "CONFIGURATION SUPPORT" not in report
         assert _coverage_sections(clean_model()) == []
 
-    def test_text_from_a_results_file_is_shown_and_not_obeyed(self):
+    def test_text_from_a_results_file_is_shown_and_not_obeyed(
+        self, test_plugin_context
+    ):
         model = with_notices(clean_model(), cpu_notice(message=HOSTILE, found=HOSTILE))
 
-        lines = _coverage_sections(model)
+        report = _text(model, test_plugin_context)
 
-        assert "\x1b" not in "\n".join(lines)
+        # No raw line end or control character reaches the printed report, so none of
+        # them splits a line or starts a terminal sequence.
+        for character in HOSTILE_CONTROLS:
+            assert character not in report, repr(character)
+        # Each line end is written as an escape: the notice and what it found each stay
+        # on one printed line, and each holds every word the results file put after a
+        # line end. A line end left raw would leave a word on a line of its own.
+        lines = _text_section(report)
         unsupported = [line for line in lines if line.startswith("- [UNSUPPORTED]")]
+        found = [line for line in lines if line.startswith("    Found:")]
         assert len(unsupported) == 1
-        assert "next line" in unsupported[0]
+        assert len(found) == 1
+        for word in HOSTILE_WORDS:
+            assert word in unsupported[0], word
+            assert word in found[0], word
 
-    def test_a_docs_reference_that_is_not_a_page_gets_no_link(self):
-        model = with_notices(clean_model(), cpu_notice(docs="javascript:run(1)"))
+    @pytest.mark.parametrize("docs", REFERENCES_THAT_ARE_NOT_A_PAGE, ids=repr)
+    def test_a_docs_reference_that_is_not_a_page_gets_no_link(
+        self, docs, test_plugin_context
+    ):
+        model = with_notices(clean_model(), cpu_notice_with_docs(docs))
 
-        section = "\n".join(_coverage_sections(model))
+        section = "\n".join(_text_section(_text(model, test_plugin_context)))
 
-        assert "javascript:" not in section
         assert "Details" not in section
+        assert docs.strip() not in section
 
 
 class TestHtml:
@@ -383,6 +488,14 @@ class TestHtml:
     def test_the_notice_holds_exactly_what_the_run_recorded(self, test_plugin_context):
         report = _html(three_notices_model(), test_plugin_context)
 
+        assert _html_section(report) == HTML_SECTION
+
+    def test_notices_recorded_best_first_are_listed_worst_first(
+        self, test_plugin_context
+    ):
+        report = _html(three_notices_in_reverse_model(), test_plugin_context)
+
+        assert report.count(HTML_SECTION_OPEN) == 1
         assert _html_section(report) == HTML_SECTION
 
     def test_each_part_of_a_notice_is_listed(self, test_plugin_context):
@@ -404,6 +517,22 @@ class TestHtml:
             assert html.escape(text) in section, text
         for link in (CPU_LINK, SANDBOX_LINK, POLYFILL_LINK):
             assert f'<a href="{link}">Details</a>' in section
+
+    def test_ways_out_only_elsewhere_leave_out_the_heading_for_this_machine(
+        self, test_plugin_context
+    ):
+        model = with_notices(clean_model(), elsewhere_only_notice())
+        ways_out = (
+            f"<li>{html.escape(ELSEWHERE)}:"
+            f"<ul><li>{html.escape(ARM64_HOST)}</li>"
+            f"<li>{html.escape(CI_RUNNER)}</li></ul></li>"
+        )
+
+        section = _html_section(_html(model, test_plugin_context))
+
+        assert html.escape(ON_THIS_MACHINE) not in section
+        assert section.count(html.escape(ELSEWHERE)) == 1
+        assert ways_out in section
 
     def test_a_polyfilled_notice_is_one_list_item(self, test_plugin_context):
         report = _html(three_notices_model(), test_plugin_context)
@@ -438,7 +567,7 @@ class TestHtml:
         self, test_plugin_context
     ):
         model = with_notices(
-            _with_a_scanner_that_did_not_run(clean_model()), cpu_notice()
+            with_a_scanner_that_did_not_run(clean_model()), cpu_notice()
         )
 
         report = _html(model, test_plugin_context)
@@ -458,22 +587,32 @@ class TestHtml:
         model = with_notices(clean_model(), cpu_notice(message=HOSTILE, found=HOSTILE))
 
         report = _html(model, test_plugin_context)
+        section = _html_section(report)
 
         assert "<img onerror" not in report
-        assert "&lt;img onerror=alert(1)&gt;" in _html_section(report)
+        assert "&lt;img onerror=alert(1)&gt;" in section
         assert "\x1b" not in report
+        # Each line end is written as an escape, so none is left raw in the notice, and
+        # the word printed after each one is there twice: in the sentence and in what
+        # it found.
+        for character in ("\n", *HOSTILE_CONTROLS):
+            assert character not in section, repr(character)
+        for word in HOSTILE_WORDS:
+            assert section.count(word) == 2, word
 
+    @pytest.mark.parametrize("docs", REFERENCES_THAT_ARE_NOT_A_PAGE, ids=repr)
     def test_a_docs_reference_that_is_not_a_page_gets_no_link(
-        self, test_plugin_context
+        self, docs, test_plugin_context
     ):
-        model = with_notices(clean_model(), cpu_notice(docs="javascript:run(1)"))
+        model = with_notices(clean_model(), cpu_notice_with_docs(docs))
 
         report = _html(model, test_plugin_context)
 
         # The scan metadata at the foot of the page dumps what the results hold, the
         # reference included, as escaped text. What must not exist is a link to it.
         assert HTML_SECTION_OPEN in report
-        assert 'href="javascript' not in report
+        assert "<a " not in _html_section(report)
+        assert f'href="{html.escape(docs)}"' not in report
         assert ">Details</a>" not in report
 
 
@@ -488,11 +627,33 @@ class TestTheOtherReportsThatShareTheSection:
         assert CPU_MESSAGE in outcome
 
 
+def _guard_against_reading_the_host(monkeypatch):
+    """Make any read of the machine a report is rendered on fail, and keep a record.
+
+    ``read_host_facts`` is replaced, for a caller that looks it up when it calls it. The
+    process-wide reader reads the host through ``Sources``, so it is made unreachable as
+    well: a caller that imported the function earlier meets a ``Sources`` that raises.
+    Each attempt is recorded too, for a caller that catches the error.
+    """
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append((args, kwargs))
+        raise AssertionError("a report read the host it was rendered on")
+
+    monkeypatch.setattr(host_facts, "read_host_facts", refuse)
+    monkeypatch.setattr(host_facts, "_PROCESS_READER", None)
+    monkeypatch.setattr(host_facts, "Sources", refuse)
+    return attempts
+
+
 class TestSavedResults:
     def test_a_report_of_saved_results_prints_what_the_scan_recorded(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, test_plugin_context
     ):
-        from automated_security_helper.utils import host_facts
+        # In place before the results are saved and loaded, so that no step of the
+        # round trip reads the host either.
+        host_reads = _guard_against_reading_the_host(monkeypatch)
 
         model = three_notices_model()
         model.ash_config = get_default_config()
@@ -501,12 +662,9 @@ class TestSavedResults:
             tmp_path / "ash_aggregated_results.json"
         )
 
-        def _the_host_is_not_read(*args, **kwargs):
-            raise AssertionError("a report read the host it was rendered on")
-
-        monkeypatch.setattr(host_facts, "read_host_facts", _the_host_is_not_read)
-
         assert loaded is not None
-        assert _summary(loaded)["support_notices"] == _summary(model)["support_notices"]
-        assert MARKDOWN_SECTION in coverage_markdown(_summary(loaded))
-        assert "\n".join(TEXT_SECTION) in "\n".join(_coverage_sections(loaded))
+        recorded = summary_of(model)["support_notices"]
+        assert summary_of(loaded)["support_notices"] == recorded
+        assert MARKDOWN_SECTION in coverage_markdown(summary_of(loaded))
+        assert "\n".join(TEXT_SECTION) in _text(loaded, test_plugin_context)
+        assert host_reads == []
