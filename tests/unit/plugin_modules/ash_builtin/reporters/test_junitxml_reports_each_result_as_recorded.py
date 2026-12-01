@@ -12,10 +12,10 @@
 * ``issue_severity`` with surrounding blanks was not recognized.
 * The ``type`` of an ``<error>`` follows the level, so a ``note`` finding is not
   typed ``error`` because its kind is the default ``fail``.
-* A result of kind ``pass`` or ``informational`` is graded by its level like any
-  other, so the report agrees with the exit code: below the threshold it is a
-  skip, and an actionable one with no ``error`` or ``warning`` level is a passing
-  test.
+* A result of kind ``pass`` or ``informational`` is graded by the severity the
+  exit code reads, as any other result is: below the threshold it is a skip, and
+  an actionable one with no ``error`` or ``warning`` level is a passing test,
+  while the exit code fails the scan on one that states a finding.
 """
 
 import xml.etree.ElementTree as ET  # nosec B405
@@ -158,8 +158,8 @@ class TestTheTypeFollowsTheLevel:
 
 
 class TestAResultThatIsNotAFindingIsGradedByItsLevel:
-    """The exit code reads the level against the threshold and ignores the kind,
-    so the report does the same."""
+    """The report grades such a result by the severity the exit code reads; here,
+    with no ``issue_severity``, that is its level."""
 
     @pytest.mark.parametrize("kind", ["pass", "informational"])
     def test_one_below_the_threshold_is_a_skip(self, tmp_path, kind):
