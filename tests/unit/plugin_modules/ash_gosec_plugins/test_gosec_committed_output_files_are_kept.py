@@ -16,9 +16,12 @@ after the drop.
 The two refusals say different things. A report with no result at all is gosec failing
 to load its packages, and the message gives the remedies for that: the module cache
 and a vendor directory. A report whose results were all in files ASH wrote is not
-that, and those remedies cannot clear it, so its message names ASH's output directory
-inside the scanned tree and says that ``--output-dir`` with a directory outside the
-tree is the way out.
+that, and those remedies cannot clear it, so its message names the directories those
+results were in. When one is this run's own output directory, it says that
+``--output-dir`` with a directory outside the tree is the way out. When only an
+earlier run's directory held them, it says to remove that output or move it out of the
+tree, and does not mention ``--output-dir``: this run's output directory is no part of
+it.
 
 The check for a ``go.work``, or a ``go.mod`` with a local ``replace``, which makes
 every link to a directory leaving the tree a refusal, left out this run's whole output
@@ -45,6 +48,14 @@ wrote under the output directory is still dropped, a run that exits 0 stays clea
 report with no result keeps its message, and outside a git checkout, where nothing
 counts as committed, everything under the output directory is still ASH's. A
 ``go.work`` ASH wrote under the output directory is still left out.
+
+The refusal for results in files ASH wrote names the directories whose results the
+drop removed, and not every output directory it can find in the tree. Two tests fail
+with the message that named them all and always advised ``--output-dir``:
+``test_the_advice_names_the_directory_whose_results_were_dropped`` and
+``test_no_output_dir_advice_when_this_runs_output_dir_is_outside_the_tree``.
+``test_this_runs_output_dir_inside_the_tree_still_gets_the_advice`` is the control that
+passes with either.
 """
 
 from __future__ import annotations
@@ -168,9 +179,10 @@ def _tree(root: Path, *, checkout: bool = True) -> Path:
     return source
 
 
-def _scanner(source: Path) -> GosecScanner:
-    """A scanner whose output directory is the default one, inside the tree."""
-    output = source / DEFAULT_OUTPUT
+def _scanner(source: Path, output: Path | None = None) -> GosecScanner:
+    """A scanner whose output directory is the default one, inside the tree, unless
+    ``output`` names another."""
+    output = source / DEFAULT_OUTPUT if output is None else output
     return GosecScanner(
         context=PluginContext(
             source_dir=source,
@@ -397,3 +409,88 @@ def test_a_go_work_ash_wrote_under_the_output_dir_is_still_left_out(
     report = _scan(_scanner(source), monkeypatch, _sarif(SOURCE), exit_code=1)
 
     assert _uris(report) == [SOURCE]
+
+
+# ---------------------------------------------------------------------------
+# The refusal names where the dropped results were
+# ---------------------------------------------------------------------------
+
+#: This run's output directory in the tests below, where a test puts it inside the
+#: tree, beside the default one an earlier run left, and a copy ASH wrote under it.
+#: Git lists nothing there.
+OWN_DIR = "out"
+OWN_WROTE = "out/reports/copied.go"
+
+
+def test_the_advice_names_the_directory_whose_results_were_dropped(
+    tmp_path, monkeypatch
+):
+    """The refusal names where the dropped results were, not every output directory it
+    can find in the tree. This run's output directory, ``out``, is inside the tree and
+    held none of them: gosec's only result was in the ``reports`` directory under the
+    ``.ash/ash_output`` an earlier run left. The message names that directory, and not
+    ``out`` or the other directories ASH writes under ``.ash/ash_output``.
+
+    Fails at the base, which named every output directory it found, ``out`` first.
+    """
+    source = _tree(tmp_path)
+    output = source / OWN_DIR
+    output.mkdir()
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(_scanner(source, output), monkeypatch, _sarif(ASH_WROTE), exit_code=1)
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    # The directory the copy is in, or the ``.ash/ash_output`` that holds it.
+    assert any(f"'{name}'" in text for name in (ASH_DIR, DEFAULT_OUTPUT)), text
+    assert f"'{OWN_DIR}'" not in text, text
+    for other in ("analysis", "scanners", "converted"):
+        assert f"'{DEFAULT_OUTPUT}/{other}'" not in text, text
+
+
+def test_no_output_dir_advice_when_this_runs_output_dir_is_outside_the_tree(
+    tmp_path, monkeypatch
+):
+    """``--output-dir`` would change nothing here: this run's output directory is
+    already outside the tree, and the only result gosec reported was in a file an
+    earlier run left under ``.ash/ash_output``. The message names that directory, says
+    to remove that output or move it out of the tree, and does not give the
+    ``--output-dir`` advice.
+
+    Fails at the base, which gave the ``--output-dir`` advice for every result it
+    dropped.
+    """
+    source = _tree(tmp_path)
+    output = tmp_path / "ash-out"
+    output.mkdir()
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(_scanner(source, output), monkeypatch, _sarif(ASH_WROTE), exit_code=1)
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert any(f"'{name}'" in text for name in (ASH_DIR, DEFAULT_OUTPUT)), text
+    assert "--output-dir" not in text, text
+    assert "Remove the output an earlier run left" in text, text
+
+
+def test_this_runs_output_dir_inside_the_tree_still_gets_the_advice(
+    tmp_path, monkeypatch
+):
+    """Control: this run's output directory, ``out``, is inside the tree and held
+    gosec's only result, so ``--output-dir`` with a directory outside the tree is the
+    way out, and the message names ``out``. It passes with the message that named every
+    directory and always gave the advice.
+    """
+    source = _tree(tmp_path)
+    output = source / OWN_DIR
+    output.mkdir()
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(_scanner(source, output), monkeypatch, _sarif(OWN_WROTE), exit_code=1)
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert f"'{OWN_DIR}'" in text, text
+    assert "--output-dir" in text, text

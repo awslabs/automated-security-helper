@@ -2457,14 +2457,21 @@ class TestReportPaths:
 
     @pytest.mark.parametrize(
         "text",
-        ["see {copy}.", "see {copy}. It names the file.", "(see {copy}.)"],
-        ids=["end-of-message", "end-of-sentence", "in-parentheses"],
+        [
+            "see {copy}.",
+            "see {copy}. It names the file.",
+            "(see {copy}.)",
+            "see {copy}...",
+        ],
+        ids=["end-of-message", "end-of-sentence", "in-parentheses", "ellipsis"],
     )
     def test_a_copy_path_that_ends_a_sentence_names_the_tree_instead(
         self, tree, tmp_path, kics_install, monkeypatch, text
     ):
         """A period after the copy's path ends a sentence, as in a message that ends on
-        a path, and does not start a longer name, so the path is the copy's own."""
+        a path, and does not start a longer name, so the path is the copy's own. So do
+        several periods with no name character after them, an ellipsis (a control: it
+        passes with the check that read only one period)."""
 
         def written(copy: Path) -> Dict[str, Any]:
             document = _sarif_document()
@@ -2483,14 +2490,19 @@ class TestReportPaths:
 
     @pytest.mark.parametrize(
         "text",
-        ["{copy}.old/main.tf", "{copy}.tf", "see {copy}.d"],
-        ids=["dotted-name", "file-extension", "single-letter"],
+        ["{copy}.old/main.tf", "{copy}.tf", "see {copy}.d", "{copy}..old/main.tf"],
+        ids=["dotted-name", "file-extension", "single-letter", "double-period"],
     )
     def test_a_longer_name_that_starts_with_the_copys_path_and_a_dot_is_left_as_it_is(
         self, tree, tmp_path, kics_install, monkeypatch, text
     ):
-        """Control: a name character after the period makes it another name, as one
-        after a hyphen does, so the text does not name the tree."""
+        """Control: a name character after the period, or after a run of periods, makes
+        it another name, as one after a hyphen does, so the text does not name the
+        tree.
+
+        Fails at the base for ``double-period`` alone: a second period hid the name
+        character from the check, and the path was rewritten to the tree's.
+        """
         named: List[str] = []
 
         def written(copy: Path) -> Dict[str, Any]:

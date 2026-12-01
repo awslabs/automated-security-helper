@@ -419,10 +419,11 @@ def test_a_copy_that_fails_its_check_with_uv_present_is_given_the_install_comman
     tmp_path, monkeypatch
 ):
     """uv is there and its install of credsweeper just failed, so "install uv" is no
-    advice. The reason gives the command that installs a copy that satisfies the
-    requirement, the one the reason for a missing credsweeper gives.
+    advice, and the command that installs a copy is not given as though it had not
+    been run. The reason says the install failed, and gives that command, the one the
+    reason for a missing credsweeper gives, as the other way out.
 
-    Fails at the base: the reason said to install uv and gave no command.
+    Fails at the base: the reason gave the command and did not say the install failed.
     """
     scanner = _scanner(tmp_path)
     _install_fails(monkeypatch)
@@ -435,7 +436,10 @@ def test_a_copy_that_fails_its_check_with_uv_present_is_given_the_install_comman
 
     assert asked == [(COPY, UV_PATH)]
     reason = scanner.dependency_unavailable_reason or ""
-    remedy = f"{LEAD} Install a copy that satisfies {requirement!r} (`{command}`)."
+    remedy = (
+        f"{LEAD} uv's install of it failed (the scanner log has uv's error); fix "
+        f"that, or install a copy that satisfies {requirement!r} (`{command}`)."
+    )
     assert remedy in reason, reason
     assert "install uv" not in reason, reason
 
@@ -472,3 +476,130 @@ def test_a_copy_that_fails_its_check_offline_is_told_to_install_before_going_off
     )
     assert remedy in reason, reason
     assert "install uv" not in reason, reason
+
+
+# ---------------------------------------------------------------------------
+# The remedy follows the route the check took, not a second look for uv
+# ---------------------------------------------------------------------------
+#
+# Already covered, and unchanged by what follows (controls): the route that never tried
+# an install because uv was judged unavailable, with no uv seen, by
+# test_a_copy_that_fails_its_check_with_no_uv_is_told_to_install_a_copy_or_uv; and
+# both routes offline, by
+# test_a_copy_that_fails_its_check_offline_is_told_to_install_before_going_offline.
+# The route whose install failed, with a uv seen, is covered by
+# test_a_copy_that_fails_its_check_with_uv_present_is_given_the_install_command, which
+# says what the remedy for that route is.
+
+
+def test_a_failed_uv_install_names_the_failure_in_the_remedy(tmp_path, monkeypatch):
+    """The remedy follows the route the check took. On this one uv was found,
+    credsweeper was not installed there and uv's install of it was tried and failed.
+    The reason says so, and where uv's error is, and does not send the reader to
+    install uv. The command it still gives installs a copy.
+
+    Fails at the base: the remedy was chosen by looking for uv a second time, found
+    one, and gave the install command as though it had not been run.
+    """
+    scanner = _scanner(tmp_path)
+    _install_fails(monkeypatch)
+    _the_copy_does_not_satisfy(monkeypatch, uv=UV_PATH)
+    command = _install_command(tmp_path)
+    assert scanner._is_offline_mode() is False, "premise: ASH runs online"
+
+    assert scanner.validate_plugin_dependencies() is False
+
+    reason = scanner.dependency_unavailable_reason or ""
+    assert "uv's install of it failed" in reason, reason
+    assert "the scanner log has uv's error" in reason, reason
+    assert f"`{command}`" in reason, reason
+    assert "install uv" not in reason, reason
+
+
+def test_an_install_never_tried_does_not_hand_back_uv_tool_install(
+    tmp_path, monkeypatch
+):
+    """ASH judged uv unavailable, so the check went straight to the copy on PATH and no
+    install was tried. A second look for uv can still find one, and the remedy used to
+    be chosen from that look: it told the reader to run ``uv tool install``, with a uv
+    that ASH had itself just judged unusable. The route decides. No install was tried,
+    so the remedy is the one for a host with no usable uv, whatever a second look
+    finds, and it names no install command.
+
+    Fails at the base: the remedy gave the command because a uv was found.
+    """
+    scanner = _scanner(tmp_path)
+    _uv_missing(monkeypatch)
+    asked = _the_copy_does_not_satisfy(monkeypatch, uv=UV_PATH)
+    requirement = _requirement(scanner)
+    assert scanner._is_offline_mode() is False, "premise: ASH runs online"
+
+    assert scanner.validate_plugin_dependencies() is False
+
+    assert asked == [(COPY, UV_PATH)], "premise: uv was seen when the copy was checked"
+    reason = scanner.dependency_unavailable_reason or ""
+    remedy = (
+        f"{LEAD} Install a copy that satisfies {requirement!r}, or install uv so ASH "
+        "can run one."
+    )
+    assert remedy in reason, reason
+    assert "uv tool install" not in reason, reason
+
+
+def test_a_failed_install_with_no_uv_seen_does_not_say_install_uv(
+    tmp_path, monkeypatch
+):
+    """uv's install was tried and failed, whatever a second look for uv finds, so the
+    reason says the install failed and does not say to install uv. The second look
+    finds none here, which is what sent the remedy down the path for a host with no
+    uv.
+
+    Fails at the base: the reason ended "or install uv so ASH can run one."
+    """
+    scanner = _scanner(tmp_path)
+    _install_fails(monkeypatch)
+    asked = _the_copy_does_not_satisfy(monkeypatch, uv=None)
+    assert scanner._is_offline_mode() is False, "premise: ASH runs online"
+
+    assert scanner.validate_plugin_dependencies() is False
+
+    assert asked == [(COPY, None)], "premise: no uv was seen when the copy was checked"
+    reason = scanner.dependency_unavailable_reason or ""
+    assert "uv's install of it failed" in reason, reason
+    assert "install uv" not in reason, reason
+
+
+# ---------------------------------------------------------------------------
+# One requirement in the install command and in the remedy
+# ---------------------------------------------------------------------------
+
+
+def test_the_install_command_and_the_remedy_name_one_requirement(tmp_path, monkeypatch):
+    """The remedy quotes the requirement the scan runs under (``build_requirement``: the
+    package, its extras and the version constraint) and gives the command that installs
+    a copy. The command was built by hand from the name ``credsweeper`` and the
+    constraint alone, so a scanner with an extra was told to install another
+    requirement than the one the copy was refused against. This scanner has an extra
+    and a configured version.
+
+    Fails at the base: the command installed ``credsweeper==1.19.6`` and the remedy
+    quoted ``credsweeper[ml]==1.19.6``.
+    """
+    monkeypatch.setattr(
+        CredSweeperScanner, "_get_tool_package_extras", lambda self: ["ml"]
+    )
+    scanner = _scanner(tmp_path, tool_version="==1.19.6")
+    _install_fails(monkeypatch)
+    _the_copy_does_not_satisfy(monkeypatch, uv=UV_PATH)
+    assert scanner._is_offline_mode() is False, "premise: ASH runs online"
+
+    assert scanner.validate_plugin_dependencies() is False
+
+    reason = scanner.dependency_unavailable_reason or ""
+    quoted = re.search(r"satisfies '([^']+)'", reason)
+    command = re.search(r"`(uv tool install [^`]+)`", reason)
+    assert quoted is not None and command is not None, reason
+    assert quoted.group(1) == "credsweeper[ml]==1.19.6", reason
+    # The requirement is the last quoted word of the command, after any --python.
+    installed = re.findall(r"'([^']+)'", command.group(1))[-1]
+    assert installed == quoted.group(1), reason
