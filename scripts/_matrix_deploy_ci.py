@@ -1851,11 +1851,30 @@ def _steps(workflow: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
                 yield step
 
 
+def _input_type(workflow: Mapping[str, Any], name: str) -> Any:
+    """The type the workflow declares for its input ``name``: None when no declaration
+    of it names one, or its workflow_call and workflow_dispatch declarations differ."""
+    on = workflow.get("on")
+    kinds = set()
+    for trigger in ("workflow_call", "workflow_dispatch"):
+        config = on.get(trigger) if isinstance(on, Mapping) else None
+        inputs = config.get("inputs") if isinstance(config, Mapping) else None
+        if isinstance(inputs, Mapping) and name in inputs:
+            spec = inputs[name]
+            kinds.add(spec.get("type") if isinstance(spec, Mapping) else None)
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
 def _ruby_is_set_up(workflow: Mapping[str, Any], defaults: Mapping[str, str]) -> bool:
     """Whether a setup-ruby step runs when the caller sets no input: it has no ``if``,
-    or its ``if`` is one input (``inputs.NAME``, or ``inputs.NAME == true`` or
-    ``== 'true'``, with or without the ``${{ }}`` wrapper) whose default is true. Any
-    other condition is refused: the reader does not evaluate it."""
+    or its ``if`` is one boolean or string input, bare (``inputs.NAME``) or compared
+    with ``true`` or ``'true'``, with or without the ``${{ }}`` wrapper, that holds for
+    the input's default as GitHub evaluates it. GitHub compares values of two types as
+    numbers, so a boolean input never equals ``'true'`` (1 against NaN) and a string
+    input never equals ``true``; it compares two strings ignoring case; and a bare
+    string input holds when it is not empty, the string false included. Any other
+    condition, or an input with no one default or of another type, is refused: the
+    reader does not evaluate it."""
     for step in _steps(workflow):
         uses = step.get("uses")
         if not (isinstance(uses, str) and uses.startswith("ruby/setup-ruby")):
@@ -1865,14 +1884,23 @@ def _ruby_is_set_up(workflow: Mapping[str, Any], defaults: Mapping[str, str]) ->
             return True
         text = re.sub(r"^\s*\$\{\{(.*)\}\}\s*$", r"\1", str(condition)).strip()
         named = re.fullmatch(
-            r"inputs\.([A-Za-z0-9_-]+)(?:\s*==\s*(?:true|'true'))?", text
+            r"inputs\.([A-Za-z0-9_-]+)(?:\s*==\s*(true|'true'))?", text
         )
-        if named is None:
+        name = named.group(1) if named else ""
+        kind, default = _input_type(workflow, name), defaults.get(name)
+        if named is None or default is None or kind not in ("boolean", "string"):
             raise ModelError(
                 f"the setup-ruby step has the condition {condition!r}, which the "
                 "reader does not evaluate, so whether Ruby is set up is unknown"
             )
-        if defaults.get(named.group(1)) == "true":
+        literal = named.group(2)
+        if kind == "boolean":
+            runs = literal != "'true'" and default == "true"
+        elif literal == "'true'":
+            runs = default.lower() == "true"
+        else:
+            runs = literal is None and default != ""
+        if runs:
             return True
     return False
 

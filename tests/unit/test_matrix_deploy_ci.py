@@ -434,16 +434,23 @@ def scan_workflow(
     betterleaks="false",
     uvx="automated-security-helper[cdk,symbols]",
     ruby_if="inputs.install-cfn-nag",
+    extra_inputs=(),
 ):
     """A reusable scan workflow: inputs with defaults, a runs-on that reads the runner
     input, the uvx source with its extras and a Ruby step guarded by ``ruby_if`` (no
-    guard when it is None)."""
+    guard when it is None). ``extra_inputs`` are more inputs, each (name, type, default
+    as written), written with no type when the type is None."""
     guard = "" if ruby_if is None else f"        if: {ruby_if}\n"
     inputs = "".join(
         f"      install-{tool}:\n        required: false\n        default: {flag}\n"
         "        type: boolean\n"
         for tool, flag in installs
     )
+    for name, kind, default in extra_inputs:
+        inputs += f"      {name}:\n        required: false\n"
+        inputs += f"        default: {default}\n"
+        if kind is not None:
+            inputs += f"        type: {kind}\n"
     return (
         'name: "ASH Security Scan"\n'
         "on:\n"
@@ -1254,11 +1261,14 @@ def test_the_inputs_and_their_defaults_are_read_from_the_workflow(tmp_path):
 
 def test_a_changed_input_default_changes_the_cell(tmp_path):
     m = collector_module()
+    # no install-cfn-nag input here, so the Ruby step is left with no condition: one
+    # on an input the workflow does not declare is refused
     changed = scan_workflow(
         python="3.13",
         runner="ubuntu-24.04-arm",
         installs=(("grype", "false"), ("syft", "true")),
         betterleaks="true",
+        ruby_if=None,
     )
 
     _systems, workflows, _recipes = build(m, plant(tmp_path, {SCAN: changed}))
@@ -1505,9 +1515,7 @@ def test_the_input_the_ruby_step_reads_decides_whether_cfn_nag_has_ruby(tmp_path
         "inputs.install-grype",
         "${{ inputs.install-grype }}",
         "inputs.install-grype == true",
-        "inputs.install-grype == 'true'",
         "${{ inputs.install-grype == true }}",
-        "${{ inputs.install-grype == 'true' }}",
     ],
 )
 def test_a_setup_ruby_condition_the_reader_can_evaluate_sets_ruby_up(
@@ -1524,7 +1532,7 @@ def test_a_setup_ruby_condition_the_reader_can_evaluate_sets_ruby_up(
     "condition",
     [
         "inputs.install-syft == true",
-        "${{ inputs.install-syft == 'true' }}",
+        "${{ inputs.install-syft == true }}",
     ],
 )
 def test_a_setup_ruby_equality_condition_is_evaluated_against_the_default(
@@ -1555,6 +1563,90 @@ def test_a_setup_ruby_condition_the_reader_cannot_evaluate_is_refused(
     assert "github.event_name" in str(refused.value) or "github.actor" in str(
         refused.value
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "default", "condition"),
+    [
+        # a boolean input compared with true reads its default
+        ("boolean", "true", "inputs.set-up-ruby == true"),
+        ("boolean", "true", "${{ inputs.set-up-ruby == true }}"),
+        # a string input compared with 'true' reads its default, case ignored
+        ("string", "'true'", "inputs.set-up-ruby == 'true'"),
+        ("string", "'True'", "${{ inputs.set-up-ruby == 'true' }}"),
+        # bare, a string input holds when it is not empty, the string false included
+        ("string", "'false'", "inputs.set-up-ruby"),
+        # the control: a step with no condition runs
+        ("string", "''", None),
+    ],
+)
+def test_a_setup_ruby_condition_that_holds_for_its_inputs_type_sets_ruby_up(
+    tmp_path, kind, default, condition
+):
+    m = collector_module()
+    extra = (("set-up-ruby", kind, default),)
+    workflow = scan_workflow(ruby_if=condition, extra_inputs=extra)
+
+    cells = scan_cells(m, tmp_path, workflow)
+
+    assert "`cfn-nag` (missing" not in cells["builtin"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "default", "condition"),
+    [
+        # a boolean input compared with true reads its default
+        ("boolean", "false", "inputs.set-up-ruby == true"),
+        # GitHub compares values of two types as numbers, so a boolean input never
+        # equals the string 'true' (1 against NaN), whatever its default
+        ("boolean", "true", "inputs.set-up-ruby == 'true'"),
+        ("boolean", "true", "${{ inputs.set-up-ruby == 'true' }}"),
+        # and a string input never equals the boolean true (NaN against 1)
+        ("string", "'true'", "inputs.set-up-ruby == true"),
+        ("string", "'true'", "${{ inputs.set-up-ruby == true }}"),
+        # a string input compared with 'true' reads its default
+        ("string", "'false'", "inputs.set-up-ruby == 'true'"),
+        # bare, an empty string input does not hold
+        ("string", "''", "inputs.set-up-ruby"),
+    ],
+)
+def test_a_setup_ruby_condition_that_fails_for_its_inputs_type_leaves_ruby_missing(
+    tmp_path, kind, default, condition
+):
+    m = collector_module()
+    extra = (("set-up-ruby", kind, default),)
+    workflow = scan_workflow(ruby_if=condition, extra_inputs=extra)
+
+    cells = scan_cells(m, tmp_path, workflow)
+
+    assert "`cfn-nag` (missing: needs ruby)" in cells["builtin"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "condition"),
+    [
+        # a number input, which GitHub compares as a number
+        ((("set-up-ruby", "number", "1"),), "inputs.set-up-ruby"),
+        ((("set-up-ruby", "number", "1"),), "inputs.set-up-ruby == true"),
+        # an input that names no type, and an input the workflow does not declare
+        ((("set-up-ruby", None, "true"),), "inputs.set-up-ruby == true"),
+        ((), "inputs.set-up-ruby"),
+        # the controls: another literal, and another comparison of a string input
+        ((("set-up-ruby", "boolean", "true"),), "inputs.set-up-ruby == false"),
+        ((("set-up-ruby", "string", "'true'"),), "inputs.set-up-ruby != 'false'"),
+    ],
+)
+def test_a_setup_ruby_condition_on_an_input_it_cannot_compare_is_refused(
+    tmp_path, extra, condition
+):
+    m, md = collector_module(), model()
+    scan_cells(m, tmp_path / "control", scan_workflow())
+    workflow = scan_workflow(ruby_if=condition, extra_inputs=extra)
+
+    with pytest.raises(md.ModelError) as refused:
+        scan_cells(m, tmp_path / "plant", workflow)
+
+    assert "setup-ruby" in str(refused.value) and condition in str(refused.value)
 
 
 def write_workflows(root, files):
