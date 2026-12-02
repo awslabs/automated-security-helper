@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import unquote
 from typing import (
@@ -1087,6 +1088,42 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
     # Where the image scan's second, JSON pass writes its report (trivy's SARIF
     # names no layer, its JSON does; see utils/image_layer_digests).
     _image_layers_json: Optional[Path] = PrivateAttr(default=None)
+
+    # The monotonic reading taken where the scan's own clock starts (_pre_scan).
+    # The extra trivy runs a scan can make after its own are timed from it, so a
+    # step of the wall clock during the scan does not change their timeout
+    # (_scan_timeout_left).
+    _scan_started: Optional[float] = PrivateAttr(default=None)
+
+    def _pre_scan(self, *args: Any, **kwargs: Any) -> bool:
+        """The base class's pre-scan step, after the monotonic clock is started.
+
+        ``start_time``, which the base class sets in that step, is a wall-clock
+        reading and can step while a scan runs. The reading taken here starts at the
+        same point and does not step.
+        """
+        self._scan_started = time.monotonic()
+        return super()._pre_scan(*args, **kwargs)
+
+    def _scan_timeout_left(self) -> Optional[float]:
+        """What is left of the scan's timeout for one of its extra trivy runs.
+
+        The scan's timeout is one bound for the whole scan: its own trivy run and the
+        extra runs it can make after it (the image scan's layer pass and the
+        misconfiguration resource pass) share it, so an extra run gets the timeout
+        less the time since the scan started, on the monotonic clock. It never gets
+        less than one second: a nearly spent timeout must not become 0, which turns
+        trivy's own timeout off.
+
+        None when the scan has no timeout, which leaves the extra run unbounded as
+        well. The whole timeout when the scan's clock was never started, since there
+        is then nothing to take off.
+        """
+        budget = self._effective_scan_timeout()
+        started = getattr(self, "_scan_started", None)
+        if budget is None or started is None:
+            return budget
+        return max(1.0, budget - (time.monotonic() - started))
 
     def _environment_values(self) -> Tuple[str, ...]:
         """The configuration's environment values, plus the two input-file variables
@@ -2768,7 +2805,9 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         (``_run_unrecorded``): a run that fails or times out attaches nothing and
         the scan reports as it would have, because a missing resource only fails
         closed. ``final_args`` is the command as it ran, so the second run reads
-        the same cache, config and skip lists the first did, with no update.
+        the same cache, config and skip lists the first did, with no update. It
+        gets what is left of the scan's timeout, not a second full one
+        (:meth:`_scan_timeout_left`).
         """
         if self._offline():
             return sarif_report
@@ -2802,7 +2841,7 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                 stdout_preference="none",
                 stderr_preference="none",
                 env=env,
-                timeout=self._effective_scan_timeout(),
+                timeout=self._scan_timeout_left(),
             )
             flagged = side_run_skip_reason(response)
             if (
