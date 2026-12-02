@@ -29,9 +29,9 @@ imported in the command's own process, so run it where registering plugins does
 no harm. Only the class half of P1 and P2 to P8 apply: the package has no
 manifest and is not published, so the manifest half of P1, P9 and P10 do not. A
 package that fails to import gives one P1 problem naming the module, and so does
-a directory whose name is that of a module already loaded from elsewhere. Two
-classes that name one scanner keep the problems of both, and the repeated name
-is a P1 problem.
+a directory whose name is that of a module already loaded from elsewhere, or
+from a file of the directory other than its init file. Two classes that name one
+scanner keep the problems of both, and the repeated name is a P1 problem.
 
 ``--baseline FILE`` reads a file of known problems, one per line, with four
 tab-separated fields: scanner, rule, JSON pointer, fix id. The lines are LF
@@ -75,6 +75,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.machinery
 import os
 import pkgutil
 import sys
@@ -307,15 +308,22 @@ def _loaded_from(module: str) -> str:
 
 
 def _in_directory(file: str, directory: Path) -> bool:
-    """Whether the directory that holds ``file`` is ``directory``.
+    """Whether ``file`` is the init file of the package in ``directory``.
 
-    A package's init file is not always ``__init__.py``: a compiled one has another
-    suffix, so the name of the file is not compared. The two directories are
-    compared with ``os.path.samefile``, which reads a link to either as the same one
-    and so counts a symlinked ``__init__.py``. A module with no file (``file`` is
-    empty) is in no directory.
+    The file must be named ``__init__`` followed by one of the suffixes the import
+    system loads (``importlib.machinery.all_suffixes()``), and the directory that
+    holds it must be ``directory``. A package's init file is not always
+    ``__init__.py``, since a compiled one has another suffix; a module of the
+    package's name loaded from another file of the directory, such as ``<name>.py``,
+    is not the package. A symlinked ``__init__.py`` counts, because ``__file__``
+    names the link inside ``directory``. The two directories are compared with
+    ``os.path.samefile``, so a directory reached through a link is the same one as
+    its target. A module with no file (``file`` is empty) is in no directory.
     """
     if not file:
+        return False
+    init_names = {f"__init__{suffix}" for suffix in importlib.machinery.all_suffixes()}
+    if os.path.basename(file) not in init_names:
         return False
     try:
         return os.path.samefile(os.path.dirname(file), directory)
@@ -328,10 +336,10 @@ def check_package(path: Path) -> dict[str, list[Problem]]:
 
     The package is imported in this process, with the directory's parent on the
     import path while it loads, and every class in its ``ASH_SCANNERS`` is checked.
-    A module of the directory's name that was already loaded from somewhere else is
-    not the package, so it gets a P1 problem naming both places. Two classes that
-    name one scanner both keep their problems, and the second gets a P1 problem
-    for the repeated name.
+    A module of the directory's name that was already loaded from somewhere else, or
+    from a file of the directory other than its init file, is not the package, so it
+    gets a P1 problem naming both places. Two classes that name one scanner both
+    keep their problems, and the second gets a P1 problem for the repeated name.
     """
     directory = Path(path).resolve()
     module = directory.name
