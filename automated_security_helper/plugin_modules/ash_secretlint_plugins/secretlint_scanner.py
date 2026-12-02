@@ -377,8 +377,8 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
             image=opsf.ImageFacet(
                 route=opsf.ImageRoute.NOT_IN_IMAGE,
                 reason=(
-                    "its npm packages are installed by ash dependencies install only "
-                    "when its module is loaded, and the image build's "
+                    "its npm packages are installed by the dependencies install "
+                    "command only when its module is loaded, and the image build's "
                     "ASH_ALPHA_PLUGIN_MODULES does not list ash_secretlint_plugins, so "
                     "the image does not carry it"
                 ),
