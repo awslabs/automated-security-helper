@@ -112,8 +112,17 @@ relative path in it is taken from the working directory ASH runs in.
 online scan. They download the source of every `module` block a `.tf` file names, from
 the address the scanned repository chose, so the option is used only when set through
 `--config-overrides` or a config file outside every git checkout and the scanned
-directory. While it is off, trivy's other misconfiguration checks still run; offline
-the Terraform checks never run.
+directory. With it on, trivy starts with a minimal environment (`PATH`, the locale,
+temporary directories, CA bundles, proxy settings and the operator's `TRIVY_` settings)
+and a new, empty home directory. A setting whose name marks a credential, or whose value
+is a URL with a user name or password in it, is left out. The git it starts for a
+`git::` source reads no system or global configuration, runs no credential helper or
+askpass program, does not prompt, and starts ssh with no agent, key or configuration,
+and the AWS SDK does not ask the instance metadata service for credentials. A module
+that needs credentials is not fetched: trivy logs that it failed to load and goes on
+without it. Misconfigurations found inside downloaded modules are not reported: ASH
+passes `trivy --tf-exclude-downloaded-modules`. While the option is off, trivy's other
+misconfiguration checks still run; offline the Terraform checks never run.
 
 trivy-repo always passes `trivy --ignorefile` and `trivy --secret-config`, so a `.trivyignore` or
 `trivy-secret.yaml` committed to the scanned repository is not read. Without the
