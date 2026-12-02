@@ -79,9 +79,11 @@
   entries, both set through `--config-overrides` or a config file outside every
   git checkout and the scanned directory; otherwise it skips the file with a
   warning. To keep a baseline's exclusions without naming it, copy the entries
-  you rely on from its `filters_used` into `scan_settings.filters_used`; once
-  any filter is listed there, detect-secrets' default filters no longer apply
-  unless you list them too. A baseline the scan reads from an enclosing
+  you rely on from its `filters_used` into `scan_settings.filters_used`, except
+  its `detect_secrets.filters.common.is_baseline_file` entry, which would skip
+  every file of the baseline's name in the scanned tree; once any filter is
+  listed there, detect-secrets' default filters no longer apply unless you list
+  them too. A baseline the scan reads from an enclosing
   checkout (a monorepo's, reached through a link) writes its
   `should_exclude_file` patterns relative to that checkout, so rewrite a
   pattern you copy into your own `scan_settings.filters_used` to be relative to
