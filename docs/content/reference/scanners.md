@@ -613,6 +613,7 @@ Options, under `scanners.credsweeper.options`. An option not listed here refuses
 
 ## `dependency-check`
 
+- Scanner page: [`dependency-check` scanner page](../docs/plugins/alpha/dependency_check-plugin.md)
 - Class: `automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner.DependencyCheckScanner`
 - Provided by: alpha module `ash_dependency_check_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_dependency_check_plugins`
 - Tier: alpha
