@@ -413,15 +413,18 @@ def _gate_runner(captured: list[list[str]]):
     """A stand-in for the gate's subprocess runner that records what it would run.
 
     The gate first asks ``ash scan --help`` whether the image's ASH has
-    ``--fail-on-incomplete-scanners`` and refuses to scan when it does not; the probe
-    is answered as an ASH that has it, and is not a scan, so it is not recorded.
+    ``--fail-on-incomplete-scanners`` and ``--no-honor-ignore-files``, and refuses to
+    scan when one is missing; the probe is answered as an ASH that has both, and is
+    not a scan, so it is not recorded.
     """
 
     def run(argv, cwd=None, env=None):
         argv = list(argv)
         if argv == ["ash", "scan", "--help"]:
             return SimpleNamespace(
-                returncode=0, stdout="  --fail-on-incomplete-scanners\n", stderr=""
+                returncode=0,
+                stdout="  --fail-on-incomplete-scanners\n  --no-honor-ignore-files\n",
+                stderr="",
             )
         captured.append(argv)
         return SimpleNamespace(returncode=0, stdout="", stderr="")

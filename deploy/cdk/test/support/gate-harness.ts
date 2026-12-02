@@ -122,13 +122,17 @@ export interface GateRunOptions {
 
 /**
  * How the stand-in `ash` answers `ash scan --help`:
- * - `listed`: lists `--fail-on-incomplete-scanners`, as this repository's ASH does;
- * - `missing`: omits it, as every release up to v3.7.1 does;
- * - `coloured`: lists it styled the way rich prints it when colour is forced, each
- *   dash of the name in its own ANSI span, so the plain name does not appear;
+ * - `listed`: lists `--fail-on-incomplete-scanners` and `--no-honor-ignore-files`, as
+ *   this repository's ASH does;
+ * - `missing`: omits both, as every release up to v3.7.1 does;
+ * - `no-ignore-files`: lists `--fail-on-incomplete-scanners` and not
+ *   `--no-honor-ignore-files`, as the ASH commits that have the first and not yet the
+ *   second do;
+ * - `coloured`: lists both styled the way rich prints them when colour is forced, each
+ *   dash of a name in its own ANSI span, so the plain names do not appear;
  * - `fails`: exits non-zero.
  */
-export type AshScanHelp = 'listed' | 'missing' | 'coloured' | 'fails';
+export type AshScanHelp = 'listed' | 'missing' | 'no-ignore-files' | 'coloured' | 'fails';
 
 let cachedPython: string | undefined;
 
@@ -246,10 +250,13 @@ if argv[:2] == ["scan", "--help"]:
     print("Usage: ash scan [OPTIONS]")
     for line in ("--source-dir PATH", "--output-dir PATH", "--config PATH", "--min-severity TEXT"):
         print("  " + line)
-    if HELP == "listed":
+    if HELP in ("listed", "no-ignore-files"):
         print("  --fail-on-incomplete-scanners / --no-fail-on-incomplete-scanners")
+    if HELP == "listed":
+        print("  --honor-ignore-files / --no-honor-ignore-files")
     elif HELP == "coloured":
         print("\\x1b[1;36m-\\x1b[0m\\x1b[1;36m-fail\\x1b[0m\\x1b[1;36m-on-incomplete-scanners\\x1b[0m")
+        print("\\x1b[1;36m-\\x1b[0m\\x1b[1;36m-no\\x1b[0m\\x1b[1;36m-honor-ignore-files\\x1b[0m")
     sys.exit(0)
 
 

@@ -772,6 +772,22 @@ exec "$@"
  * refuses the scan, through the same comment-and-REVOKE path as the offline
  * refusal below, rather than falling back to defaults the operator did not choose.
  *
+ * THE SCAN INCLUDES WHAT THE REPOSITORY'S IGNORE FILES LIST
+ * ---------------------------------------------------------
+ * By default ASH leaves out of its scan set the files that a `.gitignore` or `.ignore`
+ * in the scanned tree matches, with two exceptions: it keeps a `*.template.json` file
+ * unless the file is under a directory the root `.gitignore` excludes, and it still
+ * walks such a directory when it is a CDK cloud assembly (named `cdk.out`, or holding
+ * `cdk.out` and `manifest.json` files), all but its `asset.*` directories, so the
+ * templates in it are kept. Here the pull request writes those ignore files. So the
+ * argv passes `--no-honor-ignore-files` on every scan, which outvotes
+ * `honor_ignore_files` in the base config: a file the pull request commits and
+ * lists in its own ignore files is still scanned. ASH's own exclusions (`.git`,
+ * its output directory) still apply, semgrep and opengrep keep the default
+ * exclusions ASH passes them, and `global_settings.ignore_paths` in the base
+ * config is how an operator leaves a path's findings out. ASH's markdown summary,
+ * which the comment carries, says the ignore files were not honored.
+ *
  * AN INCOMPLETE SCAN IS AN ERROR, AND AN ASH THAT CANNOT SAY SO IS REFUSED
  * -----------------------------------------------------------------------
  * The scan passes `--fail-on-incomplete-scanners`, so a run in which a selected
@@ -779,16 +795,20 @@ exec "$@"
  * an operator's base config says about `fail_on_incomplete_scanners`. Releases up to
  * v3.7.1, including the default `AshVersion`, have no such option, and their
  * `ash scan` collects unknown options instead of refusing them, so there the flag
- * has no effect and a scan with every scanner MISSING exits 0. So
- * `_check_completeness_flag` asks `ash scan --help`
- * once per execution environment whether the option exists, and when it does not
+ * has no effect and a scan with every scanner MISSING exits 0. The same holds for
+ * `--no-honor-ignore-files`, which the argv also passes: every release that has the
+ * first option has the second, but an `AshVersion` can name a commit, and the
+ * commits that have the first and not yet the second collect unknown options too,
+ * so there the pull request's own ignore files would still choose what is scanned.
+ * So `_check_completeness_flag` asks `ash scan --help`
+ * once per execution environment whether both options exist, and when one does not
  * the scan is refused through the same comment-and-REVOKE path as the offline
  * refusal below. The probe runs with colour off and a wide terminal, and ANSI codes
  * are stripped before the match, because rich styles each dash of an option name
  * separately when colour is forced.
  *
  * WHAT THIS COSTS: with the default `AshVersion` (v3.7.0) the gate refuses every pull
- * request until it is deployed with an `AshVersion` whose `ash scan` has the option.
+ * request until it is deployed with an `AshVersion` whose `ash scan` has both options.
  *
  * THE SCAN RUNS WITHOUT THE FUNCTION ROLE'S CREDENTIALS
  * -----------------------------------------------------
@@ -983,27 +1003,38 @@ def _verdict(exit_code):
 # ash-container-scripts.ts.
 COMMIT_ID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 
-# Whether this image's ash scan has the option, asked once per execution
+# Whether this image's ash scan has each option, asked once per execution
 # environment; see ash-container-scripts.ts.
 COMPLETENESS_FLAG = "--fail-on-incomplete-scanners"
+IGNORE_FILES_FLAG = "--no-honor-ignore-files"
 _completeness_flag_found = None
+_ignore_files_flag_found = None
 
 
 def _check_completeness_flag(scan_env):
-    global _completeness_flag_found
+    global _completeness_flag_found, _ignore_files_flag_found
     if _completeness_flag_found is None:
         env = dict(scan_env, COLUMNS="200", NO_COLOR="1")
         env.pop("FORCE_COLOR", None)
         probe = _run(["ash", "scan", "--help"], env=env)
         if probe.returncode != 0:
             raise RuntimeError("'ash scan --help' exited %d, so this image's ASH could not be "
-                               "checked for %s. Refusing to scan." % (probe.returncode, COMPLETENESS_FLAG))
-        _completeness_flag_found = COMPLETENESS_FLAG in re.sub(r"\\x1b\\[[0-9;]*m", "", probe.stdout or "")
+                               "checked for %s and %s. Refusing to scan."
+                               % (probe.returncode, COMPLETENESS_FLAG, IGNORE_FILES_FLAG))
+        help_text = re.sub(r"\\x1b\\[[0-9;]*m", "", probe.stdout or "")
+        _completeness_flag_found = COMPLETENESS_FLAG in help_text
+        _ignore_files_flag_found = IGNORE_FILES_FLAG in help_text
     if not _completeness_flag_found:
         raise RuntimeError(
             "The ASH in this image has no %s option, so a scan whose scanners never ran "
             "would be reported as passing. Refusing to scan. Deploy an AshVersion whose "
             "'ash scan' accepts %s." % (COMPLETENESS_FLAG, COMPLETENESS_FLAG))
+    if not _ignore_files_flag_found:
+        raise RuntimeError(
+            "The ASH in this image has no %s option, so the pull request's own .gitignore "
+            "and .ignore files would still choose which of its files are scanned. Refusing "
+            "to scan. Deploy an AshVersion whose 'ash scan' accepts %s."
+            % (IGNORE_FILES_FLAG, IGNORE_FILES_FLAG))
 
 
 def _scan_config(workdir):
@@ -1074,8 +1105,10 @@ def handler(event, context):
     if checkout.returncode != 0:
         raise RuntimeError("could not check out %s: %s" % (source_commit, checkout.stderr))
 
+    # The pull request writes the tree's .gitignore and .ignore files, so they do
+    # not choose what is scanned; see the .ts note on ignore files.
     argv = ["ash", "scan", "--source-dir", source_dir, "--output-dir", output_dir,
-            "--config", config_path, COMPLETENESS_FLAG,
+            "--config", config_path, COMPLETENESS_FLAG, "--no-honor-ignore-files",
             "--no-progress", "--simple", "--compact-report"]
     if os.environ.get("ASH_CHANGED_FILES_ONLY", "false") == "true":
         # Diff against the pull request's destination commit, which is what the
