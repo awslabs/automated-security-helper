@@ -309,10 +309,29 @@ def test_such_a_pair_reads_active_on_the_strip(kind):
     assert _strip_first_line(pair) == "R-PAIR  ·  bandit  ·  Active"
 
 
+#: Pauses to wait for the strip before giving up. Each is one trip through the app's
+#: message queue; the strip is normally written within a few.
+_STRIP_PAUSES = 200
+
+
 async def _explorer_strip(app, pilot) -> str:
-    """The text of the explorer's selected-finding strip, read after one pause."""
-    await pilot.pause()
-    return str(app.query_one("#selected_finding", Static).render())
+    """The selected-finding strip's text, read once the explorer has written it.
+
+    The strip is empty until the explorer handles the highlight message of the
+    table's first row, which the handler of the Show option's change message
+    starts. A pause waits for the messages queued when it began, not for the ones
+    their handlers post, so this pauses until the strip holds a finding's text.
+    Bounded, so a strip the explorer never writes fails here instead of hanging
+    the suite.
+    """
+    for _ in range(_STRIP_PAUSES):
+        await pilot.pause()
+        strip = str(app.query_one("#selected_finding", Static).render())
+        if strip:
+            return strip
+    raise AssertionError(
+        f"the selected-finding strip held no text after {_STRIP_PAUSES} pauses"
+    )
 
 
 @pytest.mark.asyncio
