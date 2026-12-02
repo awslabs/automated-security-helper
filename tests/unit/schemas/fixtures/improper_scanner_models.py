@@ -583,6 +583,41 @@ class FreshPrivateConfig(_Section):
     _instance_id: str = PrivateAttr(default_factory=lambda: uuid.uuid4().hex)
 
 
+class Holder(BaseModel):
+    """A closed model with a private attribute that is new for each instance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: Annotated[str, Field(description="A value the holder keeps.")] = ""
+    _id: str = PrivateAttr(default_factory=lambda: uuid.uuid4().hex)
+
+
+class FreshNestedConfig(_Section):
+    """A field of the section holds a model whose private attribute is new for each
+    instance, so the model read back from the section's dump has one of its own."""
+
+    options: Annotated[ProperOptions, Field(description=OPTIONS_TEXT)] = ProperOptions()
+    details: Annotated[
+        Holder,
+        Field(default_factory=Holder, description="A model with state of its own."),
+    ]
+
+
+class FreshExcludedConfig(_Section):
+    """A field that is left out of every dump and whose default is a new value for
+    each instance."""
+
+    options: Annotated[ProperOptions, Field(description=OPTIONS_TEXT)] = ProperOptions()
+    session: Annotated[
+        str,
+        Field(
+            default_factory=lambda: uuid.uuid4().hex,
+            exclude=True,
+            description="An identifier that is not dumped, and new for each instance.",
+        ),
+    ]
+
+
 class ChangedDefaultConfig(_Section):
     """A default that validation writes another way: the section read back from
     its own dump is not the section that was dumped."""
@@ -593,6 +628,29 @@ class ChangedDefaultConfig(_Section):
         AfterValidator(str.lower),
         Field(description="A value that validation writes in lower case."),
     ] = "Label"
+
+
+class ChangedNested(BaseModel):
+    """A closed model with a default that validation writes another way."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: Annotated[
+        str,
+        AfterValidator(str.lower),
+        Field(description="A value that validation writes in lower case."),
+    ] = "Label"
+
+
+class ChangedNestedConfig(_Section):
+    """A field of the section holds a model whose default validation writes another
+    way: a change inside a nested model is still a default that changes."""
+
+    options: Annotated[ProperOptions, Field(description=OPTIONS_TEXT)] = ProperOptions()
+    inner: Annotated[
+        ChangedNested,
+        Field(description="A model whose default is written in lower case."),
+    ] = ChangedNested()
 
 
 # ---------------------------------------------------------------------------

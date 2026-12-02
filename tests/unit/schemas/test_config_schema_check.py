@@ -22,6 +22,7 @@ import ast
 import copy
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.util
 import keyword
 import re
@@ -129,6 +130,7 @@ BROKEN: dict[str, tuple[str, frozenset[str]]] = {
     "BadDefaultConfig": ("P6", frozenset({_key("BadDefaultOptions", "limit")})),
     "BadOwnDefaultConfig": ("P6", frozenset({"/properties/limit"})),
     "ChangedDefaultConfig": ("P6", frozenset({""})),
+    "ChangedNestedConfig": ("P6", frozenset({""})),
     "UnboundedConfig": (
         "P7",
         frozenset(
@@ -166,6 +168,8 @@ PROPER = (
     "RenamedUnionConfig",
     "FreshIdConfig",
     "FreshPrivateConfig",
+    "FreshNestedConfig",
+    "FreshExcludedConfig",
 )
 
 #: Sections whose scanner classes are there for the checks of P1 alone.
@@ -1030,10 +1034,27 @@ class TestDefaulted:
     ) -> None:
         assert check_defaulted(models.FreshPrivateConfig) == []
 
+    def test_a_private_attribute_of_a_nested_model_does_not_change_the_defaults(
+        self, models: ModuleType
+    ) -> None:
+        assert check_defaulted(models.FreshNestedConfig) == []
+
+    def test_a_field_kept_out_of_the_dump_does_not_change_the_defaults(
+        self, models: ModuleType
+    ) -> None:
+        assert check_defaulted(models.FreshExcludedConfig) == []
+
     def test_a_default_that_validation_writes_another_way_changes_the_defaults(
         self, models: ModuleType
     ) -> None:
         (row,) = check_defaulted(models.ChangedDefaultConfig)
+        assert row.path == ""
+        assert "the defaults change when dumped and validated again" in row.text
+
+    def test_a_nested_default_that_validation_writes_another_way_changes_the_defaults(
+        self, models: ModuleType
+    ) -> None:
+        (row,) = check_defaulted(models.ChangedNestedConfig)
         assert row.path == ""
         assert "the defaults change when dumped and validated again" in row.text
 
@@ -2160,8 +2181,12 @@ class TestCheckPackage:
     ) -> None:
         name = "ash_check_fixture_compiled"
         package = planted(name, PLUGIN_PACKAGE.format(description=DESCRIBED))
+        # The stable-ABI suffix where the interpreter loads one, else its own first
+        # extension suffix (a Windows interpreter loads ``.pyd``, not ``.so``).
+        suffixes = importlib.machinery.EXTENSION_SUFFIXES
+        compiled = ".abi3.so" if ".abi3.so" in suffixes else suffixes[0]
         loaded = ModuleType(name)
-        loaded.__file__ = str(package / "__init__.abi3.so")
+        loaded.__file__ = str(package / f"__init__{compiled}")
         loaded.ASH_SCANNERS = [models.ProperScanner]
         monkeypatch.setitem(sys.modules, name, loaded)
         findings = check_package(package)
@@ -2169,6 +2194,27 @@ class TestCheckPackage:
             "already loaded" in row.text for rows in findings.values() for row in rows
         )
         assert findings == {models.SECTION_NAME: []}
+
+    def test_a_module_loaded_from_another_file_of_the_directory_is_reported(
+        self,
+        models: ModuleType,
+        planted: Callable[[str, str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        name = "ash_check_fixture_single_file"
+        package = planted(name, PLUGIN_PACKAGE.format(description=DESCRIBED))
+        single_file = package / f"{name}.py"
+        loaded = ModuleType(name)
+        loaded.__file__ = str(single_file)
+        loaded.ASH_SCANNERS = [models.ProperScanner]
+        monkeypatch.setitem(sys.modules, name, loaded)
+        findings = check_package(package)
+        assert list(findings) == [name]
+        (row,) = findings[name]
+        assert (row.rule, row.path) == ("P1", "")
+        assert "already loaded" in row.text
+        assert str(single_file) in row.text
+        assert str(package.resolve()) in row.text
 
 
 class TestPathInAChildProcess:
