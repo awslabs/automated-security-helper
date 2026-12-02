@@ -636,6 +636,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
     # hash and is never logged.
     _reported_refusals: Set[str] = PrivateAttr(default_factory=set)
 
+    # The hashes of the lines this scanner has logged about the name filter it hands
+    # the worker from the operator's own settings (``_warn_of_name_filter``). The
+    # scan runs once per target and builds the same line each time, so, as with the
+    # settings report above, one scanner logs a line once.
+    _reported_name_filters: Set[str] = PrivateAttr(default_factory=set)
+
     # Each ``filters_used`` entry of the configuration as it was written, by the
     # ``id()`` of the entry, with the entry itself (kept so that its ``id()`` is
     # not reused while the record stands). The rules below rewrite those entries
@@ -2061,11 +2067,18 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         carries (once any filter is listed, detect-secrets' default filters no
         longer apply unless they are listed too), always, also when the
         verification filter is the one difference and the exclusion advice is
-        not given. Its last clause says that copying the baseline's whole
-        ``filters_used`` keeps the default filters only when the baseline lists
-        the ones that are running (``_baseline_lists_the_running_defaults``),
-        and otherwise says to list the default filters too. A filter
-        the scan applies with another level is running, and gets neither. A word
+        not given. Its last clause names the default filters to list
+        (``_default_filters_to_list``), the same for every baseline, and never
+        tells the operator to copy the baseline's whole ``filters_used``: an
+        updated baseline lists the ``is_baseline_file`` filter
+        (``IS_BASELINE_FILE_FILTER``) there, and that entry in the operator's own
+        settings is handed to the worker, which skips every file of its
+        ``filename`` in the scanned tree, the repository's own baseline among
+        them (``_warn_of_name_filter``). The exclusion advice, to copy the
+        entries the operator relies on, is about the filters the same warning
+        names, and the name filter is never among them
+        (``_baseline_settings_differences`` leaves it out). A filter the scan
+        applies with another level is running, and gets neither. A word
         list the baseline names with a relative name gets the absolute path to
         name it by (``_wordlist_name_advice``) when the operator's copy of the
         word list filter, which the scan reads, runs with other parameters
@@ -2114,18 +2127,14 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             # file from turning verification on does not apply to it, and
             # ``_apply_settings_trust`` would have kept the filter. It was left
             # out with the rest of the baseline's settings, because the plugin
-            # list took precedence. Copying the baseline's whole filters_used
-            # keeps the default filters only when it lists the ones that run, so
-            # the clause that promises it is given only for such a baseline.
-            if self._baseline_lists_the_running_defaults(filter_entries):
-                defaults_clause = (
-                    ", and copying the baseline's whole filters_used keeps them. "
-                )
-            else:
-                defaults_clause = (
-                    ", and this baseline does not list all of them: when you copy "
-                    "its filters_used, list the default filters too. "
-                )
+            # list took precedence. Naming it lists a filter, which drops the
+            # default filters, so the sentence names the ones to list. It never
+            # tells the operator to copy the baseline's whole filters_used: an
+            # updated baseline lists is_baseline_file there, and that entry in
+            # the operator's own settings is handed to the worker, which skips
+            # every file of that name in the scanned tree.
+            defaults = self._default_filters_to_list()
+            defaults_clause = f": {', '.join(defaults)}. " if defaults else ". "
             advice.append(
                 "The baseline's verification filter was not loaded either. To "
                 "verify candidates with the configured plugins, name the "
@@ -2194,10 +2203,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         the list is one the scan reads. The sentence is for a copy that keeps
         the baseline's relative name and so reads another file: the copy as the
         operator wrote it (``_operator_filters_as_written``) has the baseline's
-        ``file_name``, and the two anchors differ. A copy that names a list of
-        its own gets no sentence, and the baseline's name is not printed for a
-        file the scan never opens. For a baseline whose word list filter does
-        not apply at all the warning names the filter and not the list.
+        ``file_name``, the two names read as ``os.path.normpath`` reads them
+        (``./words.txt`` is ``words.txt``), and the two anchors differ. A copy
+        that names a list of its own gets no sentence, and the baseline's name
+        is not printed for a file the scan never opens. For a baseline whose
+        word list filter does not apply at all the warning names the filter and
+        not the list.
 
         The sentence prints a directory only when the baseline's path was not
         taken from an environment value (``_baseline_path_needles``). The lines
@@ -2224,7 +2235,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 for entry in self._operator_filters_as_written()
                 if entry.get("path") == WORDLIST_FILTER
             ]
-            if not copies or copies[-1].get("file_name") != file_name:
+            copied = copies[-1].get("file_name") if copies else None
+            # The same name spelled another way (``./words.txt`` for
+            # ``words.txt``) is the name the copy keeps; a name that is not text
+            # on either side gives no hint.
+            if not isinstance(copied, str):
+                return None
+            if os.path.normpath(copied) != os.path.normpath(file_name):
                 return None
             anchor = self._wordlist_anchor(True)
             if anchor == self._wordlist_anchor(False):
@@ -2303,8 +2320,10 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         filesystem (``_filter_as_run``). A name or a path
         listed twice counts as its last entry, as detect-secrets keeps it. The
         baseline's file-name filter (``IS_BASELINE_FILE_FILTER``) is never
-        handed to the worker for any baseline, and the baseline file is
-        scanned like any file, so it is not counted.
+        handed to the worker from any baseline, and the baseline file is
+        scanned like any file, so it is not counted. The operator's own copy of
+        it, in ``scan_settings.filters_used``, is handed on, with a warning
+        (``_warn_of_name_filter``).
         """
         settings = self._require_config().options.scan_settings
         defaults = self._plugin_default_parameters()
@@ -2718,28 +2737,26 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         return {**running, **listed}
 
     @staticmethod
-    def _baseline_lists_the_running_defaults(
-        filter_entries: List[Dict[str, Any]],
-    ) -> bool:
-        """Whether the baseline's ``filters_used`` lists every default filter that
-        runs while ``scan_settings`` lists none.
+    def _default_filters_to_list() -> List[str]:
+        """The paths of the default filters an operator who lists any filter in
+        ``scan_settings.filters_used`` has to list too to keep them, sorted.
 
-        Listing any filter in ``scan_settings.filters_used`` drops detect-secrets'
-        default filters but its two always-on ones (``_applied_filter_entries``),
-        so a copy of the baseline's whole list keeps the defaults only when the
-        baseline lists the ones that are running. Read from detect-secrets'
+        With none listed, detect-secrets runs its default filters. With any
+        listed it keeps its two always-on filters and the ones listed
+        (``_applied_filter_entries``), so these are the defaults that run less
+        those two. They are the library's own, never text the baseline holds, so
+        the advice that names them prints them whole. Read from detect-secrets'
         ``Settings`` class as ``_applied_filter_entries`` reads it, and a release of
-        the library can change that class: a model that cannot be read answers
-        False, because the advice must not say that copying keeps them when that
-        is not shown.
+        the library can change that class: a model that cannot be read answers an
+        empty list, and the advice then says to list the default filters without
+        naming them.
         """
         try:
             from detect_secrets.settings import Settings
 
-            running = set(Settings().filters) - set(Settings.DEFAULT_FILTERS)
-            return running <= {entry["path"] for entry in filter_entries}
+            return sorted(set(Settings().filters) - set(Settings.DEFAULT_FILTERS))
         except Exception:
-            return False
+            return []
 
     def _baseline_redaction_needles(self, values: Collection[str]) -> Tuple[str, ...]:
         """What a line that names the baseline hides, besides the environment values.
@@ -3019,6 +3036,72 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             "_untrusted_detect_secrets_settings",
             None,
         )
+
+    def _warn_of_name_filter(
+        self, handed_on: Iterable[Mapping[str, Any]], values: Collection[str]
+    ) -> None:
+        """Say what the ``is_baseline_file`` entry among the filters the worker is
+        handed does there, in one WARNING a scanner gives once.
+
+        The only entry that gets this far is one the operator's own settings
+        carry: what a baseline or a file of the scanned repository supplied is
+        left out before (``_operator_authored``), and the scan hands the
+        operator's entry on as written, so this warns and does not refuse.
+        detect-secrets compares the base name of each scanned file with the
+        entry's ``filename`` and skips the file on a match, so a ``filename`` that
+        is a file name skips every file of that name anywhere in the scanned
+        tree, the repository's own ``.secrets.baseline`` among them when that is
+        the name. A ``filename`` with a directory part equals no base name, so
+        that entry skips no file, and the line says that and not the first. An
+        entry whose ``filename`` is missing, empty or not text names no file name,
+        so nothing is said of it here.
+
+        detect-secrets keeps the last entry of a filter path
+        (``Settings.configure_filters``), so with two entries handed on only the
+        last one runs, and it is the one the line is about: a line for the first
+        would say what the library never does.
+
+        Shown as the baseline report is (``_report_baseline_settings_not_applied``):
+        the filename is the operator's text, so it is redacted with the config's
+        environment values and cut before it is printed, the whole line is
+        redacted again, and it is logged as one ``shown_on_one_line`` call without
+        markup. The hash of the redacted line is kept in ``_reported_name_filters``,
+        so the scan of a second target, which builds the same line, logs nothing.
+        """
+        name_filters = [
+            item for item in handed_on if item.get("path") == IS_BASELINE_FILE_FILTER
+        ]
+        if not name_filters:
+            return
+        filename = name_filters[-1].get("filename")
+        if not isinstance(filename, str) or not filename:
+            return
+        needles = self._baseline_redaction_needles(values)
+        shown = self._listed_names([filename], needles)
+        if os.path.basename(filename) == filename:
+            effect = (
+                "detect-secrets compares the base name of every scanned file with "
+                f"that filename, so the filter skips every file named {shown}, "
+                "wherever it sits in the scanned tree. Remove the entry if you do "
+                "not mean to leave those files out of the scan."
+            )
+        else:
+            effect = (
+                "detect-secrets compares only the base name of each scanned file "
+                "with that filename, and a base name has no directory part, so "
+                "this entry skips no file and can be removed."
+            )
+        message = (
+            f"The scan hands the detect-secrets worker the {IS_BASELINE_FILE_FILTER} "
+            f"filter from your scan_settings.filters_used, with filename {shown}. "
+            f"{effect}"
+        )
+        redacted = text_without_values(message, needles)
+        key = hashlib.sha256(redacted.encode("utf-8", "replace")).hexdigest()
+        if key in self._reported_name_filters:
+            return
+        self._reported_name_filters.add(key)
+        ASH_LOGGER.warning(shown_on_one_line(redacted), extra=NO_MARKUP)
 
     def _operator_named_wordlist(self, item: Any) -> bool:
         """Whether the operator's own config names this entry's word list.
@@ -4728,6 +4811,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         level=VERBOSE_LEVEL,
                         target_type=target_type,
                     )
+                # What is left is handed on as written, and a name filter in it is
+                # the operator's own: said once, as the baseline's report is.
+                self._warn_of_name_filter(kept_filters, values)
                 scan_settings_dict["filters_used"] = kept_filters
 
             if global_ignore_paths:
