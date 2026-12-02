@@ -88,7 +88,11 @@ KNOWN_VIOLATIONS: Dict[Tuple[str, str], int] = {
     ("base", "plugins"): 5,
     # 96 -> 97: one more utils import landed with the vocabulary/facets waves this
     # census re-measured at; the edge itself is long-known debt.
-    ("base", "utils"): 97,
+    # 97 -> 99: the platform hook's default reads the operating system through
+    # utils.host_facts, and the support register's gatherer reads the interpreter
+    # range grammar from utils.runtime_compat_ranges. Both are deferred imports that
+    # run when a decision asks, never when a module loads.
+    ("base", "utils"): 99,
     ("config", "core"): 42,
     ("config", "plugins"): 5,
     ("express", "cli"): 1,

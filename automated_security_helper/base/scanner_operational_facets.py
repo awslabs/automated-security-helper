@@ -6,18 +6,17 @@
 :mod:`automated_security_helper.base.scanner_facets` classifies what a scanner's
 native output can map into the shared pipeline. This module is its companion
 for the operational side: network behavior, output types, scan-target types,
-runtime dependency, platform support, severity fidelity, suppression surfaces,
-finding-identity stability, rules extensibility, exit-code semantics,
-provenance, and input prerequisites (the tier is the manifest's, not this
-register's). Every scanner class declares a
+runtime dependency, platform support, the route into the container image,
+severity fidelity, suppression surfaces, finding-identity stability, rules
+extensibility, exit-code semantics, provenance, and input prerequisites (the
+tier is the manifest's, not this register's). Every scanner class declares a
 :class:`ScannerOperationalFacets` under :data:`OPERATIONAL_FACETS_ATTR`, read
 from the class's own ``vars()`` exactly as the mapping register is.
 
 Why a second descriptor and not more fields on ``ScannerFacets``: the mapping
-facets already number twenty; adding the operational dimensions would put well
-over thirty required fields in one class, past what a reviewer can read as one
-declaration. Both are required class attributes, one registry-totality test
-covers both, and each model has its own vocabulary meta-test.
+facets already number twenty, and the operational dimensions would put well
+over thirty required fields in one class. Both are required class attributes,
+one registry-totality test covers both, and each model has a vocabulary test.
 
 The fold rule, and why most fields here are references and not new facts: ASH
 already declares most operational properties in production code -- the
@@ -33,10 +32,9 @@ does not move or replace them. Each field that restates one is a MIRROR, and
 ``tests/unit/plugin_modules/test_scanner_operational_facets_consistency.py``
 fails when a mirror contradicts the production declaration it names. What this
 module adds is what no existing declaration says: what is fetched and why
-(``grype`` and ``semgrep`` are both ``CACHE_FLAGS`` while fetching entirely
-different things), a typed target vocabulary (``covers`` is free text at three
-grains and cannot be totality-tested), output formats, and the dimensions that
-were declared nowhere.
+(``grype`` and ``semgrep`` are both ``CACHE_FLAGS``, fetching different
+things), a typed target vocabulary (``covers`` is free text at three grains),
+output formats, and the dimensions that were declared nowhere.
 
 Declaration rules, fail closed:
 
@@ -45,9 +43,8 @@ Declaration rules, fail closed:
   silencing layer) refuses to construct without it. "Not read" is representable
   as an explicit unconfirmed state with its reason, never as a default.
 - ``OfflineStrategy.UNKNOWN`` is refused in a declaration, and the registry
-  totality test also fails on a scanner whose class attribute is still the
-  base default, so a new scanner cannot rest on the enum's honest-ignorance
-  value.
+  totality test fails on a scanner whose class attribute is still the base
+  default, so a new scanner cannot rest on the enum's honest-ignorance value.
 - The upstream license is not recorded from recall. The field carries the
   literal ``"not read"`` until a pinned upstream LICENSE read supplies a value
   with a ``(source: ...)`` citation.
@@ -57,7 +54,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Iterable, Optional, cast
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -471,11 +468,14 @@ class PlatformsFacet(_Frozen):
     #: Why ``provisionable`` is empty, or what it leaves out. The register's
     #: honest cell for everything the tree is silent on is "unread".
     note: str
+    #: ``SupportRow`` values this scanner adds to the support register.
+    support: tuple[object, ...] = ()
 
     @model_validator(mode="after")
     def _shape(self) -> "PlatformsFacet":
         if _blank(self.note):
             raise ValueError("a platforms row carries its note")
+        _check_support_rows(self.support)
         return self
 
 
@@ -982,6 +982,76 @@ class RuntimeCompatFacet(_Frozen):
 
 
 # --------------------------------------------------------------------------
+# G2. Container image route
+# --------------------------------------------------------------------------
+#
+# Declared after the sections above it although the design numbers it after G: a
+# line-pinned suppression in .ash/.ash_alpha_plugins.yaml names one line of this
+# module by number, so code inserted above that line would move it.
+
+
+class ImageRoute(str, Enum):
+    """How a scanner's tool gets into the image the Dockerfile builds."""
+
+    #: A pinned release asset, installed with ``install-pinned-tool <tool>``.
+    RELEASE_ASSET = "release_asset"
+    #: ``ash dependencies install`` puts it in place during the build.
+    DEPENDENCIES_INSTALL = "dependencies_install"
+    #: The Gemfile and Bundler build step.
+    GEM_BUNDLE = "gem_bundle"
+    #: The base operating system's package manager, one package per family.
+    OS_PACKAGE = "os_package"
+    #: Nothing beyond the ASH wheel and the system programs it already needs.
+    ASH_WHEEL = "ash_wheel"
+    #: Another scanner's tool: the scanner runs a tool a different row installs.
+    SHARED_TOOL = "shared_tool"
+    #: The image does not carry it, and the row says why.
+    NOT_IN_IMAGE = "not_in_image"
+
+
+class ImageFacet(_Frozen):
+    """The scanner's route into the container image (design section G2)."""
+
+    route: ImageRoute
+    #: ``RELEASE_ASSET`` and ``SHARED_TOOL``: the ``tool_downloads.TOOL_VERSIONS`` key
+    #: of the tool.
+    tool: Optional[str] = None
+    #: ``OS_PACKAGE``: the key of a system package in ``base/image_register.py``.
+    package: Optional[str] = None
+    #: The argv the build runs after the install to prove the tool answers; empty
+    #: when the Dockerfile runs none for this scanner.
+    version_check: tuple[str, ...] = ()
+    #: Comment lines the Dockerfile carries directly above the scanner's install
+    #: lines, copied as they are. A comment about licensing is not copied.
+    dockerfile_note: tuple[str, ...] = ()
+    #: ``NOT_IN_IMAGE``: why the image leaves the scanner out.
+    reason: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> "ImageFacet":
+        if self.route is ImageRoute.NOT_IN_IMAGE:
+            if _blank(self.reason):
+                raise ValueError("a not_in_image image row states its reason")
+            if self.tool is not None or self.version_check:
+                raise ValueError(
+                    "a not_in_image image row names no tool and no version check"
+                )
+        if self.route in (ImageRoute.RELEASE_ASSET, ImageRoute.SHARED_TOOL):
+            if _blank(self.tool):
+                raise ValueError(f"a {self.route.value} image row names its tool")
+        if self.route is ImageRoute.OS_PACKAGE and _blank(self.package):
+            raise ValueError("an os_package image row names its package")
+        for line in self.dockerfile_note:
+            if not line.startswith("#"):
+                raise ValueError(
+                    f"an image note line is a Dockerfile comment, not {line!r}"
+                )
+        if any(_blank(word) for word in self.version_check):
+            raise ValueError("an image version check holds no blank word")
+        return self
+
+
+# --------------------------------------------------------------------------
 # The whole row
 # --------------------------------------------------------------------------
 
@@ -995,6 +1065,7 @@ OPERATIONAL_FACET_NAMES: tuple[str, ...] = (
     "runtime",
     "runtime_compat",
     "platforms",
+    "image",
     "severity",
     "silencing",
     "identity",
@@ -1018,6 +1089,7 @@ class ScannerOperationalFacets(_Frozen):
     runtime: RuntimeFacet
     runtime_compat: RuntimeCompatFacet
     platforms: PlatformsFacet
+    image: ImageFacet
     severity: SeverityFacet
     silencing: SilencingFacet
     identity: IdentityFacet
@@ -1025,6 +1097,23 @@ class ScannerOperationalFacets(_Frozen):
     exit_codes: ExitCodesFacet
     provenance: ProvenanceFacet
     prerequisites: PrerequisitesFacet
+
+    @model_validator(mode="after")
+    def _support_rows_are_this_scanners(self) -> "ScannerOperationalFacets":
+        """A scanner adds rows of its own scope, with ids under its own name."""
+        prefix = f"scanner.{self.scanner_name}."
+        for row in support_rows_of(self):
+            if row.scope != self.scanner_name:
+                raise ValueError(
+                    f"{self.scanner_name}: support row {row.id} has scope "
+                    f"{row.scope!r}; a scanner adds rows of its own scope only"
+                )
+            if not row.id.startswith(prefix):
+                raise ValueError(
+                    f"{self.scanner_name}: support row id {row.id} does not "
+                    f"start with {prefix}"
+                )
+        return self
 
 
 # --------------------------------------------------------------------------
@@ -1107,3 +1196,271 @@ def serves_asset_kind(scanner_class: type, kind: "AssetKind") -> bool:
     if facets is None:
         return True
     return any(k in FILESYSTEM_SIDE_KINDS for k in facets.targets.kinds)
+
+
+# --------------------------------------------------------------------------
+# The support register, as the scanners declare and imply it
+# --------------------------------------------------------------------------
+#
+# Declared after the sections above it, for the reason section G2 gives: a
+# line-pinned suppression names one line of this module by number.
+
+if TYPE_CHECKING:
+    from automated_security_helper.base.support_register import (
+        Polyfill,
+        Register,
+        SupportRow,
+    )
+
+#: The page section the rows derived from a runtime pin or a shim point at. The
+#: page has no section for each of them.
+_DERIVED_DOCS_ANCHOR = "configurations"
+
+
+def support_rows_of(facets: ScannerOperationalFacets) -> tuple["SupportRow", ...]:
+    """The support-register rows *facets* declares on its platforms facet."""
+    return cast("tuple[SupportRow, ...]", facets.platforms.support)
+
+
+def _check_support_rows(rows: tuple[object, ...]) -> None:
+    """Refuse a ``support`` entry that is not a support-register row.
+
+    The field is typed ``object`` so that loading this module does not load the
+    register, which a command line has no use for until a decision reads it. A
+    row that declares no support rows is checked without loading it.
+    """
+    if not rows:
+        return
+    from automated_security_helper.base.support_register import SupportRow
+
+    for row in rows:
+        if not isinstance(row, SupportRow):
+            raise ValueError(
+                f"a platforms row's support holds SupportRow entries, not {row!r}"
+            )
+
+
+def _cell(name: str, tail: str) -> str:
+    """*name* and *tail* as one matrix cell, or *tail* alone when they do not fit."""
+    from automated_security_helper.base.support_register import CELL_LIMIT
+
+    text = f"{name} {tail}"
+    return text if len(text) <= CELL_LIMIT else tail
+
+
+def _pinned_runtime(name: str, request: str) -> tuple["SupportRow", "Polyfill"]:
+    """The row and stand-in for a scanner whose tool runs on a pinned Python."""
+    from automated_security_helper.base import support_register as sr
+
+    cell = _cell(name, "runs on a pinned Python")
+    polyfill = sr.Polyfill(
+        id=f"{name}-pinned-runtime",
+        name=f"{name} on a pinned Python",
+        kind=sr.PolyfillKind.PINNED_RUNTIME,
+        cell=cell,
+        stands_in_for=(
+            f"The Python that runs ASH, which {name} does not support: the "
+            f"tool is installed on one that satisfies {request}."
+        ),
+        difference=(
+            "A second Python is used for the tool: uv picks it for the pinned "
+            "range, and ASH keeps running on its own."
+        ),
+    )
+    row = sr.SupportRow(
+        id=f"scanner.{name}.pinned-runtime",
+        scope=name,
+        dimension="python",
+        match=sr.Match(),
+        level=sr.SupportLevel.POLYFILLED,
+        behavior=sr.Behavior.CONTINUES,
+        notify=sr.Notify.DECISION,
+        reason=(
+            f"{name} runs on a Python that satisfies {request}, not on the "
+            "Python that runs ASH."
+        ),
+        cell=cell,
+        polyfill=polyfill.id,
+        docs_anchor=_DERIVED_DOCS_ANCHOR,
+    )
+    return row, polyfill
+
+
+def _shim(name: str, compat: RuntimeCompatRow) -> tuple["SupportRow", "Polyfill"]:
+    """The row and stand-in for a scanner whose tool starts with a shim."""
+    from automated_security_helper.base import support_register as sr
+
+    directory = compat.polyfill or ""
+    slug = "-".join(part for part in directory.split("_") if part)
+    cell = _cell(name, "runs with a launch-time shim")
+    polyfill = sr.Polyfill(
+        id=f"{name}-shim-{slug}",
+        name=f"{name} launch-time shim {slug}",
+        kind=sr.PolyfillKind.SHIM,
+        cell=cell,
+        stands_in_for=(
+            f"A behavior of Python {compat.runtime_request} that {name} needs: "
+            f"the {directory} shim supplies it when the tool starts."
+        ),
+        difference=compat.reason,
+    )
+    row = sr.SupportRow(
+        id=f"scanner.{name}.shim.{slug}",
+        scope=name,
+        dimension="python",
+        match=sr.Match(),
+        level=sr.SupportLevel.POLYFILLED,
+        behavior=sr.Behavior.CONTINUES,
+        notify=sr.Notify.DECISION,
+        reason=(
+            f"{name} runs with the {directory} shim on a Python that satisfies "
+            f"{compat.runtime_request}."
+        ),
+        cell=cell,
+        polyfill=polyfill.id,
+        docs_anchor=_DERIVED_DOCS_ANCHOR,
+    )
+    return row, polyfill
+
+
+def scanner_support_register(
+    classes: Iterable[type], *, interpreter: Optional[str] = None
+) -> "Register":
+    """The support register ASH ships, with every row the scanners add to it.
+
+    *classes* are scanner classes. Each one that declares an operational row of
+    its own (:func:`declared_operational_facets`) adds, in this order:
+
+    - the support rows it declares on its platforms facet;
+    - a row and a stand-in for the Python its tool is pinned to, when its PIN
+      rows of :class:`RuntimeCompatFacet` ask for a Python other than the one
+      that runs ASH;
+    - a row and a stand-in for each launch-time shim its POLYFILL rows name,
+      when the shim covers the Python that runs ASH.
+
+    Then, for every scanner whose tool ASH downloads, one row for each platform
+    its ``provisionable`` set leaves out (:func:`support_register.no_build_rows`).
+    Nothing is typed twice: each derived row reads a declaration the scanner
+    already makes, so a change to ``provisionable`` or to a pin moves its rows.
+
+    *interpreter* is the version of the Python that runs ASH, a PEP 440 string.
+    Without it the register is the declaration view: every pin and every shim is
+    a row, whatever ASH runs on. With it a pin's row is there only when the
+    version is outside the pinned range, and a shim's only when it is inside the
+    range the shim covers. The shipped register is not changed; a row declared
+    twice, or one that names a path or a stand-in nobody declared, raises
+    :class:`support_register.SupportRegisterError`.
+    """
+    from automated_security_helper.base import support_register as sr
+    from automated_security_helper.base.plugin_provisioning import tool_versions
+    from automated_security_helper.utils.runtime_compat_ranges import parse_range
+
+    python = RuntimeName.PYTHON.value
+    if interpreter is not None:
+        # The universal range answers for every version; asking it refuses a text
+        # that is no version, with the grammar's own words.
+        parse_range(python, "").contains(interpreter)
+    pins = tool_versions()
+    rows: list["SupportRow"] = []
+    polyfills: list["Polyfill"] = []
+    binaries: list[sr.PinnedBinary] = []
+    declared = [f for f in map(declared_operational_facets, classes) if f is not None]
+    for facets in sorted(declared, key=lambda item: item.scanner_name):
+        name = facets.scanner_name
+        rows.extend(support_rows_of(facets))
+        runtime = facets.runtime
+        if runtime.kind is RuntimeKind.PINNED_BINARY:
+            tool = runtime.tool_versions_key or ""
+            if tool not in pins:
+                raise ValueError(f"{name}: no release of {tool!r} is pinned")
+            binaries.append(
+                sr.PinnedBinary(
+                    scanner=name,
+                    tool=tool,
+                    version=pins[tool],
+                    provisionable=tuple(facets.platforms.provisionable),
+                )
+            )
+        compat = facets.runtime_compat
+        request = compat.pin_request(RuntimeName.PYTHON, None)
+        if request is not None and (
+            interpreter is None
+            or not parse_range(python, request).contains(interpreter)
+        ):
+            row, stand_in = _pinned_runtime(name, request)
+            rows.append(row)
+            polyfills.append(stand_in)
+        for shim in compat.polyfills(None):
+            if shim.runtime is RuntimeName.PYTHON and (
+                interpreter is None
+                or parse_range(python, shim.runtime_request).contains(interpreter)
+            ):
+                row, stand_in = _shim(name, shim)
+                rows.append(row)
+                polyfills.append(stand_in)
+    return sr.REGISTER.extended(
+        rows=[*rows, *sr.no_build_rows(binaries)], polyfills=polyfills
+    )
+
+
+def _nearest_declaring_class(scanner_class: type) -> Optional[type]:
+    """The first class in *scanner_class*'s MRO that declares an operational row."""
+    return next(
+        (
+            klass
+            for klass in scanner_class.__mro__
+            if declared_operational_facets(klass) is not None
+        ),
+        None,
+    )
+
+
+def platform_skip_reason(
+    scanner: object, os_token: Optional[str] = None
+) -> Optional[str]:
+    """Why the support register says *scanner* is skipped on *os_token*, or None.
+
+    The reason of the first row, worst level first, whose behavior is to skip the
+    scanner and whose facts match. The rows are the shipped ones, then those the
+    scanner's own class declares or implies (:func:`scanner_support_register`).
+
+    *scanner* is a scanner instance, a scanner class or a configuration name: an
+    instance is known by its configuration's name, and a class by the name of the
+    nearest operational row in its MRO. *os_token* is ``linux``, ``darwin`` or
+    ``windows``; without it, the operating system the host reader reports, so the
+    answer never depends on the ``platform`` module. A subject with no name
+    raises :class:`ValueError`: an answer of None for the wrong object would read
+    as a scanner that runs everywhere.
+    """
+    from automated_security_helper.base import support_register as sr
+
+    declaring: Optional[type] = None
+    name = ""
+    if isinstance(scanner, str):
+        name = scanner
+    else:
+        subject = scanner if isinstance(scanner, type) else type(scanner)
+        declaring = _nearest_declaring_class(subject)
+        configured = (
+            None
+            if isinstance(scanner, type)
+            else getattr(getattr(scanner, "config", None), "name", None)
+        )
+        facets = declared_operational_facets(declaring) if declaring else None
+        if isinstance(configured, str) and configured:
+            name = configured
+        elif facets is not None:
+            name = facets.scanner_name
+    if not name:
+        raise ValueError(
+            f"cannot tell which scanner {scanner!r} is: give its configuration "
+            "name, its class or an instance whose config has a name"
+        )
+    if os_token is None:
+        from automated_security_helper.utils import host_facts
+
+        os_token = host_facts.read_host_facts().os
+    register = (
+        sr.REGISTER if declaring is None else scanner_support_register([declaring])
+    )
+    return register.refusal(name, os_token)

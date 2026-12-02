@@ -33,7 +33,6 @@ import copy
 import json
 import logging
 import os
-import platform
 import shutil
 import subprocess  # nosec B404 - runs this interpreter with fixed arguments in a probe
 import sys
@@ -73,6 +72,7 @@ from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scan
     convert_guarddog_scan_result,
     manifest_line_for,
 )
+from tests.utils.planted_host import plant_reader
 
 PluginContext.model_rebuild()
 
@@ -482,19 +482,6 @@ def _no_real_version_probe(monkeypatch):
     )
 
 
-class _HostPlatform:
-    """The ``platform`` module as GuardDog's scanner sees it, with ``system`` pinned."""
-
-    def __init__(self, system: str) -> None:
-        self._system = system
-
-    def system(self) -> str:
-        return self._system
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(platform, name)
-
-
 @pytest.fixture(autouse=True)
 def _a_supported_host(monkeypatch):
     """Run these tests as on Linux, whatever the host.
@@ -502,12 +489,10 @@ def _a_supported_host(monkeypatch):
     GuardDog cannot be installed on Windows, so the scanner reports SKIPPED there
     (test_windows_is_an_unsupported_platform_with_no_install_command covers that).
     Every other test exercises the scan itself, with GuardDog replaced by its
-    captured output, so it pins only the scanner module's view of the OS, not the
-    process-wide ``platform`` module the rest of ASH reads.
+    captured output, so it pins only the host the scanner's platform question reads,
+    not the process-wide ``platform`` module the rest of ASH reads.
     """
-    import automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner as module
-
-    monkeypatch.setattr(module, "platform", _HostPlatform("Linux"))
+    plant_reader(monkeypatch, "linux")
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -1866,17 +1851,15 @@ def test_windows_is_an_unsupported_platform_with_no_install_command(
     tmp_path, monkeypatch
 ):
     """nono-py, a GuardDog 3.2.0 dependency, has no Windows build (seen failing in CI)."""
-    import automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner as module
-
     repo = tmp_path / "src"
     repo.mkdir()
     scanner = _scanner(repo, tmp_path)
     assert scanner.get_installation_commands("windows", "amd64") == []
     assert scanner.get_installation_commands("linux", "amd64") != []
-    monkeypatch.setattr(module.platform, "system", lambda: "Windows")
+    plant_reader(monkeypatch, "windows")
     assert "nono-py" in scanner.unsupported_platform_reason()
     assert scanner.validate_plugin_dependencies() is False
-    monkeypatch.setattr(module.platform, "system", lambda: "Linux")
+    plant_reader(monkeypatch, "linux")
     assert scanner.unsupported_platform_reason() is None
 
 

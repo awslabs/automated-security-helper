@@ -397,6 +397,32 @@ def test_scalar_args_and_env_values_are_stringified():
     assert entry.env == {"N": "2", "B": "false"}
 
 
+def test_a_declared_working_directory_is_read_as_written():
+    entry = parse_mcp_config_text(
+        '{"mcpServers": {"a": {"command": "c", "cwd": "tools/server"}}}', ".mcp.json"
+    )[0]
+    assert entry.cwd == "tools/server"
+    toml = parse_mcp_config_text(
+        '[mcp_servers.a]\ncommand = "c"\ncwd = "tools/server"\n', ".codex/config.toml"
+    )[0]
+    assert toml.cwd == "tools/server"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        '"command": "c"',
+        '"command": "c", "cwd": 5',
+        '"command": "c", "cwd": ""',
+        '"command": "c", "cwd": ["x"]',
+    ],
+)
+def test_no_working_directory_or_a_wrongly_typed_one_reads_as_none(fields):
+    text = '{"mcpServers": {"a": {%s}}}' % fields
+    entry = parse_mcp_config_text(text, ".mcp.json")[0]
+    assert entry.cwd is None
+
+
 def test_server_names_with_slashes_get_escaped_pointers():
     entry = parse_mcp_config_text(
         '{"mcpServers": {"a/b": {"command": "c"}}}', ".mcp.json"
