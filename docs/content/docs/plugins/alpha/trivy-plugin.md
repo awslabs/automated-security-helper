@@ -125,13 +125,7 @@ trivy's Terraform misconfiguration checks download the source of every `module` 
 
 With `fetch_terraform_modules` on, trivy downloads the module sources without the operator's credentials. Both of its runs for a target (the scan and, when it reports Terraform misconfigurations, a second run that names their resources) start with a minimal environment: ASH's `PATH`, locale, temporary directories, CA bundles, proxy settings and the operator's `TRIVY_` settings, with a new, empty home directory that ASH creates outside the scanned tree for each run. A setting whose name marks a credential, or whose value is a URL with a user name or password in it, is left out. The git that trivy starts for a `git::` source reads no system or global configuration, runs no credential helper or askpass program, does not prompt, and starts ssh with no agent, key or configuration. The AWS SDK does not ask the instance metadata service for credentials, so an `s3::` source gets none from the environment, a shared credentials file or the instance's role. A host whose metadata server answers any process, such as a Google Compute Engine instance, can still hand a `gcs::` source its own service account: ASH's environment cannot turn that off. Under a [scanner sandbox](../../scanner-sandbox.md) the same settings reach trivy, and its home directory is the sandbox's own. A module that needs credentials is not fetched: trivy logs that it failed to load and goes on without it. ASH also passes `trivy --tf-exclude-downloaded-modules`, which marks every result whose module source is not a local path as ignored, and trivy's report keeps failures only, so misconfigurations found inside downloaded modules are not reported. The flag does not stop the downloads.
 
-`fetch_terraform_modules` is used only when the operator sets it, with `--config-overrides` or in a config file outside every git checkout and the scanned directory. Set by a config inside one, or by an MCP client, it is ignored with a warning. For example, with `ash_trivy_plugins` in `ash_plugin_modules`:
-
-<!-- doctest: illustrative reason="runs a scan that needs trivy installed on the host" -->
-```bash
-ash --scanners trivy-repo \
-  --config-overrides 'scanners.trivy-repo.options.fetch_terraform_modules=true'
-```
+`fetch_terraform_modules` is used only when the operator sets it, with `--config-overrides` or in a config file outside every git checkout and the scanned directory. Set by a config inside one, or by an MCP client, it is ignored with a warning. For example, with `ash_trivy_plugins` in `ash_plugin_modules`, `ash --scanners trivy-repo --config-overrides 'scanners.trivy-repo.options.fetch_terraform_modules=true'` turns it on for one run.
 
 ### Scanner Types
 
