@@ -26,7 +26,7 @@
           "symbol": "_run_declared_install_command"
         }
       ],
-      "sha256": "2ec99a636010e44fc7c44f44de1374be23a200dc5a59e97e7c99eadf4c54aacf"
+      "sha256": "d254da405b0424150bdd8d8451f11fb09f0898aaaba8af79739fee57dd74fcd1"
     },
     "automated_security_helper/cli/mcp/__init__.py": {
       "created": "2026-11-25T17:03:33Z",
@@ -97,6 +97,16 @@
         }
       ],
       "sha256": "cfa0566279c5f1d5691c35e00dc2fab74175d4f968ae53ece73534d0f3a39064"
+    },
+    "automated_security_helper/utils/install_providers.py": {
+      "created": "2026-11-30T19:40:25Z",
+      "scopes": [
+        {
+          "rule_id": "threat-process-download-exec",
+          "symbol": "_is_own_interpreter_pip_install"
+        }
+      ],
+      "sha256": "70e4ef70ad225d6dfb957e520d1590b1ad2cae77f0097aa6cd319da76a637b86"
     },
     "automated_security_helper/utils/package_manager_child.py": {
       "created": "2026-11-25T17:03:13Z",

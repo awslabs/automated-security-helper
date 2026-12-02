@@ -156,6 +156,10 @@ PACKAGE_IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+\-]*")
 #: A sha256 pin must be exactly 64 lowercase hex digits (after lowercasing).
 SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
+#: How uv.lock spells a digest: this prefix, then the hex. The harvest manifest spells
+#: the sdist's digest the same way (``HarvestManifest.to_json``).
+SHA256_PREFIX = "sha256:"
+
 
 @dataclass(frozen=True)
 class FlaggedPackage:
@@ -197,13 +201,21 @@ class HarvestManifest:
     lockfiles: List[str] = field(default_factory=list)
 
     def to_json(self) -> str:
+        """The manifest as written beside the lockfiles.
+
+        The digest is spelled as uv.lock spells it, ``sha256:<hex>``, not as bare hex.
+        detect-secrets' hex detector reads a quoted string made entirely of hex
+        digits, so the bare spelling made every manifest a finding of a scan of this
+        repository. ``harvest_manifests_under`` strips the prefix on reading, so the
+        field stays bare hex in memory.
+        """
         return json.dumps(
             {
                 "package": self.package,
                 "version": self.version,
                 "parent_purl": self.parent_purl,
                 "sdist_url": self.sdist_url,
-                "sdist_sha256": self.sdist_sha256,
+                "sdist_sha256": f"{SHA256_PREFIX}{self.sdist_sha256}",
                 "lockfiles": self.lockfiles,
             },
             indent=2,
@@ -297,8 +309,8 @@ def flagged_packages_in_uv_lock(
             size_value = sdist.get("size")
             if isinstance(url_value, str) and url_value:
                 sdist_url = url_value
-            if isinstance(hash_value, str) and hash_value.startswith("sha256:"):
-                candidate = hash_value[len("sha256:") :].lower()
+            if isinstance(hash_value, str) and hash_value.startswith(SHA256_PREFIX):
+                candidate = hash_value[len(SHA256_PREFIX) :].lower()
                 if SHA256_HEX_RE.fullmatch(candidate):
                     sdist_sha256 = candidate
                 else:
@@ -415,7 +427,9 @@ def harvest_manifests_under(target: Path) -> Dict[Tuple[str, str], HarvestManife
     layout the harvester writes, so an unrelated file of the same name elsewhere
     in the converted target is not read. A manifest that cannot be read or is
     not the recorded shape is skipped with a debug line: provenance stamping is
-    an enrichment and never fails a scan.
+    an enrichment and never fails a scan. The digest is read without its
+    ``sha256:`` prefix, so a manifest an older version wrote, with the bare hex,
+    reads the same and every consumer sees bare hex.
     """
     manifests: Dict[Tuple[str, str], HarvestManifest] = {}
     root = Path(target)
@@ -431,7 +445,7 @@ def harvest_manifests_under(target: Path) -> Dict[Tuple[str, str], HarvestManife
                 version=record["version"],
                 parent_purl=record["parent_purl"],
                 sdist_url=record["sdist_url"],
-                sdist_sha256=record["sdist_sha256"],
+                sdist_sha256=record["sdist_sha256"].removeprefix(SHA256_PREFIX),
                 lockfiles=list(record.get("lockfiles", [])),
             )
         except Exception as error:

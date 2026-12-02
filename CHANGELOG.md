@@ -48,6 +48,20 @@
 
 ### Behavior changes
 
+- **`ash dependencies install --providers` no longer lets another provider stand in
+  for a command it does not carry.** A plugin's own shell or download command runs
+  only under `custom`, a pinned download ASH built only under `release-download`, and a
+  command ASH does not parse only under the provider that declared it: every other
+  listed provider is skipped for them with its reason, and none rebuilds one from the
+  name of its tool. Before, Homebrew, nix, apt and the other package managers installed
+  their own package of the tool in their place and the run exited 0. A run that lists
+  only providers that skip a command now exits 1; list `release-download` for a pinned
+  download, `custom` for a plugin's own command, or the declaring provider for a
+  command ASH does not parse. nix installs a tool only into the Nix store, so it skips
+  a pinned download with a reason that names `--mode nix`, which scans with the flake's
+  build, and `release-download`. The command a plugin declares when it cannot install
+  its tool runs as declared under whichever provider is listed first and fails the run
+  with the reason it gives.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run
@@ -1191,6 +1205,20 @@
 
 ### Fixes
 
+- **`ash dependencies install` also asks by device and inode whether a path is inside
+  the scanned tree.** A `--virtualenv-path` or `--binary-path` that the check finds
+  inside the scanned source tree is refused unless `ASH_ALLOW_IN_TREE_TOOLS` admits it.
+  Besides comparing real paths as text, the check now asks whether the tree is the
+  path's real path or one of its parents by device and inode, as a scan does. So, where
+  the filesystem reports inode numbers, a path that names the tree in another letter
+  case on a case-insensitive volume, or through a bind mount of the tree or of a
+  directory above it, is refused; where it reports none, the real path alone decides. A
+  path that does not exist yet is judged by its nearest parent that does. A path
+  through either of two mounts at a place outside the tree still reads as outside, for
+  this check as for a scan: a mount of a directory below the tree, such as a bind mount
+  of one of its subdirectories, and a mount of the tree, or of a directory above it,
+  that reports its own device number, such as a network or FUSE mount.
+
 - **Four failure paths no longer raise while they log an error whose message cannot
   be rendered.** Recording a scan in the history, removing the restore marker after a
   set aside failed, removing what a stopped discard left, and moving staged results
@@ -1487,6 +1515,10 @@
   written. They still warn about an absolute path under the scan root, one that names
   something in it, one with a `.` or `..` component, and `/`, and the warning now says
   the path matches nothing in the scan root.
+- `ash dependencies install --providers release-download` installs cfn-guard's rules
+  bundle, which it had replaced with the cfn-guard binary's download (then skipped
+  as already present), and an opengrep version that ASH cannot verify fails the
+  install instead of being replaced by the pinned one.
 - When the semgrep on PATH does not satisfy the scanner's version constraint, the reason
   ASH records no longer suggests installing uv where that does not help. In offline mode
   it says ASH installs nothing and gives the `uv tool install` command to run before

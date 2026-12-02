@@ -21,7 +21,14 @@ import pytest
 
 from automated_security_helper.utils import install_providers as ip
 from automated_security_helper.utils.download_utils import (
+    _PINNED_TOOL_INSTALL_SCRIPT,
     create_pinned_tool_install_command,
+    create_url_download_command,
+    pinned_command_without_system_tools,
+    refusing_install_command,
+)
+from automated_security_helper.utils.rules_bundles import (
+    create_rules_bundle_install_command,
 )
 from tests.utils.stand_ins import write_stand_in
 
@@ -461,6 +468,729 @@ def test_the_release_download_provider_serves_a_downloadable_tool_from_a_uv_decl
     assert route.commands[0][0] == sys.executable
     assert route.commands[0][1] == "-c"
     assert route.commands[0][3] == "opengrep"
+
+
+#: cfn-guard's rules-bundle install, as ``rules_bundles`` builds it.
+_RULES_BUNDLE_ARGV = list(
+    create_rules_bundle_install_command("aws-guard-rules-registry").args
+)
+
+
+def test_the_rules_bundle_install_is_recognized_as_a_release_download():
+    """cfn-guard's rules-bundle install is a pinned release download of its own.
+
+    Recognized by its exact script, it belongs to release-download, which runs it
+    as declared, the way it runs the pinned binary download beside it.
+    """
+    request = ip.classify_install_command(_RULES_BUNDLE_ARGV, False, "cfn-guard")
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert request.native_provider == "release-download", request
+    assert request.tool == "cfn-guard", request
+
+
+@pytest.mark.parametrize(
+    "argv, shell",
+    [
+        (_RULES_BUNDLE_ARGV, True),
+        ([*_RULES_BUNDLE_ARGV, "more"], False),
+        (["/not/the/interpreter", *_RULES_BUNDLE_ARGV[1:]], False),
+        ([_RULES_BUNDLE_ARGV[0], "-u", *_RULES_BUNDLE_ARGV[2:]], False),
+        (
+            [
+                *_RULES_BUNDLE_ARGV[:2],
+                _RULES_BUNDLE_ARGV[2] + "; print()",
+                _RULES_BUNDLE_ARGV[3],
+            ],
+            False,
+        ),
+    ],
+    ids=[
+        "shell",
+        "extra-argument",
+        "other-interpreter",
+        "other-flag",
+        "longer-script",
+    ],
+)
+def test_a_command_that_only_resembles_the_rules_bundle_install_stays_custom(
+    argv, shell
+):
+    """Recognition checks every part of the command's shape.
+
+    The shell flag, length, interpreter, flag and script must all match.
+    """
+    request = ip.classify_install_command(argv, shell, "cfn-guard")
+
+    assert request.kind == ip.CommandKind.CUSTOM, request
+
+
+@pytest.mark.parametrize(
+    "argv, shell",
+    [
+        (list(refusing_install_command("why").args), True),
+        ([*refusing_install_command("why").args, "more"], False),
+        (["/not/the/interpreter", *refusing_install_command("why").args[1:]], False),
+        ([sys.executable, "-u", *refusing_install_command("why").args[2:]], False),
+        (
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.exit(sys.argv[1]); print()",
+                "why",
+            ],
+            False,
+        ),
+    ],
+    ids=[
+        "shell",
+        "extra-argument",
+        "other-interpreter",
+        "other-flag",
+        "longer-script",
+    ],
+)
+def test_release_download_refuses_a_command_that_only_resembles_the_refusal(
+    argv, shell
+):
+    """Only the exact refusal runs as declared under release-download.
+
+    The command a plugin declares when it cannot install its tool installs
+    nothing, so release-download runs it as declared. A custom command that
+    differs from it in its shell flag, length, interpreter, flag or script is the
+    plugin's own, which only custom runs: release-download refuses it, naming custom.
+    """
+    request = ip.classify_install_command(argv, shell, "grype")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["release-download"], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused), refused
+    assert refused.tried == (
+        (
+            "release-download",
+            (
+                "release-download does not support custom install commands (the "
+                "declared command is the plugin's own, not a pinned release download; "
+                "list custom to run it as declared)"
+            ),
+        ),
+    )
+
+
+def _with_nix_on_path(monkeypatch):
+    """nix resolves, and the flake it would realize is a fixed one.
+
+    The nix provider looks nix up and reads the flake reference when it builds a
+    command, so a route to nix is built the same whatever this host has installed.
+    A provider builds argv lists and starts nothing.
+    """
+    from automated_security_helper.utils import subprocess_utils
+
+    monkeypatch.setattr(
+        subprocess_utils,
+        "find_executable",
+        lambda c: "/nix/bin/nix" if c == "nix" else None,
+    )
+    monkeypatch.setenv("ASH_NIX_FLAKE_REF", "github:example/flake")
+
+
+#: What release-download says of a command that is a plugin's own.
+_CUSTOM_REFUSED_BY_RELEASE_DOWNLOAD = (
+    "release-download does not support custom install commands (the declared "
+    "command is the plugin's own, not a pinned release download; list custom to "
+    "run it as declared)"
+)
+
+#: The two providers that run a command as declared: ``custom`` a plugin's own
+#: command and ``release-download`` the pinned downloads ASH builds. Every other
+#: provider only rebuilds a command from the name of its tool, except that ``uv`` also
+#: runs a ``uv`` command ASH does not parse as declared (``_UNPARSED_UV_ARGV``).
+_OWNERS = ("custom", "release-download")
+_REBUILDERS = [name for name in ip.KNOWN_PROVIDERS if name not in _OWNERS]
+_NOT_CUSTOM = [name for name in ip.KNOWN_PROVIDERS if name != "custom"]
+_NOT_RELEASE_DOWNLOAD = [
+    name for name in ip.KNOWN_PROVIDERS if name != "release-download"
+]
+_EVERY_PROVIDER = list(ip.KNOWN_PROVIDERS)
+
+
+@pytest.mark.parametrize("provider", _REBUILDERS)
+def test_the_refusing_command_runs_as_declared_whichever_provider_is_listed(
+    monkeypatch, provider
+):
+    """The command that only refuses is never rebuilt from the name of its tool.
+
+    A plugin that cannot install its tool declares a command that writes why and exits
+    1. Listed first, a package manager or nix rebuilt it from the tool's facet row as
+    an install of the tool: the run read as installed and exited 0, and the reason the
+    plugin gave was never shown. The route is the first listed provider and the
+    command as declared, made before any builder runs, and it is not the one
+    realization nix does for a run.
+    """
+    _with_nix_on_path(monkeypatch)
+    declared = list(refusing_install_command("why").args)
+    request = ip.classify_install_command(declared, False, "grype")
+
+    route = ip.route_install(
+        request, ip.EnvOptions(), providers=[provider], context=EXPLICIT
+    )
+
+    assert isinstance(route, ip.Route), route
+    assert route.provider == provider, route
+    assert _argvs(route) == [declared], _argvs(route)
+    assert route.run_once_key is None, route
+
+
+@pytest.mark.parametrize("provider", _OWNERS)
+def test_custom_and_release_download_run_the_refusal_as_declared(provider):
+    """Custom and release-download run the refusal as declared, each as itself."""
+    declared = list(refusing_install_command("why").args)
+    request = ip.classify_install_command(declared, False, "grype")
+
+    route = ip.route_install(
+        request, ip.EnvOptions(), providers=[provider], context=EXPLICIT
+    )
+
+    assert isinstance(route, ip.Route), route
+    assert _argvs(route) == [declared], _argvs(route)
+
+
+@pytest.mark.parametrize("provider", _NOT_CUSTOM)
+def test_no_provider_but_custom_serves_a_plugins_own_command(monkeypatch, provider):
+    """A plugin's own command runs only as declared, and only custom runs it.
+
+    A command that is neither a package nor one of ASH's downloads is the plugin's
+    own. Rebuilt from the name of its tool by another provider it was one more
+    install of the tool, and the command it stood for never ran. Every provider but
+    custom is skipped for it, without being asked to build it, and says to list
+    custom.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(["./get-checkov.sh"], False, "checkov")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=[provider], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == provider
+    expected = f"{provider} does not support custom install commands ("
+    assert reason.startswith(expected), reason
+    assert reason.endswith("list custom to run it as declared)"), reason
+
+
+def test_custom_runs_a_plugins_own_command_as_declared():
+    """The one provider that serves a plugin's own command serves it unchanged."""
+    declared = ["./get-checkov.sh"]
+    request = ip.classify_install_command(declared, False, "checkov")
+
+    route = ip.route_install(
+        request, ip.EnvOptions(), providers=["custom"], context=EXPLICIT
+    )
+
+    assert isinstance(route, ip.Route), route
+    assert route.provider == "custom"
+    assert _argvs(route) == [declared], _argvs(route)
+
+
+@pytest.mark.parametrize("provider", _NOT_RELEASE_DOWNLOAD)
+def test_no_provider_but_release_download_serves_a_pinned_release_download(
+    monkeypatch, provider
+):
+    """A pinned download ASH built runs only as declared, by release-download.
+
+    It is not a package: a package manager or nix that carries the tool does not
+    carry the download. Rebuilt from the name of its tool by another provider it was
+    an install of something else under the same name. Every provider but
+    release-download is skipped for it, without being asked to build it, and says to
+    list release-download.
+    """
+    _with_nix_on_path(monkeypatch)
+    pinned = list(
+        create_pinned_tool_install_command("grype", "linux", "amd64", "/b").args
+    )
+    request = ip.classify_install_command(pinned, False, "grype")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=[provider], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == provider
+    assert "list release-download" in reason, reason
+
+
+def test_nix_does_not_rebuild_the_rules_bundle(monkeypatch):
+    """cfn-guard's rules bundle is not the tool, and nix does not carry it.
+
+    Under custom and nix the bundle was refused by custom and then rebuilt by nix into
+    the same ``nix develop`` its tool's binary maps to, counted once for the run: the
+    bundle was never installed and the run exited 0. It is refused, and the reason
+    from nix names the provider that runs it.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(_RULES_BUNDLE_ARGV, False, "cfn-guard")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["custom", "nix"], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused), refused
+    assert [name for name, _ in refused.tried] == ["custom", "nix"]
+    reasons = dict(refused.tried)
+    assert "list release-download" in reasons["nix"], reasons
+
+
+def _pinned_download(tool):
+    """ASH's pinned download of ``tool``'s binary for linux/amd64, as an argv."""
+    return list(create_pinned_tool_install_command(tool, "linux", "amd64", "/b").args)
+
+
+#: opengrep's pinned download, and the download retold for
+#: ``--no-inherit-system-tools``: the two commands its scanner can declare for it.
+#: opengrep has a nix row, and the flake pins the same release assets, but nix installs
+#: into the Nix store, which this install's own lookup never reads.
+_OPENGREP_PINNED_ARGV = _pinned_download("opengrep")
+_OPENGREP_PINNED_DOWNLOADS = [
+    _OPENGREP_PINNED_ARGV,
+    pinned_command_without_system_tools(_OPENGREP_PINNED_ARGV),
+]
+_OPENGREP_PINNED_IDS = ["pinned", "pinned-without-system-tools"]
+
+
+@pytest.mark.parametrize("argv", _OPENGREP_PINNED_DOWNLOADS, ids=_OPENGREP_PINNED_IDS)
+def test_nix_refuses_a_pinned_download_and_names_mode_nix(monkeypatch, argv):
+    """nix does not serve a pinned download, and says what to run instead.
+
+    opengrep has a nix row and the flake pins the release assets of ASH's download, but
+    nix puts the tool in the Nix store, which the install's own lookup never reads, so
+    the run would end with opengrep still absent. The flake reference can also be
+    overridden, so what nix builds is not something the route can show. The reason nix
+    gives names ``--mode nix``, which scans with the flake's build, and
+    ``list release-download``, which installs ASH's own copy. The download retold for
+    ``--no-inherit-system-tools`` is refused alike.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(argv, False, "opengrep")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert request.tool == "opengrep", request
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "nix"
+    assert "--mode nix" in reason, reason
+    assert "Nix store" in reason, reason
+    assert "list release-download" in reason, reason
+
+
+@pytest.mark.parametrize("argv", _OPENGREP_PINNED_DOWNLOADS, ids=_OPENGREP_PINNED_IDS)
+def test_nix_then_release_download_gives_opengreps_pinned_download_to_release_download(
+    monkeypatch, argv
+):
+    """release-download serves the download when it is listed after nix.
+
+    nix is skipped with its reason, and release-download runs the command as declared,
+    so ``--providers nix,release-download`` installs ASH's own copy of opengrep. Were
+    the download nix's, the pair would stop at nix and leave opengrep in the Nix store
+    only.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(argv, False, "opengrep")
+
+    route = ip.route_install(
+        request,
+        ip.EnvOptions(),
+        providers=["nix", "release-download"],
+        context=EXPLICIT,
+    )
+
+    assert isinstance(route, ip.Route), route
+    assert route.provider == "release-download", route
+    assert route.commands == (tuple(argv),), route
+    assert route.run_once_key is None, route
+    assert [name for name, _ in route.skipped] == ["nix"], route
+    assert "--mode nix" in dict(route.skipped)["nix"], route
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [_pinned_download("cfn-guard"), _RULES_BUNDLE_ARGV],
+    ids=["the-pinned-binary", "the-rules-bundle"],
+)
+def test_control_nix_still_refuses_cfn_guards_binary_and_rules_bundle(
+    monkeypatch, argv
+):
+    """cfn-guard's two downloads stay release-download's: a control.
+
+    cfn-guard has a nix row, and the flake carries the tool, but nix installs into the
+    Nix store, and the rules bundle is no tool's binary at all. Rebuilt by nix, either
+    was the ``nix develop`` of the whole toolchain, counted as the download the command
+    stood for.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(argv, False, "cfn-guard")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "nix"
+    assert "list release-download" in reason, reason
+
+
+@pytest.mark.parametrize("tool", ["grype", "gitleaks"])
+def test_control_nix_refuses_the_pinned_download_of_other_tools_with_a_nix_row(
+    monkeypatch, tool
+):
+    """nix refuses the pinned download of any tool it has a row for, opengrep or not.
+
+    grype and gitleaks have nix rows, so the flake carries the tools, but their pinned
+    downloads are release-download's, like opengrep's: nix installs into the Nix store,
+    where this install does not look.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(_pinned_download(tool), False, tool)
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "nix"
+    assert "list release-download" in reason, reason
+
+
+def test_control_nix_refuses_opengreps_url_download(monkeypatch):
+    """nix refuses opengrep's download at a configured version too: a control.
+
+    opengrep at a configured version with a digest installs by a download of its own,
+    from a URL: some other release than the one the flake pins. Rebuilt by nix it
+    would be the ``nix develop`` of the pinned toolchain, and the configured version
+    would never be installed.
+    """
+    _with_nix_on_path(monkeypatch)
+    download = create_url_download_command(
+        url="https://example.invalid/opengrep",
+        destination="/b",
+        rename_to="opengrep",
+        expected_sha256="a" * 64,
+    )
+    request = ip.classify_install_command(list(download.args), False, "opengrep")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "nix"
+    assert "list release-download" in reason, reason
+
+
+#: A ``uv tool install`` the parser does not recognize, one with an option beyond
+#: ``--python`` and ``--with``: the plugin's own uv command, kept as it declared it.
+_UNPARSED_UV_ARGV = ["uv", "tool", "install", "--editable", "./checkov"]
+
+
+#: Every provider but uv, the one that declared ``_UNPARSED_UV_ARGV``.
+_NOT_UV = [name for name in ip.KNOWN_PROVIDERS if name != "uv"]
+
+
+@pytest.mark.parametrize("provider", _NOT_UV)
+def test_an_unparsed_uv_command_is_run_only_by_uv(monkeypatch, provider):
+    """A ``uv`` command ASH does not parse runs as declared, by uv alone.
+
+    ASH cannot say which package such a command installs, so no other provider's
+    package of the tool is a stand-in for it: rebuilt from the name of its tool by a
+    package manager or nix it was an install of something else, counted as the install
+    the command stood for. uv runs it as declared, and every other provider says to
+    list uv. The refusal names the capability the plugin's own commands are refused
+    for, running a command as declared: the command is no Python tool install that
+    the other provider lacks the means to make.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(_UNPARSED_UV_ARGV, False, "checkov")
+    assert request.kind == ip.CommandKind.OPAQUE, request
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=[provider], context=EXPLICIT
+    )
+    served = ip.route_install(
+        request, ip.EnvOptions(), providers=["uv"], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == provider
+    assert "list uv" in reason, reason
+    expected = f"{provider} does not support {ip.Capability.CUSTOM_COMMANDS.value} ("
+    assert reason.startswith(expected), reason
+    assert ip.Capability.PYTHON_TOOL_INSTALLS.value not in reason, reason
+    assert isinstance(served, ip.Route), served
+    assert served.provider == "uv", served
+    assert served.commands == (tuple(_UNPARSED_UV_ARGV),), served
+
+
+def test_an_unparsed_command_runs_only_under_the_provider_that_declared_it():
+    """The provider that runs a command ASH does not parse is the one that declared it.
+
+    The classifier leaves only a ``uv tool install`` unparsed, but the rule does not
+    name uv: an unparsed command declared for pipx is run as declared by pipx, and
+    every other provider, uv included, says to list pipx. The request is built here
+    because the classifier makes no unparsed command for any provider but uv.
+    """
+    declared = ("pipx", "install", "--editable", "./checkov")
+    request = ip.InstallRequest(
+        ip.CommandKind.OPAQUE,
+        declared,
+        "pipx",
+        tool="checkov",
+    )
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["uv"], context=EXPLICIT
+    )
+    served = ip.route_install(
+        request, ip.EnvOptions(), providers=["pipx"], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "uv"
+    assert "list pipx" in reason, reason
+    assert isinstance(served, ip.Route), served
+    assert served.provider == "pipx", served
+    assert served.commands == (declared,), served
+
+
+#: Every provider with uv last, so a route to uv passes over all the others first.
+_UV_LAST = [*_NOT_UV, "uv"]
+
+
+@pytest.mark.parametrize(
+    "argv, owners, providers",
+    [
+        (["./get-checkov.sh"], ("custom",), _EVERY_PROVIDER),
+        (_RULES_BUNDLE_ARGV, ("release-download",), _EVERY_PROVIDER),
+        (list(refusing_install_command("why").args), (), _EVERY_PROVIDER),
+        (_UNPARSED_UV_ARGV, ("uv",), _UV_LAST),
+    ],
+    ids=[
+        "a-plugins-own-command",
+        "the-rules-bundle",
+        "the-refusal",
+        "an-unparsed-uv-command",
+    ],
+)
+def test_route_install_asks_no_builder_for_a_command_it_may_not_serve(
+    monkeypatch, argv, owners, providers
+):
+    """The rule is kept once, above the providers, and no builder carries a copy.
+
+    Every builder but the owners' is made to fail when it is asked to build the
+    command, and every provider is listed, so each one before the owner is passed
+    over by the route and never reaches its builder. The unparsed uv command lists uv
+    last, so every other provider is passed over before the route reaches uv's. The
+    refusal has no owner: it is served before any builder runs.
+    """
+    _with_nix_on_path(monkeypatch)
+
+    def not_asked(*_args, **_kwargs):
+        raise AssertionError("a builder was asked for a command it may not serve")
+
+    for name, provider in ip.INSTALL_PROVIDERS.items():
+        if name not in owners:
+            monkeypatch.setattr(provider, "build", not_asked)
+    request = ip.classify_install_command(argv, False, "grype")
+
+    route = ip.route_install(
+        request, ip.EnvOptions(), providers=providers, context=EXPLICIT
+    )
+
+    assert isinstance(route, ip.Route), route
+    assert route.provider == (owners[0] if owners else providers[0]), route
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [
+            sys.executable,
+            "-c",
+            _PINNED_TOOL_INSTALL_SCRIPT + "; print()",
+            "x",
+            "y",
+            "z",
+            "d",
+        ],
+        [
+            sys.executable,
+            "-c",
+            "print('automated_security_helper.utils.download_utils import install_x')",
+        ],
+    ],
+    ids=["a-longer-pinned-script", "the-marker-inside-a-string-literal"],
+)
+def test_a_script_that_only_contains_the_download_marker_stays_custom(argv):
+    """A download is recognized by its whole script, not by a fragment of it.
+
+    A ``-c`` script that merely contains the text the downloader's commands share is
+    a plugin's own command: it was classed as a release download and run as declared
+    by release-download, in the place of the check that decides which commands that
+    provider runs.
+    """
+    request = ip.classify_install_command(argv, False, "grype")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["release-download"], context=EXPLICIT
+    )
+
+    expected = (("release-download", _CUSTOM_REFUSED_BY_RELEASE_DOWNLOAD),)
+    assert request.kind == ip.CommandKind.CUSTOM, request
+    assert request.native_provider == "custom", request
+    assert isinstance(refused, ip.Refused), refused
+    assert refused.tried == expected, refused
+
+
+def test_the_url_download_command_is_a_release_download(tmp_path):
+    """The command an opengrep version with a digest installs by is ASH's own download.
+
+    Recognized by its own script, it runs as declared under release-download, as it
+    did before the match was exact.
+    """
+    download = create_url_download_command(
+        url="https://example.invalid/opengrep",
+        destination=str(tmp_path / "bin"),
+        rename_to="opengrep",
+        expected_sha256="a" * 64,
+    )
+    argv = list(download.args)
+
+    request = ip.classify_install_command(argv, False, "opengrep")
+    route = ip.route_install(
+        request, ip.EnvOptions(), providers=["release-download"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert request.native_provider == "release-download", request
+    assert request.tool == "opengrep", request
+    assert isinstance(route, ip.Route), route
+    assert _argvs(route) == [argv], _argvs(route)
+
+
+def test_the_pinned_download_scripts_are_release_downloads_of_their_tool():
+    """Both pinned scripts, the one the no-inherit rewrite swaps in too, name the tool.
+
+    The tool is the command's fourth element, whatever the tool key the plugin gave.
+    """
+    pinned = list(
+        create_pinned_tool_install_command("grype", "linux", "amd64", "/b").args
+    )
+    rewritten = pinned_command_without_system_tools(pinned)
+    assert rewritten != pinned, "the rewrite must change the script"
+
+    for argv in (pinned, rewritten):
+        request = ip.classify_install_command(argv, False, None)
+
+        assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+        assert request.native_provider == "release-download", request
+        assert request.tool == "grype", request
+
+
+def test_the_refusal_is_its_own_kind():
+    """The command that only refuses is recognized by its exact shape, as a kind.
+
+    It is not a custom command: a plugin's own command is the custom provider's to
+    run, and the refusal is nobody's to rebuild.
+    """
+    declared = list(refusing_install_command("why").args)
+
+    request = ip.classify_install_command(declared, False, "grype")
+
+    assert request.kind.value == "refusal", request
+    assert request.native_provider == "custom", request
+    assert request.tool == "grype", request
+    assert request.argv == tuple(declared), request
+
+
+@pytest.mark.parametrize(
+    "argv, shell",
+    [
+        (list(refusing_install_command("why").args), True),
+        ([*refusing_install_command("why").args, "more"], False),
+        (["/not/the/interpreter", *refusing_install_command("why").args[1:]], False),
+        ([sys.executable, "-u", *refusing_install_command("why").args[2:]], False),
+        (
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.exit(sys.argv[1]); print()",
+                "why",
+            ],
+            False,
+        ),
+    ],
+    ids=[
+        "shell",
+        "extra-argument",
+        "other-interpreter",
+        "other-flag",
+        "longer-script",
+    ],
+)
+def test_a_command_that_only_resembles_the_refusal_stays_custom(argv, shell):
+    """Recognition checks every part of the refusal's shape.
+
+    The shell flag, length, interpreter, flag and script must all match.
+    """
+    request = ip.classify_install_command(argv, shell, "grype")
+
+    assert request.kind == ip.CommandKind.CUSTOM, request
+
+
+def test_the_pip_install_shape_is_a_named_helper_and_the_class_is_unchanged():
+    """The comparison that classes a pip install into ASH's own interpreter has a name.
+
+    The classifier held it inline, on a line a scan's suppression had to pin by
+    number. It is a helper of its own, a comparison that downloads and runs nothing,
+    so a suppression can name the definition.
+    """
+    helper = getattr(ip, "_is_own_interpreter_pip_install", None)
+    assert helper is not None, "the pip shape is compared inline in the classifier"
+    assert helper([sys.executable, "-m", "pip", "install", "a"]) is True
+    assert helper((sys.executable, "-m", "pip", "install")) is True
+    for other in (
+        [sys.executable, "-m", "pip", "download", "a"],
+        [sys.executable, "-m", "pipx", "install", "a"],
+        ["/not/the/interpreter", "-m", "pip", "install", "a"],
+        [sys.executable, "-c", "pip", "install", "a"],
+        [sys.executable, "-m", "pip"],
+        [],
+    ):
+        assert helper(other) is False, other
+
+    request = ip.classify_install_command(
+        [sys.executable, "-m", "pip", "install", "a"], False, None
+    )
+
+    assert request.kind == ip.CommandKind.PYTHON_ENV, request
+    assert request.native_provider == "pip", request
+    assert request.requirements == ("a",), request
+    assert request.target_python == sys.executable, request
 
 
 def test_pip_installs_into_the_named_venv_and_refuses_an_interpreter_request_without_one():

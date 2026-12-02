@@ -10,9 +10,10 @@ equivalent when the operator asks for it with ``--providers``:
 
 - ``uv`` and ``pipx`` install Python tools into per-tool environments, ``pip`` installs
   into one interpreter, ``release-download`` is the pinned-release downloader
-  (``utils/download_utils``), ``nix`` realizes the repository flake's pinned
-  toolchain, and ``apt``, ``dnf``, ``yum``, ``zypper``, ``apk``, ``brew``, ``npm``,
-  ``pnpm``, ``conda``, ``choco`` and ``gem`` are one generic system-package shape
+  (``utils/download_utils``, and ``utils/rules_bundles`` for a pinned rules bundle),
+  ``nix`` realizes the repository flake's pinned toolchain, and ``apt``, ``dnf``,
+  ``yum``, ``zypper``, ``apk``, ``brew``, ``npm``, ``pnpm``,
+  ``conda``, ``choco`` and ``gem`` are one generic system-package shape
   (:class:`PackageManagerProvider`) parameterized by the manager: nothing is special
   cased per manager. ``go`` and ``cargo`` are declared stubs that refuse with "not
   implemented" so the value set says what is planned. ``custom`` is the pseudo-provider
@@ -32,6 +33,23 @@ reason, and when none can the run refuses naming every provider tried. Without t
 flag every provider is permitted and the order is the command's own declared provider
 first, then ``uv``, then the facet's preference, so an untouched run builds exactly the
 commands the plugins declared.
+
+Three kinds of command are never rebuilt from the name of their tool, because none is
+an install of that tool. A plugin's own command (``CommandKind.CUSTOM``) is run as
+declared by ``custom`` and by no other provider, a pinned release download ASH built
+(``CommandKind.RELEASE_DOWNLOAD``, a tool's binary or a rules bundle) by
+``release-download``, and a command this parser does not understand
+(``CommandKind.OPAQUE``: a ``uv tool install`` it cannot parse) by the provider that
+declared it. A package manager or nix that carries the tool does not carry the command,
+and a rebuild by one of them is an install of something else under the same name,
+counted as the install the command stood for. nix is no exception for a pinned
+download: it installs a tool only into the Nix store, where this install does not look
+for it, so nix is skipped with a reason that names ``--mode nix``, which scans with the
+flake's build, and ``release-download``, which installs ASH's own copy.
+:func:`route_install` keeps that rule once, above the providers, and skips every other
+provider for such a command without asking its builder. The command a plugin declares
+when it cannot install its tool (``CommandKind.REFUSAL``) installs nothing, so the
+first provider listed serves it as declared and the run fails with the plugin's reason.
 """
 
 from __future__ import annotations
@@ -77,6 +95,9 @@ class CommandKind(str, enum.Enum):
     NATIVE_PACKAGE = "native package"
     OPAQUE = "opaque"
     CUSTOM = "custom"
+    #: What a plugin declares when it cannot install its tool: a command that installs
+    #: nothing, writes why and exits 1 (``download_utils.refusing_install_command``).
+    REFUSAL = "refusal"
 
 
 @dataclass(frozen=True)
@@ -154,7 +175,7 @@ class Route:
     caveats: Tuple[str, ...] = ()
     #: Providers tried before this one, with the reason each was skipped.
     skipped: Tuple[Tuple[str, str], ...] = ()
-    #: A route with a key is built once per run (nix realizes the whole toolchain).
+    #: A keyed route is built once per plugin, not again in the run once it exits 0.
     run_once_key: Optional[str] = None
 
 
@@ -204,11 +225,6 @@ _NATIVE_MANAGERS: Dict[str, str] = {
     "cargo": "cargo",
     "pipx": "pipx",
 }
-
-_DOWNLOAD_SCRIPT_MARKER = (
-    "automated_security_helper.utils.download_utils import install_"
-)
-_PINNED_SCRIPT_MARKER = "import install_pinned_tool"
 
 
 def _parse_uv_tool_install(
@@ -260,16 +276,42 @@ def requirement_name(spec: str) -> str:
         return match.group(0) if match else spec.strip()
 
 
+def _is_own_interpreter_pip_install(parts: Sequence[str]) -> bool:
+    """Whether ``parts`` starts ``<ASH's interpreter> -m pip install``.
+
+    How ``classify_install_command`` recognizes a declared install command that
+    installs into the environment running ASH. It compares strings: nothing is
+    downloaded or run here.
+    """
+    return tuple(parts[:4]) == (sys.executable, "-m", "pip", "install")
+
+
 def classify_install_command(
     argv: Sequence[str], shell: bool = False, tool_key: Optional[str] = None
 ) -> InstallRequest:
     """Parse one declared install command into an :class:`InstallRequest`.
 
-    Recognition is by exact shape, the way the installer already recognizes the pinned
-    download script and the two environment installs. A shape that is not recognized is
-    CUSTOM (run as declared, by the ``custom`` provider) or OPAQUE (a ``uv`` command
-    this parser does not understand: run as declared, by ``uv``).
+    Recognition is by exact shape, the way the installer already recognizes the two
+    environment installs: the shell flag, the length, the interpreter, the ``-c`` flag
+    and the whole script must all match. ASH's own ``-c`` commands are recognized by
+    their scripts, and a script that only contains a fragment of one of them is not
+    one: the pinned tool download (and the same download retold for
+    ``--no-inherit-system-tools``) and the url download are release downloads, so is
+    the pinned rules-bundle script (``rules_bundles.RULES_BUNDLE_INSTALL_SCRIPT``),
+    and the command a plugin declares when it cannot install its tool is a REFUSAL.
+    A shape that is not recognized is CUSTOM (run as declared, by the ``custom``
+    provider) or OPAQUE (a ``uv`` command this parser does not understand: run as
+    declared, by ``uv``).
     """
+    from automated_security_helper.utils.download_utils import (
+        _PINNED_TOOL_INSTALL_SCRIPT,
+        _PINNED_TOOL_INSTALL_SCRIPT_NO_INHERIT,
+        _URL_DOWNLOAD_INSTALL_SCRIPT,
+        REFUSING_INSTALL_SCRIPT,
+    )
+    from automated_security_helper.utils.rules_bundles import (
+        RULES_BUNDLE_INSTALL_SCRIPT,
+    )
     from automated_security_helper.utils.uv_tool_runner import UV_NO_CONFIG
 
     parts = tuple(argv)
@@ -291,7 +333,7 @@ def classify_install_command(
             with_dependencies=with_dependencies,
         )
 
-    if parts[:4] == (sys.executable, "-m", "pip", "install"):
+    if _is_own_interpreter_pip_install(parts):
         return InstallRequest(
             CommandKind.PYTHON_ENV,
             parts,
@@ -310,18 +352,32 @@ def classify_install_command(
             target_python=sys.executable,
         )
 
-    if (
-        len(parts) > 2
-        and parts[0] == sys.executable
-        and parts[1] == "-c"
-        and _DOWNLOAD_SCRIPT_MARKER in parts[2]
-    ):
-        tool = tool_key
-        if _PINNED_SCRIPT_MARKER in parts[2] and len(parts) > 3:
-            tool = parts[3]
-        return InstallRequest(
-            CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=tool
-        )
+    if len(parts) in (4, 7) and parts[0] == sys.executable and parts[1] == "-c":
+        script = parts[2]
+        if len(parts) == 4 and script == REFUSING_INSTALL_SCRIPT:
+            # Installs nothing: it writes the reason it was declared with and exits 1.
+            # Run as declared by whichever provider comes first, never rebuilt.
+            return InstallRequest(CommandKind.REFUSAL, parts, "custom", tool=tool_key)
+        if len(parts) == 4 and script == RULES_BUNDLE_INSTALL_SCRIPT:
+            # A pinned rules bundle (cfn-guard's rules registry) is a release download
+            # too: its archive is pinned by SHA-256 in utils/tool_downloads.py beside
+            # the binary pins.
+            return InstallRequest(
+                CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=tool_key
+            )
+        if len(parts) == 7 and script in (
+            _PINNED_TOOL_INSTALL_SCRIPT,
+            _PINNED_TOOL_INSTALL_SCRIPT_NO_INHERIT,
+        ):
+            # The pinned tool download names its tool in its fourth element, whatever
+            # tool key the plugin gave.
+            return InstallRequest(
+                CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=parts[3]
+            )
+        if len(parts) == 7 and script == _URL_DOWNLOAD_INSTALL_SCRIPT:
+            return InstallRequest(
+                CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=tool_key
+            )
 
     owner = _NATIVE_MANAGERS.get(os.path.basename(parts[0]))
     if owner is not None:
@@ -1053,6 +1109,76 @@ def candidate_order(
     return [name for name in dict.fromkeys(order) if name in INSTALL_PROVIDERS]
 
 
+#: The kinds of declared command that exactly one provider runs, and that provider.
+#: A plugin's own command is ``custom``'s to run as declared, and a pinned release
+#: download ASH built is ``release-download``'s. Neither is an install of its tool by
+#: another provider: a package manager or nix that carries the tool does not carry the
+#: command, so a rebuild by one of them installs something else and counts it as the
+#: install the command stood for. nix is no exception for a pinned download: it
+#: installs a tool only into the Nix store, where this install does not look for it.
+#: Two kinds are not here, and are not rebuilt either. ``CommandKind.OPAQUE``, a
+#: command this parser does not understand, has no owner by kind: it is run as declared
+#: by the provider that declared it (``InstallRequest.native_provider``), as
+#: ``_only_the_owner_runs`` reads. ``CommandKind.REFUSAL`` installs nothing, so
+#: ``route_install`` serves it as declared, before any builder runs. Every other kind
+#: is rebuilt by any provider that can carry its tool.
+_KIND_OWNERS: Mapping[CommandKind, str] = {
+    CommandKind.CUSTOM: "custom",
+    CommandKind.RELEASE_DOWNLOAD: "release-download",
+}
+
+
+def _only_the_owner_runs(
+    request: InstallRequest, provider: str, row: Optional[EcosystemPackage]
+) -> Optional[Refusal]:
+    """The refusal ``provider`` owes a command that another provider alone runs.
+
+    None for the owner itself and for every kind that has no owner. The owner of a
+    command this parser does not understand (``CommandKind.OPAQUE``) is the provider it
+    was declared for, ``request.native_provider``; the owner of any other kind is the
+    one ``_KIND_OWNERS`` names. ``row`` is the tool's row in ``provider``'s ecosystem.
+    nix, with a row, says what is true of a pinned download: it installs a tool only
+    into the Nix store, where this install does not look for it, and ``--mode nix`` is
+    how to scan with the flake's build.
+    """
+    owner = (
+        request.native_provider
+        if request.kind == CommandKind.OPAQUE
+        else _KIND_OWNERS.get(request.kind)
+    )
+    if owner is None or owner == provider:
+        return None
+    if request.kind == CommandKind.CUSTOM:
+        return Refusal(
+            provider,
+            Capability.CUSTOM_COMMANDS,
+            "the declared command is the plugin's own, not a pinned release "
+            f"download; list {owner} to run it as declared",
+        )
+    if request.kind == CommandKind.OPAQUE:
+        return Refusal(
+            provider,
+            Capability.CUSTOM_COMMANDS,
+            "the declared command is one ASH does not parse, so it runs only as "
+            f"declared; list {owner} to run it",
+        )
+    if provider == NixProvider.name and row is not None:
+        return Refusal(
+            provider,
+            Capability.RELEASE_DOWNLOADS,
+            "the declared command is a pinned release download ASH built, and nix "
+            "installs a tool only into the Nix store, where this install does not "
+            "look for it; run ASH with --mode nix to scan with the flake's build, or "
+            f"list {owner} to install ASH's own copy",
+        )
+    return Refusal(
+        provider,
+        Capability.RELEASE_DOWNLOADS,
+        "the declared command is a pinned release download ASH built, not a "
+        f"package; list {owner} to run it as declared",
+    )
+
+
 def route_install(
     request: InstallRequest,
     env: EnvOptions,
@@ -1066,12 +1192,27 @@ def route_install(
     Every provider skipped on the way keeps its reason on the route, and when none
     builds, the :class:`Refused` carries every reason. Nothing is run, and a refused
     request is never handed to a provider outside the candidate list.
+
+    Two rules are kept here, once, and no builder carries a copy of them. A command
+    that only one provider runs (``_KIND_OWNERS``, or for a command this parser does
+    not understand, the provider that declared it) is skipped for every other provider
+    without asking its builder, and nix is skipped for a pinned download with a reason
+    that names ``--mode nix``. The command that only refuses
+    (``CommandKind.REFUSAL``) is served at once, as declared, by the first provider
+    in the list: it installs nothing, so every provider serves it alike, and the run
+    fails with the reason the plugin declared it with.
     """
     facet = install_package_facet(request.tool)
     tried: List[Tuple[str, str]] = []
     for name in candidate_order(providers, request.native_provider, facet):
-        provider = INSTALL_PROVIDERS[name]
+        if request.kind == CommandKind.REFUSAL:
+            return Route(provider=name, commands=(request.argv,))
         row = facet.row_for(name) if facet is not None else None
+        not_the_owner = _only_the_owner_runs(request, name, row)
+        if not_the_owner is not None:
+            tried.append((name, not_the_owner.text))
+            continue
+        provider = INSTALL_PROVIDERS[name]
         built = provider.build(request, env, row, context)
         if isinstance(built, Refusal):
             tried.append((name, built.text))
@@ -1231,12 +1372,28 @@ def in_tree_path_refusal(
     is untrusted: a flag that points the installer at a file the tree can supply
     (a forced binary, a virtualenv whose interpreter the install commands
     execute) must refuse it, or the flag becomes the way around that refusal.
-    Judged on realpaths, the way the scan-time in-tree refusal judges a lookup.
+
+    A path is inside when its real path is the tree's real path or below it,
+    compared as text, or when the tree is that real path or one of its parents
+    by device and inode (``scanned_tree._has_ancestor_file``, the identity test a
+    scan applies to the real path of a path it finds). So, where the filesystem
+    reports inode numbers, the tree named in another letter case on a
+    case-insensitive volume, or reached through a bind mount of the tree or of a
+    directory above it, is inside; where it reports none, the text compare alone
+    decides. A path that does not exist yet is judged by its nearest parent that
+    does. A path through either of two mounts at a place outside the tree is
+    still outside, here as for a scan: a mount of a directory below the tree (a
+    bind mount of one of its subdirectories), and a mount of the tree or of a
+    directory above it that reports its own device number (a network or FUSE
+    mount). A path written inside the tree through a link whose target is
+    outside it is judged by that target, while a scan (``is_inside_tree``) also
+    judges it as written.
     """
     from automated_security_helper.utils.subprocess_utils import (
         ALLOW_IN_TREE_TOOLS_ENV,
         parse_allow_in_tree_tools,
     )
+    from automated_security_helper.utils.scanned_tree import _has_ancestor_file
 
     if source_dir is None:
         return None
@@ -1246,6 +1403,18 @@ def in_tree_path_refusal(
         ) == os.path.realpath(source_dir)
     except ValueError:
         inside = False
+    if not inside:
+        # Another spelling of the tree: on POSIX a real path keeps the letter case
+        # of every component that is not a link, so the tree named in another case
+        # on a case-insensitive volume, or reached through a bind mount of the tree
+        # or of a directory above it, has a real path that is not under the tree's
+        # as text. A scan also asks whether the tree is the path or one of its
+        # parents by device and inode, and so does this. Here a path no operating
+        # system call takes (a NUL character) reads as outside.
+        try:
+            inside = _has_ancestor_file(Path(os.path.realpath(path)), source_dir)
+        except ValueError:
+            inside = False
     if not inside:
         return None
     # The ONE reading of the opt-in (``parse_allow_in_tree_tools``), shared with

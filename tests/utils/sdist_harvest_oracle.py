@@ -27,11 +27,15 @@ What is held to what:
   every one of them: a broad entry with no version pin would cover polars'
   lockfile as well and silently undo the four entries' version pin.
 
-The layout holds one more kind of entry: a secret suppression for each
+The layout once held one more kind of entry: a secret suppression for each
 provenance manifest (``harvest-manifest.json``), pinned to the line of the
-sdist digest. Those excuse a hash in a file the harvest writes, not a crate in
-a lockfile, so the oracle leaves them out, and how many packages the repository
-harvests changes nothing it asserts.
+sdist digest, because the manifest wrote the digest as bare hex and the hex
+detector reports that. The manifest writes ``sha256:<hex>`` now and the
+repository carries no such entry
+(``tests/unit/config/test_no_directory_glob_secret_suppressions.py`` holds
+that). An entry that did name a manifest would excuse a hash in a file the
+harvest writes, not a crate in a lockfile, so the oracle leaves it out, and how
+many packages the repository harvests changes nothing it asserts.
 """
 
 from __future__ import annotations
