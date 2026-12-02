@@ -24,7 +24,6 @@ from __future__ import annotations
 import ast
 import dataclasses
 import importlib.machinery
-import importlib.util
 import os as _os
 import re
 import subprocess
@@ -79,18 +78,17 @@ def blocks_library():
 
 
 def gate():
-    """scripts/verify_docs_freshness.py, loaded by path as the other tests load it."""
+    """scripts/verify_docs_freshness.py, loaded by path under this test's own name.
+
+    The loader is the script's own ``_load_by_path``, reached through a plain import of
+    the script as the other scripts are reached, so a script that fails to run leaves
+    no entry under the name.
+    """
     name = "_ash_docs_gate_for_support_matrices"
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(
-        name, SCRIPTS / "verify_docs_freshness.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    load_by_path = _script("verify_docs_freshness")._load_by_path
+    return load_by_path(name, SCRIPTS / "verify_docs_freshness.py")
 
 
 @pytest.fixture
