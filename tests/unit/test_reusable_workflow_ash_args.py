@@ -33,7 +33,8 @@ What is asserted
   a word after `--phases scan`, and `--` (after which click reads every word as bare).
 * An option that takes a value, with no word after it (`--config`, `-vc`,
   `--source-dir`), fails the step the same way: passed on, it would take the next option
-  the step adds as its value.
+  the step adds as its value. So does one with nothing after its equals sign
+  (`--config=`, `--workspace=`): an empty value is no value.
 * `--cli-json-input`, written either way, fails the step the same way, named by the
   position of its word: it hands `ash scan fs` a document of parameters, and the step
   checks ash-args word by word, so a mode, a directory or a workspace set inside the
@@ -46,7 +47,9 @@ What is asserted
   as the directory.
 * What the workflow adds from its own inputs (--config, --verbose, --changed-files-only
   with --base-ref, and the three --config-overrides of the betterleaks switch) reaches
-  uvx in order and is parsed by `ash` and by `ash scan fs` alike.
+  uvx in order and is parsed by `ash` and by `ash scan fs` alike, and by
+  `ash scan workspace` when ash-args names a workspace (changed-files-only is refused
+  beside one).
 * A directory named in ash-args (`--source-dir sub`) is the directory scanned, on both
   spellings.
 * A workspace named in ash-args (`--workspace FILE`, with `--workspace-config`) goes to
@@ -60,24 +63,26 @@ What is asserted
   named twice, one named beside --source-dir, and --workspace-config with no
   --workspace. A workspace named beside a clone or an image is not routed: the options
   stay as written, for ASH to refuse.
-* A clone or an image named in ash-args (`--source-git`, `--image`, `--image-archive`,
-  `--image-layout`) is what `ash scan fs` scans in place of the checkout: the step gives
-  `fs` no directory and ash-args as it was written, which this tree's own CLI accepts,
-  where a directory beside them is refused with a usage error. With a --source-dir named
-  as well the directory stays, and `fs` refuses the pair by name. A second image or
-  clone is refused by the step itself, by the position of its word, before the ASH is
-  asked anything: a second `--image`, an `--image` whose value holds a comma, and a
-  second `--source-git`, `--image-archive` or `--image-layout`. ASH scans two or more
-  images as a batch and writes each image's reports to a directory of its own, which
-  the steps after the scan do not read, and click keeps the last value of a repeated
-  clone, archive or layout, so the others would be dropped without a word.
+* A clone, an image or an archive named in ash-args (`--source-git`, `--image`,
+  `--image-archive`, `--image-layout`, `--archive`) is what `ash scan fs` scans in place
+  of the checkout: the step gives `fs` no directory and ash-args as it was written,
+  which this tree's own CLI accepts, where a directory beside them is refused with a
+  usage error. With a --source-dir named as well the directory stays, and `fs` refuses
+  the pair by name. A second one is refused by the step itself, by the position of its
+  word, before the ASH is asked anything: a second `--image`, an `--image` whose value
+  holds a comma, and a second `--source-git`, `--image-archive`, `--image-layout` or
+  `--archive`. ASH scans two or more images as a batch and writes each image's reports
+  to a directory of its own, which the steps after the scan do not read, and click
+  keeps the last value of a repeated clone, image archive, image layout or archive, so
+  the others would be dropped without a word.
   tests/unit/test_reusable_workflow_scan_subject.py holds the rest of the routing.
-* The step's list of options that take a value is the `ash` group's and `ash scan fs`'s:
-  every option that is not a flag or a count, long and short spellings, each taking one
-  word. `ash scan fs` takes two the group does not, `--archive` and `--cli-json-input`.
-  The scan step refuses the second by name, so a document of parameters cannot come in
-  through ash-args; it stays in the list so that the step that reads the effective mode
-  skips its value, as click does. It has no short spelling for the refusal to miss.
+* The step's list of options that take a value is the `ash` group's, `ash scan fs`'s
+  and `ash scan workspace`'s: every option that is not a flag or a count, long and
+  short spellings, each taking one word. `ash scan fs` takes two the group does not,
+  `--archive` and `--cli-json-input`. The scan step refuses the second by name, so a
+  document of parameters cannot come in through ash-args; it stays in the list so that
+  the step that reads the effective mode skips its value, as click does. It has no
+  short spelling for the refusal to miss.
 * Click does read a bare word after the options as a subcommand, and a word after a
   value-taking option as its value (a control on ASH's own CLI).
 * An ASH that has the `fs` subject (3.9 and later) scans the checkout as the path of
@@ -86,6 +91,10 @@ What is asserted
   ASH whose help does not name `scan fs` (an older release that ash-version names), or
   that refuses the word, gets the command line it always got, and a help that cannot be
   read never makes the step scan with the newer spelling.
+* The ash-args input's description says where the options go (`ash scan workspace FILE`
+  for a workspace, `ash scan fs` with no directory for a clone, an image or an archive)
+  and names the words the step refuses, and a BEHAVIOR CHANGE note right above the
+  input says what changed for a caller.
 
 What it does not cover
 ----------------------
@@ -103,6 +112,7 @@ import os
 import re
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -413,13 +423,20 @@ def test_the_dashdash_refusal_says_what_click_does(tmp_path):
         ("-vc", 1),
         ("--source-dir", 1),
         ("--verbose --source-dir", 2),
+        # Nothing after the equals sign is no value either.
+        ("--config=", 1),
+        ("--verbose --workspace=", 2),
+        ("--workspace services.code-workspace --workspace-config=", 3),
+        ("--image=", 1),
     ],
 )
 def test_an_option_with_no_value_after_it_is_refused(tmp_path, ash_args, position):
     """Passed on, it would take the next option the step adds as its value.
 
     With use-betterleaks on that is `--config-overrides`, and ASH would refuse the word
-    after it for the wrong reason. The step refuses the option itself, by position as
+    after it for the wrong reason. One with nothing after its equals sign gives the
+    option an empty value, which ASH would take for one: a workspace scan reads an
+    empty `--config=` as no config. The step refuses the option itself, by position as
     it refuses a bare word, before it runs anything.
     """
     result, argv = _run(tmp_path, ash_args)
@@ -573,7 +590,8 @@ def test_the_parse_is_strict():
     type refuses fail the parse, where resilient parsing reads both as a pass.
 
     The root group prints a usage error and exits with the usage-error code; `ash scan
-    fs` raises it.
+    fs` and `ash scan workspace` raise it, and `--baseline` is an option of `fs` that
+    `workspace` lacks.
     """
     with pytest.raises(typer.Exit) as refused:
         _parse(["--no-such-option"])
@@ -585,6 +603,8 @@ def test_the_parse_is_strict():
         _parse_fs([".", "--no-such-option"])
     with pytest.raises(UsageError, match="not-a-phase"):
         _parse_fs([".", "--phases", "not-a-phase"])
+    with pytest.raises(UsageError, match="--baseline"):
+        _workspace().make_context("workspace", [_WORKSPACE, "--baseline", "b.json"])
     # What the grammar tests use on purpose: the same words, read without refusing.
     assert _parse(["--no-such-option"], strict=False)[0] is None
 
@@ -821,6 +841,47 @@ def test_a_workspace_in_ash_args_goes_to_the_workspace_subject_of_an_ash_with_it
     given = _what_the_scan_is_given(argv, monkeypatch)
     assert given["workspace"] == _WORKSPACE, given
     assert given["workspace_config"] == "policy.yaml", given
+    assert given["fail_on_findings"] is True, given
+
+
+#: The step's own inputs as `_ALL_INPUTS` sets them, but for changed-files-only and its
+#: base: the step refuses changed-files-only beside a workspace.
+_WORKSPACE_INPUTS = {
+    name: value
+    for name, value in _ALL_INPUTS.items()
+    if name not in ("CHANGED_FILES_ONLY", "BASE_REF")
+}
+
+
+@pytest.mark.integration
+@posix_only
+def test_the_workflows_own_inputs_reach_the_workspace_subject_as_options_it_takes(
+    tmp_path, monkeypatch
+):
+    """The routed workspace scan with the step's own inputs set: `verbose`, which is on
+    by default, the config and the betterleaks switch. This tree's `ash scan workspace`
+    reads that command line strictly, so a caller who leaves the inputs at their
+    defaults gets a workspace scan the subject accepts."""
+    result, argv = _run(
+        tmp_path,
+        f"--workspace {_WORKSPACE}",
+        help_text=SUBJECTS_HELP,
+        inputs=_WORKSPACE_INPUTS,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert argv == [
+        *_WORKSPACE_OPTIONS,
+        "--config",
+        "ash.yaml",
+        "--verbose",
+        *_BETTERLEAKS_FLAGS,
+    ], argv
+    given = _what_the_scan_is_given(argv, monkeypatch)
+    assert given["workspace"] == _WORKSPACE, given
+    assert given["config"] == "ash.yaml", given
+    assert given["verbose"] is True, given
+    assert list(given["config_overrides"]) == _BETTERLEAKS_OVERRIDES, given
     assert given["fail_on_findings"] is True, given
 
 
@@ -1084,37 +1145,28 @@ def _takes_a_value(command) -> set[str]:
 
 
 @pytest.mark.unit
-def test_the_options_that_take_a_value_are_those_of_the_ash_group_and_the_fs_subject():
+def test_the_options_that_take_a_value_are_those_of_the_ash_group_and_its_subjects():
     """The step reads the options of the `ash` group, which an ASH older than 3.9 runs
-    the scan with, and of `ash scan fs`, which an ASH with the subject runs it with. The
-    list holds neither fewer nor more: an option it lacks has its value read as a bare
-    word and refused, and one it holds that neither command takes would skip a word
-    both commands read.
+    the scan with, of `ash scan fs`, which an ASH with the subject runs it with, and of
+    `ash scan workspace`, which runs it when ash-args names a workspace. The list holds
+    neither fewer nor more: an option it lacks has its value read as a bare word and
+    refused, and one it holds that no command takes would skip a word every command
+    reads.
 
     `--cli-json-input` is in it, though the scan step refuses that option by name: the
     document it names would carry past the step's word-by-word checks what the words do
     not show. The step that reads the effective mode reads the same list, and skips the
     word after the option, its value, as click does."""
     assert _value_options_in_the_step() == (
-        _takes_a_value(_ash_group()) | _takes_a_value(_fs())
+        _takes_a_value(_ash_group())
+        | _takes_a_value(_fs())
+        | _takes_a_value(_workspace())
     )
     # The step skips exactly one word after each, as click does for nargs 1; that the
     # word is skipped even when it starts with a dash is the next test's.
     assert all(option.nargs == 1 for option in _options_of(_ash_group()))
     assert all(option.nargs == 1 for option in _options_of(_fs()))
-
-
-@pytest.mark.unit
-def test_the_options_that_take_a_value_include_those_of_the_fs_subject():
-    """ash-args goes to `ash scan fs` on an ASH that has the subject, so the step has to
-    know every option that takes a value there. One it does not know would have its
-    value read as a bare word and refused, though the scan takes it as the value; the
-    step's reading of a cluster of short options and of `--name=value` follows from
-    the same list."""
-    missing = _takes_a_value(_fs()) - _value_options_in_the_step()
-
-    assert not missing, sorted(missing)
-    assert all(option.nargs == 1 for option in _options_of(_fs()))
+    assert all(option.nargs == 1 for option in _options_of(_workspace()))
 
 
 @pytest.mark.unit
@@ -1137,12 +1189,13 @@ def test_an_option_only_the_fs_subject_takes_keeps_its_value_in_ash_args(
 ):
     """`--archive` is one of the two options `ash scan fs` takes and the `ash` group
     does not. It is in the step's list, so the word after it is its value and is passed
-    on to `fs`, not refused as a bare word, as the word after any other option is. The
-    other, `--cli-json-input`, is refused by name (the next test)."""
+    on to `fs`, not refused as a bare word, as the word after any other option is.
+    The archive takes the place of the directory, so `fs` is given none. The other,
+    `--cli-json-input`, is refused by name (the next test)."""
     result, argv = _run(tmp_path, f"{option} source.zip", help_text=SUBJECT_HELP)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert argv == _SUBJECT_OPTIONS + [option, "source.zip"], argv
+    assert argv == _fs_options_for(None) + [option, "source.zip"], argv
 
 
 #: --cli-json-input in ash-args, written either way and after other words, with the
@@ -1197,9 +1250,12 @@ def test_a_value_spelled_like_the_document_option_is_that_value(tmp_path):
 
 @pytest.mark.unit
 def test_the_ash_args_input_says_what_makes_the_step_fail():
-    """A caller reads the input's description before writing ash-args, so it names the
-    words the step refuses: one that is no option or value, `--`, a document of
-    parameters in either spelling, and an option that takes a value and has none."""
+    """A caller reads the input's description before writing ash-args, so it says where
+    the options go (`ash scan workspace FILE` for a workspace, `ash scan fs` with no
+    directory for a clone, an image or an archive) and names the words the step
+    refuses: one that is no option or value, `--`, a document of parameters in either
+    spelling, an option that takes a value and has none, a second workspace, and a
+    workspace, a clone, an image or an archive while changed-files-only is on."""
     workflow = _workflow()
     # PyYAML reads the key `on` as a Boolean.
     description = workflow[True]["workflow_call"]["inputs"]["ash-args"]["description"]
@@ -1209,20 +1265,55 @@ def test_the_ash_args_input_says_what_makes_the_step_fail():
     assert "or on --," in text, text
     assert "--cli-json-input in either spelling" in text, text
     assert "an option that takes a value and has none" in text, text
+    assert "ash scan workspace FILE" in text, text
+    assert "ash scan fs with no directory" in text, text
+    assert "a second --workspace" in text, text
+    assert "while changed-files-only is on" in text, text
+
+
+@pytest.mark.unit
+def test_the_ash_args_input_has_a_behavior_change_note_above_it():
+    """What ash-args does changed for a caller: where its options go, and which words
+    end the job. The workflow flags such a change with a BEHAVIOR CHANGE comment right
+    above the input, as it does for its other inputs, and the note names the refusal of
+    a document of parameters and the routing to `ash scan workspace`."""
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    above = []
+    for line in reversed(lines[: lines.index("      ash-args:")]):
+        if not line.lstrip().startswith("#"):
+            break
+        above.insert(0, line.strip())
+
+    assert above, "no comment above the ash-args input"
+    assert above[0] == (
+        "# BEHAVIOR CHANGE -- read this before upgrading if you call this workflow."
+    ), above[0]
+    note = " ".join(above)
+    assert "--cli-json-input" in note, note
+    assert "ash scan workspace" in note, note
 
 
 @pytest.mark.integration
 @posix_only
-def test_an_archive_in_ash_args_is_refused_beside_the_path_of_fs(tmp_path, monkeypatch):
-    """The archive is the directory `ash scan fs` scans, so it refuses a PATH beside
-    --archive. The step always gives the PATH, so a caller's archive stops the scan with
-    an error that names it, and is not scanned in place of the checkout or dropped."""
+def test_an_archive_in_ash_args_is_what_fs_scans_with_no_directory(
+    tmp_path, monkeypatch
+):
+    """`ash scan fs --archive FILE` scans the zip in place of a directory, and refuses a
+    PATH beside it, so the step gives `fs` no directory for an archive, as it gives none
+    for a clone or an image. This tree's CLI reads the command line, extracts the zip
+    and hands the engine the extracted tree as the directory, behind the workflow's
+    findings gate."""
+    with zipfile.ZipFile(tmp_path / "source.zip", "w") as archive:
+        archive.writestr("app.py", "print('scanned')\n")
+
     result, argv = _run(tmp_path, "--archive source.zip", help_text=SUBJECT_HELP)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert argv == _SUBJECT_OPTIONS + ["--archive", "source.zip"], argv
-    with pytest.raises(UsageError, match="--archive"):
-        _what_the_scan_is_given(argv, monkeypatch)
+    assert argv == _fs_options_for(None) + ["--archive", "source.zip"], argv
+    given = _what_the_scan_is_given(argv, monkeypatch)
+    assert "ash-source-archive-" in given["source_dir"], given
+    assert given["output_dir"] == "out", given
+    assert given["fail_on_findings"] is True, given
 
 
 def _value_spellings() -> list[str]:
@@ -1230,6 +1321,7 @@ def _value_spellings() -> list[str]:
 
 
 @pytest.mark.integration
+@posix_only
 @pytest.mark.parametrize("spelling", _value_spellings())
 def test_a_value_option_takes_the_next_word_even_with_a_dash(tmp_path, spelling):
     """Both readings take `--phases` after a value option as its value, not an option.
@@ -1255,7 +1347,7 @@ def test_the_config_option_takes_a_dash_word_as_its_value():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("command", ["ash", "fs"])
+@pytest.mark.parametrize("command", ["ash", "fs", "workspace"])
 def test_every_short_option_is_one_letter(command):
     """The step reads a single-dash word letter by letter; click tries it whole first.
 
@@ -1263,12 +1355,14 @@ def test_every_short_option_is_one_letter(command):
     splits it into `-d` and `-c`, so a two-letter short option `-dc` would be taken
     whole, while the step would read `-c` and skip the next word as its value: a
     subcommand there would run. Every single-dash spelling must be one letter for
-    the two readings to agree, on the `ash` group and on `ash scan fs`, which the
-    step's scan runs on an ASH that has the subject.
+    the two readings to agree, on the `ash` group, on `ash scan fs`, which the step's
+    scan runs on an ASH that has the subject, and on `ash scan workspace`, which it
+    runs when ash-args names a workspace.
     """
+    command_of = {"ash": _ash_group, "fs": _fs, "workspace": _workspace}
     spellings = [
         spelling
-        for option in _options_of(_ash_group() if command == "ash" else _fs())
+        for option in _options_of(command_of[command]())
         for spelling in [*option.opts, *option.secondary_opts]
         if not spelling.startswith("--")
     ]

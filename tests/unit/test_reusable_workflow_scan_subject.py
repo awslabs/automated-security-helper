@@ -100,8 +100,8 @@ ways the step reads as a refusal, or one whose probe fails.
    options, then the rest of ash-args in the order it was written. The same options
    stay on ``ash scan fs`` as they were written, for it to refuse by name, when the ASH
    answers with the usage error that refuses the subject or with a help that does not
-   name it, when ash-args names a clone or an image as well, when the value is empty,
-   and in the older spelling, which asks nothing more.
+   name it, when ash-args names a clone, an image or an archive as well, and in the
+   older spelling, which asks nothing more.
    An answer of any other kind, a usage error that refuses something else included,
    ends the step with status 70 and what the probe printed, as the first probe does.
    The probe is asked as the first one is: colour off, no ``--reinstall``, the scan's
@@ -115,22 +115,35 @@ ways the step reads as a refusal, or one whose probe fails.
    ``--source-dir``, and ``--workspace-config`` with no ``--workspace``. ASH refuses
    each on every spelling of the scan, so the refusal only spares the probe and the
    ``--reinstall`` that would come before it.
-10. One clone or one image named in ash-args (``--source-git``, ``--image``,
-    ``--image-archive`` or ``--image-layout``) is scanned by ``ash scan fs`` with no
-    directory and ash-args as written, whatever the ASH answers about a subject for it:
-    the step asks nothing, and this tree's own CLI accepts the command line and hands
-    the engine the clone or the image. ``fs`` refuses them beside a directory, so with
-    a ``--source-dir`` as well the directory stays and ASH refuses the pair by name. The
-    step says on stderr which it did.
+10. One clone, one image or one archive named in ash-args (``--source-git``,
+    ``--image``, ``--image-archive``, ``--image-layout`` or ``--archive``) is scanned by
+    ``ash scan fs`` with no directory and ash-args as written, whatever the ASH answers
+    about a subject for it: the step asks nothing, and this tree's own CLI accepts the
+    command line and hands the engine the clone or the image (the ash-args tests run
+    the archive's through it). ``fs`` refuses them beside a directory, so with a
+    ``--source-dir`` as well the directory stays and ASH refuses the pair by name. The
+    step says on stderr which it did, naming an archive as such.
 11. A second image or clone is refused by the step by position, before any probe and
     whatever the ASH is: ``--image`` named twice or with a comma in its value, and
-    ``--source-git``, ``--image-archive`` or ``--image-layout`` named twice. ASH scans
-    two or more images as a batch and writes each image's reports to a directory of
-    its own under the output directory, which the summary and artifact steps after the
-    scan do not read, so the job fails after the scan even when every image is clean.
-    Click keeps the last value of a repeated ``--source-git``, ``--image-archive`` or
-    ``--image-layout``, so the others would be dropped without a word. A comma in the
-    value of another option names no image: the step routes it as usual.
+    ``--source-git``, ``--image-archive``, ``--image-layout`` or ``--archive`` named
+    twice. ASH scans two or more images as a batch and writes each image's reports to a
+    directory of its own under the output directory, which the summary and artifact
+    steps after the scan do not read, so the job fails after the scan even when every
+    image is clean. Click keeps the last value of a repeated ``--source-git``,
+    ``--image-archive``, ``--image-layout`` or ``--archive``, so the others would be
+    dropped without a word. A comma in the value of another option names no image: the
+    step routes it as usual.
+12. With changed-files-only on, a workspace, a clone, an image or an archive named in
+    ash-args is refused by the step by position, before any probe and whatever the ASH
+    is. The workflow checks the base only against the checkout, and a workspace scan
+    diffs each project in that project's own repository, so a project outside the
+    checkout's repository would report every finding; a clone, an image or an archive
+    is not the checkout at all.
+13. An option that takes a value and has none is refused by the step by position,
+    before any probe and with or without use-betterleaks: the last word of ash-args,
+    an option the step routes included, and an option with nothing after its equals
+    sign, which gives it an empty value (a workspace scan reads an empty ``--config=``
+    as no config).
 
 What it does not cover
 ----------------------
@@ -138,9 +151,9 @@ No real ASH 3.8 is installed: its answers are the stand-in's, in the shape the d
 targets' tests use for the same probe (deploy/cdk-constructs/test/subject-probe.test.ts).
 
 This tree has the ``workspace`` subject and no ``image`` or ``git`` subject, and no
-ASH has them yet, so the step sends no image or clone option to a subject. The rows
-that hold this run against a stand-in ASH that answers it has both, whose help is a
-usage line in this tree's style: it is asked nothing, and the rows read the command
+ASH has them yet, so the step sends no image, clone or archive option to a subject.
+The rows that hold this run against a stand-in ASH that answers it has both, whose help
+is a usage line in this tree's style: it is asked nothing, and the rows read the command
 line the step makes. A step that routes them again has to change those rows with it.
 """
 
@@ -819,6 +832,46 @@ def test_a_source_dir_with_no_directory_is_refused_before_anything_runs(
 
 @pytest.mark.integration
 @posix_only
+@pytest.mark.parametrize("use_betterleaks", ["true", ""], ids=["betterleaks", "none"])
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--workspace",
+        "--workspace-config",
+        "--image",
+        "--image-archive",
+        "--image-layout",
+        "--source-git",
+        "--git-ref",
+        "--git-depth",
+        "--archive",
+    ],
+)
+def test_a_routed_option_with_no_value_after_it_is_refused_before_anything_runs(
+    tmp_path, helps, option, use_betterleaks
+):
+    """An option the step routes, given as the last word of ash-args with no value.
+
+    Passed on, routed or left on `fs`, it would take the next option the step adds as
+    its value: with use-betterleaks on that is `--config-overrides`, which ASH would
+    then read as the option's value. The step refuses the option by position, as it
+    refuses `--source-dir` with no directory, and asks the ASH nothing.
+    """
+    env = {**SCAN_ENV, "ASH_ARGS": option, "USE_BETTERLEAKS": use_betterleaks}
+
+    ran = _run(tmp_path, helps, RUN_ASH, "3.9", env)
+
+    assert ran.result.returncode == 1, _output(ran)
+    assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
+    assert command.startswith(
+        "::error::ash-args word 1 is an option that takes a value,"
+        " with no word after it"
+    ), command
+
+
+@pytest.mark.integration
+@posix_only
 @pytest.mark.parametrize(
     "release, words",
     [
@@ -1208,11 +1261,16 @@ def _one_call(
     workflow_env: dict[str, str] | None = None,
     job_env: dict[str, str] | None = None,
     step_env: dict[str, str] | None = None,
+    container: dict | str | None = None,
 ) -> dict:
     """A workflow of one job with one step, whose script is *script* and then *line*,
-    with the env maps given for the workflow, the job and the step."""
+    with the env maps given for the workflow, the job and the step, and the job's
+    *container* as a workflow file gives it: an image name, or a mapping that may hold
+    an env map."""
     step = {"name": "Run ASH", "env": step_env or {}, "run": f"{script}{line}\n"}
     job = {"env": job_env or {}, "steps": [step]}
+    if container is not None:
+        job["container"] = container
     return {"env": workflow_env or {}, "jobs": {"ash": job}}
 
 
@@ -1304,6 +1362,28 @@ def _one_call(
             [],
             id="a-message-that-names-uvx",
         ),
+        pytest.param(
+            _one_call(
+                script=(
+                    "printf 'UV_CONFIG_FILE=%s\\n' /etc/ash/uv.toml"
+                    ' >> "$GITHUB_ENV"\n'
+                )
+            ),
+            ["GITHUB_ENV UV_CONFIG_FILE"],
+            id="github-env-by-printf",
+        ),
+        pytest.param(
+            _one_call(
+                container={"image": "ubuntu:24.04", "env": {"UV_NO_CONFIG": "1"}}
+            ),
+            ["container env UV_NO_CONFIG"],
+            id="container-env",
+        ),
+        pytest.param(
+            _one_call(container="ubuntu:24.04"),
+            [],
+            id="a-container-named-by-its-image-alone",
+        ),
     ],
 )
 def test_the_check_flags_each_way_to_drop_the_runners_uv_settings(workflow, dropped):
@@ -1311,7 +1391,9 @@ def test_the_check_flags_each_way_to_drop_the_runners_uv_settings(workflow, drop
     settings, and one that keeps them as the probes are written: NO_COLOR and, by
     `env`, ASH_CONFIG put in its environment, in a script that exports another
     variable. A write into GITHUB_ENV, by echo and by a heredoc, drops them for every
-    call of the job. A call after a message on the same line is still a call, and a
+    call of the job. A write by printf does too, and so does the env map of the job's
+    container, which the job's steps run in; a container named by its image alone sets
+    neither variable. A call after a message on the same line is still a call, and a
     message whose quoted text names uvx after a semicolon is not one. The
     workflow sets neither UV_NO_CONFIG nor UV_CONFIG_FILE, so these
     rows show that the check reads them."""
@@ -1537,12 +1619,11 @@ def test_the_steps_own_options_come_before_the_rest_of_ash_args_and_betterleaks_
     # An absolute config, which the probes take as it is; a relative one is the
     # next test's.
     config = str(tmp_path / "ops" / "ash.yaml")
+    # changed-files-only is refused beside a workspace, so the routed line never has it.
     env = _args(
         f"--workspace {WORKSPACE_FILE} --exclude-scanners grype",
         ASH_CONFIG=config,
         VERBOSE="--verbose",
-        CHANGED_FILES_ONLY="--changed-files-only",
-        BASE_REF="0123abc",
         USE_BETTERLEAKS="true",
     )
 
@@ -1559,9 +1640,6 @@ def test_the_steps_own_options_come_before_the_rest_of_ash_args_and_betterleaks_
             "--config",
             config,
             "--verbose",
-            "--changed-files-only",
-            "--base-ref",
-            "0123abc",
             "--exclude-scanners",
             "grype",
             *BETTERLEAKS_OPTIONS,
@@ -1657,6 +1735,16 @@ def test_this_trees_fs_help_answers_whatever_file_its_config_names(
 @pytest.mark.integration
 @posix_only
 @pytest.mark.parametrize(
+    "inputs",
+    [
+        pytest.param({}, id="verbose-off"),
+        pytest.param(SCAN_ENV_OFF_DEFAULT, id="every-input-at-its-default"),
+        pytest.param(
+            {**SCAN_ENV_OFF_DEFAULT, "USE_BETTERLEAKS": "true"}, id="with-betterleaks"
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     "ash_args, file, policy",
     [
         pytest.param(
@@ -1680,13 +1768,14 @@ def test_this_trees_fs_help_answers_whatever_file_its_config_names(
     ],
 )
 def test_the_workspace_command_line_is_one_this_trees_cli_accepts(
-    tmp_path, helps, engine, monkeypatch, ash_args, file, policy
+    tmp_path, helps, engine, monkeypatch, ash_args, file, policy, inputs
 ):
     """The workspace scan the step runs is read by this tree's own ``ash scan
     workspace``, with the scan engine stubbed: the FILE is the workspace, the policy
     file is the workspace config, no option is refused, and no deprecation line is
-    printed."""
-    (call,) = _run(tmp_path, helps, RUN_ASH, "3.9", _args(ash_args)).calls
+    printed. It reads it with the step's own inputs at their defaults as well, where
+    `verbose` adds `--verbose`, and with the three overrides use-betterleaks adds."""
+    (call,) = _run(tmp_path, helps, RUN_ASH, "3.9", _args(ash_args, **inputs)).calls
     monkeypatch.chdir(tmp_path)
 
     result = _cli(call[len(UVX_SCAN) :])
@@ -1696,6 +1785,9 @@ def test_the_workspace_command_line_is_one_this_trees_cli_accepts(
     assert kwargs["workspace"] == file, kwargs
     assert kwargs.get("workspace_config") == policy, kwargs
     assert kwargs["fail_on_findings"] is True, kwargs
+    assert kwargs["verbose"] is bool(inputs.get("VERBOSE")), kwargs
+    overrides = BETTERLEAKS_OPTIONS[1::2] if inputs.get("USE_BETTERLEAKS") else []
+    assert list(kwargs.get("config_overrides") or []) == overrides, kwargs
     assert not _prints_a_deprecation_line(result), result.output
 
 
@@ -1872,6 +1964,13 @@ DIRECTORY_BESIDE_ANOTHER_SOURCE = (
             False,
             id="an-image-archive-and-an-image-layout",
         ),
+        pytest.param(
+            "--image alpine:3.20 --archive source.zip",
+            None,
+            ["--image", "alpine:3.20", "--archive", "source.zip"],
+            False,
+            id="an-image-and-an-archive",
+        ),
     ],
 )
 def test_what_names_two_sources_stays_on_fs_as_written(
@@ -1880,11 +1979,11 @@ def test_what_names_two_sources_stays_on_fs_as_written(
     """No scan has two subjects, and a directory named with --source-dir is a scan of
     that directory: the options stay on `fs` as written, for it to refuse by name, and
     the ASH is not asked about a subject. The ASH here has all three, so only the
-    step's own rule keeps them there. Two different image options, an archive and a
-    layout, are two sources as well, which the step leaves to ASH as written. A clone
-    or an image takes the place of the directory, so `fs` is given none unless
-    --source-dir names one; the step says so, and when a workspace is named beside it,
-    says that too."""
+    step's own rule keeps them there. Two different image options, an image archive and
+    an image layout, are two sources as well, and so are an image and a zip of source
+    (`--archive`): the step leaves each pair to ASH as written. A clone or an image
+    takes the place of the directory, so `fs` is given none unless --source-dir names
+    one; the step says so, and when a workspace is named beside it, says that too."""
     ran = _run(
         tmp_path, helps, RUN_ASH, "3.9", _args(ash_args), subjects=_wave_2_subjects()
     )
@@ -1995,12 +2094,79 @@ def test_a_workspace_no_scan_can_take_is_refused_by_position_before_any_probe(
     assert said in command, command
 
 
+#: ash-args with an option that takes a value and has nothing after its equals sign,
+#: the position of that word, and the option. An empty value is no value, so the step
+#: refuses each by position, as it refuses an option with no word after it;
+#: ``--source-dir=`` keeps its own refusal. WORKSPACE_FORMS and IMAGE_AND_CLONE_FORMS
+#: hold the controls: the same options with a value.
+NOTHING_AFTER_THE_EQUALS_SIGN = [
+    pytest.param(
+        f"--workspace {WORKSPACE_FILE} --workspace=",
+        3,
+        "--workspace",
+        id="an-empty-second-workspace",
+    ),
+    pytest.param(
+        f"--workspace= --workspace {WORKSPACE_FILE}",
+        1,
+        "--workspace",
+        id="an-empty-first-workspace",
+    ),
+    pytest.param(
+        "--workspace-config=", 1, "--workspace-config", id="an-empty-policy-file"
+    ),
+    pytest.param("--verbose --config=", 2, "--config", id="an-empty-config"),
+    pytest.param(
+        "--exclude-scanners grype --output-dir=",
+        3,
+        "--output-dir",
+        id="an-empty-output-dir",
+    ),
+    pytest.param("--image=", 1, "--image", id="an-empty-image"),
+    pytest.param("--source-git=", 1, "--source-git", id="an-empty-clone"),
+    pytest.param("--image-archive=", 1, "--image-archive", id="an-empty-image-archive"),
+    pytest.param("--image-layout=", 1, "--image-layout", id="an-empty-image-layout"),
+    pytest.param(
+        f"--source-git {CLONE_URL} --git-ref=",
+        3,
+        "--git-ref",
+        id="an-empty-git-ref-beside-a-clone",
+    ),
+    pytest.param("--archive=", 1, "--archive", id="an-empty-archive"),
+]
+
+
 @pytest.mark.integration
 @posix_only
-def test_an_empty_workspace_stays_on_fs_with_the_directory(tmp_path, helps):
-    """An empty value names no workspace, so there is nothing to route or to refuse in
-    the step: `fs` is given the checkout and the word as it was written, and ASH
-    refuses the word by name."""
+@pytest.mark.parametrize("release", ["3.9", "3.8"])
+@pytest.mark.parametrize("ash_args, position, option", NOTHING_AFTER_THE_EQUALS_SIGN)
+def test_an_option_with_nothing_after_its_equals_sign_is_refused_by_position(
+    tmp_path, helps, ash_args, position, option, release
+):
+    """An option that takes a value and has nothing after its equals sign gives the
+    option an empty value, which ASH would take for one: a workspace scan reads an
+    empty `--config=` as no config, and an empty `--workspace=` beside a workspace
+    reaches its subject as an option it does not have. The step refuses the word by
+    position, as it refuses an option with no word after it, before any probe and
+    whatever the release, and prints one error that names the option."""
+    ran = _run(tmp_path, helps, RUN_ASH, release, _args(ash_args))
+
+    assert ran.result.returncode == 1, _output(ran)
+    assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
+    assert command.startswith(
+        f"::error::ash-args word {position} is {option}"
+        " with nothing after its equals sign"
+    ), command
+
+
+@pytest.mark.integration
+@posix_only
+def test_an_empty_workspace_is_refused_by_position_before_any_probe(tmp_path, helps):
+    """An empty value names no workspace and gives the option no value. Passed on as it
+    was written, `fs` would get the checkout and refuse the word only after the probe
+    and a `--reinstall`, so the step refuses it by position, as it refuses an option
+    with no word after it, and asks the ASH nothing."""
     ran = _run(
         tmp_path,
         helps,
@@ -2010,19 +2176,23 @@ def test_an_empty_workspace_stays_on_fs_with_the_directory(tmp_path, helps):
         subjects=_wave_2_subjects(),
     )
 
-    assert ran.result.returncode == 0, _output(ran)
-    assert ran.calls == [
-        [*UVX_SCAN, "scan", "fs", ".", *OWN_OPTIONS, "--workspace="]
-    ], _output(ran)
-    assert ran.probes == [FS_PROBE], ran.probes
+    assert ran.result.returncode == 1, _output(ran)
+    assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
+    assert command.startswith(
+        "::error::ash-args word 1 is --workspace with nothing after its equals sign"
+    ), command
 
 
 @pytest.mark.integration
 @posix_only
-def test_an_empty_policy_file_goes_with_its_workspace_as_written(tmp_path, helps):
-    """An empty `--workspace-config=` names no policy file, so the step routes nothing
-    for it: the workspace beside it goes to its subject, and the word goes with it as
-    it was written, after the step's own options."""
+def test_an_empty_policy_file_beside_a_workspace_is_refused_by_position(
+    tmp_path, helps
+):
+    """An empty `--workspace-config=` names no policy file and gives the option no
+    value. Routed with the workspace beside it, the scan would read the empty word as
+    the policy file's path, so the step refuses it by position before any probe, as it
+    refuses an option with no word after it."""
     ran = _run(
         tmp_path,
         helps,
@@ -2031,19 +2201,13 @@ def test_an_empty_policy_file_goes_with_its_workspace_as_written(tmp_path, helps
         _args(f"--workspace {WORKSPACE_FILE} --workspace-config="),
     )
 
-    assert ran.result.returncode == 0, _output(ran)
-    assert ran.calls == [
-        [
-            *UVX_SCAN,
-            "scan",
-            "workspace",
-            WORKSPACE_FILE,
-            *OWN_OPTIONS,
-            "--workspace-config=",
-        ]
-    ], _output(ran)
-    assert ran.probes == [FS_PROBE, _probe("workspace")], ran.probes
-    assert _routed("workspace") in ran.result.stderr, _output(ran)
+    assert ran.result.returncode == 1, _output(ran)
+    assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
+    assert command.startswith(
+        "::error::ash-args word 3 is --workspace-config"
+        " with nothing after its equals sign"
+    ), command
 
 
 @pytest.mark.integration
@@ -2296,26 +2460,19 @@ OTHER_CLONE_URL = "https://example.invalid/other.git"
     "ash_args",
     [
         pytest.param("--image -x", id="an-image-that-starts-with-a-dash"),
-        pytest.param("--image=", id="an-empty-image"),
         pytest.param("--source-git -x", id="a-clone-that-starts-with-a-dash"),
-        pytest.param("--source-git=", id="an-empty-clone"),
         pytest.param(
             "--image alpine:3.20 --exclude-scanners grype,trivy",
             id="a-comma-in-another-options-value",
         ),
-        pytest.param("--image-archive=", id="an-empty-image-archive"),
-        pytest.param("--image-layout=", id="an-empty-image-layout"),
-        pytest.param(
-            f"--source-git {CLONE_URL} --git-ref=", id="an-empty-git-ref-beside-a-clone"
-        ),
     ],
 )
 def test_the_step_reads_no_value_of_an_image_or_a_clone(tmp_path, helps, ash_args):
-    """The step notes that an image or a clone is named and judges no value of one (a
-    value that starts with a dash, an empty one): each word goes to `fs` as it was
-    written, with no directory. An empty qualifier of a clone goes as written too. A
-    comma in the value of another option, beside one `--image`, names no second
-    image, and the step routes it the same way."""
+    """The step notes that an image or a clone is named and judges no value of one that
+    it has (a value that starts with a dash): each word goes to `fs` as it was written,
+    with no directory. An empty value is no value, and the step refuses it
+    (NOTHING_AFTER_THE_EQUALS_SIGN). A comma in the value of another option, beside one
+    `--image`, names no second image, and the step routes it the same way."""
     ran = _run(
         tmp_path, helps, RUN_ASH, "3.9", _args(ash_args), subjects=_wave_2_subjects()
     )
@@ -2333,11 +2490,12 @@ ONE_IMAGE_PER_JOB = "so scan one image per job"
 ONE_CLONE = "A scan takes one clone, so name it once."
 ONE_IMAGE_ARCHIVE = "A scan takes one image archive, so name it once."
 ONE_IMAGE_LAYOUT = "A scan takes one image layout, so name it once."
+ONE_ARCHIVE = "A scan takes one archive, so name it once."
 
-#: ash-args that names a second image or clone, the position of the word the step names
-#: in its refusal, what that word is, and what the refusal says to do. A comma in the
-#: value of an `--image` is named at that `--image`, and a repeated option at its
-#: second word; where ash-args has both, the one that comes first is named.
+#: ash-args that names a second image, clone or archive, the position of the word the
+#: step names in its refusal, what that word is, and what the refusal says to do. A
+#: comma in the value of an `--image` is named at that `--image`, and a repeated option
+#: at its second word; where ash-args has both, the one that comes first is named.
 #: IMAGE_AND_CLONE_FORMS holds the controls: the same options named once.
 SECOND_IMAGES_AND_CLONES = [
     pytest.param(
@@ -2432,6 +2590,13 @@ SECOND_IMAGES_AND_CLONES = [
         ONE_IMAGE_LAYOUT,
         id="an-image-layout-named-twice-with-equals",
     ),
+    pytest.param(
+        "--archive source.zip --archive=other.zip",
+        3,
+        "--archive for the second time",
+        ONE_ARCHIVE,
+        id="an-archive-named-twice",
+    ),
 ]
 
 
@@ -2447,11 +2612,11 @@ def test_a_second_image_or_clone_is_refused_by_position_before_any_probe(
     output directory. The summary and artifact steps after the scan read one scan's
     layout (`reports/` and `ash_aggregated_results.json` in the output directory), so
     a batch would scan and the job would then fail with no report collected, though
-    every image was clean. `--source-git`, `--image-archive` and `--image-layout` take
-    one value each and the CLI checks no repeat: click keeps the last, so only the last
-    would be scanned and nothing would say the others were dropped. The step refuses
-    each by position, before any probe and whatever the release: it asks the ASH
-    nothing and prints one error that names the word."""
+    every image was clean. `--source-git`, `--image-archive`, `--image-layout` and
+    `--archive` take one value each and the CLI checks no repeat: click keeps the last,
+    so only the last would be scanned and nothing would say the others were dropped. The
+    step refuses each by position, before any probe and whatever the release: it asks
+    the ASH nothing and prints one error that names the word."""
     ran = _run(tmp_path, helps, RUN_ASH, release, _args(ash_args))
 
     assert ran.result.returncode == 1, _output(ran)
@@ -2459,6 +2624,67 @@ def test_a_second_image_or_clone_is_refused_by_position_before_any_probe(
     (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
     assert command.startswith(f"::error::ash-args word {position} is {said}"), command
     assert why in command, command
+
+
+#: ash-args that names a workspace, a clone, an image or an archive, the position of the
+#: word the step names in its refusal while changed-files-only is on, and that word.
+#: WORKSPACE_FORMS and IMAGE_AND_CLONE_FORMS hold the controls: the same options with
+#: changed-files-only off, which the step routes.
+CHANGED_FILES_BESIDE_ANOTHER_SOURCE = [
+    pytest.param(f"--workspace {WORKSPACE_FILE}", 1, "--workspace", id="a-workspace"),
+    pytest.param(
+        f"--verbose --workspace={WORKSPACE_FILE}",
+        2,
+        "--workspace",
+        id="a-workspace-with-equals-among-other-options",
+    ),
+    pytest.param(
+        f"--workspace-config policy.yaml --workspace {WORKSPACE_FILE}",
+        3,
+        "--workspace",
+        id="a-workspace-after-its-policy-file",
+    ),
+    pytest.param(f"--source-git {CLONE_URL}", 1, "--source-git", id="a-clone"),
+    pytest.param("--image alpine:3.20", 1, "--image", id="an-image"),
+    pytest.param(
+        "--exclude-scanners grype --image-archive images/app.tar",
+        3,
+        "--image-archive",
+        id="an-image-archive-among-other-options",
+    ),
+    pytest.param(
+        "--image-layout=images/app-layout", 1, "--image-layout", id="an-image-layout"
+    ),
+    pytest.param("--archive source.zip", 1, "--archive", id="an-archive"),
+]
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize("release", ["3.9", "3.8"])
+@pytest.mark.parametrize(
+    "ash_args, position, option", CHANGED_FILES_BESIDE_ANOTHER_SOURCE
+)
+def test_changed_files_only_beside_another_source_is_refused_by_position(
+    tmp_path, helps, ash_args, position, option, release
+):
+    """The base of changed-files-only is checked only against the checkout. A workspace
+    scan diffs each project in that project's own repository and reports every finding
+    of a project whose repository does not have the base, and a clone, an image or an
+    archive is scanned in place of the checkout. So with changed-files-only on the
+    step refuses the word that names any of them, by position, before any probe and
+    whatever the release, rather than let a scan report more than the diff."""
+    env = _args(ash_args, CHANGED_FILES_ONLY="--changed-files-only", BASE_REF="0123abc")
+
+    ran = _run(tmp_path, helps, RUN_ASH, release, env)
+
+    assert ran.result.returncode == 1, _output(ran)
+    assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
+    assert command.startswith(
+        f"::error::ash-args word {position} is {option},"
+        " named with changed-files-only on."
+    ), command
 
 
 @pytest.mark.integration
@@ -2526,6 +2752,84 @@ def test_a_directory_named_beside_a_clone_or_an_image_stays_and_ash_refuses_the_
     assert result.exit_code != 0, result.output
     assert option in result.output, result.output
     assert engine.calls == [], engine.calls
+
+
+#: What the step says for an archive that ash-args names in place of the directory,
+#: beside a workspace, and beside a directory: the lines it prints for a clone or an
+#: image, naming an archive instead.
+NO_DIRECTORY_FOR_AN_ARCHIVE = (
+    "ash: scanning with 'ash scan fs' and no directory: ash-args names an archive, "
+    "which ASH scans in place of a directory"
+)
+WORKSPACE_BESIDE_AN_ARCHIVE = (
+    "ash: scanning with 'ash scan fs' and ash-args as written: it names a workspace "
+    "and an archive, and no scan has both"
+)
+DIRECTORY_BESIDE_AN_ARCHIVE = (
+    "ash: scanning with 'ash scan fs' and the directory ash-args names: it names an "
+    "archive as well, which ASH refuses beside a directory"
+)
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    "ash_args, path, words, said",
+    [
+        pytest.param(
+            "--archive source.zip",
+            None,
+            ["--archive", "source.zip"],
+            NO_DIRECTORY_FOR_AN_ARCHIVE,
+            id="an-archive",
+        ),
+        pytest.param(
+            "--archive=source.zip",
+            None,
+            ["--archive=source.zip"],
+            NO_DIRECTORY_FOR_AN_ARCHIVE,
+            id="an-archive-with-equals",
+        ),
+        pytest.param(
+            f"--workspace {WORKSPACE_FILE} --archive source.zip",
+            None,
+            ["--workspace", WORKSPACE_FILE, "--archive", "source.zip"],
+            WORKSPACE_BESIDE_AN_ARCHIVE,
+            id="a-workspace-and-an-archive",
+        ),
+        pytest.param(
+            "--source-dir services/api --archive source.zip",
+            "services/api",
+            ["--archive", "source.zip"],
+            DIRECTORY_BESIDE_AN_ARCHIVE,
+            id="a-directory-and-an-archive",
+        ),
+    ],
+)
+def test_an_archive_takes_the_place_of_the_directory_as_a_clone_does(
+    tmp_path, helps, ash_args, path, words, said
+):
+    """`ash scan fs --archive FILE` scans a zip in place of a directory and refuses a
+    PATH beside it, as it refuses one beside a clone or an image. So the step gives
+    `fs` no directory for an archive, keeps a directory that --source-dir names for ASH
+    to refuse the pair, and leaves a workspace named beside it as written. It asks
+    about no subject, and says on stderr which it did, naming the archive as such. The
+    ash-args tests run this command line through this tree's CLI."""
+    ran = _run(
+        tmp_path, helps, RUN_ASH, "3.9", _args(ash_args), subjects=_wave_2_subjects()
+    )
+
+    assert ran.result.returncode == 0, _output(ran)
+    where = [] if path is None else [path]
+    assert ran.calls == [[*UVX_SCAN, "scan", "fs", *where, *OWN_OPTIONS, *words]], (
+        _output(ran)
+    )
+    assert ran.probes == [FS_PROBE], ran.probes
+    assert said in ran.result.stderr, _output(ran)
+    assert (NO_DIRECTORY_FOR_AN_ARCHIVE in ran.result.stderr) is (path is None), (
+        _output(ran)
+    )
+    assert NO_DIRECTORY not in ran.result.stderr, _output(ran)
 
 
 @pytest.mark.integration
