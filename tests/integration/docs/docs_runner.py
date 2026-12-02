@@ -572,13 +572,14 @@ class Session:
 
 
 #: Set in the pytest process to switch the docs feature coverage collection on: the
-#: directory the coverage data and the runner's per-page records are written to.
+#: directory the coverage data and the runner's records (one per page session) are
+#: written to.
 COVERAGE_DIR_VARIABLE = "ASH_DOCS_COVERAGE_DIR"
 #: Given to each block's own processes: the coverage context its lines are recorded
 #: under. Not an ``ASH_`` name, which ASH's own namespace and the scanner sandbox's
 #: environment allowlist use.
 COVERAGE_CONTEXT_VARIABLE = "DOCS_COVERAGE_CONTEXT"
-#: The version of the per-page record ``DocsCoverage.write_record`` writes.
+#: The version of a page session's record, as ``DocsCoverage.write_record`` writes it.
 RECORD_SCHEMA = 1
 
 #: What every measured process reads (coverage.py starts in each Python process of a
@@ -610,11 +611,11 @@ disable_warnings = no-data-collected, module-not-imported, module-not-measured,
 
 @dataclass(frozen=True)
 class DocsCoverage:
-    """Where a docs examples run collects coverage and its per-page records.
+    """Where a docs examples run collects coverage and keeps a record per page session.
 
     ``directory`` holds ``coverage.rc`` (written per run), ``data/`` (one coverage data
     file per measured process, each line labelled with the context of the block that ran
-    it) and ``blocks/`` (one record per page of what the runner ran or saved).
+    it) and ``blocks/`` (one record per page session of what the runner ran or saved).
     scripts/docs_feature_coverage.py reads the last two.
     """
 
@@ -675,14 +676,27 @@ class DocsCoverage:
         """The coverage context of the block whose fence is on ``line`` of a page."""
         return f"{page_rel}::{line}"
 
-    def write_record(self, page_rel: str, blocks: list[dict]) -> Path:
-        """Write a page's record whole: to a temporary name beside it, then renamed, so
-        a reader never sees half of one. Named from the page, so parallel workers
-        running different pages never share a file."""
-        name = hashlib.sha256(page_rel.encode("utf-8")).hexdigest()[:16] + ".json"
-        target = self.directory / "blocks" / name
+    def record_path(self, page_rel: str, session: int) -> Path:
+        """The file that holds the record of one session of a page.
+
+        It is named from the page and the session (numbered from 1, as
+        ``page_sessions`` numbers them), so neither two pages nor two sessions of one
+        page share a file, and workers that run sessions of one page at once never
+        write the same one.
+        """
+        if isinstance(session, bool) or not isinstance(session, int) or session < 1:
+            raise ValueError(f"a session is numbered from 1, not {session!r}")
+        digest = hashlib.sha256(page_rel.encode("utf-8")).hexdigest()[:16]
+        return self.directory / "blocks" / f"{digest}-{session}.json"
+
+    def write_record(self, page_rel: str, session: int, blocks: list[dict]) -> Path:
+        """Write the record of one session of a page whole: to a temporary name beside
+        it, then renamed, so a reader never sees half of one. Named by ``record_path``,
+        from the page and the session, so parallel workers running different pages, or
+        different sessions of one page, never share a file."""
+        target = self.record_path(page_rel, session)
         target.parent.mkdir(parents=True, exist_ok=True)
-        pending = target.with_name(f".{name}.{os.getpid()}.tmp")
+        pending = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         pending.write_text(
             json.dumps({"schema": RECORD_SCHEMA, "page": page_rel, "blocks": blocks}),
             encoding="utf-8",
@@ -1140,6 +1154,11 @@ class PageRunner:
     ) -> None:
         """Record every block the page ran or saved, for the docs feature coverage gate.
 
+        One record per session of the page that ran, under the name ``record_path``
+        gives it: a run of one session writes one, a run of the whole page writes one
+        per session, and no run replaces another session's record, whether the sessions
+        run one after the other or at once in two workers.
+
         A block's ``ok`` is its own verdict together with its output sample's: an
         example whose sample no longer matches claims something it does not show.
         ``expected`` is the exit the block's marker names, which the gate reads to
@@ -1148,23 +1167,25 @@ class PageRunner:
         """
         assert self.coverage is not None
         sessions = {id(block): number for number, _, block in page_sessions(self.page)}
-        blocks = []
+        by_session: dict[int, list[dict]] = {}
         for block in session_blocks(self.page):
             result = results.get(id(block))
             if result is None:  # an output sample: compared, not run
                 continue
-            blocks.append(
+            number = sessions[id(block)]
+            by_session.setdefault(number, []).append(
                 {
                     "line": block.fence_line,
                     "context": self.coverage.context(self.page.rel, block.fence_line),
-                    "session": sessions[id(block)],
+                    "session": number,
                     "runs": self.checks.runner_runs(block),
                     "save_as": block.save_as or None,
                     "expected": result.expected,
                     "ok": bool(result.ok and sample_ok.get(id(block), True)),
                 }
             )
-        self.coverage.write_record(self.page.rel, blocks)
+        for number, blocks in by_session.items():
+            self.coverage.write_record(self.page.rel, number, blocks)
 
 
 def failure_report(results: list[BlockResult]) -> str:

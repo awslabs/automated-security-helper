@@ -166,9 +166,9 @@ class Run:
     """What a docs examples run leaves behind, built by hand for one test.
 
     ``data`` is the coverage directory with the runner's layout: coverage data files
-    under ``data/`` (``.coverage.<suffix>``) and one record per page under
-    ``blocks/<sha256(page)[:16]>.json``. The data says the code ran in another
-    checkout, as data from a CI runner does.
+    under ``data/`` (``.coverage.<suffix>``) and one record per page session under
+    ``blocks/<sha256(page)[:16]>-<session>.json``. The data says the code ran in
+    another checkout, as data from a CI runner does.
     """
 
     def __init__(self, tmp_path: Path):
@@ -200,12 +200,16 @@ class Run:
         return _checks().parse_page(self.docs / rel, self.docs)
 
     def record(self, rel: str, *blocks: dict) -> None:
-        """The runner's record of a page: every block it ran or saved."""
-        name = hashlib.sha256(rel.encode("utf-8")).hexdigest()[:16] + ".json"
-        (self.data / "blocks" / name).write_text(
-            json.dumps({"schema": 1, "page": rel, "blocks": list(blocks)}),
-            encoding="utf-8",
-        )
+        """The runner's records of a page, one per session its blocks name: every
+        block it ran or saved. Written by the runner's own writer, so the layout here
+        cannot drift from the runner's. A block without a session is read as session 1:
+        some cases strip the field to show the reader refuses it."""
+        by_session: dict[int, list[dict]] = {}
+        for block in blocks:
+            by_session.setdefault(block.get("session", 1), []).append(block)
+        coverage = _runner().DocsCoverage(directory=self.data)
+        for session, group in by_session.items():
+            coverage.write_record(rel, session, group)
 
     def measured(self, region_path: str) -> str:
         return str(self.checkout.joinpath(*region_path.split("/")))
@@ -345,7 +349,7 @@ def _expected_exit(block) -> str:
 def _record_as_the_runner_does(run: Run, rel: str):
     """Record every block of a page that the runner runs or saves, each in the
     session the runner gives it and expecting what its marker says, every one
-    passing: the record a run of the page leaves. The parsed page."""
+    passing: the records a run of the page leaves, one per session. The parsed page."""
     checks = _checks()
     page = checks.parse_page(run.docs / rel, run.docs)
     blocks = []
@@ -795,15 +799,19 @@ def test_a_blocks_context_is_its_page_and_fence_line():
     )
 
 
-def test_a_pages_record_is_written_whole_under_a_name_from_the_page(
+def test_a_page_sessions_record_is_written_whole_under_a_name_from_page_and_session(
     tmp_path, monkeypatch
 ):
-    """One file per page, named from the page so parallel workers never share one,
-    written to a temporary name beside it and renamed, so a reader never sees half."""
+    """One file per session of a page, named from the page and the session so parallel
+    workers never share one, written to a temporary name beside it and renamed, so a
+    reader never sees half."""
     runner = _runner()
     coverage = runner.DocsCoverage(directory=tmp_path / "coverage")
     coverage.session_environment()
-    blocks = [_block("how-to/configure.md", 3), _block("how-to/configure.md", 9)]
+    blocks = [
+        _block("how-to/configure.md", 3, session=2),
+        _block("how-to/configure.md", 9, session=2),
+    ]
     replaced = []
     real_replace = os.replace
 
@@ -813,10 +821,11 @@ def test_a_pages_record_is_written_whole_under_a_name_from_the_page(
 
     monkeypatch.setattr(os, "replace", recording_replace)
 
-    path = coverage.write_record("how-to/configure.md", blocks)
+    path = coverage.write_record("how-to/configure.md", 2, blocks)
 
-    name = hashlib.sha256(b"how-to/configure.md").hexdigest()[:16] + ".json"
+    name = hashlib.sha256(b"how-to/configure.md").hexdigest()[:16] + "-2.json"
     assert path == tmp_path / "coverage" / "blocks" / name
+    assert path == coverage.record_path("how-to/configure.md", 2)
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "schema": 1,
         "page": "how-to/configure.md",
@@ -826,6 +835,34 @@ def test_a_pages_record_is_written_whole_under_a_name_from_the_page(
     assert len(replaced) == 1
     source, target = replaced[0]
     assert target == path and source.parent == path.parent and source != path
+
+
+def test_two_sessions_of_one_page_each_keep_their_own_record(tmp_path):
+    """Writing session 1 and then session 2 of a page leaves two files, each holding
+    its own session's blocks: the second never replaces the first."""
+    runner = _runner()
+    coverage = runner.DocsCoverage(directory=tmp_path / "coverage")
+    first = [_block("how-to/configure.md", 3, session=1)]
+    second = [_block("how-to/configure.md", 9, session=2)]
+
+    one = coverage.write_record("how-to/configure.md", 1, first)
+    two = coverage.write_record("how-to/configure.md", 2, second)
+
+    digest = hashlib.sha256(b"how-to/configure.md").hexdigest()[:16]
+    assert (one.name, two.name) == (f"{digest}-1.json", f"{digest}-2.json")
+    assert sorted(p.name for p in one.parent.iterdir()) == [one.name, two.name]
+    assert json.loads(one.read_text(encoding="utf-8"))["blocks"] == first
+    assert json.loads(two.read_text(encoding="utf-8"))["blocks"] == second
+
+
+@pytest.mark.parametrize("session", [0, -1, None, True, "1"])
+def test_a_record_path_needs_a_session_numbered_from_1(tmp_path, session):
+    """A session is numbered from 1, as the runner numbers them: a number that is not
+    one would name a file no run writes, and True is not 1."""
+    coverage = _runner().DocsCoverage(directory=tmp_path / "coverage")
+
+    with pytest.raises(ValueError):
+        coverage.record_path("how-to/configure.md", session)
 
 
 def _recording_replace(monkeypatch) -> list:
@@ -6357,6 +6394,14 @@ def _a_record_that_is_not_json(run: Run, line: int) -> None:
     run.hit(f"page.md::{line}", PLANTED_PATH, {11})
 
 
+def _a_block_recorded_in_two_files(run: Run, line: int) -> None:
+    """Two runs of one page that both recorded a block: a directory reused from an
+    earlier run, or one that holds the files of two layouts."""
+    run.record("page.md", _block("page.md", line, session=1))
+    run.record("page.md", _block("page.md", line, session=2))
+    run.hit(f"page.md::{line}", PLANTED_PATH, {11})
+
+
 @pytest.mark.parametrize(
     "breaks",
     [
@@ -6372,6 +6417,7 @@ def _a_record_that_is_not_json(run: Run, line: int) -> None:
         _a_recorded_block_without_its_session,
         _a_record_of_another_schema,
         _a_record_that_is_not_json,
+        _a_block_recorded_in_two_files,
     ],
     ids=lambda breaks: breaks.__name__.strip("_").replace("_", "-"),
 )
@@ -6383,12 +6429,49 @@ def test_a_measurement_that_measured_nothing_or_came_from_another_tree_exits_2(
     expected, whether it ran, its verdict or its session cannot be judged, so it is
     not read with a default. A record of another schema, or one that is not JSON (cut
     short when its runner was killed, or written by another runner), is not read at
-    all."""
+    all. A block that two records hold would count twice: the data mixes two runs."""
     run = Run(tmp_path)
     (line,) = run.page("page.md", ONE_BLOCK)
     breaks(run, line)
 
     assert _check(run, [_planted()]) == 2
+
+
+def test_a_block_recorded_in_two_files_is_refused_naming_both(tmp_path):
+    """The records of a page's sessions are read together, so a block that two of them
+    hold means the directory mixes two runs of the page: the measurement stops, and
+    names the files."""
+    cov = _cov()
+    run = Run(tmp_path)
+    (line,) = run.page("page.md", ONE_BLOCK)
+    run.record("page.md", _block("page.md", line, session=1))
+    run.record("page.md", _block("page.md", line, session=2))
+    run.hit(f"page.md::{line}", PLANTED_PATH, {11})
+    first, second = sorted((run.data / "blocks").glob("*.json"))
+
+    with pytest.raises(cov.MeasurementError) as raised:
+        _evaluate(run, [_planted()])
+
+    assert str(first) in str(raised.value) and str(second) in str(raised.value)
+
+
+@pytest.mark.parametrize("reaching", [1, 2])
+def test_a_block_of_any_session_of_a_page_is_evidence(tmp_path, reaching):
+    """Each session of a page leaves its own record, and the gate reads every one: a
+    block that reaches a feature counts whichever session ran it."""
+    run = Run(tmp_path)
+    first, second = run.page("page.md", TWO_BLOCKS)
+    run.record(
+        "page.md",
+        _block("page.md", first, session=1),
+        _block("page.md", second, session=2),
+    )
+    reached = first if reaching == 1 else second
+    run.hit(f"page.md::{reached}", PLANTED_PATH, {11})
+    planted = _planted()
+
+    assert len(list((run.data / "blocks").glob("*.json"))) == 2
+    assert planted.id in _covered(run, [planted])
 
 
 @pytest.mark.parametrize("damage", ["garbage", "truncated", "empty"])

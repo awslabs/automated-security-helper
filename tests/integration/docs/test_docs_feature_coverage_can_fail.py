@@ -36,7 +36,6 @@ Skipped on Windows, which the docs runner does not support (see docs_runner.py).
 from __future__ import annotations
 
 import ast
-import hashlib
 import importlib.util
 import inspect
 import json
@@ -234,11 +233,10 @@ def _fence_lines(page) -> list[int]:
     return [block.fence_line for block in page.blocks]
 
 
-def _record(coverage) -> dict:
-    """The runner's record of page.md."""
-    name = hashlib.sha256(b"page.md").hexdigest()[:16] + ".json"
+def _record(coverage, session: int = 1) -> dict:
+    """The runner's record of one session of page.md."""
     return json.loads(
-        (coverage.directory / "blocks" / name).read_text(encoding="utf-8")
+        coverage.record_path("page.md", session).read_text(encoding="utf-8")
     )
 
 
@@ -575,10 +573,11 @@ def test_a_call_that_the_functions_leading_guard_answers_does_not_reach_its_regi
 
 
 def test_the_runner_records_every_block_it_ran_or_saved_with_its_session(tmp_path):
-    """One record per page: each block run or saved, with its context, the session it
-    ran in, whether the runner runs it, its save-as path, the exit it expects and its
-    verdict (with its output sample's). An output sample is compared, not run, and is
-    not in the record."""
+    """One record per page session: each block run or saved, with its context, the
+    session it ran in, whether the runner runs it, its save-as path, the exit it
+    expects and its verdict (with its output sample's). An output sample is compared,
+    not run, and is not in the record. A run of the whole page leaves the record of
+    each of its sessions, and nothing else."""
     coverage = _coverage(tmp_path)
     page, results = _run_page(
         tmp_path,
@@ -607,7 +606,7 @@ second
     assert all(r.ok for r in results), runner.failure_report(results)
     first, saved, fresh, _sample = _fence_lines(page)
 
-    assert _record(coverage) == {
+    assert _record(coverage, 1) == {
         "schema": 1,
         "page": "page.md",
         "blocks": [
@@ -629,6 +628,12 @@ second
                 "expected": "0",
                 "ok": True,
             },
+        ],
+    }
+    assert _record(coverage, 2) == {
+        "schema": 1,
+        "page": "page.md",
+        "blocks": [
             {
                 "line": fresh,
                 "context": f"page.md::{fresh}",
@@ -640,6 +645,56 @@ second
             },
         ],
     }
+    assert sorted((coverage.directory / "blocks").iterdir()) == [
+        coverage.record_path("page.md", 1),
+        coverage.record_path("page.md", 2),
+    ]
+
+
+def test_a_page_run_one_session_at_a_time_keeps_every_session_on_record(tmp_path):
+    """The docs examples job runs each session of a page as its own test case, so a
+    page's sessions write their records in separate runs. Every session's blocks must
+    stay on record: the gate reads them to tell which blocks ran and passed."""
+    coverage = _coverage(tmp_path)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    path = docs / "page.md"
+    path.write_text(
+        f"{CALLS_THE_FUNCTION}\n<!-- doctest: run fresh -->\n{IMPORTS_THE_MODULE}",
+        encoding="utf-8",
+    )
+    page = checks.parse_page(path, docs)
+    first, second = _fence_lines(page)
+    sessions = [
+        (number, block.fence_line)
+        for number, _fixture, block in runner.page_sessions(page)
+    ]
+    assert sessions == [(1, first), (2, second)], (
+        "the page does not hold one block in each of two sessions"
+    )
+
+    for session in (1, 2):
+        scratch = tmp_path / f"sessions-{session}"
+        scratch.mkdir()
+        page_runner = runner.PageRunner(page, scratch, coverage=coverage)
+        results = page_runner.run(session=session)
+        assert [r.ok for r in results] == [True], runner.failure_report(results)
+    # Only the first session's block reaches the planted function, so the gate below
+    # credits it only if that session's blocks are still on record.
+    assert _region_contexts(coverage.directory) == {f"page.md::{first}"}
+
+    recorded = _cov()._read_records(coverage.directory, page.path.parent, {})
+    on_record = sorted(
+        (entry.record["session"], entry.record["line"]) for entry in recorded
+    )
+    assert on_record == [(1, first), (2, second)], (
+        "a session's blocks are missing from the records the gate reads"
+    )
+    code, _report, feature, _markdown = _check(tmp_path, coverage, page)
+
+    assert code == 0
+    assert feature["covered"] is True
+    assert feature["pages"] == ["page.md"]
 
 
 def test_a_page_whose_run_raised_leaves_no_record(tmp_path):

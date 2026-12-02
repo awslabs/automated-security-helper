@@ -5,8 +5,8 @@ The docs examples job runs every runnable block of every docs page in a subproce
 (tests/integration/docs/docs_runner.py). With ``ASH_DOCS_COVERAGE_DIR`` set, coverage.py
 measures the ``automated_security_helper`` code each of those subprocesses runs and
 labels every line with the block that ran it (the context ``<page>::<fence line>``),
-and the runner records, per page, every block it ran or saved. This script reads both
-and answers, per feature, whether a passing executed example reached it.
+and the runner records, per page session, every block it ran or saved. This script
+reads both and answers, per feature, whether a passing executed example reached it.
 
 Features are enumerated from code, never listed by hand:
 
@@ -1350,12 +1350,15 @@ def _selected(page: Any) -> bool:
 def _read_records(
     data: Path, docs_root: Path, pages: dict[Path, Any]
 ) -> list[_Recorded]:
-    """The runner's per-page records, each block matched to the page's own block."""
+    """The runner's records, one file per page session, each block matched to the
+    page's own block. The files of one page are read together: a block recorded in two
+    of them is refused, since the data then mixes two runs of the page."""
     files = sorted((data / "blocks").glob("*.json"))
     if not files:
         raise MeasurementError(f"no block record under {data / 'blocks'}: nothing ran")
     checks = _checks()
     recorded: list[_Recorded] = []
+    recorded_in: dict[tuple[Path, int], Path] = {}
     for file in files:
         try:
             content = json.loads(file.read_text(encoding="utf-8"))
@@ -1400,6 +1403,12 @@ def _read_records(
                 raise MeasurementError(
                     f"{rel} has no block fenced on line {record['line']}: the record "
                     "comes from another version of the page"
+                )
+            earlier = recorded_in.setdefault((key, record["line"]), file)
+            if earlier != file:
+                raise MeasurementError(
+                    f"{rel} has its block fenced on line {record['line']} recorded in "
+                    f"both {earlier} and {file}: the data mixes two runs of the page"
                 )
             recorded.append(_Recorded(rel, record, block))
     return recorded
