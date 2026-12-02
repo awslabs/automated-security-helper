@@ -3,11 +3,17 @@
 
 """Every runnable block in the docs runs, and exits the way its marker says.
 
-One test per page that has a runnable block: an unmarked or ``run`` shell block in
-bash, sh, shell or console, or an unmarked or ``run`` python block. The page's blocks
-run in order in one session (see docs_runner.py). A failure names every failing block
-with its line, the command, the exit code it got and the one it expected, and the end
-of its output.
+One test per session of a page that has a runnable block: an unmarked or ``run`` shell
+block in bash, sh, shell or console, or an unmarked or ``run`` python block. A session's
+blocks run in order in one copy of a fixture project (see docs_runner.py), and a page is
+one session until a block is marked ``fresh``, names another fixture, or runs in another
+lane. A failure names every failing block with its line, the command, the exit code it
+got and the one it expected, and the end of its output.
+
+One run covers one lane, the base lane unless ASH_DOCS_LANE or ``--docs-lane`` names
+another (scripts/docs_checks.py, DOC_LANES): a block that says ``needs=<capability>`` is
+a case of the lane that provides it and of no other. A lane's workflow leg sets the
+variable, and the lane's blocks run there and nowhere else.
 
 The pages are the docs corpus of scripts/verify_docs_freshness.py, so a page the
 static checks see is a page this runs. ``.md.template`` files are left to the page
@@ -90,25 +96,74 @@ def pages_with_examples(docs_root: Path) -> list:
     return pages_to_run(gate.collect_md_files(), docs_root)
 
 
+def lane_of(config) -> str:
+    """The lane this run selects: ``--docs-lane``, else ASH_DOCS_LANE, else the base lane.
+
+    The variable is read here, in the tests, because the workflow leg of a lane sets it
+    and nothing in the code under test reads it.
+    """
+    return runner.selected_lane(
+        config.getoption("--docs-lane", default=None), os.environ.get("ASH_DOCS_LANE")
+    )
+
+
+def session_cases(pages, lane: str) -> list[tuple[object, int]]:
+    """(page, session number) for every session of ``pages`` that runs in ``lane``.
+
+    A page is a case for each of its sessions that holds blocks of the lane, so a page
+    with one block that needs the network is a case of the online lane for that block's
+    session and of the base lane for the rest.
+    """
+    return [
+        (page, number) for page in pages for number in runner.lane_sessions(page, lane)
+    ]
+
+
+def require_lane_prerequisites(lane: str) -> None:
+    """End the run, naming what is missing, when the lane's commands are not on the PATH
+    a session gets, rather than fail in the middle of a page with exit 127."""
+    problem = runner.lane_prerequisite_problem(lane)
+    if problem:
+        pytest.exit(problem, returncode=4)
+
+
+@pytest.fixture(scope="session")
+def lane_prerequisites(request):
+    """Checked once per pytest session, before the first case that runs a block."""
+    require_lane_prerequisites(lane_of(request.config))
+
+
 def pytest_generate_tests(metafunc):
     if "page" in metafunc.fixturenames:
         pages = pages_with_examples(docs_root_of(metafunc.config))
-        metafunc.parametrize("page", pages, ids=[page.rel for page in pages])
+        cases = session_cases(pages, lane_of(metafunc.config))
+        metafunc.parametrize(
+            ("page", "session"),
+            cases,
+            ids=[f"{page.rel}#session-{number}" for page, number in cases],
+        )
 
 
 @pytest.mark.integration
 def test_the_docs_have_runnable_examples(request):
-    """No pages would mean no parametrized tests below, which passes by running nothing."""
-    assert pages_with_examples(docs_root_of(request.config)), (
-        "no docs page has a runnable block; the parser or the corpus is broken"
+    """No sessions would mean no parametrized tests below, which passes by running
+    nothing. A lane a workflow runs holds a block, so an empty lane is an error too."""
+    lane = lane_of(request.config)
+    pages = pages_with_examples(docs_root_of(request.config))
+    assert session_cases(pages, lane), (
+        f"no docs page has a runnable block in lane {lane}; the parser or the corpus is "
+        "broken, or the lane's leg was added before its first block"
     )
 
 
 @pytest.mark.e2e
-def test_doc_examples_run(page, tmp_path, request):
+def test_doc_examples_run(page, session, tmp_path, request, lane_prerequisites):
     results = runner.PageRunner(
         page, tmp_path, docs_root=docs_root_of(request.config)
-    ).run()
-    assert results, f"{page.rel} was selected for a block to run or save but none did"
+    ).run(session=session)
+    assert results, (
+        f"{page.rel} session {session} was selected for a block to run or save but "
+        "none did"
+    )
     if not all(result.ok for result in results):
         pytest.fail(runner.failure_report(results), pytrace=False)

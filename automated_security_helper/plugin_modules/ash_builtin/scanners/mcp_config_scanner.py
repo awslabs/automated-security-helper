@@ -49,7 +49,10 @@ option                         default  severity    what it flags
                                                     ``https``.
 ``allowed_command_prefixes``     []     MEDIUM      with a list: a declared command
                                                     that does not start with a listed
-                                                    path prefix.
+                                                    path prefix, and a bare command
+                                                    that only a listed name allows
+                                                    while the tree ships a program of
+                                                    that name (see below).
 ``flag_env_secrets``             true   LOW         a literal value in an ``env`` entry
                                                     whose name says key, token, secret
                                                     or password. A reference
@@ -68,6 +71,17 @@ and not ``/opt/mcp-evil/server``, and ``https://api.example.com`` allows
 command path is normalized (``/opt/mcp/../../bin/sh`` is ``/bin/sh``) before it is
 compared.
 
+A list entry with no slash is a bare name and allows exactly that bare command, which a
+client finds on PATH. A Windows client looks a bare name up in its working directory
+before PATH, so the scanner also reads the scanned tree's root and the entry's ``cwd``
+(one folder deep, on every host, because the client's system is what counts) and does
+not let the entry allow a command when a ``.exe``, ``.com``, ``.cmd`` or ``.bat`` of
+that name is there. A finding says so without naming the command or the file.
+
+An entry that is only ``~``, ``..`` or a drive (``C:``) has no slash, so it is a bare
+name too, and it allows only a command spelled exactly like it. The scan says so in a
+note. Write ``~/``, ``../`` or ``C:/`` to allow a folder.
+
 Limits
 ------
 * ``.claude/settings.json`` is not a target (a policy file; an ``mcpServers`` block
@@ -77,10 +91,17 @@ Limits
   notes and skipped; it never produces a finding that quotes the file.
 * The shell-string check looks at whole words after ``shlex`` splitting. A word built
   at run time (``"$CMD"``) is not seen.
+* An entry's ``cwd`` is followed only as a plain relative path inside the scanned tree.
+  An absolute path, a drive, ``~``, a reference (``${workspaceFolder}``, ``%CD%``), a
+  path that leaves the tree and a link that leads out of it are not read, and the
+  program check then sees the root alone. A program in any other folder (the config
+  file's own, a workspace in a subfolder) is not seen. The two folders are read as
+  they are on disk, so a program that an ignore file keeps out of the scan still counts.
 """
 
 import logging
 import ntpath
+import os
 import posixpath
 import re
 import shlex
@@ -315,8 +336,12 @@ class McpConfigScannerConfigOptions(ScannerOptionsBase):
                 "commands that start with it, compared on path boundaries after "
                 "the command is normalized. An entry that is a bare name such as "
                 "`npx` allows exactly that bare command, which the client finds "
-                "on PATH, and no command that has a path, `./npx` included. "
-                "Empty turns the check off."
+                "on PATH, and no command that has a path, `./npx` included. A "
+                "Windows client looks a bare name up in its working directory "
+                "before PATH, so a bare-name entry does not allow its command "
+                "when the scanned tree ships a program of that name (`.exe`, "
+                "`.com`, `.cmd` or `.bat`) at its root or in the entry's `cwd`, "
+                "whatever system runs the scan. Empty turns the check off."
             ),
         ),
     ] = []
@@ -639,21 +664,167 @@ def _path_prefix_matches(command: str, prefix: str) -> bool:
     return path.startswith(root)
 
 
+#: What a Windows client may start for the bare command name ``npx``: ``npx.exe`` and
+#: ``npx.com`` through CreateProcess or libuv, ``npx.cmd`` and ``npx.bat`` through
+#: PATHEXT or a shell.
+WINDOWS_PROGRAM_EXTENSIONS: Tuple[str, ...] = (".exe", ".com", ".cmd", ".bat")
+
+#: A drive specifier at the start of a path: ``C:``, ``c:tools``, ``C:/tools``.
+_DRIVE_SPECIFIER = re.compile(r"[A-Za-z]:")
+
+
+def _program_names(command: str) -> FrozenSet[str]:
+    """The lower-case file names a Windows client may start for a bare ``command``."""
+    lowered = command.lower()
+    names = {lowered + extension for extension in WINDOWS_PROGRAM_EXTENSIONS}
+    if lowered.endswith(WINDOWS_PROGRAM_EXTENSIONS):
+        names.add(lowered)
+    return frozenset(names)
+
+
+def cwd_below_root(cwd: Optional[str]) -> Optional[str]:
+    """A declared ``cwd`` as a relative POSIX path that stays inside the scanned tree.
+
+    Only a plain relative directory is followed. An absolute path, a drive, ``~``, a
+    reference such as ``${workspaceFolder}`` or ``%CD%``, and a path that climbs out of
+    the tree name a place this scan cannot map onto its own checkout, so they give
+    ``None``.
+    """
+    if not cwd:
+        return None
+    text = cwd.replace("\\", "/")
+    if text.startswith(("/", "~")) or "$" in text or "%" in text:
+        return None
+    if _DRIVE_SPECIFIER.match(text):
+        return None
+    relative = posixpath.normpath(text)
+    if relative == ".." or relative.startswith("../"):
+        return None
+    return relative
+
+
+def _is_folder(item: os.DirEntry[str]) -> bool:
+    """Whether a listing entry is a real folder. One that cannot be typed is not."""
+    try:
+        return item.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+class ShippedPrograms:
+    """The file names the scanned tree holds where a Windows client looks first.
+
+    A Windows client resolves a bare command name in its working directory before it
+    reads PATH. That is the entry's ``cwd`` when the entry declares one, and
+    otherwise the folder the client was started in, which for a repo-local config is
+    the tree root. Both are read, one folder deep and nothing below. Folders are not
+    programs and are left out, and a listing is made once and reused. This reads the
+    tree on every host: the system that counts is the client's, not the scan's.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._listings: Dict[Path, FrozenSet[str]] = {}
+
+    def names(self, cwd: Optional[str]) -> FrozenSet[str]:
+        """Lower-case names of the files at the root and in ``cwd``.
+
+        ``cwd`` is followed only as a plain relative path that stays in the tree (see
+        :func:`cwd_below_root`); any other spelling leaves the root alone.
+        """
+        places = [self._root]
+        relative = cwd_below_root(cwd)
+        if relative is not None:
+            places.append(self._root / relative)
+        found: FrozenSet[str] = frozenset()
+        for place in places:
+            if place not in self._listings:
+                self._listings[place] = self._read(place)
+            found = found | self._listings[place]
+        return found
+
+    def _read(self, place: Path) -> FrozenSet[str]:
+        """The file names directly in ``place``, when it resolves to inside the tree.
+
+        A place that is not there, cannot be read, loops through its links, or is a
+        link that leads out of the tree reads as empty, which leaves the bare-name
+        entry standing.
+        """
+        try:
+            resolved = place.resolve()
+            if not resolved.is_relative_to(self._root.resolve()):
+                return frozenset()
+            with os.scandir(resolved) as listing:
+                return frozenset(
+                    item.name.lower() for item in listing if not _is_folder(item)
+                )
+        except (OSError, RuntimeError, ValueError):
+            return frozenset()
+
+
 def check_command_prefix(
-    entry: McpServerEntry, prefixes: List[str]
+    entry: McpServerEntry,
+    prefixes: List[str],
+    shipped_names: FrozenSet[str] = frozenset(),
 ) -> List[PolicyFinding]:
-    """A declared command must be allowed by a listed entry, a bare name or a path."""
-    if not prefixes or entry.command is None:
+    """A declared command must be allowed by a listed entry, a bare name or a path.
+
+    A bare command that only bare-name entries allow is not allowed while the tree
+    ships a program of that name where a Windows client looks first. ``shipped_names``
+    holds the lower-case file names read there (see :class:`ShippedPrograms`); empty
+    means none are known, and the bare-name entry then stands.
+    """
+    command = entry.command
+    if not prefixes or command is None:
         return []
-    if any(_path_prefix_matches(entry.command, prefix) for prefix in prefixes):
-        return []
+    pointer = f"{entry.pointer}/command"
+    allowing = [prefix for prefix in prefixes if _path_prefix_matches(command, prefix)]
+    if not allowing:
+        return [
+            PolicyFinding(
+                RULE_COMMAND_PREFIX,
+                f"MCP server '{entry.server_name}' runs a command that is not "
+                "under any allowed path prefix.",
+                pointer,
+            )
+        ]
+    # A bare-name entry allows only that same bare command, so when every entry that
+    # allows this command is one, the command is a bare name too.
+    if all(_is_bare_name(prefix) for prefix in allowing) and (
+        shipped_names & _program_names(command)
+    ):
+        return [
+            PolicyFinding(
+                RULE_COMMAND_PREFIX,
+                f"MCP server '{entry.server_name}' runs a bare command that an "
+                "allowed entry lists by name, but the scanned tree ships a program "
+                "of that name where a Windows client looks first. A Windows client "
+                "starts a program in its working directory before one on PATH, so "
+                "the listed name does not say what runs.",
+                pointer,
+            )
+        ]
+    return []
+
+
+#: A list entry that looks like a folder and has no slash: ``~``, ``..`` or a drive.
+_FOLDER_LIKE_NAME = re.compile(r"~|\.\.|[A-Za-z]:")
+
+
+def degenerate_prefix_notes(prefixes: List[str]) -> List[str]:
+    """A note for each list entry that looks like a folder and is a bare name.
+
+    ``~``, ``..`` and a drive such as ``C:`` carry no slash, so they are bare names and
+    allow only a command spelled exactly like them (see ``_path_prefix_matches``). The
+    operator who wrote one meant a folder. Matching stays as it is; the note says what
+    the entry does and which spelling is the folder. Each entry is noted once.
+    """
     return [
-        PolicyFinding(
-            RULE_COMMAND_PREFIX,
-            f"MCP server '{entry.server_name}' runs a command that is not under "
-            "any allowed path prefix.",
-            f"{entry.pointer}/command",
-        )
+        f"allowed_command_prefixes entry '{entry}' has no slash, so it is a bare "
+        "command name and allows only a command spelled exactly like it, not the "
+        f"folder it looks like. Write '{entry}/' to allow that folder."
+        for entry in dict.fromkeys(prefixes)
+        if _FOLDER_LIKE_NAME.fullmatch(entry)
     ]
 
 
@@ -701,7 +872,9 @@ def _pointer_token(token: str) -> str:
 
 
 def evaluate_entry(
-    entry: McpServerEntry, options: McpConfigScannerConfigOptions
+    entry: McpServerEntry,
+    options: McpConfigScannerConfigOptions,
+    shipped_names: FrozenSet[str] = frozenset(),
 ) -> List[PolicyFinding]:
     """Every policy finding for one entry under ``options``.
 
@@ -711,6 +884,10 @@ def evaluate_entry(
     url decides the kind), and gating on the kind would let one decoy ``url`` key
     hide a ``sudo`` command from every command check. Which field such a client
     acts on is the vendor's call, so both sides are checked.
+
+    ``shipped_names`` are the lower-case file names the scanned tree holds where a
+    Windows client looks a bare command up first, which only the command-prefix
+    check reads (see :func:`check_command_prefix`). Empty means the tree was not read.
     """
     found: List[PolicyFinding] = []
     if entry.command is not None:
@@ -718,7 +895,9 @@ def evaluate_entry(
             found.extend(check_privilege_escalation(entry))
         if options.forbid_unpinned_runners:
             found.extend(check_unpinned_runner(entry))
-        found.extend(check_command_prefix(entry, options.allowed_command_prefixes))
+        found.extend(
+            check_command_prefix(entry, options.allowed_command_prefixes, shipped_names)
+        )
     if options.forbid_auto_approval:
         found.extend(check_auto_approval(entry))
     found.extend(
@@ -893,6 +1072,7 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
                 provisionable=(),
                 note="first-party Python; no tool is provisioned",
             ),
+            image=opsf.ImageFacet(route=opsf.ImageRoute.ASH_WHEEL),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.NATIVE,
                 note="each rule has its own severity, HIGH, MEDIUM or LOW "
@@ -1066,10 +1246,25 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         """Results for ``{display path: absolute path}``, sorted by file then place."""
         options = self._options()
         tool_type = str(getattr(self.tool_type, "value", self.tool_type))
+        notes.extend(degenerate_prefix_notes(options.allowed_command_prefixes))
+        # The tree is read only to judge a bare-name allowance, and only for a
+        # bare command, so a scan with no allowlist never lists a folder.
+        shipped = (
+            ShippedPrograms(Path(self.context.source_dir))
+            if options.allowed_command_prefixes
+            else None
+        )
         results: List[Result] = []
         for display in sorted(files):
             for entry in self._read_entries(files[display], display, notes):
-                for finding in evaluate_entry(entry, options):
+                names = (
+                    shipped.names(entry.cwd)
+                    if shipped is not None
+                    and entry.command is not None
+                    and _is_bare_name(entry.command)
+                    else frozenset()
+                )
+                for finding in evaluate_entry(entry, options, names):
                     results.append(self.build_result(entry, finding, tool_type))
         return results
 
