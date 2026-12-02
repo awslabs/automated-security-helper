@@ -14,13 +14,13 @@ another platform, a CI kind or a ``workflow_call`` workflow with no row, a
 ``NO_RECIPE`` entry for no kind or for a page with no pipeline, a cited fact whose
 needle is gone, a ``runs-on`` label that the runner-label table does not list, a
 pipeline marked as run by no runner, a leg that names a page with no pipeline of its
-kind, a legs job with an ``if:``, a caller that passes container on no pull request.
-Each plant has a control beside it that shows the same tree passing, so a refusal is
-the plant's and not the fixture's.
+kind, a legs job with an ``if:``, a caller that passes container on no pull request, an
+Nx page whose workflow has no leg for it. Each plant has a control beside it that shows
+the same tree passing, so a refusal is the plant's and not the fixture's.
 
 The fixtures are small trees in a temporary directory. The collector is given a small
 registry and display table to read them against, so a fixture holds two CI kinds, not
-seven, and a test that wants the real tree reads REPO_ROOT instead. The real-tree tests
+eight, and a test that wants the real tree reads REPO_ROOT instead. The real-tree tests
 derive what they expect from the docs checks' own runner census and from the Docs CI
 Runners legs, so a docs edit that changes what runs changes their expectation and not
 their verdict; only what the pages say about themselves (an image, a Python, a tool
@@ -62,6 +62,7 @@ EXTRA = ".github/workflows/ash-extra-call.yml"
 CALLER_PR = ".github/workflows/ash-pr-scan.yml"
 JENKINS = f"{CI_DIR}/jenkins.md"
 CODEBUILD = f"{CI_DIR}/codebuild.md"
+NX = f"{CI_DIR}/nx.md"
 
 #: The eight tools every recipe installs with ``--tool``, in the order the cells list them.
 TOOLS = (
@@ -77,8 +78,12 @@ TOOLS = (
 APT = "nodejs npm ruby ruby-dev libyaml-dev"
 RUNTIME_SENTENCE = "use the Node.js and npm that GitHub's Ubuntu runners include"
 MATRIX_NAMES = ("ci-systems", "reusable-workflows", "ci-recipes")
-#: The CI kinds whose page carries a recipe row.
+#: The CI kinds whose page carries a recipe row. GitHub Actions and Nx show complete
+#: pipelines too, and NO_RECIPE leaves each out of the recipes matrix.
 RECIPE_KINDS = ("gitlab-ci", "jenkinsfile", "buildspec", "azure-pipelines", "circleci")
+#: The tested cell of the Nx row over the fixtures' workflow: its name and its path
+#: filter, with a leg for the Nx runner on the Nx page.
+NX_TESTED = "tested on pull_request in Docs CI Runners, path-filtered"
 
 
 def _script(name: str):
@@ -203,6 +208,10 @@ def unrun_gitlab_block():
 SECOND = "docs/content/getting-started/ci.md"
 LEGS_WITH_SECOND = (("gitlab-ci-local", GITLAB), ("act", GITHUB), ("act", SECOND))
 LEGS_WITHOUT_SECOND = (("gitlab-ci-local", GITLAB), ("act", GITHUB))
+#: The legs of a workflow that runs the Nx page on the Nx runner, and one that has no
+#: leg for it.
+LEGS_WITH_NX = (("gitlab-ci-local", GITLAB), ("nx", NX))
+LEGS_WITHOUT_NX = (("gitlab-ci-local", GITLAB),)
 RUNNABLE_GITHUB_MARKER = "<!-- doctest: config kind=github-actions -->\n"
 UNRUN_GITHUB_MARKER = (
     "<!-- doctest: config kind=github-actions runner=none "
@@ -269,6 +278,98 @@ def github_actions_args(m, *, listed=True):
                 RUNTIME_SENTENCE,
             )
         }
+    return args
+
+
+#: The nx.json block of the real Nx page, the one block of it that its leg runs.
+NX_JSON = (
+    "{\n"
+    '  "defaultBase": "main",\n'
+    '  "targetDefaults": {\n'
+    '    "ash-scan": {\n'
+    '      "executor": "nx:run-commands",\n'
+    '      "options": {\n'
+    '        "command": "ash scan --mode local --no-progress --source-dir . '
+    "--output-dir .ash/ash_output --fail-on-findings --fail-on-incomplete-scanners "
+    '--no-allow-stale-content-db",\n'
+    '        "cwd": "{projectRoot}"\n'
+    "      },\n"
+    '      "cache": true,\n'
+    '      "inputs": [\n'
+    '        "{projectRoot}/**/*",\n'
+    '        "!{projectRoot}/.ash/ash_output/**/*",\n'
+    '        { "runtime": "ash --version" },\n'
+    '        { "runtime": "date -u +%F" }\n'
+    "      ],\n"
+    '      "outputs": ["{projectRoot}/.ash/ash_output"]\n'
+    "    }\n"
+    "  }\n"
+    "}\n"
+)
+NX_MARKER = "<!-- doctest: config kind=nx save-as=nx.json -->\n"
+#: The marker of an nx.json block that no runner runs.
+NX_UNRUN_MARKER = (
+    "<!-- doctest: config kind=nx save-as=nx.json runner=none "
+    'reason="a plant the nx runner does not run" -->\n'
+)
+
+
+def nx_project_block(path, name):
+    """A project file the Nx page saves into the workspace. The nx.json block runs in
+    the workspace, and nothing runs the file alone."""
+    return (
+        f"<!-- doctest: config kind=nx save-as={path} runner=none "
+        'reason="saved into the workspace the nx.json block runs in, and nothing '
+        'runs it alone" -->\n'
+        "```json\n"
+        "{\n"
+        f'  "name": "{name}",\n'
+        '  "targets": {\n'
+        '    "ash-scan": {}\n'
+        "  }\n"
+        "}\n"
+        "```\n\n"
+    )
+
+
+def nx_page(*, marker=NX_MARKER, body=NX_JSON, projects=True):
+    """The Nx page the way the real one shows it: the nx.json block with ``marker``
+    and ``body``, then the two project files saved beside it, each marked as run by no
+    runner."""
+    text = f"# Run ASH with Nx\n\n{marker}```json\n{body}```\n\n"
+    if projects:
+        text += nx_project_block("apps/api/project.json", "api")
+        text += nx_project_block("libs/shared/project.json", "shared")
+    return text
+
+
+def nx_files(legs=LEGS_WITH_NX, **page):
+    """What an Nx fixture tree adds to the baseline: the page, and the Docs CI Runners
+    workflow with the legs ``legs``."""
+    return {NX: nx_page(**page), RUNNERS: runners_workflow(legs=legs)}
+
+
+def nx_system(m):
+    """The display row of the Nx kind, as the real table has it."""
+    assert "nx" in m.CI_SYSTEMS, "CI_SYSTEMS has no row for the nx kind"
+    return m.CI_SYSTEMS["nx"]
+
+
+def nx_reason(m):
+    """The reason the real recipes matrix gives for leaving the Nx kind out."""
+    assert "nx" in m.NO_RECIPE, "NO_RECIPE does not leave the nx kind out"
+    return m.NO_RECIPE["nx"]
+
+
+def nx_args(m):
+    """The fixtures' registry and display table with the Nx kind added the way the real
+    tables have it: the local runner nx, the real display row, and the real reason for
+    leaving it out of the recipes matrix, which holds against the fixture page."""
+    system = nx_system(m)
+    args = with_kind(
+        m, fixture_args(m), "nx", system.label, system.guide, runners=("nx",)
+    )
+    args["no_recipe"] = {"nx": nx_reason(m)}
     return args
 
 
@@ -1241,6 +1342,220 @@ def test_a_leg_that_names_a_page_that_does_not_exist_is_refused_naming_the_page(
     missing = runners_workflow(legs=(("gitlab-ci-local", GITLAB), ("act", gone)))
     with pytest.raises(md.ModelError, match=re.escape(gone)):
         build(m, plant(tmp_path / "plant", {RUNNERS: missing}), **args)
+
+
+# ---------------------------------------------------------------------------
+# Nx, the CI kind whose blocks are workspace files
+# ---------------------------------------------------------------------------
+#
+# The Nx page shows one block its leg runs (nx.json) and two project files that no
+# runner runs alone. Its row reads what runs from the census and what tests it from
+# the workflow's legs, as every other row does, and the recipes matrix leaves it out
+# because the blocks install nothing for a recipe row to read. The tests that hand the
+# matrix a census it was not read from need little beyond this module's tables; the
+# ones that plant a tree also need the docs checks to register the nx kind and its
+# runner (CI_KINDS, CI_RUNNERS and OTHER_CONFIG_KINDS in scripts/docs_checks.py).
+
+
+def test_the_display_table_has_an_nx_row_beside_circleci_for_every_ci_kind():
+    m = collector_module()
+    kinds = list(m.CI_SYSTEMS)
+
+    assert nx_system(m) == m.CiSystem("Nx", NX)
+    assert kinds[kinds.index("circleci") + 1] == "nx"
+    assert set(kinds) == set(m._docs_checks().CI_KINDS)
+
+
+def nx_census(m, first="runs"):
+    """The runner census of the Nx page as DocsRuns holds it. ``first`` says what became
+    of the nx.json block: "runs" (on the runner's leg), "unrun" (its marker leaves it
+    to no runner) or "none" (the page holds no Nx block at all). The two project files
+    are left to no runner by their markers, in the first two cases."""
+    if first == "none":
+        return m.DocsRuns({})
+    unrun = m.BlockRun("nx", m.NOT_RUN, ())
+    block = m.BlockRun("nx", m.RUNS, ("nx",)) if first == "runs" else unrun
+    return m.DocsRuns({(NX, 5): block, (NX, 39): unrun, (NX, 51): unrun})
+
+
+def nx_row(m, evidence, docs):
+    """The Nx row of a CI systems matrix built over ``evidence`` and ``docs`` alone."""
+    registries = m.Registries(
+        kinds=frozenset({"nx"}), runners={"nx": ("nx",)}, events={}
+    )
+    systems = m.systems_matrix(registries, evidence, docs, {"nx": nx_system(m)}, {})
+    (row,) = systems.rows
+    return row
+
+
+def test_the_nx_row_reads_its_runner_its_census_and_its_workflow_leg():
+    m = collector_module()
+    evidence = pure_evidence(m, ("nx", NX), path_filtered=True)
+
+    row = nx_row(m, evidence, nx_census(m))
+
+    assert (row.key, row.page, row.anchor) == ("nx", NX, "nx")
+    assert dict(row.cells) == {
+        "system": "nx",
+        "label": "Nx",
+        "runner": "`nx`",
+        "events": "none",
+        "docs_examples": "run by its local runner",
+        "tested": NX_TESTED,
+    }
+
+
+@pytest.mark.parametrize(
+    ("legs", "census", "examples", "tested"),
+    [
+        # the control: the workflow has the nx leg for the page, and the census runs the
+        # nx.json block on it
+        pytest.param(
+            (("nx", NX),), "runs", "run by its local runner", NX_TESTED, id="control"
+        ),
+        # no leg, a leg of the runner for another page, and a leg of another runner for
+        # the page: none tests an Nx pipeline, and none moves what the census runs
+        pytest.param(
+            (), "runs", "run by its local runner", "declared, not tested", id="no-leg"
+        ),
+        pytest.param(
+            (("nx", OTHER),),
+            "runs",
+            "run by its local runner",
+            "declared, not tested",
+            id="leg-on-another-page",
+        ),
+        pytest.param(
+            (("act", NX),),
+            "runs",
+            "run by its local runner",
+            "declared, not tested",
+            id="another-runners-leg",
+        ),
+        # the census leaves every block of the page to no runner, or holds none of the
+        # kind: the leg the workflow has runs nothing
+        pytest.param(
+            (("nx", NX),),
+            "unrun",
+            "static checks only",
+            NOT_RUN,
+            id="every-block-left-to-no-runner",
+        ),
+        pytest.param(
+            (("nx", NX),),
+            "none",
+            "static checks only",
+            "declared, not tested",
+            id="no-block-on-the-page",
+        ),
+    ],
+)
+def test_the_nx_row_is_tested_only_by_the_nx_leg_a_pipeline_of_the_census_runs_on(
+    legs, census, examples, tested
+):
+    m = collector_module()
+    evidence = pure_evidence(m, *legs, path_filtered=True)
+
+    cells = dict(nx_row(m, evidence, nx_census(m, census)).cells)
+
+    assert (cells["docs_examples"], cells["tested"]) == (examples, tested)
+
+
+def test_a_planted_nx_page_the_workflow_runs_reads_run_by_its_runner_and_tested(
+    tmp_path,
+):
+    m = collector_module()
+    plain, _w, _r = build(m, plant(tmp_path / "plain"))
+
+    systems, _w, _r = build(m, plant(tmp_path / "plant", nx_files()), **nx_args(m))
+
+    cells = cells_of(systems, "nx")
+    assert (cells["label"], cells["runner"], cells["events"]) == ("Nx", "`nx`", "none")
+    # the project files the page saves are marked as run by no runner, and they leave
+    # the nx.json block on its leg: the kind is run, and the workflow's leg tests it
+    assert cells["docs_examples"] == "run by its local runner"
+    assert cells["tested"] == NX_TESTED
+    # the control: the rows beside it read as they do in a tree with no Nx page or leg
+    for kind in ("gitlab-ci", "azure-pipelines"):
+        assert cells_of(systems, kind) == cells_of(plain, kind)
+
+
+@pytest.mark.parametrize(
+    "legs",
+    [
+        pytest.param(LEGS_WITHOUT_NX, id="no-nx-leg"),
+        pytest.param((*LEGS_WITHOUT_NX, ("nx", OTHER)), id="nx-leg-on-another-page"),
+        pytest.param((*LEGS_WITHOUT_NX, ("act", NX)), id="another-runners-leg"),
+    ],
+)
+def test_a_workflow_without_the_nx_leg_for_the_nx_page_does_not_test_the_nx_row(
+    tmp_path, legs
+):
+    m = collector_module()
+    control, _w, _r = build(m, plant(tmp_path / "control", nx_files()), **nx_args(m))
+
+    systems, _w, _r = build(
+        m, plant(tmp_path / "plant", nx_files(legs=legs)), **nx_args(m)
+    )
+
+    # the control: the workflow that has the leg tests the row
+    assert cells_of(control, "nx")["tested"] == NX_TESTED
+    cells = cells_of(systems, "nx")
+    assert cells["tested"] == "declared, not tested"
+    # what the census runs on the runner's leg does not move with the workflow's legs
+    assert cells["docs_examples"] == "run by its local runner"
+
+
+def test_a_planted_nx_page_whose_nx_json_block_no_runner_runs_reads_documented_not_run(
+    tmp_path,
+):
+    m = collector_module()
+    root = plant(tmp_path, nx_files(marker=NX_UNRUN_MARKER))
+
+    systems, _w, _r = build(m, root, **nx_args(m))
+
+    # the workflow still has the nx leg for the page, and the census puts nothing on it
+    cells = cells_of(systems, "nx")
+    assert cells["docs_examples"] == "static checks only"
+    assert cells["tested"] == NOT_RUN
+    assert any(note.startswith(f"`{NOT_RUN}`") for note in systems.notes)
+
+
+def test_a_planted_nx_page_gets_no_recipe_row_and_the_recipes_notes_say_why(tmp_path):
+    m = collector_module()
+    root = plant(tmp_path, nx_files())
+
+    _s, _w, recipes = build(m, root, **nx_args(m))
+
+    assert {row.key for row in recipes.rows} == {"gitlab-ci", "azure-pipelines"}
+    assert f"Nx has no row here: {nx_reason(m).text}." in recipes.notes
+
+
+def test_the_recipes_inventory_lists_nx_only_while_no_recipe_does_not_leave_it_out(
+    tmp_path,
+):
+    m = collector_module()
+    args = nx_args(m)
+    root = plant(tmp_path, nx_files())
+
+    left_out = m.recipe_marker_names(root, args["display"], args["no_recipe"])
+    unlisted = m.recipe_marker_names(root, args["display"], {})
+
+    assert set(left_out) == {"gitlab-ci", "azure-pipelines"}
+    assert set(unlisted) == {"gitlab-ci", "azure-pipelines", "nx"}
+
+
+def test_the_reason_nx_is_left_out_of_the_recipes_is_held_against_its_page(tmp_path):
+    m = collector_module()
+    facts = {"no-recipe/nx": (nx_reason(m),)}
+    renamed = NX_JSON.replace('"executor": "nx:run-commands"', '"executor": "nx:other"')
+
+    held = m.check_cited(facts, plant(tmp_path / "held", nx_files()))
+    moved = m.check_cited(facts, plant(tmp_path / "moved", nx_files(body=renamed)))
+
+    assert held == []
+    assert len(moved) == 1
+    assert moved[0].startswith(f"no-recipe/nx: {NX} no longer holds"), moved
 
 
 # ---------------------------------------------------------------------------
@@ -2554,7 +2869,7 @@ def test_the_ci_systems_second_source_goes_red_when_the_page_lacks_a_kind(
 
     # the control: the real tree's page holds every kind the source reads
     assert failures_of(real_matrices, "control") == []
-    # The fixture page holds two kinds; the registry the source reads holds seven.
+    # The fixture page holds two kinds; the registry the source reads holds eight.
     failures = failures_of(fixture, "plant")
 
     missing = sorted(set(m._docs_checks().CI_KINDS) - {"gitlab-ci", "azure-pipelines"})
@@ -2676,6 +2991,38 @@ def test_the_real_ci_systems_follow_the_registries_and_the_docs_runner_legs(
             expected = ("static checks only", tested)
         assert (cells["docs_examples"], cells["tested"]) == expected, kind
     assert (note in systems.notes) == evidence.path_filtered
+
+
+def test_the_real_nx_row_is_run_by_the_nx_leg_and_tested_on_pull_requests(
+    real_matrices,
+):
+    m = collector_module()
+    checks = m._docs_checks()
+    evidence, _pages, census = census_of_the_real_tree(m)
+    systems = real_matrices["ci-systems"]
+
+    cells = cells_of(systems, "nx")
+    (row,) = [candidate for candidate in systems.rows if candidate.key == "nx"]
+
+    assert (row.page, row.anchor) == (NX, "nx")
+    assert (cells["label"], cells["runner"]) == ("Nx", "`nx`")
+    assert checks.CI_RUNNERS.get("nx") == ("nx",)
+    # the workflow has the leg for the page, and the census runs an Nx pipeline on it
+    assert ("nx", NX) in evidence.legs
+    assert any(entry.kind == "nx" for entry in census.legs.get(("nx", NX), ()))
+    assert cells["docs_examples"] == "run by its local runner"
+    assert cells["tested"] == expected_tested_cell(evidence, ("nx",), {("nx", NX)})
+    assert cells["tested"].startswith(f"tested on {evidence.event} in ")
+
+
+def test_the_real_recipes_matrix_leaves_nx_out_and_says_why(real_matrices):
+    m = collector_module()
+    recipes = real_matrices["ci-recipes"]
+    reason = nx_reason(m)
+
+    assert "nx" not in {row.key for row in recipes.rows}
+    assert f"Nx has no row here: {reason.text}." in recipes.notes
+    assert reason.path == NX
 
 
 def test_the_real_reusable_workflows_read_their_inputs(real_matrices):

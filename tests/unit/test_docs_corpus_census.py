@@ -82,8 +82,9 @@ SEED_LINES_RETIRED_NOT_RUN = 0
 #: unseen. It was 50 when the count was made exact: the runner then executed 201 blocks,
 #: against the 151 it ran at main. Main's own pages have changed since (f6cc3c03ac86):
 #: the runner executes 196, five fewer, because main marked or dropped more blocks than
-#: it added, so the counter is 45.
-EXECUTED_BLOCKS_ADDED_SINCE_MAIN = 45
+#: it added, so the counter is 45. The Nx page's ``ash --version`` block runs, which
+#: makes it 46.
+EXECUTED_BLOCKS_ADDED_SINCE_MAIN = 46
 SEED_DIR = REPO_ROOT / "docs" / "illustrative-seed"
 #: How a seed line of a pipeline kept from its CI runner (``runner=none``) begins, which
 #: the line is told apart by: restated here rather than imported, like the rest.

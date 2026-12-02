@@ -35,6 +35,15 @@ local files and no network:
   refuse it;
 * an image is pulled only as ``<name>@sha256:<digest>``, and the docker command is
   built and handed to a runner function, so it can be checked without running it;
+* an npm package tool, the Nx leg's, is held to rules of its own: an exact version, an
+  sha512 integrity, an https registry and a ``before`` instant, and no url and no
+  sha256; a mistake in any of them, or a missing node or npm, is refused before
+  anything is created or run. The install hands one npm command, the same on every run,
+  to a runner function, so no test runs npm: the command is built for the real path of
+  the tool's directory and runs in an environment built from nothing. Then the install
+  reads what npm left: the lock file and the installed package.json must name the
+  pinned version, the lock file must hold the pinned integrity, and the program must be
+  a file inside the tool's directory, or the whole directory is removed;
 * install_tools.py refuses to run anywhere but a GitHub-hosted runner, unless
   DOCTEST_CI_RUNNERS_ANYWHERE=1: the runners it installs mount the Docker socket into
   containers. GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted and no ACT is the
@@ -52,6 +61,7 @@ here by path, each on its own.
 
 from __future__ import annotations
 
+import base64
 import email.message
 import hashlib
 import http.client
@@ -1312,7 +1322,7 @@ def test_install_tools_refuses_before_it_installs_anything(tmp_path, environ):
 # ---------------------------------------------------------------------------
 
 JENKINS_LEGS = ("jenkinsfile-runner-lts", "jenkinsfile-runner-bundled")
-OTHER_LEGS = ("act", "gitlab-ci-local", "codebuild-agent", "circleci")
+OTHER_LEGS = ("act", "gitlab-ci-local", "codebuild-agent", "circleci", "nx")
 ANYWHERE = {"DOCTEST_CI_RUNNERS_ANYWHERE": "1"}
 REF = f"public.ecr.aws/docker/library/python@sha256:{DIGEST}"
 
@@ -2235,6 +2245,942 @@ def test_the_host_refusal_is_one_printable_line(tmp_path, capsys):
     assert len(printed) == 2 and printed[1] == "", printed
     assert printed[0].isprintable() and "self-hosted\\nsecond" in printed[0], printed
     assert _tree(tmp_path) == set()
+
+
+# ---------------------------------------------------------------------------
+# An npm package tool, the Nx leg's
+# ---------------------------------------------------------------------------
+
+#: Tests that need programs with execute bits and links under node_modules/.bin, as npm
+#: leaves them.
+POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX programs and symbolic links"
+)
+#: Leaves a key out of an entry that _npm_entry makes.
+_GONE = object()
+REGISTRY = "https://registry.example.invalid/"
+#: A registry url with a user and a password in it, put together here, not written out.
+_CRED_USER, _CRED_SECRET = "someone", "something"
+CREDENTIAL_REGISTRY = f"https://{_CRED_USER}:{_CRED_SECRET}@registry.example.invalid/"
+#: Settings of the caller's that must never reach npm.
+CALLERS_NPM_SETTINGS = (
+    "NODE_OPTIONS",
+    "npm_config_registry",
+    "npm_config_before",
+    "npm_config_cache",
+    "npm_config_prefix",
+    "npm_config_userconfig",
+    "npm_config_ignore_scripts",
+    "NPM_CONFIG_GLOBALCONFIG",
+    "XDG_CONFIG_HOME",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+)
+#: Every variable of the environment npm gets.
+NPM_ENV_KEYS = {
+    "PATH",
+    "HOME",
+    "npm_config_prefix",
+    "npm_config_cache",
+    "npm_config_logs_dir",
+    "npm_config_userconfig",
+    "npm_config_update_notifier",
+}
+
+
+def _integrity(size: int = 64, prefix: str = "sha512-") -> str:
+    """An integrity as npm writes one, made here from ``size`` bytes and not written
+    out."""
+    return prefix + base64.b64encode(bytes(range(size))).decode()
+
+
+def _other_integrity() -> str:
+    """A well-formed integrity that is not _integrity()'s."""
+    return "sha512-" + base64.b64encode(bytes(reversed(range(64)))).decode()
+
+
+def _plain_http(url: str) -> str:
+    return url.replace("https:", "http:")
+
+
+def _npm_entry(**changes) -> dict:
+    """A whole entry for ``tools.pkg``, an npm package. ``changes`` replaces a key, and
+    _GONE leaves it out."""
+    entry = {
+        "version": "1.2.3",
+        "integrity": _integrity(),
+        "registry": REGISTRY,
+        "before": "2026-01-02T03:04:05.678Z",
+        "license": "MIT",
+        "source": "the registry's document for the version",
+        "executable": "node_modules/.bin/pkg",
+        **changes,
+    }
+    return {key: value for key, value in entry.items() if value is not _GONE}
+
+
+def _programs(directory: Path, *names: str) -> Path:
+    """``directory``, holding an executable file for each of ``names``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        program = directory / name
+        program.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        program.chmod(0o755)
+    return directory
+
+
+def _node_and_npm(tmp_path: Path) -> tuple[Path, Path, str]:
+    """A directory holding an npm, another holding a node, and the PATH that lists them:
+    what the install finds the two programs on."""
+    npm_dir = _programs(tmp_path / "npm-bin", "npm")
+    node_dir = _programs(tmp_path / "node-bin", "node")
+    return npm_dir, node_dir, os.pathsep.join([str(npm_dir), str(node_dir)])
+
+
+def _relative_link(link: Path, program: Path) -> None:
+    """What npm does: the program under node_modules/.bin is a relative link to the file
+    its package names."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(os.path.relpath(program, link.parent))
+
+
+def _a_directory(link: Path, program: Path) -> None:
+    link.mkdir(parents=True)
+
+
+def _link_outside(link: Path, program: Path) -> None:
+    """A link to a file outside the tool's directory, in the test's own directory."""
+    outside = link.parents[4] / "outside.js"
+    outside.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+
+
+class _FakeNpm:
+    """Stands in for subprocess.run and does what ``npm install --prefix <dir>
+    <name>@<version>`` leaves in <dir>, read from the argv it is given, so a wrong
+    prefix, name or version in the argv shows: a package.json, a package-lock.json, the
+    package under node_modules, and its program linked under node_modules/.bin. Each
+    keyword changes one thing it leaves: ``lock_integrity``, ``lock_version``,
+    ``installed_name``, ``installed_version``, ``lock_text`` (the whole lock file),
+    ``lock_has_package=False``, ``write_lock=False``, ``write_installed=False`` and
+    ``bin_entry`` (a function of the link's path and the program's); ``raises`` is an
+    exception to raise once the files are written. It records each call's argv and
+    keyword arguments in ``calls``, and what the directory held at the start in
+    ``held``."""
+
+    def __init__(self, entry: dict, **knobs):
+        self.entry, self.knobs = entry, knobs
+        self.calls: list[tuple[list[str], dict]] = []
+        self.held: list[set[str]] = []
+
+    def __call__(self, argv, *args, **kwargs):
+        self.calls.append((list(argv), dict(kwargs)))
+        prefix = Path(argv[argv.index("--prefix") + 1])
+        self.held.append(_tree(prefix))
+        name, _, version = argv[-1].rpartition("@")
+        knobs = self.knobs
+        (prefix / "package.json").write_text(
+            json.dumps({"dependencies": {name: version}}), encoding="utf-8"
+        )
+        if knobs.get("write_lock", True):
+            lock = knobs.get("lock_text")
+            if lock is None:
+                packages = {"": {"dependencies": {name: version}}}
+                if knobs.get("lock_has_package", True):
+                    packages[f"node_modules/{name}"] = {
+                        "version": knobs.get("lock_version", version),
+                        "integrity": knobs.get(
+                            "lock_integrity", self.entry["integrity"]
+                        ),
+                    }
+                lock = json.dumps({"lockfileVersion": 3, "packages": packages})
+            (prefix / "package-lock.json").write_text(lock, encoding="utf-8")
+        installed = prefix / "node_modules" / name
+        program = installed / "bin" / f"{name}.js"
+        if knobs.get("write_installed", True):
+            program.parent.mkdir(parents=True)
+            (installed / "package.json").write_text(
+                json.dumps(
+                    {
+                        "name": knobs.get("installed_name", name),
+                        "version": knobs.get("installed_version", version),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            program.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+            program.chmod(0o644)
+        knobs.get("bin_entry", _relative_link)(
+            prefix / "node_modules" / ".bin" / name, program
+        )
+        if "raises" in knobs:
+            raise knobs["raises"]
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def _no_download(url, dest):
+    raise AssertionError(f"an npm package is not downloaded: {url}")
+
+
+def _install_pkg(
+    tmp_path: Path, entry: dict, run, search_path: str | None, **changes
+) -> list[str]:
+    """install_pins for ``tools.pkg``, with ``run`` standing in for npm and no download
+    allowed. ``changes`` replaces any of its keyword arguments by name."""
+    install_pins = _api("install_tools", "install_pins")
+    arguments = {
+        "manifest_dir": tmp_path,
+        "bin_dir": tmp_path / "bin",
+        "download": _no_download,
+        "run": run,
+        "search_path": search_path,
+        **changes,
+    }
+    return install_pins(["tools.pkg"], {"tools": {"pkg": entry}}, **arguments)
+
+
+def _error_kinds() -> dict:
+    return {
+        "ValueError": ValueError,
+        "NotHttpsError": _api("install_tools", "NotHttpsError"),
+        "IntegrityError": _api("install_tools", "IntegrityError"),
+    }
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_an_npm_package_is_installed_by_this_command_in_this_environment(
+    tmp_path, monkeypatch
+):
+    """One command, the same on every run: a local install into the tool's own
+    directory, by its real path, with no lifecycle script, the exact version, and the
+    dependencies held to what the registry published before the pinned instant. It runs
+    in an environment built from nothing, in an empty directory but for npm's own, and
+    puts nothing on the job's PATH."""
+    github_path = tmp_path / "github_path"
+    github_path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_PATH", str(github_path))
+    path_before = os.environ.get("PATH")
+    npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+
+    lines = _install_pkg(tmp_path, entry, npm, search_path)
+
+    root = (tmp_path / "bin" / "pkg").resolve()
+    program = tmp_path / "bin" / "pkg" / "node_modules" / ".bin" / "pkg"
+    ((argv, kwargs),) = npm.calls
+    assert argv == [
+        str(npm_dir / "npm"),
+        "install",
+        "--prefix",
+        str(root),
+        "--ignore-scripts",
+        "--save-exact",
+        "--no-audit",
+        "--no-fund",
+        "--before=2026-01-02T03:04:05.678Z",
+        f"--registry={REGISTRY}",
+        "pkg@1.2.3",
+    ]
+    assert kwargs == {
+        "check": True,
+        "cwd": root,
+        "env": {
+            "PATH": search_path,
+            "HOME": str(root / ".npm-home"),
+            "npm_config_prefix": str(root / ".npm-prefix"),
+            "npm_config_cache": str(root / ".npm-cache"),
+            "npm_config_logs_dir": str(root / ".npm-logs"),
+            "npm_config_userconfig": os.devnull,
+            "npm_config_update_notifier": "false",
+        },
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "timeout": _api("install_tools", "NPM_INSTALL_TIMEOUT_SECONDS"),
+    }
+    assert npm.held == [{".npm-cache", ".npm-home", ".npm-logs", ".npm-prefix"}]
+    assert lines == [f"tools.pkg 1.2.3 {entry['integrity']} {program}"]
+    assert program.is_file() and os.access(program, os.X_OK)
+    assert github_path.read_text(encoding="utf-8") == ""
+    assert environ_value("PATH") == path_before
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_nothing_of_the_callers_npm_settings_reaches_npm(tmp_path, monkeypatch):
+    for name in CALLERS_NPM_SETTINGS:
+        monkeypatch.setenv(name, "from-the-caller")
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    _install_pkg(tmp_path, entry, npm, search_path)
+    ((_argv, kwargs),) = npm.calls
+    env = kwargs["env"]
+    assert set(env) == NPM_ENV_KEYS, sorted(set(env) ^ NPM_ENV_KEYS)
+    assert "from-the-caller" not in "\n".join(env.values()), env
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_npm_is_given_the_real_path_of_the_tool_directory(tmp_path):
+    """npm writes the lock file's keys relative to the prefix it is given, so a link in
+    that path would put the link's target in them. The bin directory is reached through
+    a link here."""
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    (tmp_path / "real").mkdir()
+    (tmp_path / "linked").symlink_to(tmp_path / "real")
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    _install_pkg(tmp_path, entry, npm, search_path, bin_dir=tmp_path / "linked")
+    ((argv, kwargs),) = npm.calls
+    real = (tmp_path / "real" / "pkg").resolve()
+    assert argv[argv.index("--prefix") + 1] == str(real)
+    assert kwargs["cwd"] == real
+    assert (real / "package-lock.json").is_file()
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_node_and_npm_are_found_on_the_process_path_unless_another_is_given(
+    tmp_path, monkeypatch
+):
+    npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    monkeypatch.setenv("PATH", search_path)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    _install_pkg(tmp_path, entry, npm, None)
+    ((argv, _kwargs),) = npm.calls
+    assert argv[0] == str(npm_dir / "npm")
+
+
+#: What npm could leave that is not the pinned package, as _FakeNpm's keywords, and a
+#: word the refusal holds.
+NPM_MISMATCHES = {
+    "the lock file gives the package another integrity": (
+        {"lock_integrity": _other_integrity()},
+        "integrity",
+    ),
+    "the lock file gives the package no integrity": (
+        {"lock_integrity": None},
+        "integrity",
+    ),
+    "the lock file gives the package another version": (
+        {"lock_version": "1.2.4"},
+        "version",
+    ),
+    "the lock file does not list the package": (
+        {"lock_has_package": False},
+        'packages["node_modules/pkg"]',
+    ),
+    "the lock file lists no packages": (
+        {"lock_text": "{}"},
+        'packages["node_modules/pkg"]',
+    ),
+    "there is no lock file": ({"write_lock": False}, "package-lock.json"),
+    "the lock file is not JSON": ({"lock_text": "{not json"}, "package-lock.json"),
+    "the lock file is not an object": ({"lock_text": "[]"}, "JSON object"),
+    "the installed package is another version": (
+        {"installed_version": "1.2.4"},
+        "installed package.json",
+    ),
+    "the installed package is another package": (
+        {"installed_name": "other"},
+        "installed package.json",
+    ),
+    "no package is installed": ({"write_installed": False}, "package.json"),
+    "the program is not linked": (
+        {"bin_entry": lambda link, program: None},
+        "node_modules/.bin/pkg",
+    ),
+    "the program is a dangling link": (
+        {"bin_entry": lambda link, program: _a_dangling_link(link)},
+        "node_modules/.bin/pkg",
+    ),
+    "the program is a directory": (
+        {"bin_entry": _a_directory},
+        "node_modules/.bin/pkg",
+    ),
+    "the program is a link to a file outside the tool's directory": (
+        {"bin_entry": _link_outside},
+        "node_modules/.bin/pkg",
+    ),
+}
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+@pytest.mark.parametrize("mismatch", sorted(NPM_MISMATCHES))
+def test_what_npm_leaves_that_is_not_the_pinned_package_is_refused_and_removed(
+    tmp_path, mismatch
+):
+    """The lock file and the installed package.json must name the pinned version, the
+    lock file must hold the pinned integrity, and the program must be a file inside the
+    tool's directory. Anything else, a missing or unreadable file included, is refused
+    and the whole directory removed."""
+    knobs, word = NPM_MISMATCHES[mismatch]
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry, **knobs)
+    error = _raised(lambda: _install_pkg(tmp_path, entry, npm, search_path))
+    assert type(error) is _api("install_tools", "IntegrityError"), repr(error)
+    assert "tools.pkg" in str(error) and word in str(error), str(error)
+    assert len(npm.calls) == 1
+    assert _tree(tmp_path / "bin") == set(), "the tool's directory is removed"
+    if "outside" in mismatch:
+        assert (tmp_path / "outside.js").is_file(), "nothing outside it is touched"
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_a_right_install_passes_and_so_does_a_program_that_is_a_file_not_a_link(
+    tmp_path,
+):
+    """Control for the test above: with every knob at its default, the same install
+    passes, and a program that is a regular file inside the directory is accepted."""
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    _install_pkg(tmp_path, entry, npm, search_path)
+    assert (tmp_path / "bin" / "pkg" / "node_modules" / ".bin" / "pkg").is_file()
+
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def a_file(link: Path, program: Path) -> None:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.write_bytes(program.read_bytes())
+
+    npm = _FakeNpm(entry, bin_entry=a_file)
+    _install_pkg(other, entry, npm, search_path)
+    assert (other / "bin" / "pkg" / "node_modules" / ".bin" / "pkg").is_file()
+
+
+#: How npm can fail: it exits non-zero, or it runs past its timeout.
+NPM_FAILURES = {
+    "npm exits non-zero": lambda: subprocess.CalledProcessError(1, ["npm", "install"]),
+    "npm runs past its timeout": lambda: subprocess.TimeoutExpired(
+        ["npm", "install"], 300
+    ),
+}
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+@pytest.mark.parametrize("failure", sorted(NPM_FAILURES))
+def test_a_failing_npm_leaves_no_tool_directory_and_is_not_tried_again(
+    tmp_path, failure
+):
+    """npm may fail with part of the package written, so the directory goes."""
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry()
+    failed = NPM_FAILURES[failure]()
+    npm = _FakeNpm(entry, raises=failed)
+    with pytest.raises(type(failed)) as raised:
+        _install_pkg(tmp_path, entry, npm, search_path)
+    assert raised.value is failed
+    assert len(npm.calls) == 1
+    assert _tree(tmp_path / "bin") == set(), "the tool's directory is removed"
+
+
+@pytest.mark.unit
+def test_an_npm_install_has_a_timeout_that_ends_a_stalled_run():
+    timeout = _api("install_tools", "NPM_INSTALL_TIMEOUT_SECONDS")
+    assert isinstance(timeout, int) and 0 < timeout <= 30 * 60, timeout
+
+
+#: A mistake in an npm package entry: the change to a whole entry (_GONE leaves a key
+#: out), the type of the refusal, and a word its message holds.
+NPM_ENTRY_MISTAKES = {
+    "a version range": ({"version": "^1.2.3"}, "ValueError", "version"),
+    "a version with a tag": ({"version": "1.2.3-beta.1"}, "ValueError", "version"),
+    "a version of two numbers": ({"version": "1.2"}, "ValueError", "version"),
+    "a version with a leading zero": ({"version": "01.2.3"}, "ValueError", "version"),
+    "a version that is an option": ({"version": "--global"}, "ValueError", "version"),
+    "a version that is not text": ({"version": 123}, "ValueError", "version"),
+    "no version": ({"version": _GONE}, "ValueError", "version"),
+    "no integrity": ({"integrity": _GONE}, "ValueError", "integrity"),
+    "a sha1 integrity": (
+        {"integrity": _integrity(20, "sha1-")},
+        "ValueError",
+        "integrity",
+    ),
+    "a sha256 integrity": (
+        {"integrity": _integrity(32, "sha256-")},
+        "ValueError",
+        "integrity",
+    ),
+    "a sha512 integrity of 63 bytes": (
+        {"integrity": _integrity(63)},
+        "ValueError",
+        "integrity",
+    ),
+    "a sha512 integrity of 65 bytes": (
+        {"integrity": _integrity(65)},
+        "ValueError",
+        "integrity",
+    ),
+    "an integrity in capitals": (
+        {"integrity": _integrity(64, "SHA512-")},
+        "ValueError",
+        "integrity",
+    ),
+    "an integrity with a trailing space": (
+        {"integrity": _integrity() + " "},
+        "ValueError",
+        "integrity",
+    ),
+    "an integrity that is a bare hash": (
+        {"integrity": _integrity(64, "")},
+        "ValueError",
+        "integrity",
+    ),
+    "an integrity that is not text": ({"integrity": 5}, "ValueError", "integrity"),
+    "an http registry": (
+        {"registry": _plain_http(REGISTRY)},
+        "NotHttpsError",
+        "https",
+    ),
+    "an ftp registry": (
+        {"registry": REGISTRY.replace("https:", "ftp:")},
+        "NotHttpsError",
+        "https",
+    ),
+    "a registry with no scheme": (
+        {"registry": "registry.example.invalid/"},
+        "NotHttpsError",
+        "https",
+    ),
+    "a registry with no host": (
+        {"registry": "https:///npm"},
+        "NotHttpsError",
+        "https",
+    ),
+    "a registry with a credential": (
+        {"registry": CREDENTIAL_REGISTRY},
+        "ValueError",
+        "credential",
+    ),
+    "a registry with a query": ({"registry": REGISTRY + "?x=1"}, "ValueError", "query"),
+    "a registry with a fragment": (
+        {"registry": REGISTRY + "#x"},
+        "ValueError",
+        "fragment",
+    ),
+    "a registry with a space": ({"registry": REGISTRY + "a b"}, "ValueError", "space"),
+    "a registry with a control character": (
+        {"registry": REGISTRY + "a\x1bb"},
+        "ValueError",
+        "control character",
+    ),
+    "a registry that is not text": ({"registry": 5}, "ValueError", "registry"),
+    "no registry": ({"registry": _GONE}, "ValueError", "registry"),
+    "a before that is not a date": ({"before": "yesterday"}, "ValueError", "before"),
+    "a before with no zone": (
+        {"before": "2026-01-02T03:04:05.678"},
+        "ValueError",
+        "before",
+    ),
+    "a before with an offset": (
+        {"before": "2026-01-02T03:04:05.678+00:00"},
+        "ValueError",
+        "before",
+    ),
+    "a before in month 13": (
+        {"before": "2026-13-02T03:04:05.678Z"},
+        "ValueError",
+        "before",
+    ),
+    "a before on February 30": (
+        {"before": "2026-02-30T03:04:05.678Z"},
+        "ValueError",
+        "before",
+    ),
+    "a before in hour 24": (
+        {"before": "2026-01-02T24:04:05.678Z"},
+        "ValueError",
+        "before",
+    ),
+    "a before of ten fraction digits": (
+        {"before": "2026-01-02T03:04:05.1234567890Z"},
+        "ValueError",
+        "before",
+    ),
+    "a before that is not text": ({"before": 20260102}, "ValueError", "before"),
+    "no before": ({"before": _GONE}, "ValueError", "before"),
+    "a url beside the npm keys": (
+        {"url": "https://registry.example.invalid/pkg.tgz"},
+        "ValueError",
+        "no url",
+    ),
+    "a sha256 beside the npm keys": ({"sha256": "0" * 64}, "ValueError", "no sha256"),
+    "an executable with ..": ({"executable": "../pkg"}, "ValueError", "executable"),
+    "an absolute executable": (
+        {"executable": "/usr/bin/pkg"},
+        "ValueError",
+        "executable",
+    ),
+    "no executable": ({"executable": _GONE}, "ValueError", "executable"),
+}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mistake", sorted(NPM_ENTRY_MISTAKES))
+def test_a_mistake_in_an_npm_entry_is_refused_before_anything_is_created_or_run(
+    tmp_path, mistake
+):
+    """Each mistake is found with the entry, before the bin directory, the tool's
+    directory or anything in them is made, and before npm runs."""
+    changes, kind, word = NPM_ENTRY_MISTAKES[mistake]
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry(**changes)
+    npm = _FakeNpm(entry)
+    before = _tree(tmp_path)
+    error = _raised(lambda: _install_pkg(tmp_path, entry, npm, search_path))
+    assert type(error) is _error_kinds()[kind] and word in str(error), repr(error)
+    assert npm.calls == []
+    assert _tree(tmp_path) == before, sorted(_tree(tmp_path) ^ before)
+
+
+#: Entries that differ from _npm_entry() and are still right, so each refusal above has
+#: a neighbor that installs.
+NPM_ENTRY_VARIATIONS = {
+    "version 0.0.0": {"version": "0.0.0"},
+    "a version of two-digit numbers": {"version": "10.20.30"},
+    "a registry with no trailing slash": {"registry": REGISTRY.rstrip("/")},
+    "a registry with a port and a path": {
+        "registry": "https://registry.example.invalid:4873/npm/"
+    },
+    "a before with no fraction": {"before": "2026-01-02T03:04:05Z"},
+    "a before with one fraction digit": {"before": "2026-01-02T03:04:05.5Z"},
+    "a before with nine fraction digits": {"before": "2026-01-02T03:04:05.123456789Z"},
+    "a before on a leap day": {"before": "2028-02-29T00:00:00.000Z"},
+}
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+@pytest.mark.parametrize("variation", sorted(NPM_ENTRY_VARIATIONS))
+def test_an_npm_entry_that_is_still_well_formed_is_installed(tmp_path, variation):
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry(**NPM_ENTRY_VARIATIONS[variation])
+    npm = _FakeNpm(entry)
+    _install_pkg(tmp_path, entry, npm, search_path)
+    ((argv, _kwargs),) = npm.calls
+    assert f"--before={entry['before']}" in argv
+    assert f"--registry={entry['registry']}" in argv
+    assert argv[-1] == f"pkg@{entry['version']}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "name",
+    ["-g", "--global", "Pkg", "pkg name", "@scope/pkg", "-pkg", ""],
+    ids=["-g", "--global", "capital", "space", "scoped", "dash first", "empty"],
+)
+def test_a_package_name_that_is_not_a_plain_lowercase_npm_name_is_refused(
+    tmp_path, name
+):
+    """The name goes into the command line as <name>@<version>, so a name that npm could
+    read as an option or a scope is a mistake in the manifest."""
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    install_pins = _api("install_tools", "install_pins")
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    before = _tree(tmp_path)
+    error = _raised(
+        lambda: install_pins(
+            [f"tools.{name}"],
+            {"tools": {name: entry}},
+            manifest_dir=tmp_path,
+            bin_dir=tmp_path / "bin",
+            download=_no_download,
+            run=npm,
+            search_path=search_path,
+        )
+    )
+    assert type(error) is ValueError and "npm package name" in str(error), repr(error)
+    assert npm.calls == [] and _tree(tmp_path) == before
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+@pytest.mark.parametrize("name", ["nx", "a-b_c", "0x1"])
+def test_a_plain_lowercase_package_name_is_installed(tmp_path, name):
+    """Control for the test above."""
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    install_pins = _api("install_tools", "install_pins")
+    entry = _npm_entry(executable=f"node_modules/.bin/{name}")
+    npm = _FakeNpm(entry)
+    install_pins(
+        [f"tools.{name}"],
+        {"tools": {name: entry}},
+        manifest_dir=tmp_path,
+        bin_dir=tmp_path / "bin",
+        download=_no_download,
+        run=npm,
+        search_path=search_path,
+    )
+    ((argv, _kwargs),) = npm.calls
+    assert argv[-1] == f"{name}@1.2.3"
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+@pytest.mark.parametrize(
+    "present,lacking",
+    [(("npm",), "node"), (("node",), "npm"), ((), "npm")],
+    ids=["no node", "no npm", "neither names npm first"],
+)
+def test_an_npm_package_tool_needs_a_node_and_an_npm_on_the_path(
+    tmp_path, present, lacking
+):
+    directory = _programs(tmp_path / "some-bin", *present)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    before = _tree(tmp_path)
+    error = _raised(lambda: _install_pkg(tmp_path, entry, npm, str(directory)))
+    assert type(error) is ValueError, repr(error)
+    assert f"there is no {lacking} on the PATH" in str(error), str(error)
+    assert npm.calls == [] and _tree(tmp_path) == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "taken",
+    [
+        "a directory",
+        "a file",
+        pytest.param(
+            "a dangling link",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="symbolic links"),
+        ),
+    ],
+)
+def test_an_npm_tool_directory_that_is_taken_is_refused_before_npm_runs(
+    tmp_path, taken
+):
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    place = tmp_path / "bin" / "pkg"
+    if taken == "a directory":
+        place.mkdir(parents=True)
+    elif taken == "a file":
+        _a_file(place)
+    else:
+        _a_dangling_link(place)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    before = _tree(tmp_path)
+    error = _raised(lambda: _install_pkg(tmp_path, entry, npm, search_path))
+    assert type(error) is FileExistsError and "pkg" in str(error), repr(error)
+    assert npm.calls == [] and _tree(tmp_path) == before
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_a_pull_log_inside_an_npm_tool_s_directory_is_refused(tmp_path):
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    pull_log = tmp_path / "bin" / "pkg" / "pulls.log"
+    before = _tree(tmp_path)
+    error = _raised(
+        lambda: _install_pkg(tmp_path, entry, npm, search_path, pull_log=pull_log)
+    )
+    assert type(error) is ValueError and str(error) == (
+        f"the pull log {pull_log} is inside the directory of tools.pkg"
+        f" {tmp_path / 'bin' / 'pkg'}{_OVERLAP}"
+    ), repr(error)
+    assert npm.calls == [] and _tree(tmp_path) == before
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_a_download_and_an_npm_package_are_installed_by_one_call(tmp_path):
+    """Control for the test below: the same call, with both entries right."""
+    install_pins = _api("install_tools", "install_pins")
+    path, tar = _downloads(tmp_path)["tar"]
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry()
+    npm = _FakeNpm(entry)
+    fetched: list[str] = []
+    lines = install_pins(
+        ["tools.tar", "tools.pkg"],
+        {"tools": {"tar": dict(tar, executable="act"), "pkg": entry}},
+        manifest_dir=tmp_path,
+        bin_dir=tmp_path / "bin",
+        download=_fake_download({tar["url"]: path}, fetched),
+        run=npm,
+        search_path=search_path,
+    )
+    assert fetched == [tar["url"]] and len(npm.calls) == 1
+    assert [line.split()[0] for line in lines] == ["tools.tar", "tools.pkg"]
+    assert (tmp_path / "bin" / "tar" / "act").is_file()
+    assert (tmp_path / "bin" / "pkg" / "node_modules" / ".bin" / "pkg").is_file()
+
+
+@pytest.mark.unit
+def test_a_bad_npm_entry_after_a_download_is_refused_before_the_download(tmp_path):
+    install_pins = _api("install_tools", "install_pins")
+    not_https = _api("install_tools", "NotHttpsError")
+    path, tar = _downloads(tmp_path)["tar"]
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    entry = _npm_entry(registry=_plain_http(REGISTRY))
+    npm = _FakeNpm(entry)
+    fetched: list[str] = []
+    before = _tree(tmp_path)
+    error = _raised(
+        lambda: install_pins(
+            ["tools.tar", "tools.pkg"],
+            {"tools": {"tar": dict(tar, executable="act"), "pkg": entry}},
+            manifest_dir=tmp_path,
+            bin_dir=tmp_path / "bin",
+            download=_fake_download({tar["url"]: path}, fetched),
+            run=npm,
+            search_path=search_path,
+        )
+    )
+    assert type(error) is not_https, repr(error)
+    assert fetched == [] and npm.calls == []
+    assert _tree(tmp_path) == before, sorted(_tree(tmp_path) ^ before)
+
+
+def _nx_entry() -> dict:
+    module = _module("install_tools")
+    entry = module.load_toml(module.MANIFEST).get("tools", {}).get("nx")
+    if entry is None:
+        pytest.fail("runners.toml has no [tools.nx]")
+    return entry
+
+
+def _run_the_nx_leg(tmp_path: Path, capsys, **knobs):
+    """install_tools.main for the Nx leg on the real manifest, with a stand-in for npm
+    and a PATH that holds a node and an npm. Returns the exit code, what main printed to
+    stdout and to stderr, and the stand-in."""
+    main = _api("install_tools", "main")
+    npm = _FakeNpm(_nx_entry(), **knobs)
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    environ = {**ANYWHERE, "PATH": search_path}
+    code = main(_argv(tmp_path, "nx"), environ=environ, run=npm)
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err, npm
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_the_nx_leg_installs_with_an_injected_npm_and_creates_an_empty_pull_log(
+    tmp_path, capsys
+):
+    entry = _nx_entry()
+    code, out, err, npm = _run_the_nx_leg(tmp_path, capsys)
+    assert code == 0 and err == "", (code, err)
+    program = tmp_path / "bin" / "nx" / "node_modules" / ".bin" / "nx"
+    assert out.splitlines() == [
+        f"tools.nx {entry['version']} {entry['integrity']} {program}"
+    ]
+    ((argv, _kwargs),) = npm.calls
+    assert argv[1] == "install" and argv[-1] == f"nx@{entry['version']}"
+    assert f"--before={entry['before']}" in argv
+    assert f"--registry={entry['registry']}" in argv
+    assert program.is_file() and os.access(program, os.X_OK)
+    pull_log = tmp_path / "pulls.log"
+    assert pull_log.is_file() and pull_log.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_the_nx_leg_pulls_no_image_so_the_allowlist_passes_on_its_empty_pull_log(
+    tmp_path, capsys
+):
+    code, _out, _err, _npm = _run_the_nx_leg(tmp_path, capsys)
+    assert code == 0
+    check = _api("image_allowlist", "image_allowlist_problems")
+    manifest = _module("install_tools").MANIFEST
+    events = tmp_path / "docker-events.jsonl"
+    events.write_text("", encoding="utf-8")
+    assert check(events, tmp_path / "pulls.log", manifest) == []
+    # Control: a pull of an image the manifest does not pin is a problem.
+    events.write_text(_event(PYTHON) + "\n", encoding="utf-8")
+    problems = check(events, tmp_path / "pulls.log", manifest)
+    assert any(PYTHON in problem for problem in problems), problems
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_the_nx_leg_needs_no_pull_log(tmp_path):
+    main = _api("install_tools", "main")
+    npm = _FakeNpm(_nx_entry())
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    argv = ["--runner", "nx", "--bin-dir", str(tmp_path / "bin")]
+    assert main(argv, environ={**ANYWHERE, "PATH": search_path}, run=npm) == 0
+    assert len(npm.calls) == 1 and not (tmp_path / "pulls.log").exists()
+
+
+@pytest.mark.unit
+def test_a_jenkins_dir_on_the_nx_leg_is_a_usage_error_naming_the_legs_that_take_it(
+    tmp_path, monkeypatch, capsys
+):
+    main = _main_without_network(monkeypatch)
+    argv = _argv(tmp_path, "nx", "--jenkins-dir", str(tmp_path / "jenkins"))
+    assert _exit_code(lambda: main(argv, environ=ANYWHERE)) == 2
+    assert (
+        "--jenkins-dir is only for jenkinsfile-runner-bundled and"
+        " jenkinsfile-runner-lts, not --runner nx"
+    ) in capsys.readouterr().err
+    assert _tree(tmp_path) == set(), "a usage error creates nothing"
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+def test_an_install_that_does_not_match_its_pins_exits_4_with_one_printable_line(
+    tmp_path, capsys
+):
+    odd = "sha512-\x1b[2J\nsecond line"
+    code, out, err, npm = _run_the_nx_leg(tmp_path, capsys, lock_integrity=odd)
+    assert code == 4 and out == "", (code, out)
+    printed = err.split("\n")
+    assert len(printed) == 2 and printed[1] == "", printed
+    assert printed[0].startswith("install_tools.py: tools.nx: ") and (
+        printed[0].isprintable()
+    ), printed
+    assert len(npm.calls) == 1
+    assert _tree(tmp_path / "bin") == set(), "the tool's directory is removed"
+
+
+@pytest.mark.unit
+@POSIX_ONLY
+@pytest.mark.parametrize("failure", sorted(NPM_FAILURES))
+def test_an_npm_install_that_fails_exits_1_and_removes_the_tool(
+    tmp_path, capsys, failure
+):
+    code, out, err, npm = _run_the_nx_leg(
+        tmp_path, capsys, raises=NPM_FAILURES[failure]()
+    )
+    assert code == 1 and out == "", (code, out)
+    printed = err.split("\n")
+    assert len(printed) == 2 and printed[1] == "", printed
+    assert printed[0].startswith("install_tools.py: ") and printed[0].isprintable()
+    assert len(npm.calls) == 1
+    assert _tree(tmp_path / "bin") == set(), "the tool's directory is removed"
+
+
+@pytest.mark.unit
+def test_the_nx_leg_looks_for_node_and_npm_on_the_environment_it_was_given(
+    tmp_path, monkeypatch, capsys
+):
+    """The process's own PATH holds a node and an npm. The environment main is given
+    has no PATH, so the install finds neither and runs nothing: it never falls back to
+    another PATH."""
+    main = _api("install_tools", "main")
+    _npm_dir, _node_dir, search_path = _node_and_npm(tmp_path)
+    monkeypatch.setenv("PATH", search_path)
+    npm = _FakeNpm(_nx_entry())
+    before = _tree(tmp_path)
+    assert main(_argv(tmp_path, "nx"), environ=dict(ANYWHERE), run=npm) == 1
+    assert "there is no npm on the PATH" in capsys.readouterr().err
+    assert npm.calls == [] and _tree(tmp_path) == before
 
 
 # ---------------------------------------------------------------------------

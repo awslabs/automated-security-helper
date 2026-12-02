@@ -527,6 +527,88 @@ def test_a_runner_none_marker_in_an_example_fence_binds_no_block(tmp_path):
     assert dc.illustrative_seed_lines(dc.load_pages([page], tmp_path)) == {}
 
 
+def _nx_block(*keys: str, body: str = "{}") -> str:
+    """An Nx workspace file under a marker that carries ``keys``."""
+    marker = " ".join(("config", "kind=nx", *keys))
+    return f"<!-- doctest: {marker} -->\n{FENCE}json\n{body}\n{FENCE}\n"
+
+
+def _nx_workspace() -> str:
+    """The nx blocks of a page: nx.json, which the nx leg runs, and a project file that
+    takes ``runner=none`` because nothing runs it alone."""
+    return (
+        _nx_block("save-as=nx.json")
+        + "\n"
+        + _nx_block("save-as=apps/api/project.json", RUNNER_NONE)
+    )
+
+
+def _ci_kinds(root: Path, page: Path) -> list[str]:
+    """The kind of each CI block of ``page``, as the docs checks read the markers."""
+    dc = checks()
+    blocks = dc.load_pages([page], root)[0].blocks
+    return [marker.kind for marker in map(dc.ci_marker, blocks) if marker is not None]
+
+
+@pytest.mark.unit
+def test_an_nx_project_file_of_a_workspace_the_page_runs_has_no_seed_line(tmp_path):
+    """The nx leg runs the nx blocks of a page as one workspace, so a project.json block
+    marked ``runner=none`` is a file of a workspace that is run, not a block shown and
+    never run. The seed counts only the second kind, so it has no line for this one."""
+    dc = checks()
+    _armed(tmp_path)
+    page = _write(tmp_path, "docs/page.md", "# Page\n\n" + _nx_workspace())
+
+    assert _problems(tmp_path, page) == []
+    assert dc.illustrative_seed_lines(dc.load_pages([page], tmp_path)) == {}
+
+
+@pytest.mark.unit
+def test_an_nx_page_with_no_block_that_runs_lists_its_runner_none_blocks(tmp_path):
+    """The control for the case above: where every nx block is ``runner=none``, nothing
+    runs the workspace, and each block needs a seed line like any other runner=none block."""
+    _armed(tmp_path)
+    text = "# Page\n\n" + _nx_block("save-as=apps/api/project.json", RUNNER_NONE)
+    page = _write(tmp_path, "docs/page.md", text)
+
+    findings = _problems(tmp_path, page)
+
+    assert [(f.path, f.line) for f in findings] == [("docs/page.md", 3)]
+    assert "not in the illustrative seed" in findings[0].message
+    assert NEEDS_A_TOKEN in findings[0].message
+
+    _seed(tmp_path, "docs/page.md", f"runner=none: {NEEDS_A_TOKEN}")
+    assert _problems(tmp_path, page) == []
+
+
+@pytest.mark.unit
+def test_a_runner_none_pipeline_beside_an_nx_workspace_keeps_its_seed_line(tmp_path):
+    """The exception is for nx blocks: a ``runner=none`` pipeline of another kind on the
+    same page is still a block no runner runs."""
+    dc = checks()
+    text = "\n".join(["# Page\n", _nx_workspace(), _pipeline(RUNNER_NONE)])
+    page = _write(tmp_path, "docs/page.md", text)
+
+    assert _ci_kinds(tmp_path, page) == ["nx", "nx", "github-actions"]
+    assert dc.illustrative_seed_lines(dc.load_pages([page], tmp_path)) == {
+        dc.illustrative_seed_file("docs/page.md"): [
+            f"docs/page.md\trunner=none: {NEEDS_A_TOKEN}"
+        ]
+    }
+
+
+@pytest.mark.unit
+def test_the_seed_of_a_page_with_an_nx_workspace_lists_only_its_other_markers(tmp_path):
+    dc = checks()
+    text = "\n".join(["# Page\n", _block(NEEDS_DOCKER), _nx_workspace()])
+    page = _write(tmp_path, "docs/page.md", text)
+
+    assert _ci_kinds(tmp_path, page) == ["nx", "nx"]
+    assert dc.illustrative_seed_lines(dc.load_pages([page], tmp_path)) == {
+        dc.illustrative_seed_file("docs/page.md"): [f"docs/page.md\t{NEEDS_DOCKER}"]
+    }
+
+
 @pytest.mark.unit
 def test_a_root_with_no_seed_directory_is_not_held_to_one(tmp_path):
     """The control for the arming rule: the checks the unit tests run on a page they

@@ -52,6 +52,7 @@ LEG_RUNNERS = (
     "jenkinsfile-runner-bundled",
     "codebuild-agent",
     "circleci",
+    "nx",
 )
 ALLOWED_KEYS = frozenset(
     {
@@ -171,6 +172,24 @@ def test_jenkinsfile_runner_gets_the_java_its_core_needs(tmp_path, runner, java)
     env = _launch_env(tmp_path, runner, java)
     assert env["JAVA_HOME"] == OUTER[f"JAVA_HOME_{java}_X64"]
     assert "ImageOS" not in env
+
+
+@pytest.mark.unit
+def test_nx_gets_the_base_environment_and_nothing_a_runner_image_needs(tmp_path):
+    """The Nx leg starts no setup action and no Jenkins core, so none of ImageOS,
+    ImageVersion or JAVA_HOME reaches it, though the outer environment holds them;
+    run_nx.py adds its own settings on top of this base."""
+    env = _launch_env(tmp_path, "nx")
+    assert set(env) == {"HOME", "PATH", "LANG", "ASH_TOOL_DOWNLOAD_CACHE"}
+    assert env["HOME"] == str(tmp_path / "home")
+    for name in ("ImageOS", "ImageVersion", "JAVA_HOME"):
+        assert name in OUTER and name not in env, name
+
+
+@pytest.mark.unit
+def test_nx_takes_no_java_version(tmp_path):
+    with pytest.raises(ValueError, match="nx takes no Java version"):
+        _launch_env(tmp_path, "nx", "21")
 
 
 @pytest.mark.unit
@@ -416,6 +435,26 @@ def test_the_ci_runner_marker_is_selected_by_its_flag():
         "tests/conftest.py's _RUNTIME_SNAPSHOT_MARKERS needs "
         f'"ci_runner": "--run-ci-runners"; it holds {markers}'
     )
+
+
+@pytest.mark.unit
+def test_the_runner_option_offers_every_runner_the_environment_builds_for():
+    """--ci-runner takes the leg names of tests/conftest.py's _CI_RUNNER_LEGS; a leg
+    the environment can start but the option does not offer could never be selected,
+    and the Nx leg's junit file would hold every other leg's blocks."""
+    tree = ast.parse((REPO_ROOT / "tests" / "conftest.py").read_text(encoding="utf-8"))
+    legs = next(
+        (
+            ast.literal_eval(node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and any(getattr(t, "id", None) == "_CI_RUNNER_LEGS" for t in node.targets)
+        ),
+        None,
+    )
+    assert isinstance(legs, tuple), "tests/conftest.py has no _CI_RUNNER_LEGS"
+    assert "nx" in legs, f"tests/conftest.py's _CI_RUNNER_LEGS holds {legs}, no nx"
+    assert legs == _api("env", "RUNNERS")
 
 
 @pytest.mark.unit
