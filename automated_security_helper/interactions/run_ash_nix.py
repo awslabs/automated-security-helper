@@ -32,6 +32,9 @@ from automated_security_helper.core.cancellation import (
 )
 from automated_security_helper.core.constants import ASH_REPO_URL
 from automated_security_helper.core.enums import RunMode
+from automated_security_helper.interactions.support_notice_handoff import (
+    SUPPORT_NOTICE_HANDOFF_ENV,
+)
 from automated_security_helper.utils.console import echo, secho
 from automated_security_helper.utils.inner_run_outcome import OUTER_RUN_ID_ENV
 from automated_security_helper.utils.log import ASH_LOGGER
@@ -109,6 +112,28 @@ INNER_SCAN_OPTION_VARIABLES: tuple = (
 # on an installation where they are disabled, because it only proves the subcommand is
 # compiled in.
 _EXPERIMENTAL_FEATURES = "nix-command flakes"
+
+
+#: The fact every refusal of a missing Nix states, once. The Windows notice carries
+#: it as its ``Found:`` line, and the text on every other host starts with it.
+NIX_NOT_FOUND = "--mode nix requires Nix, which was not found on PATH."
+
+#: Why ASH stops instead of scanning with the tools the host happens to have.
+_NO_LOCAL_FALLBACK = (
+    "ASH will not fall back to --mode local here, because that would scan with "
+    "whatever tools happen to be installed and report the absent ones as MISSING."
+)
+
+
+def _nix_missing_text() -> str:
+    """The refusal for a missing ``nix`` on a host where Nix mode is supported."""
+    # The parenthetical stays on one source line: the run-modes matrix reads this file
+    # for it, and a search for the phrase finds it whole.
+    return (
+        f"{NIX_NOT_FOUND} Install it from https://nixos.org/download/ "
+        "(Linux and macOS; on Windows use WSL2), or choose a different --mode. "
+        f"{_NO_LOCAL_FALLBACK}"
+    )
 
 
 class NixModeRefused(RuntimeError):
@@ -357,13 +382,23 @@ def nix_executable_for_this_run() -> str:
         # Deliberately an error rather than a fallback to local mode. Silently downgrading
         # is exactly how a run ends up with MISSING scanners and a clean-looking report,
         # which is the failure Nix mode exists to prevent.
-        raise NixModeRefused(
-            "--mode nix requires Nix, which was not found on PATH. Install it from "
-            "https://nixos.org/download/ (Linux and macOS; on Windows use WSL2), or "
-            "choose a different --mode. ASH will not fall back to --mode local here, "
-            "because that would scan with whatever tools happen to be installed and "
-            "report the absent ones as MISSING."
-        )
+        #
+        # On Windows the refusal is the support register's row: Nix mode is not
+        # supported there, and the row names the ways out (WSL 2, the image, local
+        # mode) where this text sent the reader to install a tool that cannot work on
+        # that machine. The notice module is imported only here, when a refusal needs
+        # it, and answers None on any other host, or when the host cannot be read.
+        # Its Found line is the one fact of this text that holds on Windows too, from
+        # the same constant the text below starts with.
+        try:
+            from automated_security_helper.core.support_notices import (
+                nix_on_windows_text,
+            )
+
+            windows_text = nix_on_windows_text(found=NIX_NOT_FOUND)
+        except Exception:
+            windows_text = None
+        raise NixModeRefused(windows_text or _nix_missing_text())
     return nix_executable
 
 
@@ -372,11 +407,16 @@ def run_ash_nix(
     flake_ref: Optional[str] = None,
     debug: bool = False,
     outer_run_id: Optional[str] = None,
+    support_notice_handoff: Optional[str] = None,
 ) -> subprocess.CompletedProcess:
     """Re-execute this scan inside a Nix shell holding the pinned scanners.
 
     ``outer_run_id`` is handed to the inner run, which writes it into its results
     file when it completes (utils/inner_run_outcome.py).
+
+    ``support_notice_handoff`` is what this run raised and showed of the support
+    register, handed to the inner run so it records those rows for its results and
+    does not print them a second time (interactions/support_notice_handoff.py).
 
     Raises:
         NixModeRefused: if `nix` is not installed, or if called from inside a Nix-mode run.
@@ -403,6 +443,8 @@ def run_ash_nix(
     env["ASH_OFFLINE"] = "YES"
     if outer_run_id is not None:
         env[OUTER_RUN_ID_ENV] = outer_run_id
+    if support_notice_handoff is not None:
+        env[SUPPORT_NOTICE_HANDOFF_ENV] = support_notice_handoff
     # The operator's own PYTHONPATH, for the inner command to put back on sys.path
     # once the shell's hook has unset PYTHONPATH (OUTER_PYTHONPATH_ENV_VAR). Read
     # from this process's environment: it is what made this ASH importable.

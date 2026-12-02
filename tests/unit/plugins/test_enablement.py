@@ -15,6 +15,7 @@ nothing on the record).
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -92,6 +93,36 @@ def test_loads_unnamed_covers_a_module_its_submodules_and_nothing_else() -> None
     for module in enablement.modules_needing_naming():
         assert not enablement.loads_unnamed(module)
         assert not enablement.loads_unnamed(f"{module}.some_module")
+
+
+def test_a_manifest_loads_unnamed_as_its_module_does() -> None:
+    """For every shipped manifest the question asked of the manifest and the one
+    asked of its module have one answer, and the manifest's own field is it."""
+    manifests = plugin_manifests.scanner_manifests()
+    assert any(m.default_enabled for m in manifests)
+    assert any(not m.default_enabled for m in manifests)
+    for manifest in manifests:
+        answer = enablement.manifest_loads_unnamed(manifest)
+        by_module = enablement.loads_unnamed(manifest.plugin_module)
+        assert answer is manifest.default_enabled, manifest.name
+        assert answer == by_module, manifest.name
+
+
+def test_a_manifest_the_registry_lacks_is_answered_from_its_own_field() -> None:
+    """Why the module question does not serve a caller that holds a manifest: a
+    planted manifest, or a stand-in with no module, is a manifest the registry has
+    nothing to say about, and its own field is still what the caller asked for."""
+    shipped = plugin_manifests.scanner_manifests()
+    opt_in = next(m for m in shipped if not m.default_enabled)
+    planted = opt_in.model_copy(
+        update={"default_enabled": True, "plugin_module": "planted_plugins.opt_in"}
+    )
+    assert enablement.manifest_loads_unnamed(planted) is True
+    assert not enablement.loads_unnamed(planted.plugin_module)
+    stand_in_off = SimpleNamespace(default_enabled=False)
+    stand_in_on = SimpleNamespace(default_enabled=True)
+    assert enablement.manifest_loads_unnamed(stand_in_off) is False
+    assert enablement.manifest_loads_unnamed(stand_in_on) is True
 
 
 def test_the_internal_plugin_package_is_derived_not_declared() -> None:

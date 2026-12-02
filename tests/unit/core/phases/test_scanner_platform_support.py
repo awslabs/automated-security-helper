@@ -35,6 +35,7 @@ unconditionally would satisfy every test here while turning the gate into a no-o
 import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -52,6 +53,7 @@ from automated_security_helper.models.asharp_model import AshAggregatedResults
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     semgrep_scanner,
 )
+from tests.utils.planted_host import plant_reader
 
 pytestmark = pytest.mark.unit
 
@@ -110,24 +112,32 @@ def test_the_base_class_declares_nothing_unsupported():
     assert ScannerPluginBase.unsupported_platform_reason(object()) is None
 
 
-@pytest.mark.parametrize("system", ["Windows", "windows", "WINDOWS"])
-def test_semgrep_declares_windows_unsupported(system, monkeypatch):
-    monkeypatch.setattr(semgrep_scanner.platform, "system", lambda: system)
-    reason = semgrep_scanner.SemgrepScanner.unsupported_platform_reason(object())
+def _named(name):
+    """What the default hook needs of a scanner instance: the name of its config."""
+    return types.SimpleNamespace(config=types.SimpleNamespace(name=name))
+
+
+def test_semgrep_declares_windows_unsupported(monkeypatch):
+    plant_reader(monkeypatch, "windows")
+    hook = semgrep_scanner.SemgrepScanner.unsupported_platform_reason
+    reason = hook(_named("semgrep"))
     assert isinstance(reason, str) and reason, reason
     assert "Windows" in reason
 
 
-@pytest.mark.parametrize("system", ["Linux", "Darwin"])
-def test_semgrep_declares_nothing_on_platforms_it_supports(system, monkeypatch):
+@pytest.mark.parametrize("os_token", ["linux", "darwin"])
+def test_semgrep_declares_nothing_on_platforms_it_supports(os_token, monkeypatch):
     """The other direction, and it is not symmetric with the test above.
 
     A reason returned everywhere would make semgrep SKIPPED on Linux too -- which is
     where it actually finds things, so the scan would go green having measured nothing.
-    That is worse than the bug being fixed.
+    That is worse than the bug being fixed. The hook is asked about a scanner that has
+    a name, as a scan asks it: a subject with no name is never refused, so asking about
+    ``object()`` would pass whatever the register said.
     """
-    monkeypatch.setattr(semgrep_scanner.platform, "system", lambda: system)
-    assert semgrep_scanner.SemgrepScanner.unsupported_platform_reason(object()) is None
+    plant_reader(monkeypatch, os_token)
+    hook = semgrep_scanner.SemgrepScanner.unsupported_platform_reason
+    assert hook(_named("semgrep")) is None
 
 
 # ---------------------------------------------------------------------------
