@@ -128,13 +128,13 @@ entries:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/cli/mcp/source_delivery.py
-  old_line_start: 2765
-  old_line_end: 2765
-  span_measured_at: d9407b54e3d
+  old_line_start: 3225
+  old_line_end: 3225
+  span_measured_at: 17a05519f76
   symbol: _validate_zip_member
   span_at_migration:
-  - 2760
-  - 2788
+  - 3220
+  - 3259
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/utils/path_matching.py
@@ -165,13 +165,13 @@ entries:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/interactions/run_ash_container.py
-  old_line_start: 4362
-  old_line_end: 4362
-  span_measured_at: d9407b54e3d
+  old_line_start: 4744
+  old_line_end: 4744
+  span_measured_at: 17a05519f76
   symbol: _write_env_file
   span_at_migration:
-  - 4301
-  - 4406
+  - 4683
+  - 4788
 - config: .ash.yaml
   rule_id: threat-filesystem-destruction
   path: tests/snapshot/test_snapshot_normalizer.py
@@ -221,13 +221,13 @@ entries:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: tests/unit/test_pinned_tool_version_check.py
-  old_line_start: 1182
-  old_line_end: 1182
-  span_measured_at: d9407b54e3d
+  old_line_start: 1264
+  old_line_end: 1264
+  span_measured_at: 17a05519f76
   symbol: TestOnlyAllowlistedHttpsUrlsAreFetched.test_a_url_outside_the_allowlist_is_refused_unopened
   span_at_migration:
-  - 1179
-  - 1201
+  - 1261
+  - 1283
 - config: .ash.yaml
   rule_id: threat-runtime-obfuscation-base64exec
   path: tests/unit/utils/test_opengrep_pinned_download.py
@@ -322,16 +322,16 @@ entries:
   # shell=True call anywhere in the install loop. The call that forwards the
   # declared shell flag now lives in its own helper, and the entry names that.
   old_pin_stale_at_migration: true
-  # This row's span and flagged_line were re-measured in one read of main
-  # d9407b54e3d (the span first recorded here, 972-979, came from a later
+  # This row's span and flagged_line were re-measured in one read of
+  # 17a05519f76 (the span first recorded here, 972-979, came from a later
   # snapshot than the migration tip the header names); the old pin above is in
   # the migration tip's numbering and is not compared with either.
-  span_measured_at: d9407b54e3d
-  flagged_line: 1043
+  span_measured_at: 17a05519f76
+  flagged_line: 1058
   symbol: _run_declared_install_command
   span_at_migration:
-  - 1036
-  - 1043
+  - 1051
+  - 1058
 - config: .ash.yaml
   rule_id: B608
   path: automated_security_helper/utils/content_db_refresh.py
@@ -344,12 +344,13 @@ entries:
 - config: .ash.yaml
   rule_id: SECRET-BASIC-AUTH-CREDENTIALS
   path: automated_security_helper/interactions/run_ash_nix.py
-  old_line_start: 199
-  old_line_end: 199
+  old_line_start: 226
+  old_line_end: 226
+  span_measured_at: 17a05519f76
   symbol: shown_flake_ref
   span_at_migration:
-  - 198
-  - 210
+  - 223
+  - 235
 - config: .ash.yaml
   rule_id: SECRET-BASIC-AUTH-CREDENTIALS
   path: automated_security_helper/utils/secret_masking.py
@@ -380,33 +381,33 @@ entries:
 - config: .ash.yaml
   rule_id: B104
   path: automated_security_helper/cli/mcp/__init__.py
-  old_line_start: 954
-  old_line_end: 954
-  span_measured_at: d9407b54e3d
+  old_line_start: 987
+  old_line_end: 987
+  span_measured_at: 17a05519f76
   symbol: _log_where_the_server_listens
   span_at_migration:
-  - 935
-  - 966
+  - 968
+  - 999
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: B104
   path: automated_security_helper/cli/mcp/__init__.py
-  old_line_start: 941
-  old_line_end: 941
-  span_measured_at: d9407b54e3d
+  old_line_start: 987
+  old_line_end: 987
+  span_measured_at: 17a05519f76
   symbol: _log_where_the_server_listens
   span_at_migration:
-  - 935
-  - 966
+  - 968
+  - 999
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/cli/mcp/source_delivery.py
-  old_line_start: 2765
-  old_line_end: 2765
-  span_measured_at: d9407b54e3d
+  old_line_start: 3225
+  old_line_end: 3225
+  span_measured_at: 17a05519f76
   symbol: _validate_zip_member
   span_at_migration:
-  - 2760
-  - 2788
+  - 3220
+  - 3259
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/utils/path_matching.py
@@ -482,13 +483,13 @@ entries:
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/interactions/run_ash_container.py
-  old_line_start: 4362
-  old_line_end: 4362
-  span_measured_at: d9407b54e3d
+  old_line_start: 4744
+  old_line_end: 4744
+  span_measured_at: 17a05519f76
   symbol: _write_env_file
   span_at_migration:
-  - 4301
-  - 4406
+  - 4683
+  - 4788
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py
