@@ -461,8 +461,9 @@ class InputNotScanned(RecordModel):
 
 
 #: The validation-context key under which the records that keep only their own keys
-#: (RefusedInputInfo, FailedInputInfo) count the keys they drop, for the one warning
-#: ``warning_of_dropped_keys`` logs per results file.
+#: (RefusedInputInfo, FailedInputInfo, SupportNotice and UpgradePathNotice) count the
+#: keys they drop, for the one warning ``warning_of_dropped_keys`` logs per results
+#: file.
 _DROPPED_RECORD_KEYS = "dropped_record_keys"
 
 
@@ -1160,6 +1161,12 @@ class UpgradePathNotice(StrippedRecordModel):
         str_strip_whitespace=True, extra="ignore", hide_input_in_errors=True
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _count_the_keys_it_drops(cls, data: Any, info: ValidationInfo) -> Any:
+        _count_dropped_record_keys(cls, data, info)
+        return data
+
     id: Annotated[
         str,
         Field(min_length=1, description="The id of the upgrade path."),
@@ -1264,6 +1271,12 @@ class SupportNotice(StrippedRecordModel):
     model_config = ConfigDict(
         str_strip_whitespace=True, extra="ignore", hide_input_in_errors=True
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _count_the_keys_it_drops(cls, data: Any, info: ValidationInfo) -> Any:
+        _count_dropped_record_keys(cls, data, info)
+        return data
 
     id: Annotated[
         str,
@@ -1830,9 +1843,9 @@ class ReportMetadata(StrippedRecordModel):
         version still writes. Read with the context of ``warning_of_dropped_keys``, as
         ``ash report``, ``ash merge``, ``--use-existing``, ``ash inspect`` and the MCP
         tools read a results file, each notice is checked on its own: one that is
-        refused is dropped and counted, and a fact it dropped before that is not
-        counted with it. Read with no such context, as code that builds the metadata is
-        and as the readers listed as known gaps in
+        refused is dropped and counted, and a fact or a key it dropped before that is
+        not counted with it. Read with no such context, as code that builds the
+        metadata is and as the readers listed as known gaps in
         tests/unit/test_results_file_reads_pass_the_tolerant_context.py still are, a
         notice that is refused fails the value, as it always did. The shape of the
         field is not relaxed: a value that is no list fails in either case.
@@ -1848,10 +1861,12 @@ class ReportMetadata(StrippedRecordModel):
         kept: List[Any] = []
         for record in value:
             facts_dropped_before = context.get(_DROPPED_SUPPORT_FACTS, 0)
+            keys_dropped_before = context.get(_DROPPED_RECORD_KEYS, 0)
             try:
                 kept.extend(handler([record]))
             except ValidationError:
                 context[_DROPPED_SUPPORT_FACTS] = facts_dropped_before
+                context[_DROPPED_RECORD_KEYS] = keys_dropped_before
                 context[_DROPPED_SUPPORT_NOTICES] += 1
         return kept or None
 
@@ -2984,14 +2999,14 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     --use-existing, ash inspect and the MCP tools do:
     ``AshAggregatedResults.model_validate_json(text, context=context)``.
 
-    A refused-input record and a failed-input record keep only the keys they
-    define. A support notice this version of ASH cannot read, because a later
-    version wrote a word, a fact or a path kind it does not know or an earlier one
-    wrote what it has retired, is dropped whole, and a fact the support register
-    does not declare is dropped from the notice that holds it, so that a notice
-    another version wrote does not fail the whole file. When the file's records
-    held any of these, one warning after the read says how many were dropped and
-    from which file. It names no key, id, fact or value, which come from the file.
+    A refused-input record, a failed-input record, a support notice and an upgrade
+    path keep only the keys they define. A support notice this version of ASH cannot
+    read, because a later version wrote a word, a fact or a path kind it does not know
+    or an earlier one wrote what it has retired, is dropped whole, and a fact the
+    support register does not declare is dropped from the notice that holds it, so
+    that a notice another version wrote does not fail the whole file. When the file's
+    records held any of these, one warning after the read says how many were dropped
+    and from which file. It names no key, id, fact or value, which come from the file.
 
     Every validation of the results model is listed, with how it reads, in
     tests/unit/test_results_file_reads_pass_the_tolerant_context.py, which names the
@@ -3007,8 +3022,8 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     keys = context[_DROPPED_RECORD_KEYS]
     if keys:
         dropped.append(
-            f"{keys} {'key' if keys == 1 else 'keys'} that a refused-input record "
-            "or a failed-input record does not define"
+            f"{keys} {'key' if keys == 1 else 'keys'} that a refused-input record, a "
+            "failed-input record, a support notice or an upgrade path does not define"
         )
     notices = context[_DROPPED_SUPPORT_NOTICES]
     if notices:
