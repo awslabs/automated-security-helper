@@ -68,11 +68,17 @@ ABSENT: Dict[str, str] = {
 PLANTED_HELPER = "store --file=/opt/planted/credentials"
 
 #: Operator values the child gets ASH's own settings for instead: git's
-#: configuration block and files, and the ssh command.
+#: configuration block and files, and the ssh command. No key or value of the block
+#: equals the one ASH's own block holds at the same index, so a planted value that
+#: reached the child cannot be mistaken for ASH's.
 OVERRIDDEN: Dict[str, str] = {
-    "GIT_CONFIG_COUNT": "1",
-    "GIT_CONFIG_KEY_0": "credential.helper",
-    "GIT_CONFIG_VALUE_0": PLANTED_HELPER,
+    "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_KEY_0": "core.sshCommand",
+    "GIT_CONFIG_VALUE_0": "ssh -i /opt/planted/key",
+    "GIT_CONFIG_KEY_1": "credential.helper",
+    "GIT_CONFIG_VALUE_1": PLANTED_HELPER,
+    "GIT_CONFIG_KEY_2": "core.askPass",
+    "GIT_CONFIG_VALUE_2": "/opt/planted/askpass",
     "GIT_CONFIG_GLOBAL": "/opt/planted/gitconfig",
     "GIT_SSH_COMMAND": "ssh -i /opt/planted/key",
 }
