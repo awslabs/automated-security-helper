@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
 
+from automated_security_helper.utils import subprocess_utils
 from tests.unit.docs import test_page_claims as page_claims
 from tests.utils.planted_child_host import windows_reading, write_plant
 from tests.utils.windows_console import WindowsOs
@@ -117,3 +119,65 @@ def test_a_nix_scan_that_would_be_interrupted_is_refused_on_a_windows_host(
     )
 
     _no_stand_in_nix_was_made(a_windows_host)
+
+
+def _a_nix_that_records_its_calls(directory: Path, record: Path) -> None:
+    """``directory`` holds an executable ``nix`` that adds a line to ``record`` and
+    exits 97 when it runs, so that no shell starts."""
+    directory.mkdir()
+    nix = directory / "nix"
+    nix.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        f"with open({str(record)!r}, 'a', encoding='utf-8') as calls:\n"
+        "    calls.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(97)\n",
+        encoding="utf-8",
+    )
+    nix.chmod(0o755)
+
+
+_STAND_IN_NIX_IS_A_SCRIPT = pytest.mark.skipif(
+    os.name == "nt", reason="Windows does not run a stand-in nix that is a script"
+)
+
+
+@pytest.fixture
+def ash_bin_nix_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The file that a ``nix`` in the directory ``ASH_BIN_PATH`` names adds a line to
+    when it runs. It is empty until then.
+
+    A test asks for it before ``a_windows_host``: fixtures run in the order of the
+    test's arguments, so the host is planted with the variable already set.
+    """
+    record = tmp_path / "ash-bin-nix-calls.txt"
+    record.write_text("", encoding="utf-8")
+    ash_bin = tmp_path / "ash-bin"
+    _a_nix_that_records_its_calls(ash_bin, record)
+    monkeypatch.setenv("ASH_BIN_PATH", str(ash_bin))
+    return record
+
+
+@_STAND_IN_NIX_IS_A_SCRIPT
+def test_a_nix_in_the_ash_bin_directory_is_not_run_on_a_windows_host(
+    ash_bin_nix_calls: Path, a_windows_host: Path
+) -> None:
+    try:
+        test_a_nix_scan_beside_a_config_that_loads_is_refused_on_a_windows_host(
+            a_windows_host
+        )
+    finally:
+        assert ash_bin_nix_calls.read_text(encoding="utf-8") == ""
+
+
+@_STAND_IN_NIX_IS_A_SCRIPT
+def test_a_nix_beyond_path_that_the_child_would_find_skips_the_windows_host(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searched = tmp_path / "searched"
+    _a_nix_that_records_its_calls(searched, tmp_path / "searched-nix-calls.txt")
+    monkeypatch.setattr(subprocess_utils, "path_independent_dirs", lambda: [searched])
+
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        request.getfixturevalue("a_windows_host")
+
+    assert str(searched) in str(skipped.value)
