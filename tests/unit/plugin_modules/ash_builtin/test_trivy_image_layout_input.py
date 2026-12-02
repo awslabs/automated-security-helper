@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A layout reaches ``trivy image`` only as a value trivy opens as that layout.
 
 trivy reads ``--input=<value>`` as a path with an optional selector: it cuts the value

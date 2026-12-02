@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The offline misconfiguration resolution of an image scan runs under ``image``.
 
 An offline scan of a saved archive or an OCI layout that has trivy's ``misconfig``

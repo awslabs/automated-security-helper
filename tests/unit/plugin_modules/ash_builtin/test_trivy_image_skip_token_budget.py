@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """An image scan's skip tokens stay within the budget, the operator's entries first.
 
 ``--skip-dirs`` and ``--skip-files`` tokens are bounded by ``skip_args_budget``: the
