@@ -26,7 +26,7 @@
           "symbol": "_run_declared_install_command"
         }
       ],
-      "sha256": "e7d034b686ee99d1bf2eb8178ef703eeacfe8f589d05be46b05878b082f3f2ae"
+      "sha256": "2ec99a636010e44fc7c44f44de1374be23a200dc5a59e97e7c99eadf4c54aacf"
     },
     "automated_security_helper/cli/mcp/__init__.py": {
       "created": "2026-11-25T17:03:33Z",
@@ -36,7 +36,7 @@
           "symbol": "_log_where_the_server_listens"
         }
       ],
-      "sha256": "479e9d96695bb5f1b66ebb78fbe74450d12b2567b6e6f7701cf24d0bf18f2a2d"
+      "sha256": "7d0a4d1dce5c3ed4cdb759515fd14c40b40d35e05272634bae3a5ff6998bac13"
     },
     "automated_security_helper/cli/mcp/source_delivery.py": {
       "created": "2026-11-25T17:02:52Z",
@@ -46,7 +46,7 @@
           "symbol": "_validate_zip_member"
         }
       ],
-      "sha256": "2bf6318ef1bfc55c8b9caa555f483497c9d5cb6b8d19c1d11c651308ed209d07"
+      "sha256": "eec9c7bfee9431171965c3a9c554e14511325413c1911f0e55939da237d5dc37"
     },
     "automated_security_helper/interactions/run_ash_container.py": {
       "created": "2026-11-25T17:02:59Z",
@@ -56,7 +56,7 @@
           "symbol": "_write_env_file"
         }
       ],
-      "sha256": "00a0ae2abd11d61bc5c0e739649127fa562efc9efebef91094611e56212bf6ac"
+      "sha256": "6116a5b4e2525d645336788cd76cd2457161aeaca2a1dc285a8f1b0cbb8db5eb"
     },
     "automated_security_helper/interactions/run_ash_nix.py": {
       "created": "2026-11-25T17:03:24Z",
@@ -66,7 +66,7 @@
           "symbol": "shown_flake_ref"
         }
       ],
-      "sha256": "4d817927b35f77f9d2ca1d6180d11187304aa6c8d7943797a65fe8e264cbd835"
+      "sha256": "8c80ba3433273bec458904d782e9373c0b8ed2111cff81634019c21a00c77553"
     },
     "automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py": {
       "created": "2026-11-25T17:03:12Z",
@@ -76,7 +76,7 @@
           "symbol": "NpmAuditScanner._probe_npm_version"
         }
       ],
-      "sha256": "4e6521849e3ef7cf8a92b4bd8b82031a8bdadd9c66e210354f67df92f8afd92d"
+      "sha256": "56a8422cf2d2b0936a736d91f945899d245a759319c9eb8576b16850dfe473ed"
     },
     "automated_security_helper/utils/content_db_refresh.py": {
       "created": "2026-11-25T17:03:23Z",

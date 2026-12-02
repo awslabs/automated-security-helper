@@ -170,11 +170,13 @@ Entry points
   memory, and zipfile reads that copy, so nothing zipfile raises is about the disk.
   Every problem with the archive is a ``SourceArchiveRefused``; an ``OSError`` is a
   problem with the destination or the disk.
-* ``open_zip(handle)`` opens an archive its caller holds open, and
-  ``extract_zip_members(archive, destination, rules)`` extracts it. The MCP finalize
-  hashes an upload before extracting it, and has to extract the bytes it hashed, so it
-  passes the handle it read, with its own limits (``ZipRules``).
-  ``admit_zip_members`` is the checking half of the extraction.
+* ``open_zip(handle)`` opens an archive its caller holds open,
+  ``admit_zip_members(archive, rules)`` checks its members and returns them, and
+  ``extract_zip_members(archive, destination, members)`` writes the members it
+  returned. The MCP finalize hashes an upload before extracting it, and has to
+  extract the bytes it hashed, so it passes the handle it read, with its own limits
+  (``ZipRules``), and keeps room for the tree in the server's bound between the
+  check and the writing.
 
 Both entry points read the archive through one classification of what zipfile raises,
 so an archive one of them refuses, the other refuses with the same kind and words.
@@ -1402,29 +1404,22 @@ def open_zip(handle: IO[bytes]) -> zipfile.ZipFile:
 
 
 def extract_zip_members(
-    archive: zipfile.ZipFile,
-    destination: Path,
-    rules: Optional[ZipRules] = None,
-) -> None:
-    """Extract every member of an open ``archive`` into ``destination``, once admitted.
-
-    For a caller that holds the archive open already, as the MCP finalize does: the
-    members are admitted (:func:`admit_zip_members`, under ``rules``) and then
-    extracted one at a time, so that a failure names its member.
-
-    Raises:
-        SourceArchiveRefused: a rule refused the archive, and nothing was written; or
-            zipfile could not read a member, as extraction reached it, after the
-            members before it were written. Every ``OSError`` and ``MemoryError`` is
-            raised as it is: the caller decides what it means.
-    """
-    _extract_members(archive, destination, admit_zip_members(archive, rules))
-
-
-def _extract_members(
     archive: zipfile.ZipFile, destination: Path, members: List[zipfile.ZipInfo]
 ) -> None:
-    """Extract the admitted ``members`` one at a time, so a failure names its member."""
+    """Extract ``members`` of an open ``archive`` into ``destination``, one at a time.
+
+    The writing half of an extraction. ``members`` is the list that
+    :func:`admit_zip_members` returned for ``archive``, so every rule has been applied
+    before the first byte is written, and a caller can do what it needs between the
+    two halves: :func:`extract_source_archive` makes the destination there, and the
+    MCP finalize keeps room for the tree in the server's bound. Each member is
+    extracted on its own, so that a failure names its member.
+
+    Raises:
+        SourceArchiveRefused: zipfile could not read a member, as extraction reached
+            it, after the members before it were written. Every ``OSError`` and
+            ``MemoryError`` is raised as it is: the caller decides what it means.
+    """
     for info in members:
         with _zipfile_errors_refused(f"zip entry {info.filename!r}"):
             archive.extractall(destination, [info])
@@ -1459,7 +1454,7 @@ def extract_source_archive(archive: Path, destination: Path) -> Path:
     with open_zip(io.BytesIO(data)) as opened:
         members = admit_zip_members(opened)
         _make_empty_directory(destination)
-        _extract_members(opened, destination, members)
+        extract_zip_members(opened, destination, members)
     return destination
 
 

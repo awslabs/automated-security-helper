@@ -128,6 +128,7 @@ VOCABULARIES: tuple[Vocabulary, ...] = (
         },
     ),
     Vocabulary(ops_register.RuntimeKind, _OPS_HOME),
+    Vocabulary(ops_register.ImageRoute, _OPS_HOME),
     Vocabulary(
         ops_register.Invocations,
         _OPS_HOME,
@@ -189,6 +190,15 @@ VOCABULARIES: tuple[Vocabulary, ...] = (
         # "pin" is an ordinary word (pinned versions, pinned releases); the
         # scan would drown.
         ambiguous=frozenset({"pin"}),
+        allowlist={
+            "automated_security_helper/models/asharp_model.py": (
+                "SupportNotice has a field named 'polyfill' (the id of the "
+                "stand-in a polyfilled notice names), and the validator that "
+                "holds its text fields to no local path lists them by name; "
+                "CompatResolution.POLYFILL names how a runtime-compatibility "
+                "row is resolved"
+            ),
+        },
     ),
 )
 

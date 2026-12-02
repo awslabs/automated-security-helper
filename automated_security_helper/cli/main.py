@@ -23,6 +23,9 @@ from automated_security_helper.cli.deprecation import deprecated_command_message
 from automated_security_helper.cli.help_text import BUILD_HELP
 from automated_security_helper.cli.scan import run_ash_scan_cli_command
 from automated_security_helper.cli.scan_group import ScanTyperGroup, build_scan_app
+from automated_security_helper.cli.support_notice_commands import (
+    register as _register_the_commands_of_the_support_notices,
+)
 from automated_security_helper.core.enums import (
     DEFAULT_TRANSPORT,
     TRANSPORT_HELP,
@@ -697,6 +700,10 @@ class AshRootTyperGroup(AshTyperGroup):
             return
         echo(deprecated_command_message(name, replacement), err=True)
 
+
+# The support notices build the commands they print from this app (core/support_notices.py),
+# and the engine layer does not import the CLI: hand over how to read it.
+_register_the_commands_of_the_support_notices()
 
 app = typer.Typer(
     name="ash",

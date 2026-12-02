@@ -1924,8 +1924,15 @@ class ASHScanOrchestrator(BaseModel):
                     with open(self.existing_results_path, "r", encoding="utf-8") as f:
                         model_data = json.load(f)
 
-                    # Load the model from the existing results
-                    asharp_model = AshAggregatedResults.from_json(model_data)
+                    # Load the model from the existing results, as _build_engine
+                    # read them: a support notice this version cannot read is
+                    # dropped and counted in one warning, not a reason to refuse the
+                    # file. This read passed no context, so a file the first read
+                    # loaded failed here as results that could not be loaded.
+                    with warning_of_dropped_keys(self.existing_results_path) as context:
+                        asharp_model = AshAggregatedResults.model_validate(
+                            model_data, context=context
+                        )
                     # Results that hold no scan, or record a refused run, would be
                     # reported as a clean scan. Read before the run records go.
                     problem = existing_results_problem(asharp_model)

@@ -780,6 +780,10 @@ class TestSchemaDependentInvalidsAreTheImagesToJudge:
             "ASH_DEBUG=NO",
             "-e",
             "ASH_OUTER_RUN_ID",
+            # The config asks for a sandbox the container drops, so the host raised a
+            # notice, and the run hands it over by name as it does the run ID.
+            "-e",
+            "ASH_SUPPORT_NOTICE_HANDOFF",
             "-e",
             "ASH_SCAN_SOURCE=",
             "--mount",
