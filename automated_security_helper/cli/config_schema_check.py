@@ -306,10 +306,19 @@ def _loaded_from(module: str) -> str:
     return located if isinstance(located, str) else ""
 
 
-def _same_file(left: str, right: Path) -> bool:
-    """Whether the two paths name one existing file."""
+def _in_directory(file: str, directory: Path) -> bool:
+    """Whether the directory that holds ``file`` is ``directory``.
+
+    A package's init file is not always ``__init__.py``: a compiled one has another
+    suffix, so the name of the file is not compared. The two directories are
+    compared with ``os.path.samefile``, which reads a link to either as the same one
+    and so counts a symlinked ``__init__.py``. A module with no file (``file`` is
+    empty) is in no directory.
+    """
+    if not file:
+        return False
     try:
-        return os.path.samefile(left, right)
+        return os.path.samefile(os.path.dirname(file), directory)
     except OSError:
         return False
 
@@ -342,7 +351,7 @@ def check_package(path: Path) -> dict[str, list[Problem]]:
     if failure is not None:
         return {module: [failure]}
     loaded_from = _loaded_from(module)
-    if not _same_file(loaded_from, directory / "__init__.py"):
+    if not _in_directory(loaded_from, directory):
         return {
             module: [
                 _row(
