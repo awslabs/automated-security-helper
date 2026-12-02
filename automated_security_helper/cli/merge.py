@@ -4158,8 +4158,10 @@ def _warn_on_history_settings(
     environment, as the other lines about ``--config`` are.
     """
     section = _history_section(trusted_config)
+    # Every name in model_fields_set is an attribute of the section, so getattr
+    # needs no default.
     written = {
-        name: getattr(section, name, None)
+        name: getattr(section, name)
         for name in getattr(section, "model_fields_set", ())
     }
     messages: List[str] = []

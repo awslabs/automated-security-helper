@@ -539,7 +539,7 @@ def _validated_values(
             # deprecated alias out of the accepted keys it lists for a config the same
             # way). A document that names one the command does not take is refused
             # here, as one with any other unknown key is.
-            omitted = getattr(command, "skeleton_omits", frozenset())
+            omitted: frozenset[str] = getattr(command, "skeleton_omits", frozenset())
             valid = ", ".join(
                 p.name for p in params if p.name and p.name not in omitted
             )
