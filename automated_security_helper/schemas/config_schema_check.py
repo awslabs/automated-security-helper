@@ -826,29 +826,39 @@ class _Probe(NamedTuple):
         return _where((*self.scope.above, *self.chain)) + arm
 
 
+def _names_class(key: str, model: type) -> bool:
+    """Whether a definition's key is the name of ``model``: the name itself, or the
+    name after ``__`` where pydantic qualifies the key with the module (the match
+    ``check_published`` makes)."""
+    return key == model.__name__ or key.endswith("__" + model.__name__)
+
+
 def _definition_classes(
     config_class: type[BaseModel], schema: Mapping[str, Any]
 ) -> dict[str, type[BaseModel]]:
     """The model class behind each definition of the schema, where one class is.
 
-    A definition is matched with a class by its title, which is the class's name,
-    the way ``_alias_rows`` matches a class with its definition. A name that two
-    classes of the section share, or that two definitions carry, is matched with
-    none of them.
+    A definition is matched with a class by its own key, the last segment of its
+    pointer. A model that sets its own schema title has a title that is not its
+    name, so the key comes first. Only a definition whose key names no class is
+    matched by its title, which is the class's name, the way ``_alias_rows``
+    matches a class with its definition. A definition that more than one class of
+    the section matches, or whose title another definition carries, is matched
+    with none of them.
     """
-    pointers: dict[str, list[str]] = {}
-    for path, node, role in _walk(schema):
+    models = _models_in(config_class)
+    defs = [(path, node) for path, node, role in _walk(schema) if role == "def"]
+    titles = [node.get("title") for _path, node in defs]
+    found: dict[str, type[BaseModel]] = {}
+    for path, node in defs:
+        key = path.rsplit("/", 1)[-1].replace("~1", "/").replace("~0", "~")
+        named = [m for m in models if _names_class(key, m)]
         title = node.get("title")
-        if role == "def" and isinstance(title, str):
-            pointers.setdefault(title, []).append(path)
-    classes: dict[str, list[type[BaseModel]]] = {}
-    for model in _models_in(config_class):
-        classes.setdefault(model.__name__, []).append(model)
-    return {
-        paths[0]: classes[title][0]
-        for title, paths in pointers.items()
-        if len(paths) == 1 and len(classes.get(title, ())) == 1
-    }
+        if not named and isinstance(title, str) and titles.count(title) == 1:
+            named = [m for m in models if m.__name__ == title]
+        if len(named) == 1:
+            found[path] = named[0]
+    return found
 
 
 def _tag_keys(
@@ -1181,11 +1191,34 @@ def check_described(schema: Mapping[str, Any]) -> list[Problem]:
 # ---------------------------------------------------------------------------
 
 
+def _round_trip_differs(
+    model: type[BaseModel], instance: BaseModel, again: BaseModel, skip: str
+) -> bool:
+    """Whether ``again``, read back from the dump of ``instance``, is not it.
+
+    With no field skipped the two models are compared whole. With one skipped, the
+    comparison is field by field, by value, over the model's other fields: what the
+    dump does not carry (the skipped field, a private attribute, an extra) is
+    rebuilt from its default, and a fresh value there is not a default that changed.
+    """
+    if not skip:
+        return again != instance
+    return any(
+        getattr(again, name) != getattr(instance, name)
+        for name in model.model_fields
+        if name != skip
+    )
+
+
 def _round_trip_rows(
     path: str, model: type[BaseModel], instance: BaseModel, skip: str = ""
 ) -> list[Problem]:
     """The rows for a default of ``model`` that its own field does not accept, at
-    ``path``. A field named in ``skip`` is left out of the round trip."""
+    ``path``.
+
+    The instance is dumped and validated again. A field named in ``skip`` is left
+    out of the dump, and so out of the comparison that ``_round_trip_differs``
+    makes of the result with the instance."""
     exclude = {skip} if skip else None
     try:
         dumped = instance.model_dump(mode="json", by_alias=True, exclude=exclude)
@@ -1208,7 +1241,7 @@ def _round_trip_rows(
         ]
     except Exception as error:
         return [_row("P6", path, f"the defaults do not round trip: {_describe(error)}")]
-    if again != instance:
+    if _round_trip_differs(model, instance, again, skip):
         return [
             _row(
                 "P6",
@@ -1251,8 +1284,10 @@ def check_defaulted(
     may). And ``O.model_validate(O().model_dump(mode="json", by_alias=True))``
     equals ``O()``; a default that fails is reported at its key in O's
     definition. The same holds for C's own fields, whose defaults are reported at
-    ``/properties/<key>``; C's ``options`` field is left to O's round trip. When C
-    does not construct, the row says that P3's undeclared-key probe is skipped.
+    ``/properties/<key>``; C's ``options`` field is left to O's round trip, and C's
+    other fields are compared one by one, so a private attribute or an extra that is
+    new for each instance is not a default that changed. When C does not construct,
+    the row says that P3's undeclared-key probe is skipped.
     """
     rows: list[Problem] = []
     document = schema if schema is not None else _schema_or_none(config_class)
