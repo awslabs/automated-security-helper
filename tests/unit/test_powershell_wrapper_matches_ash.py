@@ -2440,6 +2440,13 @@ exit 0
             [],
             id="the-file-of-archive-is-the-shells",
         ),
+        # A closed string whose first word is a quote of the text: -AshArgs still
+        # holds that quote once the completion replaces the string.
+        pytest.param(
+            "Invoke-ASH -AshArgs ''' scan f'",
+            ["' scan fs"],
+            id="a-closed-string-whose-first-word-is-a-quote",
+        ),
     ],
 )
 def test_the_completer_keeps_the_quote_when_powershell_calls_it(tmp_path, line, values):
@@ -2474,6 +2481,13 @@ exit 0
         pytest.param('"scan ', ['"scan fs'], id="a-double-quoted-string-left-open"),
         pytest.param("'scan f'", ["'scan fs'"], id="a-closed-string"),
         pytest.param('"scan f"', ['"scan fs"'], id="a-closed-double-quoted-string"),
+        # A quote written twice is one quote of the text, so each of these strings is
+        # still open and ends in a word that is a quote, which matches no word offered.
+        pytest.param("'scan ''", [], id="a-doubled-quote-in-a-string-left-open"),
+        pytest.param("'''", [], id="a-quote-alone-in-a-string-left-open"),
+        pytest.param(
+            '"scan ""', [], id="a-doubled-quote-in-a-double-quoted-string-left-open"
+        ),
         pytest.param("scan f", ["scan fs"], id="no-quote"),
     ],
 )
