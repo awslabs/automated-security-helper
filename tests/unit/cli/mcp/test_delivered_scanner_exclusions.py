@@ -1457,7 +1457,7 @@ def test_a_delivered_allowlist_does_not_hide_an_unpinned_runner() -> None:
         return sorted(
             (finding.rule_id, finding.pointer)
             for entry in entries
-            for finding in evaluate_entry(entry, options)
+            for finding in evaluate_entry(entry, options, shipped_names=frozenset())
         )
 
     flagged = [
