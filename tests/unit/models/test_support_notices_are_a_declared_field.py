@@ -112,9 +112,10 @@ def test_recorded_notices_are_read_back_equal():
 )
 def test_a_results_file_with_a_malformed_value_is_refused(value):
     """A list of records is the only answer the field takes; an extra key took any of
-    these. A list entry that is a record this version cannot read is left out and
-    counted instead of refused, and the file loads
-    (test_support_notices_survive_a_word_this_version_lacks.py)."""
+    these. Validated with no reading context, as here, a list entry that fails
+    validation fails the whole value (a read with the context of
+    ``warning_of_dropped_keys`` is pinned in
+    test_a_results_file_drops_the_support_notices_it_cannot_read.py)."""
     with pytest.raises(ValidationError):
         ReportMetadata.model_validate({"support_notices": value})
 
