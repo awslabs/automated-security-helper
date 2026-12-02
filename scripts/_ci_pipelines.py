@@ -974,7 +974,8 @@ def _pipeline_scripts(kind: str, text: str) -> tuple[Any, list[str]]:
     if kind == "github-actions":
         document, error = _parse_workflow(text)
     else:
-        document, error = parse_config_text(text, "yaml")
+        # An Nx block is JSON (nx.json, project.json); every other kind's is YAML.
+        document, error = parse_config_text(text, "json" if kind == "nx" else "yaml")
     if error is not None:
         return None, []
     return document, list(_strings_under_keys(document, OTHER_CONFIG_KINDS[kind]))
