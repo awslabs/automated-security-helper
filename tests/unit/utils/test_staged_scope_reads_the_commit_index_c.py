@@ -15,9 +15,12 @@ scope was empty, so the scan never ran.
 
 ``staged_index_environ`` builds the environment of that one read: the layout
 environment the diff and the root lookup use, plus the index this process was
-started with, made absolute against this process's directory when it is relative.
-Every other git lookup in ``get_scan_set`` (the root lookup, the nesting lookups and
-the diff between two commits) reads no index and still leaves the variable out.
+started with, passed on as written. git reads a relative value against the top of
+the work tree, where a commit hook starts and where the staged read starts git, so
+the value names the index the commit reads whichever directory this process runs
+in. Every other git lookup in ``get_scan_set`` (the root lookup, the nesting
+lookups and the diff between two commits) reads no index and still leaves the
+variable out.
 
 Three groups of tests:
 
@@ -133,23 +136,22 @@ class TestTheEnvironmentOfTheStagedRead:
 
         assert staged_index_environ(tmp_path)["GIT_INDEX_FILE"] == index
 
-    def test_a_relative_index_is_made_absolute_against_this_process_directory(
-        self, tmp_path, monkeypatch
-    ):
-        """A hook exports ``.git/index.lock`` meaning "from where this process
-        runs". git is started in the repository root, which can be another
-        directory, where the same text would name another file."""
+    def test_a_relative_index_is_passed_on_as_written(self, tmp_path, monkeypatch):
+        """A plain ``git commit`` hands its hook ``.git/index``, relative to the top
+        of the work tree. git is started in the repository root and reads the value
+        against the top, the index the commit reads; read against this process's
+        directory, which a hook can have changed, the same text names another file.
+        So the value is kept as written, wherever this process runs."""
         process_dir = tmp_path / "process"
         repository = tmp_path / "repo"
         process_dir.mkdir()
         repository.mkdir()
         monkeypatch.chdir(process_dir)
-        monkeypatch.setenv("GIT_INDEX_FILE", os.path.join(".git", "index.lock"))
+        monkeypatch.setenv("GIT_INDEX_FILE", os.path.join(".git", "index"))
 
         named = staged_index_environ(repository)["GIT_INDEX_FILE"]
 
-        assert named == os.path.join(os.getcwd(), ".git", "index.lock")
-        assert named != os.path.join(str(repository), ".git", "index.lock")
+        assert named == os.path.join(".git", "index")
 
     def test_with_no_index_exported_nothing_is_added(self, tmp_path):
         """The copy is the layout environment as it was, with no index in it."""
@@ -258,24 +260,24 @@ class TestTheStagedReadSpawn:
         assert environment["GIT_INDEX_FILE"] == index
         assert is_a_separate_mapping
 
-    def test_a_relative_index_reaches_git_absolute(
+    def test_a_relative_index_reaches_git_as_written(
         self, tmp_path, monkeypatch, recorded
     ):
-        """The hook's directory, not the directory git is started in."""
+        """git is started in the repository root, where it reads the value against
+        the top of the work tree; the directory this process runs in does not
+        change it."""
         process_dir = tmp_path / "process"
         repository = tmp_path / "repo"
         process_dir.mkdir()
         repository.mkdir()
         monkeypatch.chdir(process_dir)
-        monkeypatch.setenv("GIT_INDEX_FILE", os.path.join(".git", "index.lock"))
+        monkeypatch.setenv("GIT_INDEX_FILE", os.path.join(".git", "index"))
 
         get_staged_files(cwd=repository)
 
         ((_, kwargs),) = recorded
         assert kwargs["cwd"] == repository
-        assert kwargs["env"]["GIT_INDEX_FILE"] == os.path.join(
-            os.getcwd(), ".git", "index.lock"
-        )
+        assert kwargs["env"]["GIT_INDEX_FILE"] == os.path.join(".git", "index")
 
     def test_with_no_index_exported_git_is_given_none(self, tmp_path, recorded):
         """Without the variable the repository's own index is read, as before."""
@@ -491,16 +493,18 @@ class TestAgainstRealGit:
             "proj/p.py",
         ]
 
-    def test_a_relative_index_names_a_file_relative_to_this_process_not_to_git(
+    def test_a_relative_index_names_a_file_from_the_work_tree_top_not_this_process(
         self, work_repo, tmp_path, monkeypatch
     ):
-        """git is started in the repository, where ``hook.index`` names nothing."""
+        """git is started in the repository root and reads ``hook.index`` against the
+        top of the work tree, where it names the commit's index; read against this
+        process's directory, the same text names nothing."""
         process_dir = tmp_path / "process"
         process_dir.mkdir()
-        _the_index_commit_a_builds(work_repo, process_dir / "hook.index")
+        _the_index_commit_a_builds(work_repo, work_repo / "hook.index")
         monkeypatch.chdir(process_dir)
         monkeypatch.setenv("GIT_INDEX_FILE", "hook.index")
-        assert not (work_repo / "hook.index").exists()
+        assert not (process_dir / "hook.index").exists()
 
         assert _names(get_staged_files(cwd=work_repo)) == [
             "a.py",

@@ -14,17 +14,22 @@ and ``--staged`` exits clean with no scanner run.
 
 Each test names row (d) and says which kind it is. A RED test fails while the staged
 list is read from the repository's own index and passes once ``git diff --cached``
-reads the index ``GIT_INDEX_FILE`` names, a relative value made absolute against the
-directory ASH runs in. A GUARD test passes on both sides: with no variable the scope
-is the staged names, a relative value names the index it names from ASH's own
-directory, and the other git lookups still leave the variable out.
+reads the index ``GIT_INDEX_FILE`` names, a relative value passed on as written: git
+reads it against the top of the work tree, which is where a commit hook starts and
+where the staged read starts git. A GUARD test passes on both sides: with no
+variable the scope is the staged names, a relative value names the index it names
+from the top of the work tree, and the other git lookups still leave the variable
+out. The plain-commit hook test and the relative-value test run from the project
+directory also fail while a relative value is read against the directory ASH runs
+in, which is not the top once a hook has changed directory.
 
-The hook tests give ``git commit -a`` a pre-commit hook that runs a small Python
-entry with this interpreter and this tree's package on ``PYTHONPATH``. The entry
-records the ``GIT_INDEX_FILE`` git handed it, what ``git diff --cached`` lists under
-that index, and what ``staged_files_for_source`` returns there; the test compares
-them with the files the commit holds. A failed ``CONTROL:`` assertion means the case
-did not measure the scope. Every repository is built under ``tmp_path`` with
+The hook tests give ``git commit -a``, and a plain ``git commit`` whose hook changes
+into a subdirectory first, a pre-commit hook that runs a small Python entry with
+this interpreter and this tree's package on ``PYTHONPATH``. The entry records the
+``GIT_INDEX_FILE`` git handed it, what ``git diff --cached`` lists under that index,
+and what ``staged_files_for_source`` returns there; the test compares them with the
+files the commit holds. A failed ``CONTROL:`` assertion means the case did not
+measure the scope. Every repository is built under ``tmp_path`` with
 ``GIT_CEILING_DIRECTORIES`` at its parent, and the git and Python children get an
 environment built here, with no ``GIT_DIR`` or ``GIT_WORK_TREE``.
 """
@@ -76,6 +81,9 @@ _REDIRECTING = (
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 )
+
+#: The names the commit at HEAD holds, against its parent.
+_WHAT_HEAD_HOLDS = ("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD")
 
 #: The entry a hook (or a test, outside any hook) runs. It records what it was handed
 #: and what it saw, always writes its record, and always exits 0, so the commit goes
@@ -227,6 +235,23 @@ def _plain_hook(repo: Path, entry: Path, seen: Path) -> None:
     hook.chmod(0o755)
 
 
+def _hook_that_enters(
+    repo: Path, directory: str, entry: Path, records: dict[str, Path]
+) -> None:
+    """A pre-commit hook file that changes into *directory* of the work tree, then
+    runs the entry with this interpreter once for each source in *records*, each run
+    writing its record to the path that source maps to."""
+    lines = ["#!/bin/sh", f"cd {shlex.quote(directory)} || exit 1"]
+    for source, seen in records.items():
+        words = (sys.executable, os.fspath(entry), os.fspath(seen), source)
+        command = " ".join(shlex.quote(Path(word).as_posix()) for word in words)
+        lines.append(f"{command} || exit 1")
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+
+
 def _framework_hook(repo: Path, env: dict[str, str], entry: Path, seen: Path) -> None:
     """The same entry as a ``language: system`` hook of the pre-commit framework,
     committed, then installed with this interpreter's ``python -m pre_commit``."""
@@ -339,6 +364,35 @@ def _check_the_hook_saw_the_commits_index(
     return seen
 
 
+def _check_the_hook_ran_in(
+    project: Path,
+    commit: subprocess.CompletedProcess[str],
+    committed: list[str],
+    seen: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The controls of the plain-commit hook test, for one of the hook's records: the
+    hook ran this tree's ASH in *project*, git handed it a relative GIT_INDEX_FILE,
+    and ``git diff --cached`` started there under the hook's environment, which is
+    git's own reading of that value, lists what the commit holds."""
+    assert seen is not None, f"CONTROL: the hook recorded nothing: {commit.stderr}"
+    _check_ash_came_from_the_tree(seen)
+    where = seen.get("cwd")
+    assert where and os.path.samefile(where, project), (
+        f"CONTROL: the hook ran the entry in {where!r}, not in {project}"
+    )
+    index_file = seen.get("git_index_file")
+    assert index_file, f"CONTROL: git handed the hook no GIT_INDEX_FILE: {seen!r}"
+    assert not os.path.isabs(index_file), (
+        f"CONTROL: git handed the hook GIT_INDEX_FILE={index_file!r}, which is "
+        "absolute, so the case does not measure a relative value"
+    )
+    assert seen.get("git_lists") == committed, (
+        "CONTROL: from the hook's directory under the hook's GIT_INDEX_FILE, "
+        f"git diff --cached lists {seen!r}; the commit holds {committed!r}"
+    )
+    return seen
+
+
 def _scope_held(seen: dict[str, Any]) -> object:
     """What ``staged_files_for_source`` returned, or what it raised."""
     return seen.get("scope", seen.get("scope_error"))
@@ -401,6 +455,54 @@ def test_commit_all_under_the_pre_commit_framework_scopes_its_file(tmp_path):
     )
 
 
+def test_a_plain_commit_whose_hook_enters_a_subdirectory_scopes_its_file(
+    tmp_path, record_property
+):
+    """Row (d), GUARD: passes while the staged list is read from the repository's own
+    index, and once it is read from the index GIT_INDEX_FILE names, a relative value
+    passed on as written; fails while a relative value is read against the
+    directory ASH runs in.
+
+    proj/app.py is staged with ``git add`` and a plain ``git commit`` commits it.
+    git hands the pre-commit hook the index the commit is made from, the
+    repository's own, as the relative ``.git/index``, which git reads against the
+    top of the work tree. The hook changes into proj before it starts ASH, as a hook
+    scoped to one project of a repository does, and the scope
+    ``staged_files_for_source`` returns there holds what the commit holds, for the
+    project (``.``) and for the whole repository (``..``). Read against the hook's
+    directory the value names no file, git reads that as an empty index, and
+    ``--staged`` exits clean with no scanner run."""
+    env = _child_env(tmp_path)
+    repo = _repo(tmp_path, env, {"proj/app.py": "APP = 1\n", "top.py": "TOP = 1\n"})
+    project = repo / "proj"
+    records = {".": tmp_path / "seen-project.json", "..": tmp_path / "seen-top.json"}
+    _hook_that_enters(repo, "proj", _entry(tmp_path), records)
+    (project / "app.py").write_text("APP = 2\n", encoding="utf-8")
+    _ok(_git(repo, env, "add", "proj/app.py"))
+    assert _staged_names(repo, env) == ["proj/app.py"], "CONTROL: staging"
+
+    commit = _git(repo, env, "commit", "-q", "-m", "change")
+
+    seen = {source: _read_seen(path) for source, path in records.items()}
+    record_property("git_version", _git(repo, env, "version").stdout.strip())
+    record_property("hook_records", json.dumps(seen, sort_keys=True))
+    assert commit.returncode == 0, f"CONTROL: the commit failed: {commit.stderr}"
+    held = _ok(_git(repo, env, *_WHAT_HEAD_HOLDS))
+    committed = sorted(name for name in held.stdout.split("\0") if name)
+    assert committed == ["proj/app.py"], f"CONTROL: the commit holds {committed!r}"
+    checked = {
+        source: _check_the_hook_ran_in(project, commit, committed, record)
+        for source, record in seen.items()
+    }
+    handed = checked["."]["git_index_file"]
+    scopes = {source: _scope_held(record) for source, record in checked.items()}
+    expected = {".": ["app.py"], "..": ["proj/app.py"]}
+    assert scopes == expected, (
+        f"row (d): inside the hook, run in proj with GIT_INDEX_FILE={handed!r}, "
+        f"the staged scope held {scopes!r}; the commit holds {committed!r}"
+    )
+
+
 def test_outside_a_hook_the_scope_is_the_staged_names(tmp_path):
     """Row (d), GUARD: passes while the staged list is read from the repository's own
     index, and once it is read from the index GIT_INDEX_FILE names.
@@ -430,18 +532,22 @@ def test_outside_a_hook_the_scope_is_the_staged_names(tmp_path):
 
 
 @pytest.mark.parametrize("runs_in", ["project", "root"])
-def test_a_relative_index_file_names_its_index_from_where_ash_runs(tmp_path, runs_in):
+def test_a_relative_index_file_names_its_index_from_the_work_tree_top(
+    tmp_path, runs_in
+):
     """Row (d), GUARD: passes while the staged list is read from the repository's own
     index, and once it is read from the index GIT_INDEX_FILE names, a relative value
-    made absolute against the directory ASH runs in.
+    passed on as written; fails while a relative value is read against the
+    directory ASH runs in.
 
-    The scanned source is a project below the repository root, and the relative
-    value names the repository's own index from where ASH runs, so the scope is the
-    project's staged names whichever index is read. Run from the project directory
-    the value is ``../.git/index``, which read against the repository root (where
-    git is started) names no file; run from the root it is ``.git/index``, which
-    read against the project directory names none either. Either misreading reads
-    an empty index and empties the scope."""
+    git reads a relative GIT_INDEX_FILE against the top of the work tree, and a
+    plain ``git commit`` hands its hook the repository's own index that way, as
+    ``.git/index``. The scanned source is a project below the repository root, and
+    the value is ``.git/index``, so the scope is the project's staged names
+    whichever index is read. Run from the project directory, as ASH runs from a
+    hook that changes directory first, that text read against ASH's directory names
+    no file; run from the root, it names none read against the project directory.
+    Either misreading reads an empty index and empties the scope."""
     env = _child_env(tmp_path)
     repo = _repo(
         tmp_path,
@@ -454,12 +560,12 @@ def test_a_relative_index_file_names_its_index_from_where_ash_runs(tmp_path, run
     _ok(_git(repo, env, "add", "proj/app.py", "top.py"))
     (project / "lib.py").write_text("LIB = 2\n", encoding="utf-8")
     assert _staged_names(repo, env) == ["proj/app.py", "top.py"], "CONTROL: staging"
-    reader, other = (project, repo) if runs_in == "project" else (repo, project)
+    reader = project if runs_in == "project" else repo
     index = repo / ".git" / "index"
-    value = os.path.relpath(index, reader)
-    assert os.path.samefile(reader / value, index), f"CONTROL: {value!r} from {reader}"
-    assert not (other / value).exists(), (
-        f"CONTROL: {value!r} read against {other} names a file"
+    value = os.path.relpath(index, repo)
+    assert os.path.samefile(repo / value, index), f"CONTROL: {value!r} from {repo}"
+    assert not (project / value).exists(), (
+        f"CONTROL: {value!r} read against {project} names a file"
     )
 
     seen = _run_entry(
