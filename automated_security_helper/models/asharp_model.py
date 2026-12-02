@@ -1009,6 +1009,11 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: ``file:`` URI is a path and is not cut out. A scheme is two characters or more, so
 #: the ``C://`` of ``C://Users/alice`` is a drive and stays in.
 #:
+#: A scheme with a prefix before ``file`` names a path as well (``git+file:///home/x``,
+#: ``hg+file:``, ``svn+file:``: how pip and npm write a checkout on the machine), so it
+#: is not cut out either. The ``file:`` after the ``+`` starts a token here, since a
+#: ``+`` is no word character, and is refused as any file URI is.
+#:
 #: Two separators in a row start a share or a doubled root whatever they are, slash or
 #: backslash in any mix, and however many, unless a colon comes before them and they
 #: are all slashes: that is the ``//`` of a URL (``https://host/x``,
@@ -1030,9 +1035,19 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: writes (``\n``, ``\r``, ``\t``, ``\l``, ``\x41``, ``\u00e9``) are no path, so a
 #: segment of one letter is not a root, and a segment of two or more letters is, an
 #: escape's own letter at its start (``\Uploads``, ``\tmp``) included.
+#:
+#: A short option can take its path glued on (``-I/home/alice/include``, ``-L/opt/lib``):
+#: the slash follows the option's letter, a word character, so no token starts there. A
+#: path right after a short option that itself starts a token is read as a path, unless
+#: it is the ``/-`` of two spellings of one option (``-v/--verbose``).
 _LOCAL_PATH = re.compile(
     r"""
-    (?<![\w/.\\~-])              # the start of a token
+    (?:
+        (?<![\w/.\\~-])          # the start of a token
+        # Or right after a short option that starts one, so -I/home/alice is a path
+        # and -v/--verbose, two spellings of one option, is not.
+      | (?<=(?<![\w/.\\~-])-[A-Za-z])(?!/-)
+    )
     (?:
         /[\w.~+@%-]              # /home/alice
         # Two separators or more: //server/share, //var/log, /\server. After a colon
@@ -1051,9 +1066,11 @@ _LOCAL_PATH = re.compile(
 )
 
 #: A URL: a scheme of two characters or more, ``://`` and everything up to the next
-#: space. Not a ``file:`` URI, which names a path on a machine.
+#: space. Not a ``file:`` URI, which names a path on a machine, with a prefix on its
+#: scheme or without one (``git+file:``).
 _URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]+://\S*", re.IGNORECASE
+    r"(?<![A-Za-z0-9+.-])(?!(?:[A-Za-z0-9.-]+\+)*file:)[A-Za-z][A-Za-z0-9+.-]+://\S*",
+    re.IGNORECASE,
 )
 
 
