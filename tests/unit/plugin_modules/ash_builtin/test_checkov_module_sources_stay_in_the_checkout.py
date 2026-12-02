@@ -503,6 +503,17 @@ def test_a_skipped_directory_reached_as_a_module_is_read(tmp_path):
     assert "'vendor/main.tf'" in message
 
 
+def test_a_target_below_a_venv_directory_has_its_module_sources_checked(tmp_path):
+    """A target below a directory named venv still has its module sources checked."""
+    repo = _checkout(tmp_path)
+    _write(repo / "venv" / "app" / "main.tf", _block("../../../outside"))
+    message = _refusal(tmp_path, repo / "venv" / "app")
+    assert "'main.tf'" in message
+    assert "'../../../outside'" in message
+    assert "the git checkout at" in message
+    assert repo.as_posix() in message
+
+
 @pytest.mark.parametrize(
     ("setting", "refused"),
     [pytest.param(None, False, id="default"), pytest.param("false", True, id="false")],
