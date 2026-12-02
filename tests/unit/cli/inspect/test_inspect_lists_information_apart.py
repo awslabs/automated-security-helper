@@ -309,6 +309,12 @@ def test_such_a_pair_reads_active_on_the_strip(kind):
     assert _strip_first_line(pair) == "R-PAIR  ·  bandit  ·  Active"
 
 
+async def _explorer_strip(app, pilot) -> str:
+    """The text of the explorer's selected-finding strip, read after one pause."""
+    await pilot.pause()
+    return str(app.query_one("#selected_finding", Static).render())
+
+
 @pytest.mark.asyncio
 async def test_the_explorers_selected_finding_strip_names_the_note_information():
     note = _finding(NOTE, "info", "informational")
@@ -317,8 +323,32 @@ async def test_the_explorers_selected_finding_strip_names_the_note_information()
         await pilot.pause()
         # The note is information, which the Show option Only information lists.
         app.query_one("#suppressed_select", Select).value = "information"
+        strip = await _explorer_strip(app, pilot)
+
+    assert strip.split("\n")[0] == f"{NOTE}  ·  bandit  ·  Information"
+
+
+@pytest.mark.asyncio
+async def test_the_strip_reads_information_with_an_instant_idle_wait(monkeypatch):
+    """The strip test's scenario, with a Pilot whose idle wait ends at once.
+
+    A pause then covers only the messages queued when it began. The explorer writes
+    the strip from the handler of the table's highlight message, which the handler
+    of the Show option's change message starts, so the strip holds the note some
+    pauses after the option changes.
+    """
+
+    async def instant_idle_wait(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr("textual.pilot.wait_for_idle", instant_idle_wait)
+    note = _finding(NOTE, "info", "informational")
+    app = FindingsExplorerApp([note])
+    async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
-        strip = str(app.query_one("#selected_finding", Static).render())
+        # The note is information, which the Show option Only information lists.
+        app.query_one("#suppressed_select", Select).value = "information"
+        strip = await _explorer_strip(app, pilot)
 
     assert strip.split("\n")[0] == f"{NOTE}  ·  bandit  ·  Information"
 
