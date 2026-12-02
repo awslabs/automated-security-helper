@@ -26,9 +26,12 @@ An individual test or fixture that sets the IDs itself, or patches
 import io
 import os
 import tempfile
+from pathlib import Path
+from typing import Any, List
 
 import pytest
 
+from automated_security_helper.interactions import run_ash_container as rac
 from automated_security_helper.utils import subprocess_utils
 
 
@@ -120,3 +123,32 @@ def _host_is_not_root(monkeypatch):
     """Report an ordinary user and group, whoever is running the tests."""
     monkeypatch.setattr(subprocess_utils, "get_host_uid", lambda: 1000)
     monkeypatch.setattr(subprocess_utils, "get_host_gid", lambda: 1000)
+
+
+@pytest.fixture
+def packaged(monkeypatch, tmp_path) -> Path:
+    """The directory of the Dockerfile a pinned revision builds."""
+    assets = tmp_path / "packaged-assets"
+    assets.mkdir()
+    (assets / "Dockerfile").write_text(
+        "FROM scratch AS ci\nFROM scratch AS non-root\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(rac, "ASH_ASSETS_DIR", assets)
+    return assets
+
+
+@pytest.fixture
+def lookups(commands, monkeypatch) -> List[Any]:
+    """The runner each lookup was asked for (None: any of the usual ones), in order.
+
+    The lookup still answers from the host's installed tools.
+    """
+    asked: List[Any] = []
+    answer = rac._resolve_oci_runner
+
+    def spy(oci_runner, quiet=False):
+        asked.append(oci_runner)
+        return answer(oci_runner, quiet)
+
+    monkeypatch.setattr(rac, "_resolve_oci_runner", spy)
+    return asked
