@@ -152,8 +152,52 @@ on:
         required: false
         default: true
         type: boolean
+      # BEHAVIOR CHANGE -- read this before upgrading if you call this workflow.
+      #
+      # ash-args used to be appended, as written, to one command line,
+      # `ash --source-dir . ...`, and the step refused only `--` and words that are
+      # neither an option nor an option's value. Now:
+      #
+      #   * The command line follows what ash-args names. On an ASH that has
+      #     `ash scan fs` (3.9 and later) the scan is `ash scan fs DIR`, and a
+      #     --source-dir in ash-args is taken out and named once as DIR. A
+      #     --workspace FILE runs `ash scan workspace FILE` on an ASH that has that
+      #     subject, and --source-git, --image, --image-archive, --image-layout or
+      #     --archive runs `ash scan fs` with no directory. The rest of ash-args goes
+      #     with each, after this workflow's own options.
+      #   * Words that used to reach ASH are refused by position before anything
+      #     runs: --cli-json-input in either spelling (`--cli-json-input=FILE`
+      #     reached ASH before), an option that takes a value and has none, at the
+      #     end of ash-args or with nothing after its equals sign, a second
+      #     --workspace, a --workspace beside --source-dir, a --workspace-config with
+      #     no --workspace, a second --image or a comma in an --image value, a second
+      #     --source-git, --image-archive, --image-layout or --archive, and a
+      #     workspace, a clone, an image or an archive while changed-files-only is on.
+      #
+      # To keep a call working: write the options of a --cli-json-input document as
+      # words of ash-args, give every option that takes a value its value, name one
+      # workspace, image, clone or archive per call, and turn changed-files-only off
+      # for a scan of a workspace, a clone, an image or an archive.
       ash-args:
-        description: "Additional options for ash scan, passed after this workflow's own, one line split on whitespace. Options and their values only: the job fails on any other word, such as an ash subcommand (scan, report and the others) after a flag, or on --, since click would run that subcommand without this workflow's options. A value may name a subcommand (--phases scan, --config config). The job also fails on --cli-json-input in either spelling: write its options as words. It fails on an option that takes a value and has none."
+        description: >-
+          Additional options for ash scan, one line split on whitespace, passed after
+          this workflow's own. On an ASH that has ash scan fs, the scan is ash scan fs
+          DIR, where DIR is the checkout or the directory a --source-dir in ash-args
+          names. A --workspace FILE runs ash scan workspace FILE instead, on an ASH
+          that has that subject, and --source-git, --image, --image-archive,
+          --image-layout or --archive runs ash scan fs with no directory; the rest of
+          ash-args goes with either. Options and their values only: the job fails on
+          any other word, such as an ash subcommand (scan, report and the others)
+          after a flag, or on --, since click would run that subcommand without this
+          workflow's options. A value may name a subcommand (--phases scan, --config
+          config). The job also fails on --cli-json-input in either spelling: write
+          its options as words. It fails on an option that takes a value and has none,
+          at the end of ash-args or with nothing after its equals sign. Before it runs
+          anything, it also fails on a second --workspace, a --workspace beside
+          --source-dir, a --workspace-config with no --workspace, a second --image or a
+          comma in an --image value, a second --source-git, --image-archive,
+          --image-layout or --archive, and a workspace, a clone, an image or an archive
+          while changed-files-only is on.
         required: false
         default: ""
         type: string
@@ -281,7 +325,7 @@ on:
         default: true
         type: boolean
       changed-files-only:
-        description: "Report only the findings in files changed against the base: the pull request's or merge group's base commit, or base-ref on other events. Every file is still scanned; findings in other files are dropped from the reports, the summary and the exit code. Checks out the repository's whole history to list the changed files. The job fails when the base is not in the checkout or shares no history with the commit being scanned. When base-ref already contains the commit being scanned (origin/main on the default branch), a push diffs against the commit before the push; the job fails rather than report nothing on any other event, and on a push whose previous commit cannot be used: one that created a branch or tag (every release tag), one whose previous commit is not in the checkout, one that rewound the branch, or one whose previous commit shares no history with it. Not supported in container mode (ash-mode container, or --mode container in ash-args), where ASH ignores --changed-files-only and reports the findings in every file; the job fails before the scan instead. Not supported on pull_request_target, which checks out the base branch, so the diff would be the base branch's own changes."
+        description: "Report only the findings in files changed against the base: the pull request's or merge group's base commit, or base-ref on other events. Every file is still scanned; findings in other files are dropped from the reports, the summary and the exit code. Checks out the repository's whole history to list the changed files. The job fails when the base is not in the checkout or shares no history with the commit being scanned. When base-ref already contains the commit being scanned (origin/main on the default branch), a push diffs against the commit before the push; the job fails rather than report nothing on any other event, and on a push whose previous commit cannot be used: one that created a branch or tag (every release tag), one whose previous commit is not in the checkout, one that rewound the branch, or one whose previous commit shares no history with it. Not supported in container mode (ash-mode container, or --mode container in ash-args), where ASH ignores --changed-files-only and reports the findings in every file; the job fails before the scan instead. Not supported with a workspace, a clone, an image or an archive named in ash-args (--workspace, --source-git, --image, --image-archive, --image-layout or --archive): this workflow checks the base only against the checkout, so the job fails before the scan instead. Not supported on pull_request_target, which checks out the base branch, so the diff would be the base branch's own changes."
         required: false
         default: false
         type: boolean
@@ -2266,8 +2310,8 @@ jobs:
           # names it is taken out or spelled as that subject spells it, what it names
           # is in routed_operands, and routed_subject is that subject. The subject is
           # the workspace, the one thing ash-args names that `ash scan fs` does not
-          # scan. For a clone or an image it is `fs` itself, given no directory: see
-          # "What ash-args names instead of the directory" below.
+          # scan. For a clone, an image or an archive it is `fs` itself, given no
+          # directory: see "What ash-args names instead of the directory" below.
           routed_args=()
           routed_operands=()
           routed_subject=""
@@ -2277,34 +2321,44 @@ jobs:
           workspace_at=""
           workspace_again_at=""
           workspace_config_at=""
-          # Set when ash-args names a clone or an image: --source-git, --image,
-          # --image-archive or --image-layout.
+          # Set when ash-args names a clone, an image or an archive: --source-git,
+          # --image, --image-archive, --image-layout or --archive.
           other_source_named=""
-          # The clone and image options ash-args has named so far, and the first word
-          # that names a second clone or image: the position and the option of a second
-          # --source-git, --image, --image-archive or --image-layout, or the position of
-          # the first --image when its value is a comma list. The refusals after the
-          # loop name it.
+          # The clone, image and archive options ash-args has named so far, and the first
+          # word that names a second one: the position and the option of a second
+          # --source-git, --image, --image-archive, --image-layout or --archive, or the
+          # position of the first --image when its value is a comma list. The refusals
+          # after the loop name it.
           sources_named=" "
           source_again_at=""
           source_again_word=""
           image_list_at=""
+          # The first word that names a clone, an image or an archive, by position, and
+          # that option. The refusal of changed-files-only after the loop names it, and
+          # the lines the step prints on stderr say which kind of source it is.
+          other_source_at=""
+          other_source_word=""
           # Files an option that names a workspace or qualifies one, for the subject
-          # that scans it, and notes an option that names a clone or an image. $1 is
-          # the option, $2 its value and $3 the position of its word. The workspace
-          # becomes the operand of its subject, and its policy file follows it, spelled
-          # as that subject spells it. The status is 1 for any other option, which the
-          # loop files as it was written. It is 1 as well for an empty value
-          # (--workspace=), and for the options that name a clone or an image, which
-          # are only noted: no ASH has a subject for them, so they stay on `ash scan
-          # fs` as written. A second one of these options, or an --image whose value
-          # is a comma list, is noted by position for the refusals after the loop. A
-          # workspace file that starts with a dash is given as ./NAME, as a directory
-          # is, so it is not read as an option.
+          # that scans it, and notes an option that names a clone, an image or an
+          # archive. $1 is the option, $2 its value and $3 the position of its word.
+          # The workspace becomes the operand of its subject, and its policy file
+          # follows it, spelled as that subject spells it. The status is 1 for any other
+          # option, which the loop files as it was written. It is 1 as well for the
+          # options that name a clone, an image or an archive, which are only noted: no
+          # ASH has a subject for them, so they stay on `ash scan fs` as written. A
+          # second one of these options, or an --image whose value is a comma list, is
+          # noted by position for the refusals after the loop. A workspace file that
+          # starts with a dash is given as ./NAME, as a directory is, so it is not read
+          # as an option. No empty value reaches it: the loop refuses an option with
+          # nothing after its equals sign.
           route_option() {
             case "$1" in
-              --image | --image-archive | --image-layout | --source-git)
+              --image | --image-archive | --image-layout | --source-git | --archive)
                 other_source_named=yes
+                if [ -z "${other_source_at}" ]; then
+                  other_source_at="$3"
+                  other_source_word="$1"
+                fi
                 if [ -z "${source_again_at}" ] && [ -z "${image_list_at}" ]; then
                   case "${sources_named}" in
                     *" $1 "*)
@@ -2394,6 +2448,10 @@ jobs:
                 continue
                 ;;
               --*=*)
+                if [ -z "${word#*=}" ] && [[ " ${ASH_VALUE_OPTIONS} " == *" ${word%%=*} "* ]]; then
+                  echo "::error::ash-args word $(one_line "${position}") is $(one_line "${word%%=*}") with nothing after its equals sign, so it gives the option no value. Write the value after the equals sign, or as the next word."
+                  exit 1
+                fi
                 route_option "${word%%=*}" "${word#*=}" "${position}" || routed_args+=("${word}")
                 ;;
               --*)
@@ -2429,7 +2487,10 @@ jobs:
           # position as the refusals above are. Passed on, it would take the next
           # option this workflow adds as its value: with use-betterleaks on that is
           # --config-overrides, and ASH would then refuse the word after it, a config
-          # override, for the wrong reason.
+          # override, for the wrong reason. One with nothing after its equals sign is
+          # refused in the loop above, as soon as it is read: an empty value is no
+          # value either, and ASH would take the empty word for one (a workspace scan
+          # reads an empty --config= as no config).
           if [ "${takes_value}" = "--source-dir" ]; then
             refuse_an_empty_source_dir "${position}"
           elif [ -n "${takes_value}" ]; then
@@ -2444,13 +2505,21 @@ jobs:
           # --workspace-config only with a workspace. Left to ASH, each would end the
           # step only after the first probe and a --reinstall.
           #
-          # A second clone or image is refused here too, before any probe. ASH scans a
-          # list of images, a repeated --image or a comma list, as a batch: each image
-          # goes to a directory of its own under the output directory, which the
+          # A second clone, image or archive is refused here too, before any probe. ASH
+          # scans a list of images, a repeated --image or a comma list, as a batch: each
+          # image goes to a directory of its own under the output directory, which the
           # summary and artifact steps after this one do not read, so the job would
           # fail with no report collected. Click keeps the last value of a repeated
-          # --source-git, --image-archive or --image-layout, so the others would be
-          # dropped without a word.
+          # --source-git, --image-archive, --image-layout or --archive, so the others
+          # would be dropped without a word.
+          #
+          # changed-files-only is refused beside a workspace, a clone, an image or an
+          # archive, before any probe as well. The base step checks the base only
+          # against the checkout. A workspace scan diffs each project in that project's
+          # own repository and reports every finding of a project whose repository does
+          # not have the base, and a clone, an image or an archive is scanned in place
+          # of the checkout. ASH refuses --changed-files-only beside a clone, an image or
+          # an archive itself, but only after the first probe and a --reinstall.
           if [ -n "${workspace_again_at}" ]; then
             echo "::error::ash-args word $(one_line "${workspace_again_at}") is --workspace for the second time. A scan takes one workspace, so name it once."
             exit 1
@@ -2474,6 +2543,15 @@ jobs:
             exit 1
           elif [ "${source_again_word}" = --image-layout ]; then
             echo "::error::ash-args word $(one_line "${source_again_at}") is --image-layout for the second time. A scan takes one image layout, so name it once."
+            exit 1
+          elif [ "${source_again_word}" = --archive ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --archive for the second time. A scan takes one archive, so name it once."
+            exit 1
+          elif [ -n "${CHANGED_FILES_ONLY:-}" ] && [ -n "${workspace_at}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_at}") is --workspace, named with changed-files-only on. A workspace scan reads each project's changes in that project's own repository, and this workflow checks the base only against the checkout, so a project outside the checkout's repository would report the findings in every file. Turn changed-files-only off for a workspace scan."
+            exit 1
+          elif [ -n "${CHANGED_FILES_ONLY:-}" ] && [ -n "${other_source_at}" ]; then
+            echo "::error::ash-args word $(one_line "${other_source_at}") is $(one_line "${other_source_word}"), named with changed-files-only on. A clone, an image or an archive is scanned in place of the checkout, and this workflow checks the base only against the checkout, so the scan has no diff to report from. Turn changed-files-only off for this scan."
             exit 1
           fi
           betterleaks_args=()
@@ -2527,33 +2605,33 @@ jobs:
           # spellings. On the new one a name that starts with a dash is given as
           # ./NAME, the same directory, so it is not read as an option.
           #
-          # What ash-args names instead of the directory. `ash scan fs` scans a clone
-          # or an image in place of a directory: --source-git, --image,
-          # --image-archive and --image-layout. Beside a directory it refuses them
-          # ("--source-git cannot be combined with the PATH argument"), so when
-          # ash-args names one and no directory with --source-dir, `fs` is given no
-          # directory and ash-args as it was written, as ./ash does for the scan it
-          # starts. With a --source-dir as well the directory stays, and ASH refuses
-          # the pair by name; the step says so on stderr. No ASH has an `ash scan
-          # image` or an `ash scan git` yet, so the step sends these options to no
-          # subject of their own and asks the ASH nothing about one. Each of them is
-          # named once: a second is refused before the probes (the refusals after the
-          # loop).
+          # What ash-args names instead of the directory. `ash scan fs` scans a clone,
+          # an image or a zip of source in place of a directory: --source-git, --image,
+          # --image-archive, --image-layout and --archive. Beside a directory it
+          # refuses them ("--source-git cannot be combined with the PATH argument"),
+          # so when ash-args names one and no directory with --source-dir, `fs` is
+          # given no directory and ash-args as it was written, as ./ash does for the
+          # scan it starts. With a --source-dir as well the directory stays, and ASH
+          # refuses the pair by name; the step says so on stderr. No ASH has an
+          # `ash scan image` or an `ash scan git` yet, so the step sends these options
+          # to no subject of their own and asks the ASH nothing about one. Each of
+          # them is named once: a second is refused before the probes (the refusals
+          # after the loop).
           #
           # The subject. A workspace is the one thing ash-args names that `fs` does
           # not scan, and an ASH that has the `workspace` subject takes it on a
           # command line of its own, with the workflow's options and the rest of
-          # ash-args: `ash scan workspace FILE`. So when ash-args has one
-          # --workspace, and no clone or image, this ASH is asked about that subject
-          # as it was asked about `fs`, and only an answer sends the options there: a
-          # help that names the subject does, and one that does not, or the usage
-          # error that refuses the subject, leaves ash-args on `ash scan fs` as it
-          # was written, where `fs` refuses what it has no option for and names it. A
+          # ash-args: `ash scan workspace FILE`. So when ash-args has one --workspace,
+          # and no clone, image or archive, this ASH is asked about that subject as it
+          # was asked about `fs`, and only an answer sends the options there: a help
+          # that names the subject does, and one that does not, or the usage error
+          # that refuses the subject, leaves ash-args on `ash scan fs` as it was
+          # written, where `fs` refuses what it has no option for and names it. A
           # probe that fails any other way ends the step with status 70, as the first
           # one does. An ASH that has no `fs` has no `workspace` either and is not
-          # asked. A workspace named beside a clone or an image stays on `fs` as
-          # written, for ASH to refuse: no scan has both, and the step says so on
-          # stderr. route_option above holds the words the subject reads.
+          # asked. A workspace named beside a clone, an image or an archive stays on
+          # `fs` as written, for ASH to refuse: no scan has both, and the step says so
+          # on stderr. route_option above holds the words the subject reads.
           #
           # The config the probes name. A probe starts in RUNNER_TEMP, and the scan
           # in the checkout, so a config written relative to the checkout (`config:
@@ -2591,17 +2669,24 @@ jobs:
               exit 70
               ;;
           esac
+          # What the lines below call the source that ash-args names in place of the
+          # directory, after the first one it names.
+          if [ "${other_source_word}" = --archive ]; then
+            source_kind="an archive"
+          else
+            source_kind="a clone or an image"
+          fi
           if [ "${scan_form}" = fs ] && [ -n "${other_source_named}" ] && [ -z "${source_dir_named}" ]; then
             scan_form=routed
             routed_subject=fs
             routed_operands=()
             routed_args=("${passed_args[@]}")
-            echo "ash: scanning with 'ash scan fs' and no directory: ash-args names a clone or an image, which ASH scans in place of a directory" >&2
+            echo "ash: scanning with 'ash scan fs' and no directory: ash-args names $(one_line "${source_kind}"), which ASH scans in place of a directory" >&2
             if [ -n "${workspace_at}" ]; then
-              echo "ash: scanning with 'ash scan fs' and ash-args as written: it names a workspace and a clone or an image, and no scan has both" >&2
+              echo "ash: scanning with 'ash scan fs' and ash-args as written: it names a workspace and $(one_line "${source_kind}"), and no scan has both" >&2
             fi
           elif [ "${scan_form}" = fs ] && [ -n "${other_source_named}" ]; then
-            echo "ash: scanning with 'ash scan fs' and the directory ash-args names: it names a clone or an image as well, which ASH refuses beside a directory" >&2
+            echo "ash: scanning with 'ash scan fs' and the directory ash-args names: it names $(one_line "${source_kind}") as well, which ASH refuses beside a directory" >&2
           elif [ "${scan_form}" = fs ] && [ -n "${workspace_at}" ]; then
             subject_help_status=0
             subject_help="$(cd "${RUNNER_TEMP}" && NO_COLOR=1 ${probe_config:+env ASH_CONFIG="${probe_config}"} uvx --from "${ASH_UVX_SOURCE}" ash scan "${routed_subject}" ${probe_config:+--config "${probe_config}"} --help 2>&1)" || subject_help_status=$?

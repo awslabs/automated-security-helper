@@ -1153,14 +1153,14 @@ def _dropped_uv_settings(workflow: dict) -> list[tuple[str, list[str]]]:
 
     A call drops them when it passes --no-config or --config-file among uv's own
     words, those before `ash`, the command it runs, or when UV_NO_CONFIG or
-    UV_CONFIG_FILE is set for it: in the workflow's, the job's or the step's env map,
-    by an export in the step's script, by a write into GITHUB_ENV, or on the call's
-    line before it, bare or after `env`. The scripts are read as bash reads them for
-    this: a line that ends in a backslash goes on on the next one; a line is read
-    command by command, at a `;`, `&&`, `||` or `|` outside quotes and command
-    substitutions; a comment makes no call, and a command that is a message (echo or
-    printf) makes none and exports nothing; and a step whose script writes into
-    GITHUB_ENV and gives either variable a value there, by echo, printf or a
+    UV_CONFIG_FILE is set for it: in the env map of the workflow, the job, the job's
+    container or the step, by an export in the step's script, by a write into
+    GITHUB_ENV, or on the call's line before it, bare or after `env`. The scripts are
+    read as bash reads them for this: a line that ends in a backslash goes on on the
+    next one; a line is read command by command, at a `;`, `&&`, `||` or `|` outside
+    quotes and command substitutions; a comment makes no call, and a command that is a
+    message (echo or printf) makes none and exports nothing; and a step whose script
+    writes into GITHUB_ENV and gives either variable a value there, by echo, printf or a
     heredoc, is read as setting it for every call of the job, those of the steps
     after it included.
     """
@@ -1184,6 +1184,10 @@ def _dropped_uv_settings(workflow: dict) -> list[tuple[str, list[str]]]:
                     entry = f"GITHUB_ENV {assigned.group(1)}"
                     if entry not in for_the_job:
                         for_the_job.append(entry)
+        # A job's container is its image's name, or a mapping that may hold an env
+        # map, which every step of the job runs with.
+        container = job.get("container")
+        container_env = container.get("env") if isinstance(container, dict) else None
         for step, lines in zip(steps, scripts):
             # Set for every call the step makes: by an env map, or by an export.
             for_the_step = [
@@ -1191,6 +1195,7 @@ def _dropped_uv_settings(workflow: dict) -> list[tuple[str, list[str]]]:
                 for level, env in (
                     ("workflow", workflow.get("env")),
                     ("job", job.get("env")),
+                    ("container", container_env),
                     ("step", step.get("env")),
                 )
                 for variable in _SETTINGS_VARIABLES

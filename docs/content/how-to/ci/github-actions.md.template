@@ -235,15 +235,32 @@ which names the directory instead. It scans that directory as `ash scan fs <dire
 does.
 
 <!-- release: since 3.9.0 -->
-When `ash-args` names a clone or a container image with `--source-git`, `--image`,
-`--image-archive` or `--image-layout`, that is what the scan reads in place of a directory,
-so the step passes no directory and gives `ash scan fs` those options as written. A
-`--source-dir` in the same `ash-args` keeps the directory, and ASH refuses the pair by name.
-The step refuses a second `--image`, or a comma in an `--image` value, before it runs ASH,
-because ASH writes the reports of each image it scans to a directory of its own and this
-workflow reads the reports of one scan: scan one image per job. A second
-`--source-git`, `--image-archive` or `--image-layout` is refused the same way, since ASH
-would scan only the last.
+When `ash-args` names a clone, a container image or a source archive with `--source-git`,
+`--image`, `--image-archive`, `--image-layout` or `--archive`, that is what the scan reads in
+place of a directory, so the step passes no directory and gives `ash scan fs` those options as
+written. A `--source-dir` in the same `ash-args` keeps the directory, and ASH refuses the pair
+by name. The step refuses a second `--image`, or a comma in an `--image` value, before it runs
+ASH, because ASH writes the reports of each image it scans to a directory of its own and this
+workflow reads the reports of one scan: scan one image per job. A second `--source-git`,
+`--image-archive`, `--image-layout` or `--archive` is refused the same way, since ASH would
+scan only the last.
+
+When `ash-args` names a workspace with `--workspace FILE`, the step asks the installed ASH
+whether it has `ash scan workspace`, as it asks about `ash scan fs`. On an ASH that has it, the
+scan is `ash scan workspace FILE` with the workflow's options and the rest of `ash-args`, a
+`--workspace-config` among them. On one that does not, the options stay on `ash scan fs` as
+written, and `fs` refuses them by name. The step refuses a second `--workspace`, a
+`--workspace` beside `--source-dir`, and a `--workspace-config` with no `--workspace` before it
+runs ASH. A workspace named beside a clone, an image or an archive stays on `ash scan fs` as
+written, for ASH to refuse, since no scan has both.
+
+With `changed-files-only` set to `true`, the step refuses a workspace, a clone, an image or an
+archive named in `ash-args` before it runs ASH. The workflow checks the base only against the
+checkout, and a workspace scan diffs each project in that project's own repository, so a
+project outside the checkout's repository would report the findings in every file.
+
+The step also refuses an option that takes a value and has nothing after its equals sign, such
+as `--config=`, the way it refuses one with no value after it.
 
 <!-- release: end -->
 After the scan, whether it passed or failed, the scan job appends `ash.summary.md` to the

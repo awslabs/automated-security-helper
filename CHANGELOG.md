@@ -194,28 +194,36 @@
   step checks `ash-args` word by word and cannot see what a document of parameters sets,
   so write those options as words of `ash-args`.
 - **The reusable scan workflow runs `ash scan workspace` when `ash-args` names a
-  workspace, and scans a clone or an image with `ash scan fs` and no directory.** A
-  `--workspace FILE` in `ash-args`, with the `--workspace-config` that goes with it,
-  becomes `ash scan workspace FILE` on an installed ASH that has the subject, and stays
-  as written on one that does not. The workflow asks the installed ASH first, as it does
-  for the other spellings. An `--image REF`, `--image-archive FILE`, `--image-layout DIR`
-  or `--source-git URL` makes the step run `ash scan fs` with no directory and `ash-args`
-  as written, because `fs` scans a clone or an image in place of a directory and refuses
-  the two together. With a `--source-dir` in `ash-args` as well, the directory stays and
-  `fs` refuses the pair by name. The step says on stderr which of these it did, and it
-  asks the installed ASH nothing about a clone or an image.
-- **The reusable scan workflow refuses a workspace no scan can take, a second image or
-  clone, and an empty `--source-dir=`, by position before it runs anything.** A second
-  `--workspace`, a `--workspace` beside `--source-dir`, and a `--workspace-config` with
-  no `--workspace` each end the step with an error that names the word. ASH refuses
-  these too, but only after the step's first probe and a reinstall. A second `--image`,
-  or a comma in an `--image` value, is refused by position too, because ASH writes the
-  reports of each image it scans to a directory of its own and this workflow reads the
-  reports of one scan: scan one image per job. So is a second `--source-git`,
-  `--image-archive` or `--image-layout`, of which ASH would scan only the last. An empty
-  `--workspace=` or `--workspace-config=` names no file, so the step does not count it
-  and passes it to ASH as written. A `--source-dir=` with nothing after the equals sign
-  is refused the way a trailing `--source-dir` is.
+  workspace, and scans a clone, an image or an archive with `ash scan fs` and no
+  directory.** A `--workspace FILE` in `ash-args`, with the `--workspace-config` that
+  goes with it, becomes `ash scan workspace FILE` on an installed ASH that has the
+  subject, and stays as written on one that does not. The workflow asks the installed
+  ASH first, as it does for the other spellings. An `--image REF`, `--image-archive FILE`,
+  `--image-layout DIR`, `--source-git URL` or `--archive FILE` makes the step run
+  `ash scan fs` with no directory and `ash-args` as written, because `fs` scans a clone,
+  an image or a zip of source in place of a directory and refuses the two together. With
+  a `--source-dir` in `ash-args` as well, the directory stays and `fs` refuses the pair by
+  name. The step says on stderr which of these it did, and it asks the installed ASH
+  nothing about a clone, an image or an archive.
+- **The reusable scan workflow refuses a workspace no scan can take, a second image,
+  clone or archive, and an option with nothing after its equals sign, by position before
+  it runs anything.** A second `--workspace`, a `--workspace` beside `--source-dir`, and
+  a `--workspace-config` with no `--workspace` each end the step with an error that names
+  the word. ASH refuses these too, but only after the step's first probe and a
+  reinstall. A second `--image`, or a comma in an `--image` value, is refused by position
+  too, because ASH writes the reports of each image it scans to a directory of its own
+  and this workflow reads the reports of one scan: scan one image per job. So is a second
+  `--source-git`, `--image-archive`, `--image-layout` or `--archive`, of which ASH would
+  scan only the last. An option that takes a value and has nothing after its equals
+  sign, such as `--config=`, `--workspace=` or `--source-dir=`, is refused by position as
+  well, the way a trailing option is.
+- **The reusable scan workflow refuses `changed-files-only` beside a workspace, a clone,
+  an image or an archive named in `ash-args`**, by position before it runs anything. The
+  workflow checks the base only against the checkout, and a workspace scan diffs each
+  project in that project's own repository, so a project outside the checkout's
+  repository would have the findings in all of its files reported. ASH refuses
+  `--changed-files-only` beside a clone, an image or an archive itself, but only after
+  the step's probe and a reinstall.
 - **A `--source-dir DIR` in the `extraScanArguments` of the CDK `ASHScanStep` names the
   directory scanned on ASH 3.9 as well**, as `ash scan fs DIR`; the build failed with a
   usage error before. The step reads DIR as the shell does, with its line continuations
