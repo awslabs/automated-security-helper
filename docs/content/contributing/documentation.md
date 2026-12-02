@@ -963,6 +963,7 @@ The check exits 1 when the gate fails, and 2 when the run cannot show anything: 
 records, no readable coverage data (one data file that is empty or damaged is enough,
 and the check leaves every data file as it found it), no passing block, records from
 another version of the docs, an inventory that cannot be built the same way everywhere,
+a block recorded in two record files (that data mixes two runs),
 or a function the check reads a block's reach from, such as config discovery, that it
 can no longer find or call. To measure the examples in a checkout, start from an empty
 data directory: a run adds to the data files already there under the same block names,
