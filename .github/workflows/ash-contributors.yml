@@ -1,0 +1,211 @@
+name: ASH - Contributors
+
+# WHAT THIS DOES
+#
+# The README shows who has contributed: each person's picture and name, linked to their
+# GitHub profile. The people are kept in docs/data/contributors.json, and the README
+# block between the contributors markers is drawn from that file by
+# scripts/_contributors_block.py. The pre-commit hook redraws the block in the commit that
+# changes the file or the script, and the docs freshness gate fails a pull request whose
+# block differs from the file.
+#
+# This workflow keeps the file itself current. scripts/refresh_contributors.py reads the
+# repository's contributors from GitHub, leaves the bots out, and writes the file. When
+# the file changed, the workflow redraws the block and opens one pull request with both.
+#
+# WHEN IT RUNS
+#
+#   - On a pull request that touches an input of the block, the first job checks that
+#     the README carries what the data file renders to. It reads nothing from GitHub and
+#     writes nothing.
+#   - After a release is published, once a week and on request, the second job refreshes
+#     the list. A manual run is for main.
+#
+# ONE PULL REQUEST AT A TIME
+#
+# The branch automation/refresh-contributors belongs to this workflow. Each run builds
+# one commit on the tip of main and replaces whatever an earlier run left on the branch,
+# so a pull request that nobody has merged yet is updated in place and a second one is
+# never opened. The push is a lease on the tip the run saw: a run that raced another is
+# refused and not allowed to overwrite it. Two refreshes queue behind each other.
+#
+# Only the data file and the two README files are committed. Anything else an earlier
+# step left in the tree stays out of the pull request.
+#
+# WHAT IT CANNOT DO
+#
+#   - A release that another workflow publishes with the job's token starts no workflow,
+#     because GitHub does not start one for an event that token caused. That is how this
+#     repository publishes its releases, so the release trigger fires for a release a
+#     person or an app publishes, and the weekly run is what keeps the list current,
+#     at most a week behind.
+#   - GitHub opens the pull request with the same token, so its checks start only after
+#     someone with write access selects Approve workflows to run. The pull request says
+#     so in its description.
+#   - The list is what GitHub reports. GitHub links only the first 500 author email
+#     addresses in a repository to accounts and shows the rest as anonymous
+#     contributors, which this list leaves out. A repository with more authors than
+#     that would miss the people past the first 500.
+#
+# NO SECRET BUT THE JOB'S OWN TOKEN
+#
+# The first job has read access to the repository and no credentials at all. The second
+# has write access to contents and pull requests, which is what pushing the branch and
+# opening the pull request take, and it runs only for a release, on a schedule or on
+# request, never for a pull request.
+
+on:
+  pull_request:
+    paths:
+      - "docs/data/contributors.json"
+      - "README.md"
+      - "README.md.template"
+      - "scripts/_contributors_block.py"
+      - "scripts/_generated_blocks.py"
+      - "scripts/refresh_contributors.py"
+      - ".github/workflows/ash-contributors.yml"
+  release:
+    types: [published]
+  schedule:
+    # Mondays 07:17 UTC. Off the hour so it does not queue behind every other
+    # scheduled workflow on GitHub.
+    - cron: "17 7 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a pull request or a branch makes the previous head's run moot.
+  # Runs on main and on tags are never cancelled: the weekly run is on main, and a
+  # release run is on its own tag.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  block-matches-data:
+    name: README block matches the data file
+    # Pull requests only. The refresh below does not run for one.
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    # THIRD-PARTY ACTIONS ARE PINNED BY COMMIT SHA, NOT BY TAG. A tag can be moved to
+    # any commit by whoever controls the action's repository; a SHA cannot. The
+    # trailing comment is what Dependabot reads to keep the pin current.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The scripts use only the standard library.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Check the README block against the data file
+        run: python scripts/_contributors_block.py --check
+
+  refresh:
+    name: Refresh the list and open a pull request
+    # Never for a pull request, and only in this repository: a fork has no use for the
+    # pull request, and its token could not open one here. A manual or scheduled run is
+    # for main, which is what the scheduled run always is.
+    if: ${{ github.event_name != 'pull_request' && github.repository == 'awslabs/automated-security-helper' && (github.event_name == 'release' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    # Two runs can start in one minute, a release and the weekly one, and both push the
+    # same branch. The second waits for the first and then builds on what it left.
+    concurrency:
+      group: contributors-refresh
+      cancel-in-progress: false
+
+    steps:
+      # A release runs on its own tag, so the checkout names main instead. The checkout
+      # keeps its credentials, because the last step pushes with them. Nothing before
+      # that step runs code that is not in this repository's main branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      # The only step that reads GitHub. It refuses a listing that lost a page, and it
+      # writes nothing then. The GitHub CLI on the runner finds the token below by itself.
+      - name: Read the contributors from GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/refresh_contributors.py
+
+      - name: Redraw the README block
+        run: python scripts/_contributors_block.py --fix
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: automation/refresh-contributors
+          # The default branch: the pull request goes there, and a release run has
+          # checked it out. The fallback is for an event whose payload names none.
+          BASE: ${{ github.event.repository.default_branch || 'main' }}
+        run: |
+          set -euo pipefail
+
+          # The three files this workflow owns. Whatever else an earlier step left in the
+          # tree is not part of the pull request.
+          OWNED=(docs/data/contributors.json README.md README.md.template)
+
+          if [ -z "$(git status --porcelain -- "${OWNED[@]}")" ]; then
+            echo "The contributors list is already current; there is nothing to propose."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          TITLE="chore(docs): refresh the contributors list"
+          git switch -C "$BRANCH"
+          git add -- "${OWNED[@]}"
+          git commit --message "$TITLE"
+
+          # The branch is this workflow's alone, so the new commit replaces what an
+          # earlier run left there. The lease names the tip this run saw, and is empty
+          # when the branch does not exist yet, so a push that raced another is refused.
+          # The push writes the branch out instead of reading it from BRANCH: the
+          # repository's test of pushes with a force spelling reads a destination that
+          # holds a variable as one that could be the documentation branch.
+          REMOTE_TIP=$(git ls-remote --heads origin "refs/heads/${BRANCH}" | cut -f1)
+          git push --force-with-lease=refs/heads/automation/refresh-contributors:"${REMOTE_TIP}" origin HEAD:refs/heads/automation/refresh-contributors
+
+          OPEN=$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$OPEN" ]; then
+            echo "Pull request #${OPEN} is already open for ${BRANCH}; it now carries the refreshed list."
+            exit 0
+          fi
+
+          BODY=$(cat <<'EOF'
+          This pull request refreshes the contributors list in the README.
+
+          The list is read from the repository's contributors on GitHub, with bots left out,
+          and saved in docs/data/contributors.json. The README block is drawn from that file,
+          so reviewing the file is enough.
+
+          The Contributors workflow opens it after a release, once a week and on request.
+          While it is open, later runs update the same branch and no second pull request is
+          opened.
+
+          GitHub opened this pull request with the workflow's own token, so its checks start
+          only after someone with write access selects Approve workflows to run.
+          EOF
+          )
+
+          PR_URL=$(gh pr create --base "$BASE" --head "$BRANCH" --title "$TITLE" --body "$BODY")
+          echo "$PR_URL"

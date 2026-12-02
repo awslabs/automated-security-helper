@@ -1,0 +1,261 @@
+{
+  "contributors": [
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/137554401?v=4",
+      "contributions": 414,
+      "id": 137554401,
+      "login": "awsmadi",
+      "name": "Madison Hope Steiner, CISSP",
+      "profile_url": "https://github.com/awsmadi"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/12724445?v=4",
+      "contributions": 179,
+      "id": 12724445,
+      "login": "scrthq",
+      "name": "Nate Ferrell",
+      "profile_url": "https://github.com/scrthq"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/31078199?v=4",
+      "contributions": 101,
+      "id": 31078199,
+      "login": "rafaelpereyra",
+      "name": "Rafael Pereyra",
+      "profile_url": "https://github.com/rafaelpereyra"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/33900922?v=4",
+      "contributions": 61,
+      "id": 33900922,
+      "login": "begimher",
+      "name": "Daniel Begimher",
+      "profile_url": "https://github.com/begimher"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/105500809?v=4",
+      "contributions": 34,
+      "id": 105500809,
+      "login": "climbertjh2",
+      "name": "Tim Hahn",
+      "profile_url": "https://github.com/climbertjh2"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/133403972?v=4",
+      "contributions": 27,
+      "id": 133403972,
+      "login": "awsntheule",
+      "name": "Nathan Theule",
+      "profile_url": "https://github.com/awsntheule"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/244348267?v=4",
+      "contributions": 8,
+      "id": 244348267,
+      "login": "dannyota",
+      "name": "Danny",
+      "profile_url": "https://github.com/dannyota"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/78351453?v=4",
+      "contributions": 7,
+      "id": 78351453,
+      "login": "dbbegimh",
+      "name": null,
+      "profile_url": "https://github.com/dbbegimh"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/1731487?v=4",
+      "contributions": 7,
+      "id": 1731487,
+      "login": "nikmeiser",
+      "name": null,
+      "profile_url": "https://github.com/nikmeiser"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/219947714?v=4",
+      "contributions": 3,
+      "id": 219947714,
+      "login": "nnatuan03",
+      "name": "Nguyen Ngoc Anh Tuan",
+      "profile_url": "https://github.com/nnatuan03"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/244020482?v=4",
+      "contributions": 3,
+      "id": 244020482,
+      "login": "prabnikaws",
+      "name": null,
+      "profile_url": "https://github.com/prabnikaws"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/75106549?v=4",
+      "contributions": 2,
+      "id": 75106549,
+      "login": "danielgaskins",
+      "name": "Daniel Gaskins",
+      "profile_url": "https://github.com/danielgaskins"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/45609522?v=4",
+      "contributions": 2,
+      "id": 45609522,
+      "login": "Misairuzame",
+      "name": null,
+      "profile_url": "https://github.com/Misairuzame"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/11953035?v=4",
+      "contributions": 2,
+      "id": 11953035,
+      "login": "quixoticmonk",
+      "name": "Manu Chandrasekhar",
+      "profile_url": "https://github.com/quixoticmonk"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/84407893?v=4",
+      "contributions": 2,
+      "id": 84407893,
+      "login": "rapgaws",
+      "name": "Rafael Pereyra (AWS)",
+      "profile_url": "https://github.com/rapgaws"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/319123761?v=4",
+      "contributions": 1,
+      "id": 319123761,
+      "login": "abhishekrajv7-cmd",
+      "name": "Abhishek Raj",
+      "profile_url": "https://github.com/abhishekrajv7-cmd"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/60182103?v=4",
+      "contributions": 1,
+      "id": 60182103,
+      "login": "abhu85",
+      "name": "Abhishek Chauhan",
+      "profile_url": "https://github.com/abhu85"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/213420778?v=4",
+      "contributions": 1,
+      "id": 213420778,
+      "login": "ahmedhany-cys",
+      "name": "Ahmed Hany",
+      "profile_url": "https://github.com/ahmedhany-cys"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/54958958?v=4",
+      "contributions": 1,
+      "id": 54958958,
+      "login": "amazon-auto",
+      "name": "Amazon GitHub Automation",
+      "profile_url": "https://github.com/amazon-auto"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/3242828?v=4",
+      "contributions": 1,
+      "id": 3242828,
+      "login": "arpitjain099",
+      "name": "Arpit Jain",
+      "profile_url": "https://github.com/arpitjain099"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/77741078?v=4",
+      "contributions": 1,
+      "id": 77741078,
+      "login": "awsgoffy",
+      "name": "AWSGoffy",
+      "profile_url": "https://github.com/awsgoffy"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/320401412?v=4",
+      "contributions": 1,
+      "id": 320401412,
+      "login": "danhpham1-finx",
+      "name": "Danh Pham - FinX",
+      "profile_url": "https://github.com/danhpham1-finx"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/70358808?v=4",
+      "contributions": 1,
+      "id": 70358808,
+      "login": "geraldino2",
+      "name": "Gabriel Geraldino",
+      "profile_url": "https://github.com/geraldino2"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/5449774?v=4",
+      "contributions": 1,
+      "id": 5449774,
+      "login": "gregcope",
+      "name": "Greg Cope",
+      "profile_url": "https://github.com/gregcope"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/137023784?v=4",
+      "contributions": 1,
+      "id": 137023784,
+      "login": "iamzhanteiu",
+      "name": "Nhan Tieu Pham Trong",
+      "profile_url": "https://github.com/iamzhanteiu"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/3178883?v=4",
+      "contributions": 1,
+      "id": 3178883,
+      "login": "john-aws",
+      "name": "john",
+      "profile_url": "https://github.com/john-aws"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/137826526?v=4",
+      "contributions": 1,
+      "id": 137826526,
+      "login": "jtblack-aws",
+      "name": "Jonathan Blackstock",
+      "profile_url": "https://github.com/jtblack-aws"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/137428158?v=4",
+      "contributions": 1,
+      "id": 137428158,
+      "login": "nbbgithub",
+      "name": null,
+      "profile_url": "https://github.com/nbbgithub"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/46934023?v=4",
+      "contributions": 1,
+      "id": 46934023,
+      "login": "orsifacundo",
+      "name": "CuFa",
+      "profile_url": "https://github.com/orsifacundo"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/19667713?v=4",
+      "contributions": 1,
+      "id": 19667713,
+      "login": "smoeinbbp",
+      "name": "Moein Bbp",
+      "profile_url": "https://github.com/smoeinbbp"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/769030?v=4",
+      "contributions": 1,
+      "id": 769030,
+      "login": "TheRyanBurke",
+      "name": "Ryan Burke",
+      "profile_url": "https://github.com/TheRyanBurke"
+    },
+    {
+      "avatar_url": "https://avatars.githubusercontent.com/u/19396580?v=4",
+      "contributions": 1,
+      "id": 19396580,
+      "login": "vpaturi",
+      "name": "Vishnu Paturi",
+      "profile_url": "https://github.com/vpaturi"
+    }
+  ],
+  "repository": "awslabs/automated-security-helper"
+}

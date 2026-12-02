@@ -116,6 +116,7 @@ on:
       - "Agent Plugins Drift"
       - "Alpha Extra Drift"
       - "CDK Extra Drift"
+      - "ASH - Contributors"
       - "Docs CI Runners"
       - "ASH - IaC Drift"
       - "ASH - Image scan against a live engine and registry"

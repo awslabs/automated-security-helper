@@ -74,6 +74,27 @@ repos:
         verbose: true
         pass_filenames: false
         files: ^(pyproject\.toml|automated_security_helper/base/plugin_provisioning\.py|\.github/dependabot\.yml|scripts/sync_alpha_extra\.py)$
+      # Redraws the README's contributors list in the commit that changes what it is drawn
+      # from. scripts/_contributors_block.py writes the block between the contributors
+      # markers of README.md and README.md.template from docs/data/contributors.json. It
+      # reads no network and no clock, so it gives the same bytes on every machine and
+      # runs offline. The command has the shape of the sync hooks above: --fix so the
+      # repair lands in the commit that causes the drift, --no-project because the script
+      # needs only the standard library, and --python 3.13 so every machine runs the same
+      # interpreter. tests/unit/test_contributors_wiring.py pins this entry.
+      #
+      # `files:` lists what the renderer reads or writes and the blocks library it uses.
+      # scripts/refresh_contributors.py is left out on purpose: it is the one script that
+      # reads GitHub, it changes the data file and not the block, and the Contributors
+      # workflow runs it, never a commit. The docs freshness gate runs the same check
+      # without writing, so a stale block fails there when this hook was skipped.
+      - id: sync-contributors-block
+        name: Redraw the README contributors list from its data file
+        entry: uv run --no-project --python 3.13 python scripts/_contributors_block.py --fix
+        language: system
+        verbose: true
+        pass_filenames: false
+        files: ^(docs/data/contributors\.json|README\.md|README\.md\.template|scripts/_contributors_block\.py|scripts/_generated_blocks\.py)$
       # The CI lint gate (ash-unified-ci.yml) runs `uv run --group dev ruff check .`
       # and `uv run --group dev ruff format --check .` over the whole tree, and these
       # two run the same commands here, so a commit that would fail that gate fails
