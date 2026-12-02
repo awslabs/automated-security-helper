@@ -445,16 +445,57 @@ class TestActionableSubErrorFindingsAreNotSilentlyPassed:
         assert testcase.find("failure") is None
 
     @pytest.mark.parametrize("kind", ["pass", "informational"])
-    @pytest.mark.parametrize("level", ["note", "none"])
-    def test_a_non_finding_kind_stays_a_passing_testcase(self, tmp_path, level, kind):
-        """The control that keeps the arm above from being over-broad."""
-        testcase = _render_kind(tmp_path, level=level, threshold="ALL", kind=kind)
+    def test_a_non_finding_kind_that_states_no_finding_stays_a_passing_testcase(
+        self, tmp_path, kind
+    ):
+        """The control that keeps the arm above from being over-broad: level
+        ``none`` and no declared severity state no finding, so the exit code
+        counts the result nowhere."""
+        testcase = _render_kind(tmp_path, level="none", threshold="ALL", kind=kind)
         assert testcase.find("error") is None
         assert testcase.find("failure") is None
         assert testcase.find("skipped") is None
 
-    @pytest.mark.parametrize("threshold", ["ALL", "MEDIUM"])
-    @pytest.mark.parametrize("level", ["none", "note", "warning", "error"])
+    @pytest.mark.parametrize("kind", ["pass", "informational"])
+    def test_a_non_finding_kind_at_level_note_is_an_error_when_the_gate_fails_it(
+        self, tmp_path, kind
+    ):
+        """A level of ``note`` reports a problem, which the exit code fails on at
+        a threshold of ALL, so the report writes an error of type ``note``."""
+        testcase = _render_kind(tmp_path, level="note", threshold="ALL", kind=kind)
+        error = testcase.find("error")
+        assert error is not None
+        assert error.get("type") == "note"
+        assert testcase.find("skipped") is None
+
+    @pytest.mark.parametrize(
+        "level, threshold",
+        [
+            ("note", "ALL"),
+            ("warning", "ALL"),
+            ("warning", "MEDIUM"),
+            ("error", "ALL"),
+            ("error", "MEDIUM"),
+        ],
+    )
+    def test_a_not_applicable_result_the_gate_fails_is_an_error(
+        self, tmp_path, level, threshold
+    ):
+        """A ``notApplicable`` result whose level reports a problem at or above
+        the threshold is counted by the exit code as a finding, so the report
+        writes an error of the level's type for it instead of a skipped case."""
+        testcase = _render_kind(
+            tmp_path, level=level, threshold=threshold, kind="notApplicable"
+        )
+        error = testcase.find("error")
+        assert error is not None
+        assert error.get("type") == level
+        assert testcase.find("skipped") is None
+
+    @pytest.mark.parametrize(
+        "level, threshold",
+        [("none", "ALL"), ("none", "MEDIUM"), ("note", "MEDIUM")],
+    )
     def test_a_not_applicable_result_is_skipped_not_passed(
         self, tmp_path, level, threshold
     ):
@@ -467,11 +508,11 @@ class TestActionableSubErrorFindingsAreNotSilentlyPassed:
         passed while the process status said it was never evaluated. Skipped is
         JUnit's own word for a test that did not run.
 
-        The reading does not depend on the gate or the level. A first fix put
-        the arm inside the actionable branch, so under the default MEDIUM gate
-        a cdk-nag ``none`` result read "below configured severity threshold"
-        and a ``warning`` or ``error`` one was reported as an error: a severity
-        for a rule that was never run.
+        A result that states no finding, or one below the threshold, is skipped
+        as not evaluated whatever the gate says: under the default MEDIUM gate a
+        cdk-nag ``none`` result is not read as "below configured severity
+        threshold". Only a result the exit code fails on is an error (see the
+        test above).
         """
         testcase = _render_kind(
             tmp_path, level=level, threshold=threshold, kind="notApplicable"
@@ -559,3 +600,153 @@ class TestActionableSubErrorFindingsAreNotSilentlyPassed:
         """The new arm sits inside `if is_actionable`, so the gate still precedes it."""
         testcase = _render_kind(tmp_path, level="note", threshold="MEDIUM", kind="open")
         assert _outcome(testcase) == "below-threshold"
+
+
+# ---------------------------------------------------------------------------
+# The report follows the gate the exit code applies
+# ---------------------------------------------------------------------------
+
+_GATE_KINDS = ["fail", "open", "review", "pass", "informational", "notApplicable"]
+_GATE_LEVELS = ["error", "warning", "note", "none", None]
+_GATE_SEVERITIES = [None, "INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
+_TYPE_BY_LEVEL = {
+    "error": "error",
+    "warning": "warning",
+    "note": "note",
+    "none": "note",
+}
+
+
+def _gate_shapes():
+    """``rule id -> (kind, level, declared severity)`` for every combination."""
+    return {
+        f"{kind}/{level}/{severity}": (kind, level, severity)
+        for kind in _GATE_KINDS
+        for level in _GATE_LEVELS
+        for severity in _GATE_SEVERITIES
+    }
+
+
+def _gate_model(threshold, extra_results=()):
+    """One SARIF document that holds a result for every shape, at one threshold."""
+    from automated_security_helper.config.default_config import get_default_config
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+
+    results = []
+    for rule, (kind, level, severity) in _gate_shapes().items():
+        result = {
+            "ruleId": rule,
+            "kind": kind,
+            "level": level,
+            "message": {"text": rule},
+        }
+        if severity is not None:
+            result["properties"] = {"issue_severity": severity}
+        results.append(result)
+    model = AshAggregatedResults()
+    model.ash_config = get_default_config()
+    model = without_scanner_thresholds(model)
+    model.ash_config.global_settings.severity_threshold = threshold
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {"driver": {"name": "bandit"}},
+                    "results": results + list(extra_results),
+                }
+            ],
+        }
+    )
+    return model
+
+
+def _case_states(tmp_path, model):
+    """``rule id -> (state, type)``: error, skipped or pass, with the element's type."""
+    output = _get_reporter(tmp_path).report(model)
+    states = {}
+    for case in ET.fromstring(output).iter("testcase"):  # nosec B314
+        error, skipped = case.find("error"), case.find("skipped")
+        if error is not None:
+            states[case.get("classname")] = ("error", error.get("type"))
+        elif skipped is not None:
+            states[case.get("classname")] = ("skipped", skipped.get("type"))
+        else:
+            states[case.get("classname")] = ("pass", None)
+    return states
+
+
+@pytest.mark.parametrize("threshold", ["ALL", "LOW", "MEDIUM", "HIGH", "CRITICAL"])
+def test_a_case_is_an_error_exactly_when_the_gate_fails_the_result(
+    tmp_path, monkeypatch, threshold
+):
+    """The exit code and the report are run on one document, at one threshold."""
+    from automated_security_helper.interactions.run_ash_scan import (
+        _result_fails_its_scanner_threshold,
+        _scanner_threshold_lookup,
+    )
+    from automated_security_helper.utils.severity_ladder import (
+        result_severity,
+        severity_fails_threshold,
+    )
+
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    shapes = _gate_shapes()
+    model = _gate_model(threshold)
+    threshold_for = _scanner_threshold_lookup(model)
+    assert threshold_for(None) == threshold
+    results = list(model.sarif.runs[0].results)
+    failing = {
+        result.ruleId
+        for result in results
+        if _result_fails_its_scanner_threshold(result, threshold_for)
+    }
+    states = _case_states(tmp_path, model)
+    errors = {rule for rule, (state, _) in states.items() if state == "error"}
+
+    assert len(results) == len(states) == len(shapes)
+    assert failing and errors and len(failing) < len(results)
+    assert sorted(errors - failing) == [], "errors the gate does not fail"
+    assert sorted(failing - errors) == [], (
+        "results the gate fails but the report passes or skips"
+    )
+    for rule in errors:
+        kind, level, _ = shapes[rule]
+        expected_type = _TYPE_BY_LEVEL.get(level) or (
+            "error" if kind == "fail" else "note"
+        )
+        assert states[rule] == ("error", expected_type), rule
+    # A result the gate does not fail keeps its outcome: not evaluated, a skip
+    # below the threshold, or a bare passing case.
+    for result in results:
+        rule = result.ruleId
+        if rule in failing:
+            continue
+        if shapes[rule][0] == "notApplicable":
+            expected = ("skipped", "not-evaluated")
+        elif severity_fails_threshold(result_severity(result), threshold):
+            expected = ("pass", None)
+        else:
+            expected = ("skipped", "threshold")
+        assert states[rule] == expected, rule
+
+
+@pytest.mark.parametrize("kind", ["fail", "pass", "notApplicable"])
+def test_a_suppressed_result_stays_a_suppression_case(tmp_path, monkeypatch, kind):
+    """A suppression in effect decides the case, whatever the gate says of the result."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    suppressed = {
+        "ruleId": "suppressed",
+        "kind": kind,
+        "level": "error",
+        "message": {"text": "suppressed"},
+        "suppressions": [
+            {"kind": "external", "state": "accepted", "justification": "accepted"}
+        ],
+    }
+    model = _gate_model("MEDIUM", [suppressed])
+
+    states = _case_states(tmp_path, model)
+
+    assert states["suppressed"] == ("skipped", "suppression")

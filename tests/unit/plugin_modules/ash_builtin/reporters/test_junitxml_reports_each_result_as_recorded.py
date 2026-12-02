@@ -13,9 +13,9 @@
 * The ``type`` of an ``<error>`` follows the level, so a ``note`` finding is not
   typed ``error`` because its kind is the default ``fail``.
 * A result of kind ``pass`` or ``informational`` is graded by the severity the
-  exit code reads, as any other result is: below the threshold it is a skip, and
-  an actionable one with no ``error`` or ``warning`` level is a passing test,
-  while the exit code fails the scan on one that states a finding.
+  exit code reads, as any other result is: below the threshold it is a skip, one
+  that states a finding at or above it is an error, as the exit code counts it,
+  and one that states no finding is a passing test.
 """
 
 import xml.etree.ElementTree as ET  # nosec B405
@@ -172,14 +172,24 @@ class TestAResultThatIsNotAFindingIsGradedByItsLevel:
         assert case.find("error") is None
 
     @pytest.mark.parametrize("kind", ["pass", "informational"])
-    def test_one_that_is_actionable_without_an_error_level_is_a_passing_test(
-        self, tmp_path, kind
-    ):
+    def test_one_that_states_no_finding_is_a_passing_test(self, tmp_path, kind):
         result = _result(level="none")
         result.kind = kind
         case = _render(tmp_path, result, threshold="ALL")
         assert case.find("skipped") is None
         assert case.find("error") is None
+
+    @pytest.mark.parametrize("kind", ["pass", "informational"])
+    def test_one_that_states_a_finding_at_the_threshold_is_an_error(
+        self, tmp_path, kind
+    ):
+        result = _result(level="note")
+        result.kind = kind
+        case = _render(tmp_path, result, threshold="ALL")
+        assert case.find("skipped") is None
+        error = case.find("error")
+        assert error is not None
+        assert error.get("type") == "note"
 
     def test_a_finding_below_the_threshold_is_a_skip_too(self, tmp_path):
         # The control: the kind makes no difference to the skip.

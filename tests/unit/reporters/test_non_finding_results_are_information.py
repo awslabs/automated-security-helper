@@ -188,131 +188,10 @@ def test_the_csv_and_flat_json_rows_of_the_note_keep_its_severity(
         assert (note["severity"], note["result_kind"]) == ("INFO", "informational")
 
 
-def test_the_changelog_gives_no_severity_only_to_the_human_listings():
-    """The entry gives the columns of the HTML, Markdown and text listings, which
-    show no severity, to those listings alone, and says that the CSV and flat JSON
-    rows keep their severity."""
-    changelog = " ".join(
-        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
-        .read_text(encoding="utf-8")
-        .split()
-    )
-
-    assert "`result_kind` and no severity: the HTML report" not in changelog
-    assert (
-        "each with its scanner, rule, message, file and `result_kind` and no "
-        "severity." in changelog
-    )
-    assert (
-        "The CSV and flat JSON rows keep it, with its severity, and gain a "
-        "`result_kind` field." in changelog
-    )
-
-
-def test_the_changelog_names_the_inputs_whose_exit_code_changes():
-    """At the default threshold the exit code changes for a result of these kinds
-    that declares no ``issue_severity`` naming an ASH severity: at level ``note``
-    with a rule score from 4.0 to 10, at level ``warning`` or ``error`` with a score
-    above 0 and below 4.0, and with a ``null`` level; the entry names all three."""
-    changelog = " ".join(
-        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
-        .read_text(encoding="utf-8")
-        .split()
-    )
-
-    assert "`MEDIUM`, the exit code does not change." not in changelog
-    assert "the exit code changes for one input:" not in changelog
-    assert (
-        "At the default threshold, `MEDIUM`, the exit code therefore changes for a "
-        "result of these kinds that is not suppressed and declares no "
-        "`issue_severity` that names an ASH severity: at level `note` with a rule "
-        "score from 4.0 to 10 it now fails that threshold, and at level `warning` or "
-        "`error` with a score above 0 and below 4.0 it no longer does. It also "
-        "changes for one that sets its level to `null`. It states no finding, yet its "
-        "severity reads `MEDIUM`, so it failed that threshold, and it no longer "
-        "does." in changelog
-    )
-
-
-def test_the_changelog_grades_a_reporting_result_by_its_rules_score():
-    """A result of these kinds that reports a problem is graded as a failing result
-    is, by its rule's ``security-severity`` when it declares no ASH severity, which
-    ASH did not read for these kinds before; the entry says so and no longer says
-    that such a result is graded as before."""
-    changelog = " ".join(
-        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
-        .read_text(encoding="utf-8")
-        .split()
-    )
-
-    assert "is a finding, graded as before:" not in changelog
-    assert (
-        "A result of such a kind that does report a problem is a finding, graded as "
-        "a failing result is: by its `issue_severity` when that names an ASH "
-        "severity, otherwise by its rule's `security-severity` score, which ASH now "
-        "reads for these kinds too, otherwise by its level." in changelog
-    )
-
-
-def test_the_changelog_says_when_junit_writes_an_error():
-    """JUnit writes an error only for a kind that asserts a finding or a level of
-    ``error`` or ``warning``, and skips every ``notApplicable`` result; the entry
-    says so and no longer says that JUnit grades each result by its level."""
-    changelog = " ".join(
-        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
-        .read_text(encoding="utf-8")
-        .split()
-    )
-
-    assert "JUnit grades each result by its level" not in changelog
-    assert (
-        "JUnit writes an error only for a result whose kind is `fail`, `open` or "
-        "`review` or whose level is `error` or `warning`, and it writes a "
-        "`notApplicable` result as a skipped case at any level, so a result of these "
-        "kinds that the exit code counts is not written as an error when its level "
-        "is `note`, `none` or `null`, or when its kind is "
-        "`notApplicable`." in changelog
-    )
-
-
-def test_the_changelog_says_where_the_explorer_lists_such_a_result():
-    """The entry says that ``ash inspect findings`` lists a result that states no
-    finding only under its Show filter's Only information, where no Severity value
-    lists it, and that every other view leaves it out."""
-    changelog = " ".join(
-        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
-        .read_text(encoding="utf-8")
-        .split()
-    )
-
-    assert "`ash inspect findings` counts it as information. The CSV" not in changelog
-    assert (
-        "`ash inspect findings` counts it as information. It lists such a result only "
-        "when its Show filter is set to Only information, and no Severity value lists "
-        "one; every other view, the one shown at start included, leaves it out, and "
-        "the status bar's `Showing N of M` line names how many it hides." in changelog
-    )
-
-
-def test_the_changelog_says_ghas_now_takes_such_a_result_that_reports_a_problem(
-    test_plugin_context,
-):
+def test_ghas_takes_such_a_result_that_reports_a_problem(test_plugin_context):
     """A result of kind pass, notApplicable or informational that reports a problem
     by its level or its declared ``issue_severity`` is in the GitHub code scanning
-    file, at its level and without its kind; one that states no finding is not. The
-    file used to leave out every result whose kind is not fail. The entry says so."""
-    changelog = " ".join(
-        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
-        .read_text(encoding="utf-8")
-        .split()
-    )
-    assert (
-        "The GitHub code scanning export now holds a result of kind `pass`, "
-        "`notApplicable` or `informational` whose level or `issue_severity` reports "
-        "a problem, at its level and without its kind; it used to leave out every "
-        "result whose kind is not `fail`." in changelog
-    )
-
+    file, at its level and without its kind; one that states no finding is not."""
     results = [
         {"ruleId": rule, "kind": "pass", "level": level, "message": {"text": rule}}
         for rule, level in (("R-LEVEL", "warning"), ("R-NONE", "none"))
@@ -343,21 +222,6 @@ def test_the_changelog_says_ghas_now_takes_such_a_result_that_reports_a_problem(
         "none",
     ]
     assert all("kind" not in result for result in uploaded.values())
-
-
-def test_the_changelog_says_where_suppressed_information_is_named():
-    changelog = " ".join(
-        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
-        .read_text(encoding="utf-8")
-        .split()
-    )
-
-    assert (
-        "in no suppressed figure; `ash inspect findings` names how many are suppressed "
-        "beside its information figure, as in `2 information (1 suppressed)`, and the "
-        "scan summary prints a line for each scanner that holds such results)"
-        in changelog
-    )
 
 
 # --- the emitter ----------------------------------------------------------------
