@@ -1113,6 +1113,36 @@ def _refuse_a_control_character(name: str, text: str) -> str:
     return text
 
 
+#: The longest id a support notice or an upgrade path has. An id is a token the support
+#: register spells in a few words, and it is named in the warning ASH logs when runs read
+#: a notice differently, whose text comes from results files that any producer can write:
+#: an id of a million characters made a log line of that size. ``ash merge`` cuts a value
+#: it names from a results file at the same length.
+_SUPPORT_ID_LIMIT = 120
+
+#: How many of the upgrade-path ids a combined notice leaves out its warning names. The
+#: rest are counted: a results file can offer any number of paths, so the size of the
+#: line would be the file's to choose.
+_PATH_IDS_NAMED = 5
+
+
+def _refuse_an_overlong_id(name: str, text: str) -> str:
+    """*text*, which a support notice holds as *name*, or a refusal when it is longer
+    than an id is.
+
+    The limit is checked here and is not a ``max_length`` on the field: that would put a
+    ``maxLength`` in the JSON schema committed under ``schemas/``, which a test holds to
+    what the generator writes, and a change that regenerates the schema can move the
+    limit into the field and drop this check. The refusal quotes nothing it was given.
+    """
+    if len(text) > _SUPPORT_ID_LIMIT:
+        raise ValueError(
+            f"{name} is longer than {_SUPPORT_ID_LIMIT} characters, and an id is a "
+            "short token, because ids are written into logs"
+        )
+    return text
+
+
 class UpgradePathNotice(StrippedRecordModel):
     """One way out of a configuration ASH does not fully support, as a notice has it.
 
@@ -1187,6 +1217,11 @@ class UpgradePathNotice(StrippedRecordModel):
             ),
         ),
     ] = None
+
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_a_short_id(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_an_overlong_id(str(info.field_name), value)
 
     @field_validator("id", "summary", "docs", "docs_url", mode="after")
     @classmethod
@@ -1368,6 +1403,11 @@ class SupportNotice(StrippedRecordModel):
         ),
     ]
 
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_a_short_id(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_an_overlong_id(str(info.field_name), value)
+
     @field_validator(
         "id",
         "scope",
@@ -1458,7 +1498,8 @@ def _agreed_support_notice(
     names the runs that recorded it (``runs``) and what it leaves out, ``found``,
     ``facts.<name>`` and ``paths.<id>``, with the facts and the paths any run recorded
     that the record does not hold. It names what differed and never what a run read, so
-    a log does not repeat a notice.
+    a log does not repeat a notice. It names the first five of those paths by id and
+    counts the rest ("and 35 more paths"): a run's results file can offer any number.
     """
     first, *others = records
     update: Dict[str, Any] = {}
@@ -1482,9 +1523,11 @@ def _agreed_support_notice(
         # model_copy does not copy what it is given to update, so the kept paths are
         # copies here: the record shares no object with the run it came from.
         update["paths"] = [path.model_copy(deep=True) for path in kept]
-    left_out.extend(
-        f"paths.{path_id}" for path_id in sorted(set.union(*offered) - common)
-    )
+    left_paths = sorted(set.union(*offered) - common)
+    left_out.extend(f"paths.{path_id}" for path_id in left_paths[:_PATH_IDS_NAMED])
+    if len(left_paths) > _PATH_IDS_NAMED:
+        more = len(left_paths) - _PATH_IDS_NAMED
+        left_out.append(f"{more} more {'path' if more == 1 else 'paths'}")
     if left_out:
         # The notice id and the path ids come from the runs' results files, which
         # another ASH version or anyone else wrote: shown as one line, so a newline in
