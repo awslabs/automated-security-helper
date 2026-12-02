@@ -1599,7 +1599,12 @@ def combined_support_notices(
     caller that passes them in workspace-file or shard-index order gets a result that
     does not depend on which run finished first. Each notice is a copy, so the list
     shares no object with a run it came from. A record that is a mapping, as one read
-    from a results file can be, is taken as a notice.
+    from a results file can be, is read as the read of a results file reads a notice:
+    a fact or a key this version does not declare is dropped, and one warning for the
+    run it came from says how many, naming the run as ``labels`` does. A mapping this
+    version cannot accept at all, such as one with a word it does not know, raises
+    ``ValidationError``; the read of a results file drops such a notice whole and
+    says so, and this function has no file to name in that warning.
 
     None when no run recorded one, which is how a run on a fully supported
     configuration writes the field.
@@ -1608,13 +1613,14 @@ def combined_support_notices(
     recorded: Dict[str, List[Tuple[str, SupportNotice]]] = {}
     for position, notices in enumerate(runs, start=1):
         run = names[position - 1] if position <= len(names) else f"run {position}"
-        for notice in notices or ():
-            record = (
-                notice
-                if isinstance(notice, SupportNotice)
-                else SupportNotice.model_validate(notice)
-            )
-            recorded.setdefault(record.id, []).append((run, record))
+        with warning_of_dropped_keys(run) as context:
+            for notice in notices or ():
+                record = (
+                    notice
+                    if isinstance(notice, SupportNotice)
+                    else SupportNotice.model_validate(notice, context=context)
+                )
+                recorded.setdefault(record.id, []).append((run, record))
     united = [
         _agreed_support_notice(
             [record for _, record in group],
