@@ -112,6 +112,29 @@ def test_source_scan_anchors_root_to_the_source_dir(tmp_path):
 
 
 @pytest.mark.integration
+def test_a_source_dir_below_a_directory_named_for_the_filter_reports_its_findings(
+    tmp_path,
+):
+    """detect-secrets' default filters skip a file whose name holds "swagger",
+    and the scanner hands detect-secrets absolute names, so a source directory
+    under a directory whose name holds the word had every file skipped. Below the
+    source directory the names hold no such word, and both files are reported, as
+    test_source_scan_anchors_root_to_the_source_dir reports them under a plain
+    path."""
+    assert "swagger" not in str(tmp_path), "the test's own directory holds the word"
+    source_dir = tmp_path / "petstore-swagger" / "src"
+    output_dir = tmp_path / "out"
+    _write_secret_files(source_dir)
+    output_dir.mkdir()
+
+    scanner = _scanner(source_dir, output_dir)
+    report = scanner.scan(target=source_dir, target_type="source")
+
+    assert report is not False
+    assert _keys(scanner) == _EXPECTED_KEYS
+
+
+@pytest.mark.integration
 def test_converted_scan_anchors_root_to_the_work_dir(tmp_path):
     """A converted scan reads from work_dir, so that is what root must name.
 
