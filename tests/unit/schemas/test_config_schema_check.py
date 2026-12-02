@@ -21,7 +21,9 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import importlib
 import importlib.util
+import keyword
 import re
 import subprocess  # nosec B404 - the test's own interpreter, fixed argv
 import sys
@@ -32,6 +34,7 @@ from typing import Any
 
 import pytest
 
+from automated_security_helper import plugin_modules
 from automated_security_helper.base.plugin_provisioning import tool_versions
 from automated_security_helper.base.scanner_plugin import ScannerPluginConfigBase
 from automated_security_helper.cli import config_schema_check as command
@@ -39,6 +42,7 @@ from automated_security_helper.cli.config_schema_check import (
     ROOT_SCANNER,
     ROOT_WORKSPACE_SCANNER,
     BaselineLine,
+    check_package,
     check_registry,
     compare_baseline,
     default_sources,
@@ -98,6 +102,10 @@ BROKEN: dict[str, tuple[str, frozenset[str]]] = {
         "P3",
         frozenset({_key("WrongTypedMapOptions", "wrong")}),
     ),
+    "KeyErrorNestedConfig": ("P3", frozenset({"/$defs/KeyErrorNested"})),
+    "AttrErrorNestedConfig": ("P3", frozenset({"/$defs/AttrErrorNested"})),
+    "KeyErrorExtrasConfig": ("P3", frozenset({"/$defs/KeyErrorExtras"})),
+    "UnionConfig": ("P3", frozenset({"/$defs/IgnoreArm"})),
     "AnyFieldConfig": ("P4", frozenset({_key("AnyFieldOptions", "anything")})),
     "UntypedDictConfig": ("P4", frozenset({_key("UntypedDictOptions", "bag")})),
     "UntypedListConfig": (
@@ -118,6 +126,7 @@ BROKEN: dict[str, tuple[str, frozenset[str]]] = {
     ),
     "RequiredNestedConfig": ("P6", frozenset({"/$defs/NeedsKey"})),
     "BadDefaultConfig": ("P6", frozenset({_key("BadDefaultOptions", "limit")})),
+    "BadOwnDefaultConfig": ("P6", frozenset({"/properties/limit"})),
     "UnboundedConfig": (
         "P7",
         frozenset(
@@ -141,6 +150,7 @@ BROKEN: dict[str, tuple[str, frozenset[str]]] = {
         "P8",
         frozenset({_key("ByNameAliasOptions", "skip_dirs")}),
     ),
+    "SoftKeywordConfig": ("P8", frozenset({_key("SoftKeywordOptions", "type_")})),
 }
 
 #: Sections that break nothing.
@@ -150,6 +160,7 @@ PROPER = (
     "ProperTypedExtrasConfig",
     "ReservedNamesConfig",
     "AliasChoicesConfig",
+    "TaggedUnionConfig",
 )
 
 #: Sections whose scanner classes are there for the checks of P1 alone.
@@ -430,6 +441,17 @@ ROUTE_CONTROLS = [
         "/tool_config/option",
         id="upstream option not confined to the operator",
     ),
+]
+
+#: A route's version, the tag its ``read_at`` names, and whether the version is
+#: not the whole end of that tag, so that the tag is reported.
+VERSION_TAGS = [
+    pytest.param("1.2.3", "v1.2.3", False, id="v-prefix"),
+    pytest.param("1.2.3", "tool-v1.2.3", False, id="monorepo-prefix"),
+    pytest.param("1.2.3", "v1.2.3-rc1", True, id="release-candidate"),
+    pytest.param("1.2.3", "v1.2.30", True, id="longer-patch-number"),
+    pytest.param("1.2.3", "v11.2.3", True, id="longer-major-number"),
+    pytest.param("2.0", "v12.0.1", True, id="inside-another-version"),
 ]
 
 
@@ -744,6 +766,29 @@ class TestGenerates:
         assert all("cannot be generated" in row.text for row in rows)
 
 
+#: A schema with one property that is a union of two models, neither of which is a
+#: class of the section it is checked against.
+UNPROBED_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "arm": {"anyOf": [{"$ref": "#/$defs/Ghost"}, {"$ref": "#/$defs/Phantom"}]},
+    },
+    "$defs": {
+        "Ghost": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"ghost": {"type": "string"}},
+        },
+        "Phantom": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"phantom": {"type": "string"}},
+        },
+    },
+}
+
+
 class TestClosed:
     pytestmark = pytest.mark.unit
 
@@ -788,6 +833,39 @@ class TestClosed:
         self, models: ModuleType
     ) -> None:
         assert check_closed(models.RequiredFieldConfig) == []
+
+    @pytest.mark.parametrize(
+        ("name", "pointer", "error"),
+        [
+            ("KeyErrorNestedConfig", "/$defs/KeyErrorNested", "KeyError"),
+            ("AttrErrorNestedConfig", "/$defs/AttrErrorNested", "AttributeError"),
+            ("KeyErrorExtrasConfig", "/$defs/KeyErrorExtras", "KeyError"),
+        ],
+        ids=["key-error", "attribute-error", "typed-extras"],
+    )
+    def test_a_model_that_raises_instead_of_refusing_a_key_is_reported(
+        self, models: ModuleType, name: str, pointer: str, error: str
+    ) -> None:
+        (row,) = check_closed(getattr(models, name))
+        assert row.path == pointer
+        assert error in row.text
+
+    def test_each_arm_of_a_union_is_judged_on_its_own_model(
+        self, models: ModuleType
+    ) -> None:
+        rows = {row.path: row.text for row in check_closed(models.UnionConfig)}
+        assert list(rows) == ["/$defs/IgnoreArm"]
+        assert "drops it silently" in rows["/$defs/IgnoreArm"]
+
+    def test_a_tagged_union_of_closed_arms_is_clean(self, models: ModuleType) -> None:
+        assert check_closed(models.TaggedUnionConfig) == []
+
+    def test_an_arm_with_no_model_is_reported_as_one_that_cannot_be_probed(
+        self, models: ModuleType
+    ) -> None:
+        rows = check_closed(models.ProperConfig, UNPROBED_SCHEMA)
+        assert {row.path for row in rows} == {"/$defs/Ghost", "/$defs/Phantom"}
+        assert all("cannot be probed" in row.text for row in rows)
 
 
 class TestSchemaRules:
@@ -918,11 +996,26 @@ class TestDefaulted:
         assert row.path == _key("BadDefaultOptions", "limit")
         assert "does not validate against its own field" in row.text
 
+    def test_a_default_of_the_section_itself_that_fails_its_field_is_reported(
+        self, models: ModuleType
+    ) -> None:
+        (row,) = check_defaulted(models.BadOwnDefaultConfig)
+        assert row.path == "/properties/limit"
+        assert "does not validate against its own field" in row.text
+
     def test_the_proper_section_and_its_typed_extras_round_trip(
         self, models: ModuleType
     ) -> None:
         assert check_defaulted(models.ProperConfig) == []
         assert check_defaulted(models.ProperTypedExtrasConfig) == []
+
+
+#: ``keyword.softkwlist`` as Python 3.11 and as Python 3.12 define it: ``type`` is a
+#: soft keyword from 3.12 on.
+SOFT_KEYWORDS = {
+    "3.11": ["_", "case", "match"],
+    "3.12": ["_", "case", "match", "type"],
+}
 
 
 class TestKeys:
@@ -952,6 +1045,17 @@ class TestKeys:
         assert check_keys(models.ReservedNamesConfig) == []
         (row,) = check_keys(models.TrailingUnderscoreConfig)
         assert row.path == _key("TrailingUnderscoreOptions", "limit_")
+
+    def test_a_trailing_underscore_reads_the_same_on_every_python(
+        self, models: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read: dict[str, list[Problem]] = {}
+        for version, soft in SOFT_KEYWORDS.items():
+            monkeypatch.setattr(keyword, "softkwlist", soft)
+            read[version] = check_keys(models.SoftKeywordConfig)
+        assert read["3.11"] == read["3.12"]
+        paths = [row.path for row in read["3.12"]]
+        assert paths == [_key("SoftKeywordOptions", "type_")]
 
     def test_the_root_check_reads_the_keys_outside_the_plugin_sections(
         self, models: ModuleType
@@ -991,6 +1095,16 @@ class TestKeys:
         assert after - before == {"/properties/planted-key"}
 
 
+#: Sections that wrap the reference to the config class: an optional section (an
+#: anyOf with a null arm), and an allOf of one.
+WRAPPED_SECTIONS = [
+    pytest.param(
+        {"anyOf": [{"$ref": "#/$defs/ProperConfig"}, {"type": "null"}]}, id="optional"
+    ),
+    pytest.param({"allOf": [{"$ref": "#/$defs/ProperConfig"}]}, id="single-all-of"),
+]
+
+
 class TestPublished:
     pytestmark = pytest.mark.unit
 
@@ -1011,6 +1125,34 @@ class TestPublished:
         section = {"$ref": "#/$defs/Anything", "description": "d"}
         published = models.published_schema({"fixture-scanner": section})
         assert check_published(published, "fixture-scanner") == []
+
+    @pytest.mark.parametrize("wrapped", WRAPPED_SECTIONS)
+    def test_a_section_wrapped_around_the_reference_is_read_through(
+        self, models: ModuleType, wrapped: dict[str, Any]
+    ) -> None:
+        section = {**wrapped, "description": "d"}
+        published = models.published_schema({"fixture-scanner": section})
+        assert check_published(published, "fixture-scanner", models.ProperConfig) == []
+
+    def test_a_wrapped_reference_is_judged_by_the_definition_it_names(
+        self, models: ModuleType
+    ) -> None:
+        section = {"allOf": [{"$ref": "#/$defs/OtherConfig"}], "description": "d"}
+        published = models.published_schema({"fixture-scanner": section})
+        (row,) = check_published(published, "fixture-scanner", models.ProperConfig)
+        assert "not to the scanner's config class" in row.text
+
+    def test_a_reference_to_a_definition_that_is_missing_is_reported(
+        self, models: ModuleType
+    ) -> None:
+        section = {"$ref": "#/$defs/ProperConfig", "description": "d"}
+        published = models.published_schema(
+            {"fixture-scanner": section}, missing=["ProperConfig"]
+        )
+        (row,) = check_published(published, "fixture-scanner", models.ProperConfig)
+        assert row.rule == "P9"
+        assert row.path == "/$defs/ScannerConfigSegment/properties/fixture-scanner"
+        assert "does not define" in row.text
 
     @pytest.mark.parametrize(
         ("section", "said"),
@@ -1084,6 +1226,28 @@ class TestRoute:
         sources = _sources(models, **overrides)
         rows = check_route(manifest, options, sources=sources)
         assert [(row.rule, row.path) for row in rows] == [("P10", path)], rows
+
+    @pytest.mark.parametrize("kind", ["ash", "upstream"])
+    @pytest.mark.parametrize(("version", "tag", "flagged"), VERSION_TAGS)
+    def test_the_version_is_the_whole_end_of_the_tag(
+        self, models: ModuleType, kind: str, version: str, tag: str, flagged: bool
+    ) -> None:
+        fields = {
+            "version": version,
+            "read_at": f"owner/tool@{tag}",
+            "version_source": "unpinned",
+            "unpinned_reason": "Nothing pins this tool.",
+        }
+        if kind == "ash":
+            manifest, options, overrides = _scenario(models, **fields)
+        else:
+            manifest, options, _ = _scenario(
+                models, "UpstreamOptions", route=models.upstream_route, **fields
+            )
+            overrides = {"pins": {"fixture-pin": models.pin(tag=tag)}}
+        rows = check_route(manifest, options, sources=_sources(models, **overrides))
+        expected = [("P10", "/tool_config/read_at")] if flagged else []
+        assert [(row.rule, row.path) for row in rows] == expected, rows
 
     def test_a_manifest_with_no_tool_config_field_has_no_route(
         self, models: ModuleType
@@ -1210,6 +1374,48 @@ class TestScanner:
         assert {row.rule for row in rows} == {rule}
 
 
+#: The source of a planted plugin package that fails to import, and the error it
+#: fails with.
+IMPORT_FAILURES = [
+    pytest.param("raise AttributeError\n", "AttributeError", id="attribute-error"),
+    pytest.param("raise SystemExit(3)\n", "SystemExit", id="system-exit"),
+    pytest.param("raise ImportError\n", "ImportError", id="import-error"),
+    pytest.param("raise RuntimeError\n", "RuntimeError", id="runtime-error"),
+]
+
+
+def _manifest_naming(name: str, entry: str) -> SimpleNamespace:
+    """A manifest stand-in with a name and a scanner entry point."""
+    return SimpleNamespace(name=name, entry_points=SimpleNamespace(scanner=entry))
+
+
+@pytest.fixture
+def registry_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[[str, str], str]]:
+    """Plant a package among the shipped plugin packages, for the registry check.
+
+    The function takes the name of a package and the source of its ``__init__.py``
+    and gives the dotted name the registry check imports it by. The package leaves
+    ``sys.modules`` when the test ends.
+    """
+    planted: list[str] = []
+
+    def plant(name: str, source: str) -> str:
+        _plugin_package(tmp_path, name, source)
+        importlib.invalidate_caches()
+        planted.append(name)
+        return f"{plugin_modules.__name__}.{name}"
+
+    monkeypatch.setattr(
+        plugin_modules, "__path__", [*plugin_modules.__path__, str(tmp_path)]
+    )
+    yield plant
+    for name in planted:
+        sys.modules.pop(f"{plugin_modules.__name__}.{name}", None)
+        vars(plugin_modules).pop(name, None)
+
+
 class TestEnumeration:
     pytestmark = pytest.mark.unit
 
@@ -1257,6 +1463,67 @@ class TestEnumeration:
         rows = check_scanner(subject.scanner_class, subject.manifest)
         assert ("P1", "/entry_points/scanner") in {(r.rule, r.path) for r in rows}
 
+    @pytest.mark.parametrize(("source", "error"), IMPORT_FAILURES)
+    def test_a_package_that_fails_to_import_is_a_row_that_names_it(
+        self, registry_plugin: Callable[[str, str], str], source: str, error: str
+    ) -> None:
+        dotted = registry_plugin("ash_check_fixture_registry_a", source)
+        findings = check_registry()
+        (row,) = findings[dotted]
+        assert (row.rule, row.path) == ("P1", "")
+        assert dotted in row.text
+        assert error in row.text
+        assert {manifest.name for manifest in scanner_manifests()} <= set(findings)
+
+    def test_a_package_that_imports_and_exports_no_scanners_is_skipped_quietly(
+        self, registry_plugin: Callable[[str, str], str]
+    ) -> None:
+        dotted = registry_plugin("ash_check_fixture_registry_b", "VALUE = 1\n")
+        enumeration = enumerate_scanners()
+        assert dotted not in enumeration.failures
+        assert enumeration.failures == {}
+
+    def test_two_manifests_that_name_one_entry_point_each_get_a_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        twins = [
+            _manifest_naming(name, "no_such_module:Twin")
+            for name in ("twin-one", "twin-two")
+        ]
+        shipped = list(scanner_manifests())
+        monkeypatch.setattr(
+            "automated_security_helper.plugin_manifests.scanner_manifests",
+            lambda: [*shipped, *twins],
+        )
+        enumeration = enumerate_scanners()
+        subjects = {subject.name: subject for subject in enumeration.subjects}
+        for name, other in (("twin-one", "twin-two"), ("twin-two", "twin-one")):
+            assert subjects[name].manifest.name == name
+            (row,) = enumeration.failures[name]
+            assert (row.rule, row.path) == ("P1", "/entry_points/scanner")
+            assert other in row.text
+
+    def test_two_manifests_that_name_one_registered_class_are_both_subjects(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shipped = list(scanner_manifests())
+        bandit = next(manifest for manifest in shipped if manifest.name == "bandit")
+        twin = _manifest_naming("bandit-twin", bandit.entry_points.scanner)
+        monkeypatch.setattr(
+            "automated_security_helper.plugin_manifests.scanner_manifests",
+            lambda: [*shipped, twin],
+        )
+        enumeration = enumerate_scanners()
+        subjects = {subject.name: subject for subject in enumeration.subjects}
+        registered = subjects["bandit"].scanner_class
+        assert registered is not None
+        assert subjects["bandit"].manifest is bandit
+        assert subjects["bandit-twin"].manifest is twin
+        assert subjects["bandit-twin"].scanner_class is registered
+        for name in ("bandit", "bandit-twin"):
+            (row,) = enumeration.failures[name]
+            assert (row.rule, row.path) == ("P1", "/entry_points/scanner")
+
     def test_the_registry_check_covers_every_scanner_and_both_roots(self) -> None:
         findings = check_registry()
         names = {manifest.name for manifest in scanner_manifests()}
@@ -1296,6 +1563,13 @@ class TestBaseline:
             BaselineLine("a", "P1", "/x", "fix-1"),
             BaselineLine("b", "P9", "", "fix-2"),
         ]
+
+    def test_a_byte_order_mark_is_not_part_of_the_first_field(
+        self, tmp_path: Path
+    ) -> None:
+        path = _write_baseline(tmp_path / "baseline.tsv", chr(0xFEFF) + LISTED)
+        assert read_baseline(path) == [BaselineLine(*LISTED.split("\t"))]
+        assert compare_baseline(FINDINGS, read_baseline(path)) == ([], [])
 
     @pytest.mark.parametrize(
         "line", ["a\tP1\t/x", "a\tP1\t/x\tfix\textra", "a\tP1\t/x\t", "\tP1\t/x\tfix"]
@@ -1375,6 +1649,16 @@ class TestCommand:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         baseline = _write_baseline(tmp_path / "baseline.tsv", LISTED)
+        assert main(["--baseline", str(baseline)]) == 0
+        assert capsys.readouterr().out == ""
+
+    def test_a_baseline_saved_with_a_byte_order_mark_still_lists_its_problem(
+        self,
+        fixed_registry: None,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        baseline = _write_baseline(tmp_path / "baseline.tsv", chr(0xFEFF) + LISTED)
         assert main(["--baseline", str(baseline)]) == 0
         assert capsys.readouterr().out == ""
 
@@ -1561,6 +1845,96 @@ class TestCommand:
         assert "run_module_app" in called
 
 
+class TestCheckThatCouldNotRun:
+    pytestmark = pytest.mark.unit
+
+    @pytest.fixture
+    def registry(
+        self, models: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> list[Problem]:
+        """The rows of a scanner whose P3 check could not run: the registry check
+        gives that scanner and nothing else."""
+
+        def refuse(*arguments: Any, **keywords: Any) -> list[Problem]:
+            raise RuntimeError("the probe broke")
+
+        monkeypatch.setattr(checker, "_probe_rows", refuse)
+        rows = check_closed(models.ProperConfig)
+        monkeypatch.setattr(command, "check_registry", lambda: {"x-scanner": rows})
+        return rows
+
+    def test_the_row_is_not_at_the_pointer_of_a_problem_at_the_root(
+        self, registry: list[Problem]
+    ) -> None:
+        (row,) = registry
+        assert row.text.startswith("the check could not run")
+        assert row.path != ""
+
+    @pytest.mark.parametrize(
+        ("check", "argument"),
+        [
+            (check_declared_class, 42),
+            (check_described, 42),
+            (check_typed, 42),
+            (check_bounded, 42),
+        ],
+        ids=["p1", "p5", "p4", "p7"],
+    )
+    def test_no_check_puts_that_row_at_the_root(
+        self, check: Callable[[Any], list[Problem]], argument: Any
+    ) -> None:
+        (row,) = check(argument)
+        assert row.text.startswith("the check could not run")
+        assert row.path != ""
+
+    def test_the_comparison_counts_the_row_as_new_whatever_the_baseline_lists(
+        self, registry: list[Problem]
+    ) -> None:
+        (row,) = registry
+        listed = BaselineLine("x-scanner", row.rule, row.path, "fix")
+        new, _stale = compare_baseline({"x-scanner": registry}, [listed])
+        assert new == [("x-scanner", row)]
+
+    def test_a_baseline_line_for_a_problem_at_the_root_does_not_hide_it(
+        self,
+        registry: list[Problem],
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        baseline = _write_baseline(tmp_path / "baseline.tsv", "x-scanner\tP3\t\tfix")
+        assert main(["--baseline", str(baseline)]) == 1
+        first = capsys.readouterr().out.splitlines()[0]
+        assert first.startswith("new\tx-scanner\tP3\t")
+        assert "the check could not run" in first
+
+    def test_a_baseline_line_copied_from_the_row_does_not_hide_it(
+        self,
+        registry: list[Problem],
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert main([]) == 1
+        (line,) = capsys.readouterr().out.splitlines()
+        scanner, rule, pointer, _text = line.split("\t")
+        copied = f"{scanner}\t{rule}\t{pointer}\tfix-key"
+        baseline = _write_baseline(tmp_path / "baseline.tsv", copied)
+        assert main(["--baseline", str(baseline)]) == 1
+        first = capsys.readouterr().out.splitlines()[0]
+        assert first.startswith("new\tx-scanner\tP3\t")
+
+    def test_a_baseline_line_still_lists_a_problem_a_check_found_at_the_root(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        row = Problem("P3", "", "the schema leaves this object open")
+        monkeypatch.setattr(command, "check_registry", lambda: {"x-scanner": [row]})
+        baseline = _write_baseline(tmp_path / "baseline.tsv", "x-scanner\tP3\t\tfix")
+        assert main(["--baseline", str(baseline)]) == 0
+        assert capsys.readouterr().out == ""
+
+
 #: A plugin package with one scanner: ``{description}`` is the description of the
 #: one options field, left out to make the field a problem.
 PLUGIN_PACKAGE = """\
@@ -1625,6 +1999,124 @@ def _author_command(*arguments: str) -> subprocess.CompletedProcess[str]:
         timeout=CHILD_TIMEOUT_SECONDS,
         check=False,
     )
+
+
+#: A plugin package that exports two scanners under one name. ``{first}`` and
+#: ``{second}`` are the descriptions of the one options field of each, left out to
+#: make that field a problem.
+TWIN_PACKAGE = """\
+from typing import Annotated, Literal
+
+from pydantic import Field
+
+from automated_security_helper.base.options import ScannerOptionsBase
+from automated_security_helper.base.scanner_plugin import (
+    ScannerPluginBase,
+    ScannerPluginConfigBase,
+)
+
+
+class FirstOptions(ScannerOptionsBase):
+    first: Annotated[int, Field(ge=1{first})] = 1
+
+
+class SecondOptions(ScannerOptionsBase):
+    second: Annotated[int, Field(ge=1{second})] = 1
+
+
+class FirstConfig(ScannerPluginConfigBase):
+    name: Annotated[
+        Literal["twin-scanner"], Field(description="The scanner's name.")
+    ] = "twin-scanner"
+    enabled: Annotated[bool, Field(description="Whether it runs.")] = True
+    options: Annotated[FirstOptions, Field(description="Its options.")] = (
+        FirstOptions()
+    )
+
+
+class SecondConfig(ScannerPluginConfigBase):
+    name: Annotated[
+        Literal["twin-scanner"], Field(description="The scanner's name.")
+    ] = "twin-scanner"
+    enabled: Annotated[bool, Field(description="Whether it runs.")] = True
+    options: Annotated[SecondOptions, Field(description="Its options.")] = (
+        SecondOptions()
+    )
+
+
+class FirstScanner(ScannerPluginBase[FirstConfig]):
+    pass
+
+
+class SecondScanner(ScannerPluginBase[SecondConfig]):
+    pass
+
+
+ASH_SCANNERS = [FirstScanner, SecondScanner]
+"""
+
+
+@pytest.fixture
+def planted(tmp_path: Path) -> Iterator[Callable[[str, str], Path]]:
+    """Plant a plugin package in ``tmp_path``. Its module leaves ``sys.modules``
+    when the test ends, so no later test finds it already imported."""
+    names: list[str] = []
+
+    def plant(name: str, source: str) -> Path:
+        names.append(name)
+        return _plugin_package(tmp_path, name, source)
+
+    yield plant
+    for name in names:
+        sys.modules.pop(name, None)
+
+
+class TestCheckPackage:
+    pytestmark = pytest.mark.unit
+
+    def test_two_classes_with_one_name_keep_the_rows_of_both(
+        self, planted: Callable[[str, str], Path]
+    ) -> None:
+        source = TWIN_PACKAGE.format(first="", second="")
+        findings = check_package(planted("ash_check_fixture_twin_a", source))
+        assert set(findings) == {"twin-scanner"}
+        rows = findings["twin-scanner"]
+        found = {(row.rule, row.path) for row in rows}
+        assert ("P5", "/$defs/FirstOptions/properties/first") in found
+        assert ("P5", "/$defs/SecondOptions/properties/second") in found
+        (repeated,) = (row for row in rows if row.rule == "P1")
+        assert repeated.path == "/config/name"
+        assert "twin-scanner" in repeated.text
+
+    def test_two_clean_classes_with_one_name_are_one_row(
+        self, planted: Callable[[str, str], Path]
+    ) -> None:
+        source = TWIN_PACKAGE.format(first=DESCRIBED, second=DESCRIBED)
+        findings = check_package(planted("ash_check_fixture_twin_b", source))
+        (row,) = findings["twin-scanner"]
+        assert (row.rule, row.path) == ("P1", "/config/name")
+        assert "twin-scanner" in row.text
+
+    def test_a_module_of_that_name_loaded_from_elsewhere_is_reported(
+        self,
+        models: ModuleType,
+        planted: Callable[[str, str], Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        name = "ash_check_fixture_shadowed"
+        package = planted(name, PLUGIN_PACKAGE.format(description=DESCRIBED))
+        elsewhere = tmp_path / "elsewhere" / name / "__init__.py"
+        loaded = ModuleType(name)
+        loaded.__file__ = str(elsewhere)
+        loaded.ASH_SCANNERS = [models.ProperScanner]
+        monkeypatch.setitem(sys.modules, name, loaded)
+        findings = check_package(package)
+        assert list(findings) == [name]
+        (row,) = findings[name]
+        assert (row.rule, row.path) == ("P1", "")
+        assert str(package.resolve()) in row.text
+        assert str(elsewhere) in row.text
 
 
 class TestPathInAChildProcess:

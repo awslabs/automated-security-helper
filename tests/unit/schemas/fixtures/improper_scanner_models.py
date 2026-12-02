@@ -16,11 +16,11 @@ config schema, as plain namespaces and dicts.
 """
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from automated_security_helper.base.options import ScannerOptionsBase
 from automated_security_helper.base.scanner_plugin import (
@@ -230,6 +230,166 @@ class WrongTypedMapConfig(_Section):
 
 
 # ---------------------------------------------------------------------------
+# P3: a model raises something other than a validation error.
+# ---------------------------------------------------------------------------
+
+#: The table the validators below look an undeclared key up in. It holds nothing,
+#: so the lookup raises KeyError.
+_HANDLERS: dict[str, Any] = {}
+
+
+class KeyErrorNested(BaseModel):
+    """Closed in its schema, but its validator looks each undeclared key up in a
+    table and raises KeyError for one that is not there."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    a: Annotated[str, Field(description="A declared key.")] = "x"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _look_up(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for key in data:
+                if key not in cls.model_fields:
+                    return _HANDLERS[key]
+        return data
+
+
+class KeyErrorNestedOptions(ScannerOptionsBase):
+    key_error_nested: Annotated[
+        KeyErrorNested, Field(description="A model that raises KeyError.")
+    ] = KeyErrorNested()
+
+
+class KeyErrorNestedConfig(_Section):
+    options: Annotated[KeyErrorNestedOptions, Field(description=OPTIONS_TEXT)] = (
+        KeyErrorNestedOptions()
+    )
+
+
+class AttrErrorNested(BaseModel):
+    """Closed in its schema, but its validator reads an attribute of each undeclared
+    value and raises AttributeError for one that has none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    a: Annotated[str, Field(description="A declared key.")] = "x"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for key, value in data.items():
+                if key not in cls.model_fields:
+                    return value.handler
+        return data
+
+
+class AttrErrorNestedOptions(ScannerOptionsBase):
+    attr_error_nested: Annotated[
+        AttrErrorNested, Field(description="A model that raises AttributeError.")
+    ] = AttrErrorNested()
+
+
+class AttrErrorNestedConfig(_Section):
+    options: Annotated[AttrErrorNestedOptions, Field(description=OPTIONS_TEXT)] = (
+        AttrErrorNestedOptions()
+    )
+
+
+class KeyErrorExtras(BaseModel):
+    """Types its undeclared keys, but its validator looks each one up in a table and
+    raises KeyError for one that is not there."""
+
+    model_config = ConfigDict(extra="allow")
+    __pydantic_extra__: dict[str, bool]
+
+    base: Annotated[bool, Field(description="A declared switch.")] = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _look_up(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for key in data:
+                if key not in cls.model_fields:
+                    return _HANDLERS[key]
+        return data
+
+
+class KeyErrorExtrasOptions(ScannerOptionsBase):
+    packs: Annotated[
+        KeyErrorExtras, Field(description="Named packs, each switched on or off.")
+    ] = KeyErrorExtras()
+
+
+class KeyErrorExtrasConfig(_Section):
+    options: Annotated[KeyErrorExtrasOptions, Field(description=OPTIONS_TEXT)] = (
+        KeyErrorExtrasOptions()
+    )
+
+
+# ---------------------------------------------------------------------------
+# P3: a union of models, each arm judged on its own model.
+# ---------------------------------------------------------------------------
+
+
+class ForbidArm(BaseModel):
+    """One arm of a union: it refuses the keys it does not declare."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    a: Annotated[str, Field(description="A declared key.")] = "x"
+
+
+class IgnoreArm(BaseModel):
+    """The other arm: it drops the keys it does not declare, without a word."""
+
+    b: Annotated[str, Field(description="A declared key.")] = "y"
+
+
+class UnionOptions(ScannerOptionsBase):
+    arm: Annotated[
+        ForbidArm | IgnoreArm, Field(description="One of two models, untagged.")
+    ] = ForbidArm()
+
+
+class UnionConfig(_Section):
+    options: Annotated[UnionOptions, Field(description=OPTIONS_TEXT)] = UnionOptions()
+
+
+class TaggedA(BaseModel):
+    """An arm of a tagged union: it refuses the keys it does not declare."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Annotated[Literal["a"], Field(description="Which arm this is.")] = "a"
+    a: Annotated[str, Field(description="A declared key.")] = "x"
+
+
+class TaggedB(BaseModel):
+    """The other arm of the tagged union: it refuses undeclared keys too."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Annotated[Literal["b"], Field(description="Which arm this is.")] = "b"
+    b: Annotated[str, Field(description="A declared key.")] = "y"
+
+
+class TaggedUnionOptions(ScannerOptionsBase):
+    tagged: Annotated[
+        TaggedA | TaggedB,
+        Field(discriminator="kind", description="One of two tagged models."),
+    ] = TaggedA()
+
+
+class TaggedUnionConfig(_Section):
+    options: Annotated[TaggedUnionOptions, Field(description=OPTIONS_TEXT)] = (
+        TaggedUnionOptions()
+    )
+
+
+# ---------------------------------------------------------------------------
 # P4: a value has no type.
 # ---------------------------------------------------------------------------
 
@@ -334,6 +494,16 @@ class BadDefaultConfig(_Section):
     )
 
 
+class BadOwnDefaultConfig(_Section):
+    """The default is the section's own, not its options': a key of the section
+    whose default is below the minimum the key declares."""
+
+    options: Annotated[ProperOptions, Field(description=OPTIONS_TEXT)] = ProperOptions()
+    limit: Annotated[
+        int, Field(ge=1, description="A value whose default is below its minimum.")
+    ] = 0
+
+
 # ---------------------------------------------------------------------------
 # P7: a number has no lower bound.
 # ---------------------------------------------------------------------------
@@ -435,6 +605,21 @@ class ByNameAliasOptions(ScannerOptionsBase):
 class ByNameAliasConfig(_Section):
     options: Annotated[ByNameAliasOptions, Field(description=OPTIONS_TEXT)] = (
         ByNameAliasOptions()
+    )
+
+
+class SoftKeywordOptions(ScannerOptionsBase):
+    """A key that ends in an underscore after a word that is a soft keyword on
+    Python 3.12 and later, and an ordinary word before."""
+
+    type_: Annotated[
+        str, Field(description="A key named like a soft keyword of Python 3.12.")
+    ] = ""
+
+
+class SoftKeywordConfig(_Section):
+    options: Annotated[SoftKeywordOptions, Field(description=OPTIONS_TEXT)] = (
+        SoftKeywordOptions()
     )
 
 
@@ -666,14 +851,37 @@ def proper_section() -> dict[str, Any]:
     }
 
 
-def published_schema(sections: dict[str, Any] | None = None) -> dict[str, Any]:
+def _defined_by(section: Any) -> set[str]:
+    """The names of the definitions a section refers to: through its own ``$ref``,
+    or through an anyOf (an optional section) or an allOf around one."""
+    names: set[str] = set()
+    if isinstance(section, dict):
+        ref = section.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            names.add(ref.removeprefix("#/$defs/"))
+        for key in ("anyOf", "allOf"):
+            for arm in section.get(key) or ():
+                names |= _defined_by(arm)
+    return names
+
+
+def published_schema(
+    sections: dict[str, Any] | None = None, *, missing: Sequence[str] = ()
+) -> dict[str, Any]:
     """The part of the published config schema that the published rule reads.
 
     The root refers to the config definition, whose ``scanners`` property refers to
     the segment that holds one section per scanner. ``sections`` are those sections;
-    by default the one that ``ProperConfig`` should have.
+    by default the one that ``ProperConfig`` should have. Each definition a section
+    refers to is there, as an empty model, except the names in ``missing``.
     """
     held = {SECTION_NAME: proper_section()} if sections is None else sections
+    models = {
+        name: {"type": "object", "properties": {}}
+        for section in held.values()
+        for name in sorted(_defined_by(section))
+        if name not in missing
+    }
     return {
         "$ref": "#/$defs/AshConfig",
         "$defs": {
@@ -682,5 +890,6 @@ def published_schema(sections: dict[str, Any] | None = None) -> dict[str, Any]:
                 "properties": {"scanners": {"$ref": "#/$defs/ScannerConfigSegment"}},
             },
             "ScannerConfigSegment": {"type": "object", "properties": held},
+            **models,
         },
     }
