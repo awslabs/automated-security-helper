@@ -127,10 +127,10 @@
 │                                                                           pip,                  │
 │                                                                           release-download,     │
 │                                                                           nix, apt, dnf, yum,   │
-│                                                                           zypper, brew, npm,    │
-│                                                                           pnpm, conda, choco,   │
-│                                                                           gem, go, cargo,       │
-│                                                                           custom.               │
+│                                                                           zypper, apk, brew,    │
+│                                                                           npm, pnpm, conda,     │
+│                                                                           choco, gem, go,       │
+│                                                                           cargo, custom.        │
 │ --virtualenv-path                                  <path>                 Install Python tools  │
 │                                                                           into the virtualenv   │
 │                                                                           at this path through  │
