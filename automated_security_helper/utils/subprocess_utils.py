@@ -112,6 +112,7 @@ from automated_security_helper.core.constants import (
     is_anchored,
     warn_if_home_unusable,
 )
+from automated_security_helper.utils.git_command import with_git_safety_config
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP, delivers
 from automated_security_helper.utils.offline_tool_env import offline_tool_environment
 from automated_security_helper.utils.process_env import snapshot_environ
@@ -175,6 +176,13 @@ def _spawn_env(env: Optional[Dict[str, str]]) -> Dict[str, str]:
     version probe or any other spawn of a tool stays off the network as its scan
     does.
 
+    The environment ends with git's safety settings as a ``GIT_CONFIG_COUNT`` block
+    (:func:`~automated_security_helper.utils.git_command.with_git_safety_config`): a
+    git the child starts, a scanner's own, reads them at the precedence of ``-c``,
+    ahead of the configuration of the repository it runs in, as ASH's own git
+    commands do. A sandboxed child gets them too: its environment is the sandbox
+    policy's, which reaches this function before the spawn.
+
     PATH keeps its anchored entries only (see :func:`_is_anchored`). A child looks
     programs up by name itself, through a ``#!/usr/bin/env node`` line, a binstub or
     a scanner starting git, and a relative or empty entry would let that search
@@ -186,6 +194,7 @@ def _spawn_env(env: Optional[Dict[str, str]]) -> Dict[str, str]:
     offline = offline_tool_environment()
     if offline:
         env = {**env, **offline}
+    env = with_git_safety_config(env)
     scope = _TREE_SCOPE.get()
     if scope is not None:
         env = _without_in_tree_path_entries(env, scope)
