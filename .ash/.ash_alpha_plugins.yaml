@@ -209,14 +209,23 @@ global_settings:
       path: tests/conftest.py
       reason: "Test code. A call that takes a shell argument with a command string the test wrote, to check that the tool guard and the harness refuse or confine it."
     - rule_id: B604
+      path: tests/unit/base/test_support_register.py
+      reason: "The call at tests/unit/base/test_support_register.py:791 passes the shell name pwsh as a keyword to the test helper that fills a HostFacts record, a frozen dataclass whose shell field holds a shell name. No process starts."
+    - rule_id: B604
       path: tests/unit/characterization/_harness.py
       reason: "Test code. A call that takes a shell argument with a command string the test wrote, to check that the tool guard and the harness refuse or confine it."
+    - rule_id: B604
+      path: tests/unit/cli/test_dependencies_apt_install_is_retried.py
+      reason: "The call at tests/unit/cli/test_dependencies_apt_install_is_retried.py:157 passes the shell flag, set to true, to the install helper with an argv the test wrote. The test has replaced the helper's process runner with a recording stub (line 33 of the same file), so no process starts."
     - rule_id: B604
       path: tests/unit/plugin_modules/ash_builtin/test_bandit_excludes.py
       reason: "Test code. A call that takes a shell argument with a command string the test wrote, to check that the tool guard and the harness refuse or confine it."
     - rule_id: B604
       path: tests/unit/test_conftest_helpers.py
       reason: "Test code. A call that takes a shell argument with a command string the test wrote, to check that the tool guard and the harness refuse or confine it."
+    - rule_id: B604
+      path: tests/unit/test_matrix_modes.py
+      reason: "The call at tests/unit/test_matrix_modes.py:1043 builds a WrapperInput record, a frozen dataclass whose shell field holds the shell name bash. No process starts."
     - rule_id: B604
       path: tests/unit/utils/test_the_server_scoped_run_resolves_its_program_like_every_other_spawn.py
       reason: "Test code. A call that takes a shell argument with a command string the test wrote, to check that the tool guard and the harness refuse or confine it."
@@ -745,6 +754,76 @@ global_settings:
       line_start: 90
       line_end: 90
       reason: "The import is for the DEVNULL constant and the TimeoutExpired type; the process starts through ASH's spawn_run helper."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 318
+      line_end: 318
+      reason: "The call at automated_security_helper/base/support_register.py:318 builds the REFERENCE_FACTS record. HostFacts is a frozen dataclass, and its shell keyword holds the shell name none. No process starts."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 1064
+      line_end: 1064
+      reason: "The call at automated_security_helper/base/support_register.py:1064, inside Register.apply_path, is dataclasses.replace copying a HostFacts record, a frozen dataclass. Its shell keyword holds the shell name from the facts passed in. No process starts."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 1400
+      line_end: 1400
+      reason: "The call at automated_security_helper/base/support_register.py:1400 builds the _WSL_TARGET record. Match is a frozen dataclass, and its shell keyword holds a tuple that names the shell none. No process starts."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 1600
+      line_end: 1600
+      reason: "The call at automated_security_helper/base/support_register.py:1600 builds a Match record inside the _PATHS table. Match is a frozen dataclass, and its shell keyword holds a tuple that names the shell pwsh. No process starts."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 1601
+      line_end: 1601
+      reason: "The call at automated_security_helper/base/support_register.py:1601 builds a Match record inside the _PATHS table. Match is a frozen dataclass, and its shell keyword holds a tuple that names two shells, powershell-5 and msys-wrapper. No process starts."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 1815
+      line_end: 1815
+      reason: "The call at automated_security_helper/base/support_register.py:1815 builds the HostFacts record of one profile in the _PROFILES table. HostFacts is a frozen dataclass, and its shell keyword holds the shell name none. No process starts."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 2219
+      line_end: 2219
+      reason: "The call at automated_security_helper/base/support_register.py:2219 builds a Match record for a row of the _ASH_ROWS table. Match is a frozen dataclass, and its shell keyword holds a tuple that names the shell powershell-5. No process starts."
+    - rule_id: B604
+      path: automated_security_helper/base/support_register.py
+      line_start: 2232
+      line_end: 2232
+      reason: "The call at automated_security_helper/base/support_register.py:2232 builds a Match record for a row of the _ASH_ROWS table. Match is a frozen dataclass, and its shell keyword holds a tuple that names the shell msys-wrapper. No process starts."
+    - rule_id: B604
+      path: scripts/_matrix_modes.py
+      line_start: 366
+      line_end: 366
+      reason: "The call at scripts/_matrix_modes.py:366 builds a row of the _WRAPPERS table. _Wrapper is a frozen dataclass, and its shell keyword holds the name of the shell the row describes, bash. No process starts."
+    - rule_id: B604
+      path: scripts/_matrix_modes.py
+      line_start: 387
+      line_end: 387
+      reason: "The call at scripts/_matrix_modes.py:387 builds a row of the _WRAPPERS table. _Wrapper is a frozen dataclass, and its shell keyword holds the name of the shell the row describes, POSIX sh. No process starts."
+    - rule_id: B604
+      path: scripts/_matrix_modes.py
+      line_start: 421
+      line_end: 421
+      reason: "The call at scripts/_matrix_modes.py:421 builds a row of the _WRAPPERS table. _Wrapper is a frozen dataclass, and its shell keyword holds the name of the shell the row describes, PowerShell 7.3 and later. No process starts."
+    - rule_id: B604
+      path: scripts/_matrix_modes.py
+      line_start: 451
+      line_end: 451
+      reason: "The call at scripts/_matrix_modes.py:451 builds a row of the _WRAPPERS table. _Wrapper is a frozen dataclass, and its shell keyword holds the name of the shell the row describes, PowerShell 7.0 to 7.2. No process starts."
+    - rule_id: B604
+      path: scripts/_matrix_modes.py
+      line_start: 468
+      line_end: 468
+      reason: "The call at scripts/_matrix_modes.py:468 builds a row of the _WRAPPERS table. _Wrapper is a frozen dataclass, and its shell keyword holds the name of the shell the row describes, Windows PowerShell 5.1. No process starts."
+    - rule_id: B604
+      path: scripts/_matrix_modes.py
+      line_start: 1897
+      line_end: 1897
+      reason: "The call at scripts/_matrix_modes.py:1897, inside read_wrapper_inputs, builds a WrapperInput record. WrapperInput is a frozen dataclass, and its shell keyword holds the name of the shell that a _WRAPPERS row describes. No process starts."
     - rule_id: B108
       path: tests/**/*.py
       reason: "Test fixtures use hardcoded temp paths"
@@ -1687,6 +1766,17 @@ global_settings:
         ET.fromstring parses the JUnit file Jenkins wrote inside the leg's own
         container, after stripping the XML 1.1 declaration Jenkins emits. The
         harness consumes its own run's output.
+    - rule_id: B314
+      path: tests/unit/docs/test_render_cast.py
+      reason: >-
+        ET.fromstring parses markup at tests/unit/docs/test_render_cast.py:1425,
+        tests/unit/docs/test_render_cast.py:1488,
+        tests/unit/docs/test_render_cast.py:1746,
+        tests/unit/docs/test_render_cast.py:1771 and
+        tests/unit/docs/test_render_cast.py:2009. The last four parse markup that
+        the renderer under test produced. The first is a helper that parses the
+        text its callers pass, which is renderer output or markup written as
+        literals in the same file. No outside input is parsed.
     # === trivy-repo misconfiguration: the gitlab-ci-local helper fixture ===
     - rule_id: "DS-0002"
       path: "tests/integration/docs/ci_runners/gitlab-helper/Dockerfile"
