@@ -240,6 +240,23 @@ if TYPE_CHECKING:
 #: named once so the vocab drift gate can tell the two apart.
 _TRIVY_IMAGE_SUBCOMMAND = "image"
 
+#: The characters trivy reads as the start of a selector in an ``--input`` value
+#: (``tryOCI`` in trivy's pkg/fanal/image/oci.go): the value is cut at its first
+#: ``@`` (a digest) or, when it holds none, at its first ``:`` (a tag), and only
+#: the part before the cut is opened as the layout directory.
+_LAYOUT_SELECTOR_CHARACTERS = ("@", ":")
+
+
+def _layout_input_value(layout: Path) -> str:
+    """The ``--input`` value for the OCI layout directory *layout*.
+
+    Its absolute path in posix form. The one place the value is made: the shape
+    check (``TrivyScanner._unsupported_image_shape_reason``) judges it and the
+    argv build (``TrivyScanner._execute_image_scan``) hands it over, so the check
+    reads exactly what trivy is given.
+    """
+    return Path(layout).absolute().as_posix()
+
 
 class TrivyScannerConfigOptions(ScannerOptionsBase):
     scanners: Annotated[
@@ -716,6 +733,49 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         )
         return final_args, results_file, subprocess_env
 
+    def _unsupported_image_shape_reason(self, image: ImageLocator) -> Optional[str]:
+        """Why this OCI layout cannot be handed to ``trivy image``, or None.
+
+        A layout reaches trivy as ``--input=<its absolute path>``
+        (``_layout_input_value``), and trivy reads that value as a path with an
+        optional selector: it cuts the value at its first ``@``, or at its first
+        ``:`` when there is no ``@``, and opens the part before the cut as the
+        layout. With no selector it reads the first manifest the layout's index
+        lists. So a layout is handed over only when
+
+        * the value holds neither character, which would otherwise open another
+          directory than the layout (a directory named like an e-mail address or
+          an image reference, a workspace named ``app@2``, a Windows drive
+          letter), and
+        * its index names one manifest (``payload_digest``, the reading the scan's
+          identity is keyed on), which is then the one trivy reads.
+
+        Anything else is a clean skip whose sentence says which, and trivy is not
+        started. A saved archive and a reference are not judged here.
+        """
+        if image.oci_layout is None:
+            return None
+        value = _layout_input_value(image.oci_layout)
+        if any(character in value for character in _LAYOUT_SELECTOR_CHARACTERS):
+            return (
+                f"container image {image.shown()} was not scanned: trivy reads an "
+                "'@' or ':' in an --input path as the start of a tag or digest "
+                "selector, and the path of this OCI layout holds one; submit the "
+                "layout from a path without either character to scan it"
+            )
+        from automated_security_helper.utils.image_digest_resolver import (
+            payload_digest,
+        )
+
+        digest, why = payload_digest(image)
+        if digest is None:
+            return (
+                f"container image {image.shown()} was not scanned: trivy reads the "
+                "first manifest an OCI layout's index lists, so a layout is scanned "
+                f"only when its index names one manifest; {why}"
+            )
+        return None
+
     def _execute_image_scan(
         self, image: ImageLocator
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
@@ -727,9 +787,12 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         the detected engine's store first, then ``remote``), and a direct
         payload is ``--input=<path>`` in the target slot (trivy reads a saved
         tar of either format and an OCI image-layout directory through the
-        same flag), and
-        none of the fs-shaped plumbing applies -- no skip-dirs budget (nothing
-        of the source tree is walked), while ASH's own trivy.yaml, module-dir,
+        same flag), and the fs-shaped skip plumbing does not apply -- no
+        ``--skip-dirs`` (nothing of a source tree is walked, and trivy applies
+        none to an image), the ignore paths are ``--skip-files`` globs held, with
+        the operator's own skip entries, to the skip-token budget (the operator's
+        first: ``TrivyScannerBase._image_skip_args``), while ASH's own
+        trivy.yaml, module-dir,
         ignorefile and secret-config neutralizations carry over, because they
         exist to keep repository-written files from silencing findings and an
         image scan still runs from a working directory that may hold them.
@@ -765,12 +828,15 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         # The ignore paths the tool can be told to leave unread. --skip-files
         # carries them all: measured on trivy 0.76.2, --skip-dirs removes
         # nothing from an image scan, while --skip-files globs do (a directory
-        # is its "/**" glob; utils/image_ignore_paths).
+        # is its "/**" glob; utils/image_ignore_paths). The operator's own
+        # entries are sized first and ASH's globs take what they leave of the
+        # skip-token budget (TrivyScannerBase._image_skip_args).
         operator_skips = self._operator_skip_plan(extra)
-        extra.extend(
+        glob_tokens = [
             f"--skip-files={skip_files_glob_value(glob)}"
             for glob in self._image_exclude_globs()
-        )
+        ]
+        extra.extend(self._image_skip_args(glob_tokens, operator_skips, image.shown()))
         # The operator's own skip lists, which ASH's --skip-files flag would
         # otherwise replace -- trivy reads a list flag from one source only --
         # exactly as the fs resolution re-adds them.
@@ -781,8 +847,10 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             # saved tar (the v0.76.2 container-image target docs' OCI Layout
             # section), so the layout is handed over as it is: nothing is
             # re-packed, and no copy of the image is written into the results
-            # directory.
-            target_token = f"--input={Path(image.oci_layout).absolute().as_posix()}"
+            # directory. The value is the one the shape check judged
+            # (_unsupported_image_shape_reason): the scan template reaches this
+            # point for a layout whose path trivy opens whole.
+            target_token = f"--input={_layout_input_value(image.oci_layout)}"
         elif image.oci_archive is not None:
             target_token = f"--input={Path(image.oci_archive).absolute().as_posix()}"
         else:
@@ -817,16 +885,19 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             final_args = self._resolve_arguments(
                 target=target_token, results_file=results_file
             )
+            target_index = len(final_args) - 1 - final_args[::-1].index(target_token)
+            final_args[target_index:target_index] = extra
+            if self._offline():
+                # A payload scan (--input) runs offline; with misconfig opted in,
+                # trivy's Terraform checks would still fetch module sources, so
+                # the offline resolution drops them here exactly as the fs one
+                # does (TrivyScannerBase._offline_misconfig_args). It runs under
+                # the image subcommand as well: it reads trivy's default list
+                # from `trivy image --help`, names that command in its warnings
+                # and puts its flag directly after `trivy image`.
+                final_args = self._offline_misconfig_args(final_args)
         finally:
             self.subcommands = original_subcommands
-        target_index = len(final_args) - 1 - final_args[::-1].index(target_token)
-        final_args[target_index:target_index] = extra
-        if self._offline():
-            # A payload scan (--input) runs offline; with misconfig opted in,
-            # trivy's Terraform checks would still fetch module sources, so
-            # the offline resolution drops them here exactly as the fs one
-            # does (TrivyScannerBase._offline_misconfig_args).
-            final_args = self._offline_misconfig_args(final_args)
         if image.oci_archive is None and image.oci_layout is None:
             # A reference is trivy's one positional, and it carries no scheme:
             # it goes LAST, after "--", so nothing it holds can be read as an

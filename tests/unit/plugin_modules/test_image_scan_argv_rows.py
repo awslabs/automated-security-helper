@@ -98,9 +98,19 @@ def _oci_archive(tmp_path) -> Path:
 
 
 def _layout(tmp_path) -> Path:
+    """An OCI layout whose index names one manifest, the shape trivy is handed."""
+    import json
+
     layout = tmp_path / "layout"
     layout.mkdir(exist_ok=True)
     (layout / "oci-layout").write_text('{"imageLayoutVersion": "1.0.0"}')
+    manifest = {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": f"sha256:{'1' * 64}",
+        "size": 7,
+    }
+    index = {"schemaVersion": 2, "manifests": [manifest]}
+    (layout / "index.json").write_text(json.dumps(index))
     return layout
 
 
@@ -659,6 +669,13 @@ class TestTrivyImageArgv:
         assert "--" not in argv
         assert not list(results_file.parent.glob("*.tar"))
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason=(
+            "a Windows layout path starts with a drive letter and a colon, which "
+            "trivy reads as a selector, so a layout there is a clean skip"
+        ),
+    )
     def test_a_layout_is_no_longer_a_clean_skip(self, tmp_path):
         scanner = self._scanner(tmp_path)
         assert (

@@ -1625,6 +1625,73 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
             )
         return []
 
+    def _image_skip_args(
+        self,
+        tokens: List[str],
+        operator_skips: _OperatorSkips,
+        subject: str,
+    ) -> List[str]:
+        """ASH's ``--skip-files`` tokens for an image scan, held to the skip budget.
+
+        ``tokens`` are the in-image exclude globs the ignore paths translate to
+        (``utils/image_ignore_paths``), one token each. They share
+        ``skip_args_budget`` with the operator's own skip entries, as ASH's tokens
+        do on a filesystem scan (``_ashs_skip_args``): the entries are sized first
+        (``_operator_skip_plan``, passed in as ``operator_skips``) and keep their
+        priority, because a glob has a fallback, every ignore path filters the
+        scan's report after the scan, and the operator's entries have none. The
+        globs take what the entries leave (``_OperatorSkips.reserved``), in order
+        up to the first that does not fit, and one warning counts the rest.
+
+        When the operator's list does not fit and ASH has no skip flag of its own
+        (``_OperatorSkips.defer_to_trivy``) no token is built: trivy reads the
+        operator's whole list from the variable or the config file, and one
+        warning names the cause, the operator's list. ``subject`` names the image
+        in the warnings, and the deferral is said once for each.
+        """
+        if not tokens:
+            return []
+        if operator_skips.defer_to_trivy:
+            refusal = f"operator-skip:deferred:{TargetType.IMAGE}:{subject}"
+            if refusal not in self._warned_inputs:
+                self._warned_inputs.add(refusal)
+                one = operator_skips.over_budget == 1
+                noun = "entry does" if one else "entries do"
+                where = ""
+                if operator_skips.first_dropped is not None:
+                    source, position = operator_skips.first_dropped
+                    where = f", from entry {position} of {source} on"
+                self._plugin_log(
+                    "The skip-dirs and skip-files lists the operator set are too long "
+                    f"to give trivy as arguments ({operator_skips.over_budget} {noun} "
+                    f"not fit{where}), so trivy reads the whole lists itself and ASH "
+                    "adds no --skip-dirs or --skip-files for the image scan of "
+                    f"{subject}. trivy reads the excluded in-image path(s), and ASH "
+                    "drops their findings after the scan.",
+                    level=logging.WARNING,
+                    target_type=TargetType.IMAGE,
+                )
+            return []
+        room = skip_args_budget(self._scan_environment()) - operator_skips.reserved
+        kept: List[str] = []
+        size = 0
+        for token in tokens:
+            size += _skip_token_size(token)
+            if size > room:
+                break
+            kept.append(token)
+        if len(kept) < len(tokens):
+            self._plugin_log(
+                f"{len(tokens) - len(kept)} of the {len(tokens)} in-image exclude "
+                f"glob(s) for {subject} are not given to trivy as --skip-files: with "
+                "the operator's own skip entries the arguments would exceed the size "
+                "the OS starts a program with. trivy reads those paths and ASH drops "
+                "their findings after the scan.",
+                level=logging.WARNING,
+                target_type=TargetType.IMAGE,
+            )
+        return kept
+
     def _output_dir_skip_args(
         self, target: Path | str, target_type: Optional[TargetType] = None
     ) -> List[str]:
