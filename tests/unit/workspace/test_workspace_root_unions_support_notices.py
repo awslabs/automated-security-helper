@@ -10,14 +10,18 @@ scanner that is skipped, a sandbox backend that falls back) is recorded only by 
 projects that reached the decision. A root that kept the first project's notices alone
 would drop the others'.
 
-The writer takes each project's ``metadata.support_notices`` in workspace-file order
-and records them united by id. A notice that two projects met is recorded once, and
-what it holds of what the projects read, and of the paths the register offered them, is
-what every one of them recorded: the facts they recorded alike, the ``found`` text when
-they recorded the same, and the paths every project was offered. That is the rule
-``ash merge`` needs, where the shards ran on different runners: one can have been a uv
-tool and another a Homebrew install, so the compatibility runtime was offered to one
-and not to the other, and the processor flags and level they read can differ. A
+The writer takes each project's ``metadata.support_notices`` and records them united by
+id, in workspace-file order. They come with the project: ``add`` takes them beside the
+outcome, so the writer pairs them with the project by its key, in whatever order the
+projects were added. A list in workspace-file order can be given to the writer itself
+instead, and it replaces what ``add`` was given. A notice that two projects met is
+recorded once, and what it holds of what the projects read, and of the paths the
+register offered them, is what every one of them recorded: the facts they recorded
+alike, the ``found`` text when they recorded the same, and the paths every project was
+offered. That is the rule ``ash merge`` needs, where the shards ran on different
+runners: one can have been a uv tool and another a Homebrew install, so the
+compatibility runtime was offered to one and not to the other, and the processor flags
+and level they read can differ. A
 workspace run scans all its projects in one interpreter on one machine, so those
 readings and that install are the same for every project of it, and for them the rule
 is applied defensively: the writer shares the merge's rule and keeps no second one.
@@ -41,8 +45,12 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.models.asharp_model import AshAggregatedResults
+from automated_security_helper.models.workspace import (
+    ProjectRunStatus,
+    WorkspaceProjectResult,
+)
 from automated_security_helper.workspace.aggregation import WorkspaceAggregator
-from automated_security_helper.workspace.plan import WorkspacePlan
+from automated_security_helper.workspace.plan import ProjectPlan, WorkspacePlan
 from tests.unit.models._support_notice_helpers import (
     AGREED_CPU_FACTS,
     COMPAT_RUNTIME,
@@ -79,6 +87,44 @@ def _written(tmp_path: Path, per_project, run: int = 1):
 
 def _ids(document: dict) -> list[str]:
     return [notice["id"] for notice in document["metadata"]["support_notices"]]
+
+
+def _a_workspace_of(tmp_path: Path, *keys: str) -> WorkspacePlan:
+    return WorkspacePlan(
+        workspace_file=(tmp_path / "platform.code-workspace").as_posix(),
+        workspace_root=tmp_path.as_posix(),
+        projects=[
+            ProjectPlan(
+                key=key,
+                relative_path=key,
+                path=(tmp_path / key).as_posix(),
+                label=key,
+                display_label=key,
+                severity_threshold="MEDIUM",
+            )
+            for key in keys
+        ],
+    )
+
+
+def _written_by_project(tmp_path: Path, plan: WorkspacePlan, added, run: int = 1):
+    """The unified file the writer makes for projects added in the order given, each
+    with its own notices (``added`` is ``(project key, notices)`` pairs), as parsed
+    JSON and as the results model reads it back. The writer is given no list."""
+    aggregator = WorkspaceAggregator(plan=plan, output_dir=tmp_path / f"out{run}")
+    for key, notices in added:
+        project = next(entry for entry in plan.projects if entry.key == key)
+        outcome = WorkspaceProjectResult(
+            project=key,
+            relative_path=key,
+            display_label=key,
+            status=ProjectRunStatus.COMPLETED,
+            output_path=f"projects/{key}",
+        )
+        aggregator.add(outcome, None, project, support_notices=notices)
+    path = aggregator.write(exit_code=0, wall_clock_seconds=1.0)
+    text = path.read_text(encoding="utf-8")
+    return json.loads(text), AshAggregatedResults.model_validate_json(text)
 
 
 class TestEveryProjectsNoticesAreRecorded:
@@ -195,6 +241,95 @@ class TestEveryProjectsNoticesAreRecorded:
         document, _ = _written(tmp_path, [None, [], [cpu_notice()], None])
 
         assert _ids(document) == [CPU_ID]
+
+
+class TestTheNoticesOfAProjectAreNamedByTheProject:
+    """The pairing of a project with its notices is made in one call, ``add``, and is
+    the project's key, so no second loop has to keep in step with the first and the
+    order the projects were added in does not matter."""
+
+    def test_the_notices_given_with_each_project_are_recorded_in_workspace_file_order(
+        self, tmp_path
+    ):
+        plan = _a_workspace_of(tmp_path, "api", "web")
+
+        # Added in the order the projects finished, which is not the file's order.
+        document, model = _written_by_project(
+            tmp_path,
+            plan,
+            [("web", [sandbox_notice(), polyfill_notice()]), ("api", [cpu_notice()])],
+        )
+
+        assert _ids(document) == [CPU_ID, SANDBOX_ID, POLYFILL_ID]
+        assert [notice.id for notice in model.metadata.support_notices] == [
+            CPU_ID,
+            SANDBOX_ID,
+            POLYFILL_ID,
+        ]
+
+    def test_projects_that_read_a_notice_differently_are_named_in_file_order(
+        self, tmp_path, capture
+    ):
+        near, far = cpu_notice_of_two_hosts()
+        plan = _a_workspace_of(tmp_path, "api", "web")
+
+        # Added in the order the projects finished, which is not the file's order.
+        _written_by_project(tmp_path, plan, [("web", [far]), ("api", [near])])
+
+        said = said_about(capture, CPU_ID)
+        assert len(said) == 1, said
+        # The projects are named by their keys, in workspace-file order, and not by
+        # their place in the list as a writer given no project would name them.
+        assert "api and web" in said[0], said
+        assert "project 1" not in said[0], said
+
+    def test_a_project_that_recorded_none_does_not_shift_the_names_of_the_others(
+        self, tmp_path, capture
+    ):
+        near, far = cpu_notice_of_two_hosts()
+        plan = _a_workspace_of(tmp_path, "api", "mid", "web")
+
+        _written_by_project(
+            tmp_path, plan, [("web", [far]), ("api", None), ("mid", [near])]
+        )
+
+        said = said_about(capture, CPU_ID)
+        assert len(said) == 1, said
+        assert "mid and web" in said[0], said
+
+    def test_a_project_left_out_of_the_run_leaves_no_gap_in_the_pairing(
+        self, tmp_path, capture
+    ):
+        near, far = cpu_notice_of_two_hosts()
+        plan = _a_workspace_of(tmp_path, "api", "mid", "web")
+
+        # ``mid`` was never added (nothing ran for it): the other two keep their own.
+        _written_by_project(tmp_path, plan, [("web", [far]), ("api", [near])])
+
+        said = said_about(capture, CPU_ID)
+        assert len(said) == 1, said
+        assert "api and web" in said[0], said
+
+    def test_a_list_given_to_write_takes_the_place_of_what_add_was_given(
+        self, tmp_path
+    ):
+        plan = _a_workspace_of(tmp_path, "api")
+        aggregator = WorkspaceAggregator(plan=plan, output_dir=tmp_path / "out")
+        outcome = WorkspaceProjectResult(
+            project="api",
+            relative_path="api",
+            display_label="api",
+            status=ProjectRunStatus.COMPLETED,
+            output_path="projects/api",
+        )
+        aggregator.add(outcome, None, plan.projects[0], support_notices=[cpu_notice()])
+
+        path = aggregator.write(
+            exit_code=0, wall_clock_seconds=1.0, support_notices=[[sandbox_notice()]]
+        )
+
+        document = json.loads(path.read_text(encoding="utf-8"))
+        assert _ids(document) == [SANDBOX_ID]
 
 
 class TestAWorkspaceOnASupportedConfigurationWritesNoKey:
