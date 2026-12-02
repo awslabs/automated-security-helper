@@ -2241,7 +2241,10 @@ _GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
 #: commits (``<base>...HEAD``) and reads no index, and the nesting lookups left
 #: GIT_INDEX_FILE out already; it is dropped here as defense in depth, so that no
 #: git this module starts reads an index exported for another purpose (a
-#: pre-commit hook's temporary index, a stale export, a path that is gone).
+#: pre-commit hook's temporary index, a stale export, a path that is gone). The
+#: staged list is the one read that is about an index (``git diff --cached`` lists
+#: what the index a commit is made from holds), so :func:`staged_index_environ`
+#: puts the variable back for that read alone.
 _GIT_STATE_ENV = (
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
@@ -2456,9 +2459,11 @@ def _layout_environ(cwd: "str | os.PathLike[str] | None") -> Dict[str, str]:
 
     A kept copy never carries GIT_INDEX_FILE: the diff compares two commits and
     reads no index, so the variable is left out as defense in depth, and no git
-    started here reads an index exported for another purpose (a pre-commit
-    hook's temporary index names the files being committed, not the tree). The
-    object-store overrides
+    started with this copy reads an index exported for another purpose (a
+    pre-commit hook's temporary index names the files being committed, not the
+    tree). The read that wants that index is the staged list, and it asks for it
+    by name: :func:`staged_index_environ` adds the variable to a copy of this one.
+    The object-store overrides
     (GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES) are kept with a kept
     layout: a pre-receive hook's quarantine puts the pushed objects in a directory
     only those two variables name, and dropping them there made the named
@@ -2495,6 +2500,47 @@ def _layout_environ(cwd: "str | os.PathLike[str] | None") -> Dict[str, str]:
     if git_dir and not work_tree and _core_worktree_names_a_tree(git_dir, started_in):
         return environ
     return _git_environ()
+
+
+def staged_index_environ(cwd: "str | os.PathLike[str] | None") -> Dict[str, str]:
+    """The environment of the staged read, ``git diff --cached`` started in *cwd*.
+
+    :func:`_layout_environ`'s copy with the index this process was started with
+    added: the staged list is the one git read in this module that is about an
+    index. git starts a commit hook with GIT_INDEX_FILE naming the index the commit
+    is made from. For a plain ``git commit`` that is the repository's own;
+    ``git commit -a`` and ``git commit <paths>`` build another one (``.git/index.lock``
+    for ``-a``) that holds what the commit will contain, and the repository's own
+    holds none of the work they add. With the variable left out the read would
+    list the repository's own index: a file the commit carries would be outside
+    the staged scope with no record, and with nothing staged beforehand the scope
+    would be empty, so ``--staged`` would find nothing to scan and exit clean.
+
+    The value is the one in this process's environment. An absolute value is kept
+    as it is. A relative one means "relative to the directory of the process that
+    exported it", and that is this process's own directory (git starts a hook at
+    the top of the work tree), so it is made absolute against it, the way
+    :func:`_layout_environ` reads a relative GIT_DIR: git is started in *cwd*,
+    which can be another directory, and the absolute value keeps the exporter's
+    meaning wherever git is started. A value exported empty names no file and is
+    read as unset, as the location variables are. With no value the copy is
+    :func:`_layout_environ`'s, unchanged.
+
+    The value is not checked. A path that names no file is an empty index to git,
+    so a stale export lists nothing; a file that is not an index makes the read
+    fail, which :func:`get_staged_files` reports as ``None``.
+
+    The mapping is new on every call. A caller that reads the content of the staged
+    names (``git cat-file``, ``git show :<path>``) starts git with this same
+    environment, so that the names and the bytes it reads come from one index.
+    """
+    environ = _layout_environ(cwd)
+    index = child_environ().get("GIT_INDEX_FILE")
+    if index:
+        environ["GIT_INDEX_FILE"] = (
+            index if os.path.isabs(index) else os.path.abspath(index)
+        )
+    return environ
 
 
 def _is_at_or_below(path: str, root: str) -> bool:
@@ -3287,6 +3333,13 @@ def get_staged_files(cwd: Optional[Path] = None) -> Optional[List[Path]]:
     ``--`` and the decoding are :func:`get_changed_files`'s, for the same
     reasons.
 
+    The index is the one the commit is made from. When GIT_INDEX_FILE is set in
+    this process's environment, as a commit hook's is (``git commit -a`` and
+    ``git commit <paths>`` name a temporary index that holds what the commit
+    will contain), the read runs with it, made absolute against this process's
+    working directory (:func:`staged_index_environ`). Without it the repository's
+    own index is read. No other git lookup in this module reads that variable.
+
     Args:
         cwd: Directory to run git from (must be inside the target repository).
             Defaults to the current working directory.
@@ -3321,7 +3374,9 @@ def get_staged_files(cwd: Optional[Path] = None) -> Optional[List[Path]]:
             stdin=subprocess.DEVNULL,
             timeout=30,
             cwd=cwd,
-            env=_layout_environ(cwd),
+            # The layout the diff and the root lookup use, and the index the
+            # commit is made from: this is the one read that is about an index.
+            env=staged_index_environ(cwd),
         )
     except FileNotFoundError as error:
         ASH_LOGGER.warning(_why_git_did_not_start(error, cwd), extra=NO_MARKUP)
