@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Building ASH's image with buildah, and handing it to podman to run.
 
 ``run_ash_container(build_engine=BuildEngine.BUILDAH)`` builds the image with

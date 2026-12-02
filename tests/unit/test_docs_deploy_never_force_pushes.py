@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A docs deploy never force-pushes gh-pages, and no tag push reaches a job that writes it.
 
 Why this file exists

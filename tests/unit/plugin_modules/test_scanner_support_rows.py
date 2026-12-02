@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What each scanner adds to the support register, and how the platform hook reads it.
 
 A scanner that cannot run on a platform used to say so by overriding

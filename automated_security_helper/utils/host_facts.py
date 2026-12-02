@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The facts about the host that support rows match on, read in one place.
 
 One reader answers each host question ASH has: the operating system and its release,

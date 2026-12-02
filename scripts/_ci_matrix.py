@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """One reader for the GitHub Actions matrices in .github/workflows.
 
 Tests and generators that read a workflow's matrix need the same answers: which legs a

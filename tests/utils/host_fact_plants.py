@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The planted inputs of the host-facts reader, written out once.
 
 ``utils/host_facts.py`` reads the machine it runs on through a ``Sources`` record of

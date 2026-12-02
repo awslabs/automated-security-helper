@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The data chooses how a support notice is laid out, at every level.
 
 A notice with ways out lists them under its sentence, each group under its heading, with

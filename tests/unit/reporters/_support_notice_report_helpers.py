@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Support notices and a clean scan, for the tests of the human-readable reports.
 
 Three notices stand for the three levels: the processor below polars' default runtime

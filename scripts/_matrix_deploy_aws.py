@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The AWS deploy-target matrices: what each target is, runs on and takes.
 
 ``deploy/`` ships five targets, each as a CDK stack with a committed CloudFormation

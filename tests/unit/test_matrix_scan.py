@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The scanner collector's install, image, libc, doctest, target-kind and offline cells.
 
 The scanners matrix says, for each scanner manifest, how its tool reaches a machine,

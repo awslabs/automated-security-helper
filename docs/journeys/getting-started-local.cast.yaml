@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Storyboard of the terminal recording that plays the "Run your first scan" tutorial.
 #
 # A scene that runs an `ash` command names the block of

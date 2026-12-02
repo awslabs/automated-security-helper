@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``metadata.support_notices`` is a declared field, left out of what a supported run writes.
 
 Why this exists

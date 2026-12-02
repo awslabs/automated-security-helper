@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The processor facts of the host reader, and the drift test against the locked runtime.
 
 ``cpu_level`` says how the host's x86-64 feature set compares with the two sets polars

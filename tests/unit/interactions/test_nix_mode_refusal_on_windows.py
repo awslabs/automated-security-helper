@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``ash scan --mode nix`` on Windows is refused with the support register's own row.
 
 Why this exists

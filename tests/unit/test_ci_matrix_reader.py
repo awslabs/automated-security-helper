@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The shared CI matrix reader (scripts/_ci_matrix.py) reads a workflow the way GitHub does.
 
 Four test modules used to expand a job's matrix each their own way. These tests hold the

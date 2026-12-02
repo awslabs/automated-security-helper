@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The admission and promotion gate for the ``alpha`` extra.
 
 Every scanner declared in ``plugin_manifests/alpha.py`` reaches its user's machine one

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The values and helpers the two build-engine test files share.
 
 ``test_build_engine_seam.py`` and ``test_buildah_engine.py`` write out the commands a

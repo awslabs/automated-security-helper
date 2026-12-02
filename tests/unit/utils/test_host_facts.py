@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The host-facts reader, each reader on planted inputs.
 
 ``utils/host_facts.py`` is the one place ASH reads the facts of the machine it runs

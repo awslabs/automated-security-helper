@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Check that ASH's requirements resolve from wheels on every platform it names.
 
 ASH installs from wheels: no step of its install builds a package from source on

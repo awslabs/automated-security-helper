@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The AWS deploy-target collector, scripts/_matrix_deploy_aws.py.
 
 A collector that accepted every template, every module and every cited sentence would

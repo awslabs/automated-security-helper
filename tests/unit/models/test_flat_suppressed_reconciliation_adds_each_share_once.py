@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The flatten takes each share of a scanner's suppressed findings once.
 
 A scanner can hold suppressed findings in two places: SARIF results the unified

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Bindings between the registers.
 
 Several registers describe one fact from different sides: a scanner's operational

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Core library of the terminal recording of the local tutorial.
 
 The recording is made in steps that share this module. A recorder runs the tutorial's

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The surfaces collector: MCP transports and tools, agent platforms, output formats and
 MCP deployments, each built from the code that defines it.
 

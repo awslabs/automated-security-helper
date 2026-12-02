@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The surfaces matrices: the MCP server's transports and tools, the agent platforms,
 the report formats and the ways to run the MCP server.
 

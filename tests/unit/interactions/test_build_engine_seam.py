@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Which program builds ASH's image, which runs the scan in it, and when each is found.
 
 Container mode asks a container tool for two jobs: building ASH's image, and running

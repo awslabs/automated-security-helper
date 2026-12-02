@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """One fixture per configuration: the rows it raises, and the ways out it is offered.
 
 Each case plants the facts of one environment (what a reader of the host would

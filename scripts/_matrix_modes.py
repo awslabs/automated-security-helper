@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The modes matrices: run modes, Nix systems, wrappers and shells, sandbox backends and
 pre-commit hooks.
 

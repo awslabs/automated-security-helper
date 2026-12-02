@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``ash merge`` records the support notices of every shard, by id, not shard 0's alone.
 
 Why this exists

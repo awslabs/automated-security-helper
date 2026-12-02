@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The CI deploy-pattern matrices: CI systems, reusable workflows and CI recipes.
 
 Three matrices built from the code and the docs the project already holds, so that a CI

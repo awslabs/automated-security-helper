@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The CI deploy-pattern collector: CI systems, reusable workflows and CI recipes.
 
 scripts/_matrix_deploy_ci.py builds three matrices from the code the project already

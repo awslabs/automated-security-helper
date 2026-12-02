@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The illustrative blocks only shrink: the seed, the two checks that hold it, its writer.
 
 WHY THIS EXISTS
