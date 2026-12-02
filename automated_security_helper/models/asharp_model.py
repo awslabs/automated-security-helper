@@ -1416,18 +1416,6 @@ class SupportNotice(StrippedRecordModel):
         return value
 
 
-def _left_out_entries_text(count: int, source: str | Path | None = None) -> str:
-    """The one line that says how many support-notice entries a read left out, and from
-    which file when the read knows it. It names no id and no value: they come from the
-    file. The path in it is raw, so the caller shows the line as one."""
-    noun = "entry" if count == 1 else "entries"
-    where = f" from '{source}'" if source is not None else ""
-    return (
-        f"Left out {count} support notice {noun} that this version of ASH cannot "
-        f"read{where}, and read the rest"
-    )
-
-
 def _joined(items: Sequence[str]) -> str:
     """``items`` as a phrase: one alone, two joined by "and", more as a list."""
     if len(items) <= 2:
@@ -2983,12 +2971,6 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     if dropped:
         ASH_LOGGER.warning(
             shown_on_one_line(f"Dropped {_joined(dropped)} from '{source}'")
-        )
-    left_out = context[_LEFT_OUT_SUPPORT_NOTICE_ENTRIES]
-    if left_out:
-        ASH_LOGGER.warning(
-            shown_on_one_line(_left_out_entries_text(left_out, source)),
-            extra=NO_MARKUP,
         )
 
 
