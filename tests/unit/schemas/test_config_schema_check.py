@@ -106,6 +106,7 @@ BROKEN: dict[str, tuple[str, frozenset[str]]] = {
     "AttrErrorNestedConfig": ("P3", frozenset({"/$defs/AttrErrorNested"})),
     "KeyErrorExtrasConfig": ("P3", frozenset({"/$defs/KeyErrorExtras"})),
     "UnionConfig": ("P3", frozenset({"/$defs/IgnoreArm"})),
+    "RenamedOpenUnionConfig": ("P3", frozenset({"/$defs/RenamedOpenArm"})),
     "AnyFieldConfig": ("P4", frozenset({_key("AnyFieldOptions", "anything")})),
     "UntypedDictConfig": ("P4", frozenset({_key("UntypedDictOptions", "bag")})),
     "UntypedListConfig": (
@@ -127,6 +128,7 @@ BROKEN: dict[str, tuple[str, frozenset[str]]] = {
     "RequiredNestedConfig": ("P6", frozenset({"/$defs/NeedsKey"})),
     "BadDefaultConfig": ("P6", frozenset({_key("BadDefaultOptions", "limit")})),
     "BadOwnDefaultConfig": ("P6", frozenset({"/properties/limit"})),
+    "ChangedDefaultConfig": ("P6", frozenset({""})),
     "UnboundedConfig": (
         "P7",
         frozenset(
@@ -161,6 +163,9 @@ PROPER = (
     "ReservedNamesConfig",
     "AliasChoicesConfig",
     "TaggedUnionConfig",
+    "RenamedUnionConfig",
+    "FreshIdConfig",
+    "FreshPrivateConfig",
 )
 
 #: Sections whose scanner classes are there for the checks of P1 alone.
@@ -860,6 +865,18 @@ class TestClosed:
     def test_a_tagged_union_of_closed_arms_is_clean(self, models: ModuleType) -> None:
         assert check_closed(models.TaggedUnionConfig) == []
 
+    def test_an_arm_that_sets_its_own_schema_title_is_found_by_its_definition(
+        self, models: ModuleType
+    ) -> None:
+        assert check_closed(models.RenamedUnionConfig) == []
+
+    def test_a_titled_arm_is_judged_on_its_own_model(self, models: ModuleType) -> None:
+        rows = {
+            row.path: row.text for row in check_closed(models.RenamedOpenUnionConfig)
+        }
+        assert list(rows) == ["/$defs/RenamedOpenArm"]
+        assert "drops it silently" in rows["/$defs/RenamedOpenArm"]
+
     def test_an_arm_with_no_model_is_reported_as_one_that_cannot_be_probed(
         self, models: ModuleType
     ) -> None:
@@ -1002,6 +1019,23 @@ class TestDefaulted:
         (row,) = check_defaulted(models.BadOwnDefaultConfig)
         assert row.path == "/properties/limit"
         assert "does not validate against its own field" in row.text
+
+    def test_an_options_field_built_by_a_factory_does_not_change_the_defaults(
+        self, models: ModuleType
+    ) -> None:
+        assert check_defaulted(models.FreshIdConfig) == []
+
+    def test_a_private_attribute_new_for_each_instance_does_not_change_the_defaults(
+        self, models: ModuleType
+    ) -> None:
+        assert check_defaulted(models.FreshPrivateConfig) == []
+
+    def test_a_default_that_validation_writes_another_way_changes_the_defaults(
+        self, models: ModuleType
+    ) -> None:
+        (row,) = check_defaulted(models.ChangedDefaultConfig)
+        assert row.path == ""
+        assert "the defaults change when dumped and validated again" in row.text
 
     def test_the_proper_section_and_its_typed_extras_round_trip(
         self, models: ModuleType
@@ -2117,6 +2151,24 @@ class TestCheckPackage:
         assert (row.rule, row.path) == ("P1", "")
         assert str(package.resolve()) in row.text
         assert str(elsewhere) in row.text
+
+    def test_a_package_loaded_through_another_init_file_is_still_checked(
+        self,
+        models: ModuleType,
+        planted: Callable[[str, str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        name = "ash_check_fixture_compiled"
+        package = planted(name, PLUGIN_PACKAGE.format(description=DESCRIBED))
+        loaded = ModuleType(name)
+        loaded.__file__ = str(package / "__init__.abi3.so")
+        loaded.ASH_SCANNERS = [models.ProperScanner]
+        monkeypatch.setitem(sys.modules, name, loaded)
+        findings = check_package(package)
+        assert not any(
+            "already loaded" in row.text for rows in findings.values() for row in rows
+        )
+        assert findings == {models.SECTION_NAME: []}
 
 
 class TestPathInAChildProcess:

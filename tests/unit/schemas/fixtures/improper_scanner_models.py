@@ -16,11 +16,20 @@ config schema, as plain namespaces and dicts.
 """
 
 import hashlib
+import uuid
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    model_validator,
+)
 
 from automated_security_helper.base.options import ScannerOptionsBase
 from automated_security_helper.base.scanner_plugin import (
@@ -389,6 +398,47 @@ class TaggedUnionConfig(_Section):
     )
 
 
+class RenamedArm(BaseModel):
+    """An arm that sets its own schema title: the title is not its class name."""
+
+    model_config = ConfigDict(extra="forbid", title="Renamed arm")
+
+    c: Annotated[str, Field(description="A declared key of the arm.")] = "x"
+
+
+class RenamedUnionOptions(ScannerOptionsBase):
+    either: Annotated[
+        ForbidArm | RenamedArm, Field(description="One of two closed models.")
+    ] = ForbidArm()
+
+
+class RenamedUnionConfig(_Section):
+    options: Annotated[RenamedUnionOptions, Field(description=OPTIONS_TEXT)] = (
+        RenamedUnionOptions()
+    )
+
+
+class RenamedOpenArm(BaseModel):
+    """A titled arm that drops the keys it does not declare, without a word."""
+
+    model_config = ConfigDict(title="Renamed open arm")
+
+    d: Annotated[str, Field(description="A declared key of the arm.")] = "y"
+
+
+class RenamedOpenUnionOptions(ScannerOptionsBase):
+    either: Annotated[
+        ForbidArm | RenamedOpenArm,
+        Field(description="One of two models, the second of them open."),
+    ] = ForbidArm()
+
+
+class RenamedOpenUnionConfig(_Section):
+    options: Annotated[RenamedOpenUnionOptions, Field(description=OPTIONS_TEXT)] = (
+        RenamedOpenUnionOptions()
+    )
+
+
 # ---------------------------------------------------------------------------
 # P4: a value has no type.
 # ---------------------------------------------------------------------------
@@ -502,6 +552,47 @@ class BadOwnDefaultConfig(_Section):
     limit: Annotated[
         int, Field(ge=1, description="A value whose default is below its minimum.")
     ] = 0
+
+
+class FreshIdOptions(ScannerOptionsBase):
+    """Options with a field whose default is a new value for each instance."""
+
+    token: Annotated[
+        str,
+        Field(
+            default_factory=lambda: uuid.uuid4().hex,
+            description="An identifier that is new for each instance.",
+        ),
+    ]
+
+
+class FreshIdConfig(_Section):
+    """Its options field is built by a factory, so each instance has options of
+    its own, and the identifier in them differs from one instance to the next."""
+
+    options: Annotated[
+        FreshIdOptions,
+        Field(default_factory=FreshIdOptions, description=OPTIONS_TEXT),
+    ]
+
+
+class FreshPrivateConfig(_Section):
+    """A private attribute whose default is a new value for each instance."""
+
+    options: Annotated[ProperOptions, Field(description=OPTIONS_TEXT)] = ProperOptions()
+    _instance_id: str = PrivateAttr(default_factory=lambda: uuid.uuid4().hex)
+
+
+class ChangedDefaultConfig(_Section):
+    """A default that validation writes another way: the section read back from
+    its own dump is not the section that was dumped."""
+
+    options: Annotated[ProperOptions, Field(description=OPTIONS_TEXT)] = ProperOptions()
+    label: Annotated[
+        str,
+        AfterValidator(str.lower),
+        Field(description="A value that validation writes in lower case."),
+    ] = "Label"
 
 
 # ---------------------------------------------------------------------------
