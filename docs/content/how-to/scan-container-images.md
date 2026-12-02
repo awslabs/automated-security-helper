@@ -133,10 +133,14 @@ At scan start ASH detects what can prepare the image, in this order: the docker 
 declared daemons -- else the platform's default socket), then podman (`CONTAINER_HOST`,
 then its sockets), then none. Docker *contexts* are not read: a daemon reachable only
 through one (Colima, OrbStack, Docker Desktop without the default socket) counts once
-`DOCKER_HOST` names it. With a daemon present, one pull serves every scanner -- the
-engine's content store is the dedup; ASH passes
-`trivy image --image-src=<engine>,remote`, so an image the daemon does not hold still scans from
-the registry. For a daemon that is only *declared* (no local socket), grype and syft
+`DOCKER_HOST` names it. With a daemon present, trivy is given
+`trivy image --image-src=<engine>,remote`: it reads the image from the daemon's store
+when the daemon holds it and from the registry, through its own client, when the
+daemon does not, because trivy's daemon source only inspects what the daemon already
+holds and never pulls. With a daemon that has a local socket, grype and syft are given
+`docker:<reference>` or `podman:<reference>`, which names the daemon as their one
+source, so a daemon that does not hold the image pulls it for them. For a daemon that
+is only *declared* (no local socket), grype and syft
 get the reference without a scheme and with its sources named
 (`--from <engine> --from registry`): their client honors the declaration, the registry
 is still reached when the declaration is stale, and no local file or directory that
