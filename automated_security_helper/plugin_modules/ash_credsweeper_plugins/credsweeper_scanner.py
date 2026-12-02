@@ -194,6 +194,12 @@ _WINDOWS_BECAUSE = (
 #: it. ``options.tool_version`` overrides it.
 CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT = ">=1.19.6,<2.0.0"
 
+#: The release inside that range this module was read from (tag ``v1.19.7``; see
+#: "Links leaving the tree" in the module docstring). While the PyPI pin is a range,
+#: the alpha doctest install plan installs this release
+#: (``.github/scripts/alpha-doctest-installs.py``, ``INTERIM_PINS``).
+RECOMMENDED_VERSION = "1.19.7"
+
 #: The text written in place of a credential in a result's snippet.
 REDACTED = "REDACTED"
 
@@ -1155,6 +1161,7 @@ __all__ = [
     "CredSweeperScanner",
     "CredSweeperScannerConfig",
     "CredSweeperScannerConfigOptions",
+    "RECOMMENDED_VERSION",
     "REDACTED",
     "convert_credsweeper_report",
     "rate_confidence",

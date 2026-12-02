@@ -57,9 +57,17 @@ PLUGINS = "automated_security_helper.plugin_modules"
 
 MAIN_SCANNERS = (
     "betterleaks",
+    "credsweeper",
+    "dependency-check",
     "ferret-scan",
+    "ggshield",
+    "gosec",
     "guarddog",
     "hadolint",
+    "kics",
+    "kingfisher",
+    "polaris",
+    "secretlint",
     "snyk-code",
     "trivy-repo",
 )
@@ -181,7 +189,9 @@ def test_the_plan_on_main_gives_one_row_per_alpha_manifest(script):
     assert {row.status for row in rows} == {"install", "exempt"}
 
 
-def test_the_plan_on_main_installs_five_scanners_and_exempts_snyk_code(script):
+def test_the_plan_on_main_installs_twelve_scanners_and_exempts_kics_and_snyk_code(
+    script,
+):
     rows = script.plan()
     pins = tool_versions()
 
@@ -196,11 +206,27 @@ def test_the_plan_on_main_installs_five_scanners_and_exempts_snyk_code(script):
             "release_pin",
             "install",
         ),
+        "credsweeper": ("uv_python", "uv_tool", "1.19.7", "interim", "install"),
+        "dependency-check": (
+            "user_installed_cli",
+            "declared_commands",
+            "13.0.0",
+            "module_constant",
+            "install",
+        ),
         "ferret-scan": (
             "pypi_package",
             "ash_environment",
             "2.5.3",
             "interim",
+            "install",
+        ),
+        "ggshield": ("uv_python", "uv_tool", "1.56.1", "pypi_pin", "install"),
+        "gosec": (
+            "pinned_binary",
+            "release_asset",
+            pins["gosec"],
+            "release_pin",
             "install",
         ),
         "guarddog": ("uv_python", "uv_tool", "3.2.0", "pypi_pin", "install"),
@@ -209,6 +235,28 @@ def test_the_plan_on_main_installs_five_scanners_and_exempts_snyk_code(script):
             "release_asset",
             pins["hadolint"],
             "release_pin",
+            "install",
+        ),
+        "kics": ("user_installed_cli", "none", "", "", "exempt"),
+        "kingfisher": (
+            "pinned_binary",
+            "release_asset",
+            pins["kingfisher"],
+            "release_pin",
+            "install",
+        ),
+        "polaris": (
+            "user_installed_cli",
+            "declared_commands",
+            "10.2.6",
+            "module_constant",
+            "install",
+        ),
+        "secretlint": (
+            "user_installed_cli",
+            "declared_commands",
+            "14.0.1",
+            "module_constant",
             "install",
         ),
         "snyk-code": ("user_installed_cli", "none", "", "", "exempt"),
@@ -220,6 +268,7 @@ def test_the_plan_on_main_installs_five_scanners_and_exempts_snyk_code(script):
             "install",
         ),
     }
+    assert _row(rows, "kics").reason == script.EXEMPT["kics"]
     assert _row(rows, "snyk-code").reason == script.EXEMPT["snyk-code"]
 
 
@@ -229,9 +278,9 @@ def test_hadolint_resolves_to_its_register_pin(script):
 
 
 def test_the_tables_on_main_hold_what_the_plan_needs_and_nothing_else(script):
-    assert set(script.EXEMPT) == {"snyk-code"}
+    assert set(script.EXEMPT) == {"kics", "snyk-code"}
     assert script.HELD == {}
-    assert set(script.INTERIM_PINS) == {"ferret-scan"}
+    assert set(script.INTERIM_PINS) == {"credsweeper", "ferret-scan"}
     assert all(reason.strip() for reason in script.EXEMPT.values())
 
 
@@ -266,7 +315,20 @@ def _expected_args():
     return [
         *[
             part
-            for package in ("betterleaks", "ferret", "guarddog", "hadolint", "trivy")
+            for package in (
+                "betterleaks",
+                "credsweeper",
+                "dependency_check",
+                "ferret",
+                "ggshield",
+                "gosec",
+                "guarddog",
+                "hadolint",
+                "kingfisher",
+                "polaris",
+                "secretlint",
+                "trivy",
+            )
             for part in (
                 "--config-overrides",
                 f"ash_plugin_modules+=[{module(package)}]",
@@ -275,15 +337,33 @@ def _expected_args():
         "--tool",
         "betterleaks",
         "--tool",
+        "credsweeper",
+        "--tool",
+        "dependency-check",
+        "--tool",
         "ferret-scan",
+        "--tool",
+        "ggshield",
+        "--tool",
+        "gosec",
         "--tool",
         "guarddog",
         "--tool",
         "hadolint",
         "--tool",
+        "kingfisher",
+        "--tool",
+        "polaris",
+        "--tool",
+        "secretlint",
+        "--tool",
         "trivy-repo",
         "--config-overrides",
+        "scanners.credsweeper.options.tool_version===1.19.7",
+        "--config-overrides",
         "scanners.ferret-scan.options.tool_version===2.5.3",
+        "--config-overrides",
+        "scanners.ggshield.options.tool_version===1.56.1",
         "--config-overrides",
         "scanners.guarddog.options.tool_version===3.2.0",
     ]
@@ -301,6 +381,7 @@ def test_every_tool_the_arguments_name_is_an_opt_in_scanner(script):
 
     assert tools
     assert set(tools) <= set(opt_in_scanner_modules())
+    assert "kics" not in tools
     assert "snyk-code" not in tools
 
 
@@ -335,7 +416,9 @@ def test_a_python_tool_is_pinned_by_a_version_override_and_a_binary_is_not(scrip
     overrides = [a for a in args if ".options.tool_version===" in a]
 
     assert overrides == [
+        "scanners.credsweeper.options.tool_version===1.19.7",
         "scanners.ferret-scan.options.tool_version===2.5.3",
+        "scanners.ggshield.options.tool_version===1.56.1",
         "scanners.guarddog.options.tool_version===3.2.0",
     ]
 
@@ -375,7 +458,7 @@ def test_an_alpha_cli_that_declares_install_commands_and_a_pin_constant_installs
     _module(monkeypatch, "planted_installer", VERSION="v0.23.0")
     planted = dataclasses.replace(
         _cli(regs, "planted-cli", declared=("linux/amd64", "linux/arm64")),
-        module_pins={"planted-cli": "planted_installer:VERSION"},
+        module_pins={**regs.module_pins, "planted-cli": "planted_installer:VERSION"},
     )
 
     row = _row(script.plan(planted), "planted-cli")
@@ -410,7 +493,7 @@ def test_an_alpha_cli_that_declares_nothing_for_linux_amd64_is_refused_by_platfo
     _module(monkeypatch, "planted_installer", VERSION="1.0.0")
     planted = dataclasses.replace(
         _cli(regs, "planted-cli", declared=("darwin/arm64",)),
-        module_pins={"planted-cli": "planted_installer:VERSION"},
+        module_pins={**regs.module_pins, "planted-cli": "planted_installer:VERSION"},
     )
 
     with pytest.raises(script.PlanError, match=r"planted-cli.*linux/amd64"):
@@ -637,7 +720,8 @@ def test_a_held_scanner_the_plan_could_not_install_anyway_belongs_in_the_exempti
 def test_an_error_exits_2_names_the_script_and_prints_nothing_on_stdout(
     script, capsys, monkeypatch
 ):
-    monkeypatch.setattr(script, "EXEMPT", {})
+    kept = {name: why for name, why in script.EXEMPT.items() if name != "snyk-code"}
+    monkeypatch.setattr(script, "EXEMPT", kept)
 
     code = script.main(["plan"])
 
@@ -700,7 +784,7 @@ def test_args_prints_one_token_per_line(script, capsys):
 
 
 def test_a_plan_that_installs_nothing_is_an_error_for_args(script, capsys, monkeypatch):
-    held_all = {name: "held" for name in MAIN_SCANNERS if name != "snyk-code"}
+    held_all = {name: "held" for name in MAIN_SCANNERS if name not in script.EXEMPT}
     monkeypatch.setattr(script, "HELD", held_all)
 
     code = script.main(["args"])
@@ -804,13 +888,19 @@ def _probes(
     script,
     *,
     versions=None,
-    uv="guarddog v3.2.0\n- guarddog\n",
+    uv=(
+        "credsweeper v1.19.7\n- credsweeper\n"
+        "ggshield v1.56.1\n- ggshield\n"
+        "guarddog v3.2.0\n- guarddog\n"
+    ),
     distributions=None,
     windows=False,
 ):
     versions = {
         "betterleaks": "betterleaks version 1.10.1",
+        "gosec": "Version: 2.30.0",
         "hadolint": "Haskell Dockerfile Linter 2.15.1",
+        "kingfisher": "kingfisher 2.19.1",
         "trivy": "Version: 0.76.2",
         **(versions or {}),
     }
@@ -823,7 +913,21 @@ def _probes(
     )
 
 
-_ALL_TOOLS = ("betterleaks", "ferret-scan", "guarddog", "hadolint", "trivy")
+_ALL_TOOLS = (
+    "betterleaks",
+    "credsweeper",
+    "ferret-scan",
+    "ggshield",
+    "gosec",
+    "guarddog",
+    "hadolint",
+    "java",
+    "kingfisher",
+    "node",
+    "polaris",
+    "secretlint",
+    "trivy",
+)
 
 
 def test_verify_accepts_what_the_plan_says_is_installed(script, tmp_path, windows):
@@ -976,7 +1080,7 @@ def test_verify_prints_what_it_found_and_exits_0_when_everything_resolves(
 
     out = capsys.readouterr().out
     assert code == 0
-    assert out.count("verified ") == 5
+    assert out.count("verified ") == 12
     assert "snyk-code" not in out
 
 
