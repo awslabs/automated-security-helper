@@ -1,12 +1,23 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, List, Literal, Optional, Set
-from pydantic import Field
+from typing import (
+    Annotated,
+    Any,
+    ClassVar,
+    ContextManager,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Set,
+)
+from pydantic import Field, PrivateAttr
 
 from automated_security_helper.base.options import ScannerOptionsBase
 from automated_security_helper.base import scanner_operational_facets as opsf
@@ -54,6 +65,11 @@ from automated_security_helper.config.confinement_remedy import (
 )
 from automated_security_helper.utils.sarif_utils import attach_scanner_details
 from automated_security_helper.utils.process_env import snapshot_environ
+from automated_security_helper.utils.credential_free_env import (
+    credential_free_environment,
+    module_fetch_settings,
+)
+from automated_security_helper.utils.sandbox.scope import sets_environment
 
 
 #: The option that turns trivy's Terraform module fetch on. It is used only when
@@ -73,6 +89,23 @@ _TERRAFORM_CHECKS_LEFT_OUT = TerraformChecksOff(
     kept_level=logging.INFO,
     alone=f"and those run only when the operator turns {_FETCH_TERRAFORM_MODULES} on.",
 )
+
+#: trivy's flag that marks every result found in a module whose source is not local
+#: as ignored. trivy's report keeps failures only, so such a result reaches neither
+#: the SARIF nor the JSON report. It does not stop the download.
+_EXCLUDE_DOWNLOADED_MODULES = "--tf-exclude-downloaded-modules"
+
+
+def _excluding_downloaded_modules(args: List[str]) -> List[str]:
+    """``args`` with ``--tf-exclude-downloaded-modules`` exactly once.
+
+    Put right after the command and its subcommand, where trivy takes flags and
+    where ``_misconfig_report_command`` copies them from into the second run. A
+    spelling the arguments already carry, with a value or without, is replaced.
+    """
+    kept = [arg for arg in args if arg.partition("=")[0] != _EXCLUDE_DOWNLOADED_MODULES]
+    kept.insert(2, _EXCLUDE_DOWNLOADED_MODULES)
+    return kept
 
 
 class TrivyRepoScannerConfigOptions(ScannerOptionsBase):
@@ -94,10 +127,9 @@ class TrivyRepoScannerConfigOptions(ScannerOptionsBase):
                 "Run trivy's Terraform misconfiguration checks in an online scan. "
                 "They download the source of every module block a .tf file names, "
                 "from the address the scanned repository chose: a module from "
-                "registry.terraform.io, a git:: source cloned by the host's git with "
-                "the operator's git configuration and credentials, or an https:// "
-                "archive. trivy has no setting that stops those downloads, so while "
-                "this is off ASH passes trivy --misconfig-scanners "
+                "registry.terraform.io, a git:: source cloned by the host's git, or an "
+                "https:// archive. trivy has no setting that stops those downloads, "
+                "so while this is off ASH passes trivy --misconfig-scanners "
                 "without terraform: trivy's other misconfiguration checks run and its "
                 f"Terraform checks do not ({CHECKOV_COVERS_TERRAFORM}). When that "
                 "list cannot be read from trivy repository --help, the "
@@ -106,6 +138,18 @@ class TrivyRepoScannerConfigOptions(ScannerOptionsBase):
                 "(ASH-TRIVY-MISCONFIG-NOT-RUN) on each report, so the run exits 1 "
                 "as incomplete. "
                 "Offline the Terraform checks never run, whatever this says. "
+                "With this on, trivy starts with a minimal environment: ASH's "
+                "PATH, locale, temporary directories, CA bundles and proxy "
+                "settings (a proxy URL with a password in it is left out), the "
+                "operator's TRIVY_ settings and a new, empty home directory. git "
+                "reads no system or global configuration, runs no credential "
+                "helper or askpass program, does not prompt, and starts ssh with "
+                "no agent, key or configuration; the AWS SDK does not ask the "
+                "instance metadata service for credentials. A module that needs "
+                "credentials is not fetched: trivy logs that it failed to load "
+                "and goes on without it. trivy runs with "
+                "--tf-exclude-downloaded-modules, so misconfigurations found "
+                "inside downloaded modules are not reported. "
                 f"{SET_BY_THE_OPERATOR} Set by such a config, it is ignored with a "
                 "warning."
             )
@@ -237,6 +281,12 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
     # passes --exit-code=0, which outranks TRIVY_EXIT_CODE and a trivy.yaml, so a
     # nonzero exit only ever means trivy failed.
     success_exit_codes: ClassVar[Set[int]] = {0}
+
+    #: Whether the scan now running leaves trivy's Terraform checks on, so that its
+    #: trivy children download module sources: online, with the operator's fetch
+    #: granted. ``scan()`` sets it for each target before it starts a child, and the
+    #: second, JSON run reads it (``_misconfig_report_environment``).
+    _fetching_modules: bool = PrivateAttr(default=False)
 
     #: The facets register row (base/scanner_facets.py). Declaration only.
     #: trivy-repo shares trivy's SARIF reading through TrivyScannerBase but
@@ -482,6 +532,50 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
             f"source. {KEEP_A_SETTING}",
         )
 
+    def _module_fetch_environment(self) -> Dict[str, str]:
+        """The environment of a trivy child that downloads module sources.
+
+        ASH's own, with ``extra_env`` over it as every scan's has, reduced to the
+        allowlist of ``credential_free_environment``, with a home directory that is
+        new and empty for this child and outside the scanned tree
+        (``empty_tool_directory``), and git's and the cloud SDKs' settings for an
+        unattended download. A sandboxed child gets the settings through
+        ``_module_fetch_sandbox``: its policy chooses the rest.
+        """
+        home = empty_tool_directory("trivy-home", context=self.context)
+        return credential_free_environment(
+            {**snapshot_environ(), **self.extra_env}, home
+        )
+
+    def _misconfig_report_environment(self) -> Optional[Dict[str, str]]:
+        """The second run's environment: the scan's, when the scan downloads modules.
+
+        The second, JSON run repeats the scan's Terraform checks, so it downloads
+        the same module sources and starts as the scan did.
+        """
+        if self._fetching_modules:
+            return self._module_fetch_environment()
+        return super()._misconfig_report_environment()
+
+    def _module_fetch_sandbox(self) -> ContextManager[None]:
+        """What a sandboxed child of a scan that downloads modules is also given.
+
+        git's and the cloud SDKs' settings for an unattended download, written
+        after the sandbox policy's allowlist, which keeps no ``GIT_`` or ``AWS_``
+        variable (``scope.sets_environment``). Nothing for a scan that leaves the
+        Terraform checks out, or one that is not sandboxed.
+        """
+        if self._fetching_modules:
+            return sets_environment(module_fetch_settings())
+        return contextlib.nullcontext()
+
+    def _attach_misconfig_resources(
+        self, sarif_report: SarifReport, final_args: List[str]
+    ) -> SarifReport:
+        """The base's second run, in the sandbox settings of the scan's own run."""
+        with self._module_fetch_sandbox():
+            return super()._attach_misconfig_resources(sarif_report, final_args)
+
     def _pinned_config_args(self) -> List[str]:
         """``--config`` and ``--module-dir``, so trivy loads neither from where it runs.
 
@@ -690,6 +784,7 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
             # The operator's choice is read first, so that a value set by a config
             # in the scanned tree is refused with its own warning offline as well.
             fetch_allowed = self._terraform_module_fetch_allowed()
+            self._fetching_modules = False
             if self._offline():
                 final_args, misconfig_left_out = self._offline_misconfig_args(
                     final_args
@@ -698,9 +793,19 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                 final_args, misconfig_left_out = self._without_terraform_checks(
                     final_args, _TERRAFORM_CHECKS_LEFT_OUT
                 )
-            subprocess_env = (
-                {**snapshot_environ(), **self.extra_env} if self.extra_env else None
-            )
+            else:
+                # trivy's Terraform checks run online and download the module
+                # sources the scanned files name. Its children start with no
+                # credentials of the operator's (_module_fetch_environment), and
+                # report nothing found inside a downloaded module.
+                self._fetching_modules = True
+                final_args = _excluding_downloaded_modules(final_args)
+            if self._fetching_modules:
+                subprocess_env = self._module_fetch_environment()
+            else:
+                subprocess_env = (
+                    {**snapshot_environ(), **self.extra_env} if self.extra_env else None
+                )
             # The database update, its skip flags and --cache-backend=memory are
             # added by TrivyScannerBase._run_subprocess, for trivy and trivy-repo
             # alike (utils/content_db_refresh.py), IN PLACE on final_args: the
@@ -729,12 +834,13 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                 )
 
             effective_timeout = self._effective_scan_timeout()
-            response = self._run_subprocess(
-                command=final_args,
-                results_dir=target_results_dir,
-                env=subprocess_env,
-                timeout=effective_timeout,
-            )
+            with self._module_fetch_sandbox():
+                response = self._run_subprocess(
+                    command=final_args,
+                    results_dir=target_results_dir,
+                    env=subprocess_env,
+                    timeout=effective_timeout,
+                )
             # The run is over: its end time is recorded here, before the invocation
             # below reads it, so the first target's record carries this run's end
             # rather than None and the second's rather than the first's.

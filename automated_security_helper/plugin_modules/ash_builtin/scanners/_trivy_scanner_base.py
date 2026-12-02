@@ -2959,6 +2959,16 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
             level=logging.WARNING,
         )
 
+    def _misconfig_report_environment(self) -> Optional[Dict[str, str]]:
+        """The environment the second, JSON run is started with.
+
+        None leaves the spawn layer to hand the child ASH's own environment; with
+        ``extra_env`` it is ASH's environment with those entries over it. A scanner
+        whose scan runs with another environment answers with that one, so the second
+        run starts as the first did (trivy-repo's module fetch does).
+        """
+        return {**snapshot_environ(), **self.extra_env} if self.extra_env else None
+
     def _attach_misconfig_resources(
         self, sarif_report: SarifReport, final_args: List[str]
     ) -> SarifReport:
@@ -3022,7 +3032,7 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         if command is None:
             return sarif_report
         json_file.unlink(missing_ok=True)
-        env = {**snapshot_environ(), **self.extra_env} if self.extra_env else None
+        env = self._misconfig_report_environment()
         try:
             # ScannerPluginBase's own run, not this class's override: the flags
             # the override adds are in the command already.
