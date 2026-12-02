@@ -482,9 +482,10 @@ its level to `null` and declares no `issue_severity` above `INFO`: such a record
 no finding, yet its `severity` reads `MEDIUM`. One whose result states the level `note`,
 `warning` or `error` reports a problem too, and counts as a finding, even when its
 `severity` is `INFO`.
-A record has no field for the level or for whether it states a finding, so `result_kind`
-and `severity` alone cannot tell such a finding from a record that states none; its
-`raw_data` holds the result as SARIF JSON, and the `level` in it can. A finding's `id` is
+A record's `is_finding` is `true` for a record that counts as a finding and `false` for
+one that states no finding, which `result_kind` and `severity` alone cannot tell apart. A
+report from an earlier version has none; its `raw_data` holds the result as SARIF JSON,
+and the `level` and `issue_severity` in it can. A finding's `id` is
 `<scanner>-<rule>-<12 hex digits>`, such as `bandit-B602-426afbe0ae52`, and no two
 findings in a scan share one. The digits are a hash of what identifies the finding: the
 SARIF fingerprints its scanner gives, when they tell findings apart, or else its file

@@ -227,12 +227,13 @@ when you enable the `spdx` reporter.
   result's level is `none` or not stated and no `issue_severity` it declares is above
   `INFO`; the reports count such a row in no total. A row of one of those kinds whose
   result states the level `note`, `warning` or `error` is a finding, even when its
-  `severity` is `INFO`. The CSV has no column for the level or for whether a row states a
-  finding, so `result_kind` and `severity` alone cannot tell such a finding from a row
-  that states none; the `raw_data` column holds the result as SARIF JSON, and the `level`
-  in it can, unless the cell's text holds a CI command form, such as `##vso[`. The CSV
-  breaks each such form in every cell, so such a `raw_data` cell is not valid JSON;
-  `ash.flat.json` writes `raw_data` without the break.
+  `severity` is `INFO`. The `is_finding` column, right after `result_kind`, is `True` for
+  a row that is a finding and `False` for one that states none, which `result_kind` and
+  `severity` alone cannot tell apart. The `raw_data` column holds the result as SARIF
+  JSON. The CSV breaks each CI command form, such as `##vso[`, in every cell; in a column
+  that holds JSON (`tags`, `properties`, `references`, `raw_data` and
+  `duplicate_sources`) it writes the number sign as JSON's own unicode escape instead, so
+  the cell is still valid JSON and holds the same value.
 - `ash.html` is a single page with inline styles, suitable for an artifact viewer.
 - `ash.summary.md` is a Markdown summary for pull request comments. `--compact-report`
   shortens it.
