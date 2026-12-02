@@ -22,8 +22,10 @@ fails its own tests and no others.
 from __future__ import annotations
 
 import ast
+import builtins
 import dataclasses
 import importlib.util
+import io
 import os as _os
 import re
 import subprocess
@@ -97,6 +99,84 @@ def commands():
     m = model()
     with m.isolated_commands():
         yield m
+
+
+def _translate_text_writes(patch: pytest.MonkeyPatch) -> None:
+    """Make a text-mode write that passes no newline argument end each line with a
+    carriage return and a line feed, the way Python writes text on Windows.
+
+    Reads, binary writes and writes that name a newline are left as they are, and the
+    patch ends with the monkeypatch that holds it.
+    """
+    real_open = io.open
+
+    def open_as_on_windows(
+        file,
+        mode="r",
+        buffering=-1,
+        encoding=None,
+        errors=None,
+        newline=None,
+        closefd=True,
+        opener=None,
+    ):
+        if newline is None and set(mode).isdisjoint("rb+"):
+            newline = "\r\n"
+        return real_open(
+            file, mode, buffering, encoding, errors, newline, closefd, opener
+        )
+
+    patch.setattr(io, "open", open_as_on_windows)
+    patch.setattr(builtins, "open", open_as_on_windows)
+
+
+@pytest.fixture(autouse=True)
+def _text_writes_as_on_windows(monkeypatch):
+    _translate_text_writes(monkeypatch)
+
+
+@pytest.mark.unit
+def test_a_text_write_with_no_newline_argument_ends_lines_as_on_windows(tmp_path):
+    """Every test of this file runs under the translation. A write that reads back with
+    a bare line feed means the translation is not engaged on this interpreter, and the
+    other tests of this file would not meet it."""
+    target = tmp_path / "page.md"
+    target.write_text("one\ntwo\n", encoding="utf-8")
+    assert target.read_bytes() == b"one\r\ntwo\r\n"
+    with target.open("w", encoding="utf-8") as handle:
+        handle.write("one\n")
+        handle.write("two\n")
+    assert target.read_bytes() == b"one\r\ntwo\r\n"
+    with open(target, "a", encoding="utf-8") as handle:
+        handle.write("three\n")
+        handle.write("four\n")
+    assert target.read_bytes() == b"one\r\ntwo\r\nthree\r\nfour\r\n"
+
+
+@pytest.mark.unit
+def test_the_translation_leaves_reads_binary_writes_and_named_newlines_alone(tmp_path):
+    target = tmp_path / "page.md"
+    target.write_text("one\ntwo\n", encoding="utf-8", newline="\n")
+    assert target.read_bytes() == b"one\ntwo\n"
+    target.write_text("one\ntwo\n", encoding="utf-8", newline="")
+    assert target.read_bytes() == b"one\ntwo\n"
+    target.write_bytes(b"one\ntwo\r\n")
+    assert target.read_bytes() == b"one\ntwo\r\n"
+    assert target.read_text(encoding="utf-8") == "one\ntwo\n"
+    with open(target, "wb") as handle:
+        handle.write(b"one\n")
+        handle.write(b"two\n")
+    assert target.read_bytes() == b"one\ntwo\n"
+
+
+@pytest.mark.unit
+def test_the_translation_ends_with_the_patch_that_applied_it():
+    translated = (io.open, builtins.open)
+    with pytest.MonkeyPatch.context() as patch:
+        _translate_text_writes(patch)
+        assert io.open is not translated[0]
+        assert builtins.open is not translated[1]
+    assert (io.open, builtins.open) == translated
 
 
 # ---------------------------------------------------------------------------

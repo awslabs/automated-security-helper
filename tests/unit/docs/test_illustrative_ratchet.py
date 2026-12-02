@@ -30,8 +30,10 @@ do that. The seed is a count of what is allowed to stay, nothing more.
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -147,6 +149,52 @@ def test_every_test_runs_with_no_git_variable_and_no_global_git_configuration():
     assert git_variables == ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]
     assert os.environ["GIT_CONFIG_GLOBAL"] == os.devnull
     assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
+
+
+def _translate_text_writes(patch: pytest.MonkeyPatch) -> None:
+    """Make a text-mode write that passes no newline argument end each line with a
+    carriage return and a line feed, the way Python writes text on Windows.
+
+    Reads, binary writes and writes that name a newline are left as they are, and the
+    patch ends with the monkeypatch that holds it.
+    """
+    real_open = io.open
+
+    def open_as_on_windows(
+        file,
+        mode="r",
+        buffering=-1,
+        encoding=None,
+        errors=None,
+        newline=None,
+        closefd=True,
+        opener=None,
+    ):
+        if newline is None and set(mode).isdisjoint("rb+"):
+            newline = "\r\n"
+        return real_open(
+            file, mode, buffering, encoding, errors, newline, closefd, opener
+        )
+
+    patch.setattr(io, "open", open_as_on_windows)
+    patch.setattr(builtins, "open", open_as_on_windows)
+
+
+@pytest.fixture(autouse=True)
+def _text_writes_as_on_windows(monkeypatch):
+    _translate_text_writes(monkeypatch)
+
+
+@pytest.mark.unit
+def test_every_test_runs_with_text_writes_ending_lines_as_on_windows(tmp_path):
+    """A text write with no newline argument reads back with a carriage return before
+    each line feed, so the tests of this file meet the bytes a Windows run writes. With
+    a bare line feed the translation is not engaged on this interpreter, and they would
+    not."""
+    target = tmp_path / "probe.txt"
+    target.write_text("one\ntwo\n", encoding="utf-8")
+
+    assert target.read_bytes() == b"one\r\ntwo\r\n"
 
 
 def _plain_git(path: Path, *args: str) -> str:
