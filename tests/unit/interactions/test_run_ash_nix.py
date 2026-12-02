@@ -597,6 +597,38 @@ class TestRunAshNix:
             "0123456789abcdef0123456789abcdef"
         )
 
+    def test_child_environment_carries_the_support_notice_handoff(
+        self, monkeypatch, entered_shell
+    ):
+        """The inner run records the rows the outer run showed and says none of them
+        again (interactions/support_notice_handoff.py)."""
+        monkeypatch.delenv(ASH_IN_NIX_ENV_VAR, raising=False)
+        monkeypatch.delenv("ASH_SUPPORT_NOTICE_HANDOFF", raising=False)
+        monkeypatch.setenv(ASH_NIX_FLAKE_REF_ENV_VAR, "path:/repo")
+        monkeypatch.setattr(
+            "automated_security_helper.interactions.run_ash_nix.find_executable",
+            lambda _: "/usr/bin/nix",
+        )
+
+        run_ash_nix(argv=["scan"], support_notice_handoff='{"v":1}')
+
+        assert entered_shell.env["ASH_SUPPORT_NOTICE_HANDOFF"] == '{"v":1}'
+
+    def test_child_environment_has_no_support_notice_handoff_without_one(
+        self, monkeypatch, entered_shell
+    ):
+        monkeypatch.delenv(ASH_IN_NIX_ENV_VAR, raising=False)
+        monkeypatch.delenv("ASH_SUPPORT_NOTICE_HANDOFF", raising=False)
+        monkeypatch.setenv(ASH_NIX_FLAKE_REF_ENV_VAR, "path:/repo")
+        monkeypatch.setattr(
+            "automated_security_helper.interactions.run_ash_nix.find_executable",
+            lambda _: "/usr/bin/nix",
+        )
+
+        run_ash_nix(argv=["scan"])
+
+        assert "ASH_SUPPORT_NOTICE_HANDOFF" not in entered_shell.env
+
     def test_nonzero_exit_is_returned_rather_than_raised(
         self, monkeypatch, entered_shell
     ):
