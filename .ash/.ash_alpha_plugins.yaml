@@ -1825,6 +1825,14 @@ global_settings:
       reason: >-
         False positive. The module constant naming the made-up MCP session the image
         scan anchoring tests use; a fixture id, not a credential.
+    - path: tests/unit/utils/test_host_facts_single_reader.py
+      rule_id: API_KEY_OR_SECRET
+      line_start: 77
+      line_end: 77
+      reason: >-
+        False positive. Line 77 is the module constant that lists the two Windows API
+        function names the host facts single-reader test looks for in the package's
+        source; names of system functions, not credentials.
     - rule_id: threat-process-download-exec
       path: automated_security_helper/utils/install_providers.py
       line_start: 294

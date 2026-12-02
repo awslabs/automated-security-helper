@@ -3463,6 +3463,26 @@ global_settings:
     - rule_id: SECRET-SECRET-KEYWORD
       path: tests/utils/tool_guard.py
       reason: "False positive. Test names chosen after what they hold, with made-up values that the test checks ASH hides or refuses. The heuristic reads the name."
+    # === Test code: false positives of the secret detectors in five test files ===
+    # Each entry names one rule and one file and has no line range; its reason names the
+    # lines it was written for. The group sits below the lines of this file that the
+    # alpha-plugins config pins ferret-scan entries to, because a line added above them
+    # moves them.
+    - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+      path: tests/unit/utils/test_host_facts.py
+      reason: "False positive. Lines 2295, 2307 and 2311 are prefix paths in the parametrization of the test that classifies an interpreter prefix inside the uv cache; the last component of each is a made-up environment or archive id. Directory names, not credentials."
+    - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
+      path: tests/unit/test_docs_deploy_never_force_pushes.py
+      reason: "False positive. Line 127 is the git blob id of an earlier copy of a workflow file; a test hashes the planted copy and compares it with this id, so the plant is that file and not a likeness. A content id of a repository file, not a credential."
+    - rule_id: SECRET-SECRET-KEYWORD
+      path: tests/unit/plugin_modules/test_scanner_operational_facets_consistency.py
+      reason: "False positive. Line 707 is the row of the image-route table for the detect-secrets scanner, naming the route that puts its tool in the image. A scanner name and a route label, not a credential."
+    - rule_id: SECRET-SECRET-KEYWORD
+      path: tests/unit/test_install_routes.py
+      reason: "False positive. Line 231 is the row of the expected-routes table for the detect-secrets scanner, naming the install route it takes. A scanner name and a route label, not a credential."
+    - rule_id: SECRET-SECRET-KEYWORD
+      path: tests/unit/test_matrix_scan.py
+      reason: "False positive. Line 631 is the row of the unclaimed-kinds table for the git history scan kind, with the sentence that says why no scanner reads history. A kind name and a sentence, not a credential."
     # === The #865 chain's test files: bandit ===
     # The unified bug-fixes chain added test files whose fixtures trip the same
     # bandit rules the sorted test-code section above already covers. Per-file
