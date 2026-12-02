@@ -4,8 +4,10 @@ The scanner reference and the support matrix link a scanner to its own page in t
 docs tree through ``scanner_page()`` in scripts/generate_scanner_reference.py. For an
 alpha scanner it looks in docs/content/docs/plugins/alpha for
 ``<scanner name>-plugin.md`` and then for ``<module>-plugin.md``, where ``<module>``
-is the plugin package's name without ``ash_`` and ``_plugins`` and with ``_`` read as
-``-``. A page named any other way gets no link, and nothing else notices.
+is the plugin package's name without ``ash_`` and ``_plugins``, with ``_`` read as
+``-`` and then as it is written (``dependency_check-plugin.md`` is the page of
+``ash_dependency_check_plugins``). A page named any other way gets no link, and
+nothing else notices.
 
 So each alpha manifest is held to two things:
 
