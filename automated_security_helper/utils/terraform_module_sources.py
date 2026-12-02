@@ -516,7 +516,7 @@ def _coarse_candidates(tokens: Sequence[Token]) -> List[Candidate]:
     return found
 
 
-class _Object(list):
+class _Object(List[Tuple[str, object]]):
     """A JSON object read with every pair kept, a repeated key included."""
 
 
@@ -560,7 +560,7 @@ def _hcl_unescaped(text: str) -> str:
     character stays as written.
     """
 
-    def decoded(match: re.Match) -> str:
+    def decoded(match: re.Match[str]) -> str:
         digits = match.group(1) or match.group(2)
         if digits is None:
             return _SIMPLE_ESCAPES[match.group(3)]
@@ -706,7 +706,7 @@ class _CheckovSkipPaths:
 
     def __init__(self, values: Sequence[str]) -> None:
         plain: List[str] = []
-        self._grouped: List[re.Pattern] = []
+        self._grouped: List[re.Pattern[str]] = []
         for value in values:
             text = re.escape(value) if re.match(r"^\.[^\.]", value) else value
             try:
@@ -733,7 +733,7 @@ class _CheckovSkipPaths:
 class _LegacyFilter:
     """checkov's name filter: ``CKV_IGNORED_DIRECTORIES`` and hidden names."""
 
-    names: frozenset
+    names: frozenset[str]
     hidden: bool
 
     def drops(self, name: str) -> bool:
@@ -878,7 +878,7 @@ def _external_modules_folders(
     return folders
 
 
-def _entries(directory: str) -> List[os.DirEntry]:
+def _entries(directory: str) -> List[os.DirEntry[str]]:
     """The entries of ``directory`` sorted by name.
 
     ``OSError`` when it cannot be listed, which ``_listing`` reads as None.
@@ -887,7 +887,7 @@ def _entries(directory: str) -> List[os.DirEntry]:
         return sorted(listing, key=attrgetter("name"))
 
 
-def _listing(directory: str) -> Optional[List[os.DirEntry]]:
+def _listing(directory: str) -> Optional[List[os.DirEntry[str]]]:
     """The entries of ``directory`` sorted by name, or None when it cannot be listed."""
     try:
         return _entries(directory)
@@ -895,7 +895,7 @@ def _listing(directory: str) -> Optional[List[os.DirEntry]]:
         return None
 
 
-def _is_directory(entry: os.DirEntry) -> bool:
+def _is_directory(entry: os.DirEntry[str]) -> bool:
     """``entry`` is a directory itself: a link to one does not count.
 
     ``OSError`` when its type cannot be read: the listing gave none, and the
@@ -904,7 +904,7 @@ def _is_directory(entry: os.DirEntry) -> bool:
     return entry.is_dir(follow_symlinks=False)
 
 
-def _is_directory_link(entry: os.DirEntry) -> bool:
+def _is_directory_link(entry: os.DirEntry[str]) -> bool:
     """``entry`` is a link to a directory; a link that leads nowhere is not.
 
     A loop, a name that goes through a file and a vanished target (which ``entry``
@@ -969,7 +969,7 @@ def _terraform_runs(frameworks: Sequence[str], skip_frameworks: Sequence[str]) -
     return not remaining or "terraform" in remaining
 
 
-def _is_file(entry: os.DirEntry) -> bool:
+def _is_file(entry: os.DirEntry[str]) -> bool:
     """``entry.is_file()`` with a link loop or a vanished file read as not a file."""
     try:
         return entry.is_file()
@@ -999,7 +999,7 @@ class _Reader:
         """``path`` as the refusals name a place: below the target, relative; quoted."""
         return _shown(relative_display(path, self._target))
 
-    def read(
+    def check_sources(
         self,
         staged_files: Optional[Sequence[Path]],
         skip_values: Sequence[str],
@@ -1219,7 +1219,7 @@ class _Reader:
             self._check_entries(directory, entries, depth, via)
 
     def _check_entries(
-        self, directory: str, entries: Sequence[os.DirEntry], depth: int, via: str
+        self, directory: str, entries: Sequence[os.DirEntry[str]], depth: int, via: str
     ) -> None:
         """Judge the links among ``entries``, the listing of a module directory, and
         check its Terraform files."""
@@ -1239,7 +1239,7 @@ class _Reader:
             if name.endswith(TERRAFORM_SOURCE_SUFFIXES) and _is_file(entry):
                 self.check_file(path, directory, depth)
 
-    def _leaves(self, entry: os.DirEntry, path: str) -> bool:
+    def _leaves(self, entry: os.DirEntry[str], path: str) -> bool:
         """Whether ``entry`` is a link to a regular file outside the boundary.
 
         An entry whose type cannot be read (``is_symlink`` raises when the listing
@@ -1295,7 +1295,7 @@ def _plan_enrichment_refusal(
         return None
     reader = _Reader(os.path.abspath(directory), boundary, boundary_text)
     try:
-        reader.read(None, [], environment, external_modules_folders)
+        reader.check_sources(None, [], environment, external_modules_folders)
     except _Refused as refused:
         return (
             f"{_shown(directory)} is a plan enrichment directory (the checkov config "
@@ -1369,7 +1369,7 @@ def module_source_refusal(
     if _terraform_runs(frameworks, skip_frameworks):
         reader = _Reader(os.path.abspath(target), boundary, boundary_text)
         try:
-            reader.read(
+            reader.check_sources(
                 staged_files, skip_values, environment, external_modules_folders
             )
         except _Refused as refused:
