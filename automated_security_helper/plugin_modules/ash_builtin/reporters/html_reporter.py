@@ -30,10 +30,13 @@ from automated_security_helper.plugin_modules.ash_builtin.reporters.report_conte
     INFORMATION_NOTE,
     SUMMARY_BELOW_THRESHOLD,
     SUMMARY_POLICY_NOT_GATING,
+    SUPPORT_NOTICES_INTRO,
     OutcomeTone,
     ReportContentEmitter,
+    SupportSectionLayout,
     coverage_shortfall_text,
     deduplicated_summary_text,
+    support_section_layout,
 )
 from automated_security_helper.core.unified_metrics import format_duration
 from automated_security_helper.utils.sarif_utils import (
@@ -164,6 +167,54 @@ def _scanner_label(name: Any) -> str:
     scanner may have it: an unnamed one is listed as ``unknown``.
     """
     return str(shown_on_one_line(name)) or "unknown"
+
+
+def _support_notices_html(section: SupportSectionLayout) -> str:
+    """The one "Configuration support" notice: every support notice the run recorded.
+
+    One list item per notice, in the order the summary lists them (worst first), laid
+    out as the shared ``support_notice_layout`` says. A notice with no way out is one
+    list item with nothing nested in it: the level, the sentence, what ASH found and
+    the link to the documentation. A notice with ways out nests them under its
+    sentence, each group under its heading, with what ASH found and the link beside
+    them. A group with no way out is left out, and so is a link the notice has no
+    address for. When the model refused some recorded notices, a paragraph after the
+    list says how many. Every sentence comes from the results file, so each is shown
+    on one line and escaped.
+    """
+
+    def shown(text: Any) -> str:
+        return html.escape(str(shown_on_one_line(text)))
+
+    items = []
+    for notice in section.notices:
+        label = shown(notice.label)
+        message = shown(notice.message)
+        link = html.escape(notice.docs_link) if notice.docs_link else None
+        if not notice.nested:
+            found_text = f" Found: {shown(notice.found)}" if notice.found else ""
+            details = f' <a href="{link}">Details</a>' if link else ""
+            items.append(
+                f"<li><strong>{label}:</strong> {message}{found_text}{details}</li>"
+            )
+            continue
+        nested = []
+        if notice.found:
+            nested.append(f"<li>Found: {shown(notice.found)}</li>")
+        for heading, ways_out in notice.groups:
+            sentences = "".join(f"<li>{shown(way_out)}</li>" for way_out in ways_out)
+            nested.append(f"<li>{html.escape(heading)}:<ul>{sentences}</ul></li>")
+        if link:
+            nested.append(f'<li><a href="{link}">Details</a></li>')
+        items.append(
+            f"<li><strong>{label}:</strong> {message}<ul>{''.join(nested)}</ul></li>"
+        )
+    body = f"<p>{html.escape(SUPPORT_NOTICES_INTRO)}</p>"
+    if items:
+        body += f"<ul>{''.join(items)}</ul>"
+    if section.refused:
+        body += f"<p>{html.escape(section.refused)}</p>"
+    return f'<div class="notice"><h3>Configuration support</h3>{body}</div>'
 
 
 class HTMLReporterConfigOptions(ReporterOptionsBase):
@@ -391,6 +442,11 @@ class HtmlReporter(ReporterPluginBase[HTMLReporterConfig]):
     @staticmethod
     def _format_coverage_notices(summary: dict) -> str:
         notices = []
+        # The run's own record of a configuration ASH supports only in part comes
+        # first: it is the reason to read the rest of the report with care.
+        support_section = support_section_layout(summary)
+        if support_section is not None:
+            notices.append(_support_notices_html(support_section))
         if summary["shortfalls"]:
             rows = "".join(
                 f"<li><strong>{html.escape(str(shown_on_one_line(scanner)))}</strong>: "

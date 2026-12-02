@@ -114,11 +114,45 @@ def _own_text(error: BaseException) -> str:
 
     The printers here report an error; one whose message cannot be rendered
     must not replace the error it is reporting with the renderer's own.
+
+    The result is an exact ``str``, so every reader of it gets one. ``__str__``
+    may return a ``str`` subclass, and an f-string formats one through the
+    subclass's own ``__format__``, while ``str.__format__`` with an empty spec
+    calls the subclass's own ``__str__``: either can say other words or raise.
+    Such a result is copied with ``str.__str__``, which takes its characters and
+    calls neither.
     """
     try:
-        return str(error)
+        text = str(error)
     except Exception:  # noqa: BLE001 -- whatever the error's __str__ raised
-        return f"<{type(error).__name__}: its message could not be rendered>"
+        return _unrendered(error)
+    if type(text) is not str:
+        text = str.__str__(text)
+    return text
+
+
+def _unrendered(error: BaseException) -> str:
+    """The line naming *error* by its type, for a message that cannot be rendered.
+
+    It reads only the type, so it asks nothing more of *error*.
+    """
+    return f"<{type(error).__name__}: its message could not be rendered>"
+
+
+def own_error_text(error: BaseException) -> str:
+    """``str(error)``, or the line naming its type when its own ``__str__`` raises.
+
+    For a handler that logs an error it caught on a path that must not raise: a
+    plain f-string calls the error's ``__str__``, and a raise there replaces the
+    error being handled. Unlike error_text it changes nothing else (no file named
+    as given, no escape code removed, no value redacted), so an error whose text
+    renders gives the characters of ``str(error)``.
+
+    The result is an exact ``str``: ``__str__`` may return a ``str`` subclass,
+    whose own ``__format__`` or ``__str__`` an f-string would call, and
+    ``_own_text`` copies such a result with ``str.__str__``, which calls neither.
+    """
+    return _own_text(error)
 
 
 def _with_carried_values(error: BaseException, values: Iterable[str]) -> List[str]:
@@ -291,15 +325,30 @@ def _described(error: BaseException, values: Iterable[str], counted: bool) -> st
 
 
 def os_error_without_named_file(e: OSError, named: "os.PathLike[str] | str") -> str:
-    """``error_text(e)``, without the OSError's own filename when it names
-    ``named``: a message built around it already names that file
-    (``could not read <file>: ...``), so the error's copy said it twice.
+    """``e``'s text, for a message that already names the file ``named``
+    (``could not read <file>: ...``).
 
-    The rest of Python's own text is kept: the code as Python heads it
-    (``[WinError N]`` where the error carries a Windows error code, ``[Errno N]``
-    otherwise) and the second file of a two-file error (``-> 'other'``), as given.
-    An error whose filename is a file descriptor (an int) names no path, so its
-    text is ``error_text(e)`` as it is.
+    Where the error's filename names ``named`` and it carries a message
+    (``strerror``), the text is built here without that name, so a message built
+    around it does not name the file twice: the code as a head (``[WinError N]``
+    where the error carries a Windows error code, ``[Errno N]`` where it carries an
+    errno, none otherwise), the message as ``str()`` renders it, and for a two-file
+    error the second file's characters as given (``-> 'other'``), between the
+    quotes ``repr`` puts around such a name. The message and the second file's name
+    are copied into an exact ``str`` before they are joined or quoted, so an
+    f-string or ``repr`` there calls no method of a ``str`` subclass. Unlike
+    error_text, nothing here removes an escape code or redacts a value.
+
+    A message whose ``str()`` raises gives the line naming the error by its type,
+    and a second file whose path cannot be decoded is left out: the caller is
+    reporting a failure, and a raise here would replace it. The first file's
+    decode is guarded against TypeError alone; the test that picks this branch
+    and the code that heads the text have no guard.
+
+    Every other error's text is ``error_text(e)``: one whose filename is not a
+    path (None, or a file descriptor) or whose decode raises TypeError, one with
+    no message, and one whose filename does not name ``named``. Those branches
+    are only as total as error_text is.
     """
     from pathlib import Path
 
@@ -319,13 +368,24 @@ def os_error_without_named_file(e: OSError, named: "os.PathLike[str] | str") -> 
         code = f"[Errno {e.errno}] "
     else:
         code = ""
-    text = f"{code}{e.strerror}"
+    try:
+        message = str(e.strerror)
+        if type(message) is not str:
+            message = str.__str__(message)
+    except Exception:  # noqa: BLE001 -- whatever the message's __str__ raised
+        return _unrendered(e)
+    text = f"{code}{message}"
     other = e.filename2
     if isinstance(other, (str, bytes, os.PathLike)):
         try:
-            text = f"{text} -> {_quoted_as_given(os.fsdecode(other))}"
-        except TypeError:
-            pass
+            given = os.fsdecode(other)
+            if type(given) is not str:
+                given = str.__str__(given)
+            second: Optional[str] = _quoted_as_given(given)
+        except Exception:  # noqa: BLE001 -- whatever the second name's decode raised
+            second = None
+        if second is not None:
+            text = f"{text} -> {second}"
     return text
 
 
@@ -946,14 +1006,24 @@ def log_unexpected_error(
 
 def _names_a_file_by_repr(error: BaseException) -> bool:
     """Whether an OSError in ``error``'s chain has Python's own text quote a file
-    whose repr differs from the name as given (a backslash, a control)."""
+    whose repr differs from the name as given (a backslash, a control).
+
+    A member whose files cannot be rendered (a name's own ``__str__`` or
+    ``__repr__`` raises) is not one, and what the name raised is not passed on.
+    Its one caller, log_unexpected_error, renders the error with error_text before
+    it asks this, and error_text's pass that names files as given reads the same
+    names.
+    """
     for current in _chain(error):
         if (
             not isinstance(current, OSError)
             or type(current).__str__ is not OSError.__str__
         ):
             continue
-        quoted = _files_quoted(current)
+        try:
+            quoted = _files_quoted(current)
+        except Exception:  # noqa: BLE001 -- whatever its files' text raised
+            quoted = None
         if quoted is not None and quoted[0] != quoted[1]:
             return True
     return False
