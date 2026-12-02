@@ -2270,7 +2270,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         the spawn goes through ``run_command_with_output_handling``, the choke point
         every sandboxed scanner subprocess passes through. The worker does what this
         method used to do in-process -- load the baseline, set ``root``, scan under
-        ``transient_settings`` -- and this method rebuilds the same
+        ``transient_settings`` -- except that it applies detect-secrets' swagger
+        filter to each name relative to ``root``, not to the absolute name (see
+        ``utils/detect_secrets_worker.py``). This method rebuilds the same
         ``SecretsCollection`` from its output, so everything downstream reads
         ``self._secrets_collection`` exactly as before.
 
