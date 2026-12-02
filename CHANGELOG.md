@@ -207,6 +207,25 @@
   result as a skipped case at any level, so a result of these kinds that the exit code
   counts is not written as an error when its level is `note`, `none` or `null`, or when
   its kind is `notApplicable`.
+- **checkov is not run on a directory whose Terraform module source names a path outside
+  the git checkout.** checkov reads the `.tf` and `.hcl` files of the directory a
+  `module` block's `source` names, and of the module sources in those, with no
+  `--skip-path` applied there. ASH now reads those sources before it starts checkov and
+  fails checkov's scan of the directory, naming the file, when one resolves outside the
+  git checkout that holds the scanned directory (the workspace root or the scanned
+  directory when no checkout holds it, and the converted files for a converted target),
+  is a `git::` source that git reads as a path on the host, or reaches a module
+  directory holding a link to a file outside that boundary. git reads a `git::` source
+  written as a host name with no scheme, such as `git::github.com/org/repo`, that way
+  too; write it with its scheme (`git::https://github.com/org/repo.git`). With
+  `CHECKOV_EXPERIMENTAL_TERRAFORM_MANAGED_MODULES` set, each directory
+  `.terraform/modules/modules.json` names is checked the same way. So are the Terraform
+  files below the external modules folder, where checkov keeps the modules it
+  downloaded and uses one that is already there (`.external_modules`, or the folder
+  `EXTERNAL_MODULES_DIR` or the checkov config file names), and the directories the
+  config file's `repo-root-for-plan-enrichment` names, which checkov parses with its
+  Terraform parser whichever frameworks run. A source inside the checkout, such as a
+  shared module directory above the scanned directory in a monorepo, runs as before.
 
 ### Maintenance
 
@@ -1320,6 +1339,26 @@
   directory. The second run that fills `layer_digest` needs a saved archive or layout,
   or a reference that carries its digest, even when an engine is detected, and a time
   budget it cannot work out no longer fails the scan.
+
+- **checkov scans a project inside a directory named `venv`, `.venv` or
+  `node_modules`.** ASH passed checkov `--skip-path` values for those directories
+  that matched a directory of that name anywhere in a file's absolute path, so for
+  a project inside one, such as a package under a virtualenv's `site-packages`,
+  every file was skipped and checkov reported nothing. The values now start with
+  the scanned directory's path, so they skip those directories below it only. On
+  Windows no such value is sent, and checkov's own rules skip `node_modules` and
+  dot-named directories there. A file link from one of the three directories that
+  points outside the scanned directory stops the checkov scan of that directory
+  when checkov would read the file: always under `venv`, for any `.tf` link,
+  under `node_modules` when `CKV_IGNORED_DIRECTORIES` leaves that name out, and
+  under `.venv` when `CKV_IGNORE_HIDDEN_DIRECTORIES` is false or the secrets
+  framework scans all files. Also on Windows,
+  `scanners.checkov.options.skip_path` values are now checked against checkov's
+  terraform module finder without ASH's values before them, so a value such as
+  `tests/*`, which stopped the scan before, now reaches checkov there, and one
+  such as `(a[b]c)` now stops it. In checkov's default mode its secrets framework
+  keeps its own unanchored list of these names and still skips such a project;
+  with `--enable-secret-scan-all-files` it reads it.
 
 ### Features
 

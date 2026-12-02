@@ -23378,3 +23378,79 @@ def test_junit_passes_or_skips_a_result_the_scan_fails_on(
     assert list(cases["R-SEVERITY"].result) == []
     assert list(cases["R-NULL-SEVERITY"].result) == []
     assert [type(r) for r in cases["R-NOT-EVALUATED"].result] == [Skipped]
+
+
+@pytest.mark.unit
+def test_a_terraform_module_source_outside_the_checkout_keeps_checkov_off_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """scanner-sandbox.md (Terraform module sources) and scanning-untrusted-code.md.
+
+    Both pages say ASH does not run checkov on a directory where a Terraform module
+    source resolves outside the git checkout that holds the scanned directory;
+    scanner-sandbox.md also says that a source inside the checkout still works. The
+    same tree is scanned both ways: a source that climbs out of the checkout fails
+    the scan before checkov starts, and one that names a directory above the scanned
+    directory, inside the checkout, is handed to checkov.
+    """
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.core.exceptions import ScannerError
+    from automated_security_helper.plugin_modules.ash_builtin.scanners.checkov_scanner import (
+        CheckovScanner,
+        CheckovScannerConfig,
+        CheckovScannerConfigOptions,
+    )
+    from tests.utils.helpers import mark_git_checkout
+
+    assert_on_page(
+        _SANDBOX_HOW_TO,
+        "ASH reads those sources before it starts checkov and does not run checkov on a "
+        "directory where one resolves outside the git checkout that holds the scanned "
+        "directory, is a `git::` source that git reads as a path on the host, or "
+        "reaches a module directory holding a link to a file outside that checkout; "
+        "the scan fails naming the file.",
+    )
+    assert_on_page(
+        SCANNING_UNTRUSTED,
+        "ASH does not run checkov on a directory where one names a path outside the git "
+        "checkout that holds the scanned directory (with no checkout, outside the "
+        "workspace root of a workspace scan or the scanned directory; for converted "
+        "files, outside them), or is a `git::` source that git reads as a path on the "
+        "host.",
+    )
+    for name in (
+        "CKV_IGNORED_DIRECTORIES",
+        "CKV_IGNORE_HIDDEN_DIRECTORIES",
+        "CHECKOV_EXPERIMENTAL_TERRAFORM_MANAGED_MODULES",
+        "DOWNLOAD_EXTERNAL_MODULES",
+        "EXTERNAL_MODULES_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    PluginContext.model_rebuild()
+    repo = tmp_path / "repo"
+    app = repo / "app"
+    (repo / "modules" / "x").mkdir(parents=True)
+    app.mkdir()
+    mark_git_checkout(repo)
+    scanner = CheckovScanner(
+        context=PluginContext(
+            source_dir=app,
+            output_dir=tmp_path / "output",
+            work_dir=tmp_path / "output" / "converted",
+            config=AshConfig(project_name="page-claims"),
+        ),
+        config=CheckovScannerConfig(options=CheckovScannerConfigOptions()),
+    )
+
+    (app / "main.tf").write_text(
+        'module "m" {\n  source = "../../outside"\n}\n', encoding="utf-8"
+    )
+    with pytest.raises(ScannerError, match="outside the git checkout at"):
+        scanner._execute_scan(app, "source", [])
+
+    (app / "main.tf").write_text(
+        'module "m" {\n  source = "../modules/x"\n}\n', encoding="utf-8"
+    )
+    argv, _results_file, _environment = scanner._execute_scan(app, "source", [])
+    assert f"--directory={app.as_posix()}" in argv
