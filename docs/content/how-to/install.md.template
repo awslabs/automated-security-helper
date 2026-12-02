@@ -200,15 +200,15 @@ its plugin declares, which is what the command did before the option existed.
 | `pip` | Packages into one interpreter, or into the virtualenv named by `--virtualenv-path`; `python -m venv` creates it |
 | `release-download` | ASH's pinned release downloads for the tools that have one |
 | `nix` | The toolchain the repository flake pins, by realizing the dev shell that `--mode nix` runs. One realization serves every tool in the run, and it takes no interpreter request or exact version pin. The realized tools live in the Nix store and are not placed on `PATH` or in the bin directory, so the post-install verdict can read a nix-only tool as missing; a `--mode nix` scan finds them |
-| `apt`, `dnf`, `yum`, `zypper`, `brew`, `npm`, `pnpm`, `conda`, `choco`, `gem` | One generic system-package shape: the install command of that manager for the package that provides the tool |
+| `apt`, `dnf`, `yum`, `zypper`, `apk`, `brew`, `npm`, `pnpm`, `conda`, `choco`, `gem` | One generic system-package shape: the install command of that manager for the package that provides the tool |
 | `go`, `cargo` | Declared and not implemented; they refuse with "not implemented" |
 | `custom` | A plugin's own shell or download command, run as declared |
 
 A package manager installs a tool from the name the install-package facet declares for
 it. A tool with no declared name for that manager is refused naming the missing row, and
 a package manager installs the version it carries, not the range the plugin declares;
-the command's output says so. `apt`, `dnf`, `yum` and `zypper` are declared as root-only,
-and ASH does not add `sudo`: run as root, or list another provider.
+the command's output says so. `apt`, `dnf`, `yum`, `zypper` and `apk` are declared as
+root-only, and ASH does not add `sudo`: run as root, or list another provider.
 
 ### System tools
 

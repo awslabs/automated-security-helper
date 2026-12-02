@@ -179,7 +179,10 @@ LINK_HANDLING = {
     # resolves outside the target (hadolint_scanner.py _dockerfiles).
     "guarddog": READS_THE_SCAN_SET,
     "hadolint": READS_THE_SCAN_SET,
-    # Reads the scan set, then opens each config file under the scanned-tree rule.
+    # Reads the scan set, then opens each config file under the scanned-tree rule. It
+    # also lists the tree's root and an entry's cwd, names only and one folder deep,
+    # and lists a folder only when it resolves to a place inside the tree
+    # (test_mcp_config_scanner.py).
     "mcp-config": READS_THE_SCAN_SET,
     "bandit": EXCLUDES_THE_LINK,
     "checkov": EXCLUDES_THE_LINK,

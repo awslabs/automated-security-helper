@@ -603,8 +603,8 @@ global_settings:
     # look like high-entropy secrets because a SHA256 is high-entropy.
     - path: automated_security_helper/utils/tool_downloads.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 438
-      line_end: 618
+      line_start: 489
+      line_end: 669
       reason: >-
         False positive — every string in this range is a published SHA256 release
         checksum or the SHA256 of what one of those verified archives extracts to.
@@ -629,8 +629,8 @@ global_settings:
         would silently swallow a real secret added here later.
     - path: automated_security_helper/utils/tool_downloads.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 1109
-      line_end: 1161
+      line_start: 1204
+      line_end: 1256
       reason: >-
         False positive, the same shape as the entry above, over _THIRD_PARTY_HASHES:
         the commit SHA each bundled tool's release tag points to, and the SHA256 of
@@ -1737,8 +1737,8 @@ global_settings:
         scan anchoring tests use; a fixture id, not a credential.
     - rule_id: threat-process-download-exec
       path: automated_security_helper/utils/install_providers.py
-      line_start: 293
-      line_end: 293
+      line_start: 294
+      line_end: 294
       reason: "A tuple comparison in classify_install_command that recognizes a declared install command of the shape <interpreter> -m pip install, so the command is classed as a Python environment install; nothing is downloaded or run here. Pinned to its line, not scoped to the function as the GuardDog entries that name a definition are: the function is the whole install-command parser, longer than the line budget a symbol scope is held to (tests/unit/config/test_symbol_migration_record.py), and a scope over all of it would excuse a download-and-run shape added anywhere in the parser."
     - rule_id: zizmor/dangerous-triggers
       path: .github/workflows/ash-dependabot-auto-merge.yml

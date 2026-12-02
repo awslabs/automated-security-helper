@@ -1099,11 +1099,50 @@ class ScanExecutionEngine:
             self._run_stamped_timing = True
         return scan_duration
 
+    def _record_support_notices(
+        self, ordered_phases: Collection[ExecutionPhase]
+    ) -> None:
+        """Write the run's support notices into the results' metadata.
+
+        Only a run that scans writes them, so a report over saved results keeps what
+        those results recorded, and a run that raised nothing leaves the field absent.
+        The notices are those of this engine run's own scope of the run's sink
+        (``execute_phases`` binds it; core/support_notices.py): the rows raised at the
+        start, and, when this is called again as the scan phase ends, the rows raised
+        where a decision was made while this engine ran. A row that another engine of
+        the process raised, such as another project of a workspace, is not among them.
+        Each call writes all of them over what the last call wrote. The results model
+        refuses a notice whose text names a path on this machine; the sink then keeps
+        the other notices and says which one it dropped, or which one lost its found
+        text, in a WARNING (``SupportNoticeSink.records``), and the scan is never failed
+        over its own notice.
+        """
+        if ExecutionPhase.SCAN not in ordered_phases:
+            return
+        try:
+            from automated_security_helper.core import support_notices
+
+            sink = support_notices.current_sink()
+            if sink is None:
+                return
+            records = sink.records()
+            if records:
+                self._results.metadata.support_notices = records
+        except Exception as error:
+            ASH_LOGGER.debug(
+                "Support notices were not recorded in the results: %s",
+                type(error).__name__,
+            )
+
     def execute_phases(
         self,
         phases: List[ExecutionPhase] | None = None,
     ) -> AshAggregatedResults:
         """Execute the specified phases in the correct order.
+
+        The phases run in a recording scope of their own for the support notices
+        (core/support_notices.py), so the results hold the notices of this run and not
+        those another engine of the process raised.
 
         Args:
             phases (List[ExecutionPhase], optional): The phases to execute.
@@ -1115,6 +1154,16 @@ class ScanExecutionEngine:
         Returns:
             AshAggregatedResults: The results of the scan.
         """
+        from automated_security_helper.core import support_notices
+
+        with support_notices.engine_run_scope():
+            return self._execute_phases(phases)
+
+    def _execute_phases(
+        self,
+        phases: List[ExecutionPhase] | None = None,
+    ) -> AshAggregatedResults:
+        """The phases of :meth:`execute_phases`, inside the engine's recording scope."""
         if phases is None:
             phases = list(DEFAULT_EXECUTION_PHASES)
         ASH_LOGGER.debug(
@@ -1224,6 +1273,10 @@ class ScanExecutionEngine:
             # record survives a later report-only run.
             if self._context.ignore_suppressions:
                 self._results.metadata.suppressions_ignored = True
+            # The support notices raised so far (the start check's), written before
+            # the phases for the same reason: a run that stops at the scan phase
+            # records them too. Written again when the scan phase ends.
+            self._record_support_notices(ordered_phases)
             for phase_name in ordered_phases:
                 # A scan cancelled during one phase does not start the next, so a
                 # cancel during the scan phase writes no reports. A no-op outside
@@ -1280,6 +1333,10 @@ class ScanExecutionEngine:
                             )
                         finally:
                             self._completed_scanners = scan_phase._completed_scanners
+                            # The rows raised where a decision was made while the
+                            # scan phase ran, in the results the report phase writes
+                            # (or that the run leaves, when the phase raised).
+                            self._record_support_notices(ordered_phases)
                         # Stamp shard provenance, so `ash merge` can verify
                         # coverage from the result files alone rather than being
                         # told out of band how many shards to expect. Taken from

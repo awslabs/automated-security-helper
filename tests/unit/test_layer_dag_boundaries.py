@@ -92,7 +92,11 @@ KNOWN_VIOLATIONS: Dict[Tuple[str, str], int] = {
     # utils.suppression_matcher.active_ignore_paths (a deferred import), the way
     # the scanner base reads the rest of utils. It moved here from the snyk-code
     # plugin so that ggshield, which also uploads what it reads, uses the same one.
-    ("base", "utils"): 98,
+    # 98 -> 100: the platform hook's default reads the operating system through
+    # utils.host_facts, and the support register's gatherer reads the interpreter
+    # range grammar from utils.runtime_compat_ranges. Both are deferred imports that
+    # run when a decision asks, never when a module loads.
+    ("base", "utils"): 100,
     ("config", "core"): 42,
     ("config", "plugins"): 5,
     ("express", "cli"): 1,

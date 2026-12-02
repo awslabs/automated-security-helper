@@ -160,6 +160,7 @@ NON_VACUITY_COVERAGE = {
     "Shell variables in docs examples are set in the session that reads them": "test_docs_session_variables_can_fail.py::test_a_variable_set_on_another_fixture_is_reported_where_it_is_read",
     "Values docs examples pass the scan workflow pass its input check": "test_docs_workflow_inputs_can_fail.py::test_a_multi_line_ash_args_is_reported",
     "Journey pages match their journey files": "docs/test_journey_pages.py::test_the_gate_check_can_fail",
+    "Support matrices still refuse what they must and list what ASH ships": "test_support_matrices.py::test_the_gate_function_names_a_row_the_committed_page_lost",
 }
 
 
@@ -1211,7 +1212,7 @@ def test_the_md_corpus_includes_the_templates_docs_are_generated_from(gate):
 # callable, or that lost a tuple together with its NON_VACUITY_COVERAGE entry.
 #
 # So each check is driven through main() itself. Its innermost function, the
-# docs_checks one a wrapper calls or the gate function for the first seven, returns a
+# docs_checks one a wrapper calls or the gate function for a gate-layer row, returns a
 # planted finding and every other check returns nothing. main() must exit 1 and print
 # the planted finding under that check's FAIL line and nowhere else. The table below
 # is a third statement of the checks, beside main() and NON_VACUITY_COVERAGE, so
@@ -1288,6 +1289,10 @@ GATE_WIRING = {
         "check_workflow_inputs",
     ),
     "Journey pages match their journey files": ("gate", "check_doc_journeys"),
+    "Support matrices still refuse what they must and list what ASH ships": (
+        "gate",
+        "check_support_matrices",
+    ),
 }
 
 

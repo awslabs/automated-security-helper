@@ -152,7 +152,9 @@ def test_phase0_bug2_apply_suppression_side_effects_persists_dict_mutation():
 def test_phase0_bug3_execute_phases_does_not_return_inside_finally():
     """Bug 3: ``return`` in ``finally`` swallows exceptions from execute_phases.
 
-    The ``execute_phases`` method has structure::
+    The phase loop of ``execute_phases`` lives in ``_execute_phases``, which the
+    public method calls inside the engine's recording scope for support notices.
+    It has structure::
 
         try:
             ...  # phase loop, may raise
@@ -184,7 +186,9 @@ def test_phase0_bug3_execute_phases_does_not_return_inside_finally():
         ScanExecutionEngine,
     )
 
-    source = inspect.getsource(ScanExecutionEngine.execute_phases)
+    # ``execute_phases`` only binds the scope and calls ``_execute_phases``, which
+    # holds the try/except/finally this test reads.
+    source = inspect.getsource(ScanExecutionEngine._execute_phases)
     lines = source.splitlines()
 
     # Find the column where ``finally:`` starts. We expect at least one such
@@ -196,7 +200,7 @@ def test_phase0_bug3_execute_phases_does_not_return_inside_finally():
             finally_indents.append(len(line) - len(stripped))
 
     assert finally_indents, (
-        "execute_phases no longer contains a 'finally:' block — the test's "
+        "_execute_phases no longer contains a 'finally:' block — the test's "
         "assumption about the method structure is stale."
     )
 
@@ -240,7 +244,7 @@ def test_phase0_bug3_execute_phases_does_not_return_inside_finally():
             offending_lines.append((idx + 1, line.rstrip()))
 
     assert not offending_lines, (
-        "execute_phases contains a `return` statement inside a `finally:` "
+        "_execute_phases contains a `return` statement inside a `finally:` "
         "block, which swallows exceptions propagating from the try body. "
         "Move the return outside the try/except/finally so phase failures "
         f"surface to the caller. Offending lines: {offending_lines}"

@@ -15,7 +15,8 @@ commands (echo, false, exit) so the whole file runs in a few seconds:
 * an illustrative block, which must not run at all.
 
 It also pins the session semantics the docs rely on (files, directory and variables
-carry between blocks; env= applies to one block; fixture= and fresh start over) and
+carry between blocks; env= applies to one block; fixture=, fresh and a change of lane
+start over), how the lane a run selects decides which sessions it makes cases of, and
 the isolation the job relies on (private HOME, the venv's ash, downloads refused at
 once).
 
@@ -637,3 +638,264 @@ def test_a_page_with_only_saved_blocks_is_run(tmp_path):
     nothing.write_text(f"# Prose\n\n{FENCE}text\nhello\n{FENCE}\n", encoding="utf-8")
     selected = examples.pages_to_run([saved_only, nothing], tmp_path)
     assert [page.rel for page in selected] == ["saved.md"]
+
+
+# ---------------------------------------------------------------------------
+# Lanes: a session runs in one lane, and a run makes cases of its lane's sessions
+# ---------------------------------------------------------------------------
+
+BASE_LANE = "docs-examples"
+ONLINE_LANE = "docs-examples-online"
+
+#: A page whose middle block needs the network. The fences are on lines 3, 9 and 15.
+LANE_PAGE = f"""# Lanes
+
+{FENCE}bash
+BASE_ONE=1
+echo base one
+{FENCE}
+
+<!-- doctest: run needs=network fresh -->
+{FENCE}bash
+echo online one
+test -z "${{BASE_ONE:-}}"
+{FENCE}
+
+<!-- doctest: run fresh -->
+{FENCE}bash
+test -z "${{BASE_ONE:-}}"
+echo base two
+{FENCE}
+"""
+
+#: Two runs and a sample of each, so that a sample has to follow the block above it into
+#: that block's session. The fences are on lines 3, 8, 13 and 18.
+SAMPLE_LANE_PAGE = f"""# Samples
+
+{FENCE}bash
+echo first lane output
+{FENCE}
+
+<!-- doctest: output -->
+{FENCE}text
+first lane output
+{FENCE}
+
+<!-- doctest: run needs=network fresh -->
+{FENCE}bash
+echo second lane output
+{FENCE}
+
+<!-- doctest: output -->
+{FENCE}text
+second lane output
+{FENCE}
+"""
+
+
+class _Config:
+    """What pytest hands a hook: the options a run was given, by name."""
+
+    def __init__(self, **options):
+        self.options = options
+
+    def getoption(self, name, default=None):
+        return self.options.get(name, default)
+
+
+def _session_numbers(page) -> list[int]:
+    return [number for number, _fixture, _block in runner.page_sessions(page)]
+
+
+def test_a_block_that_changes_the_lane_starts_a_session(tmp_path):
+    page = _page(tmp_path, LANE_PAGE)
+    assert _session_numbers(page) == [1, 2, 3]
+    assert runner.lane_sessions(page, BASE_LANE) == [1, 3]
+    assert runner.lane_sessions(page, ONLINE_LANE) == [2]
+    assert runner.lane_sessions(page, "docs-examples-container") == []
+
+
+def test_the_runner_does_not_rely_on_fresh_to_split_two_lanes(tmp_path):
+    """The marker check asks for fresh where the lane changes. The runner starts the new
+    session anyway, so a lane never runs in a session another lane's blocks left state in."""
+    page = _page(tmp_path, LANE_PAGE.replace(" fresh -->", " -->"))
+    assert _session_numbers(page) == [1, 2, 3]
+    assert runner.lane_sessions(page, BASE_LANE) == [1, 3]
+
+
+def test_two_blocks_of_one_lane_share_a_session(tmp_path):
+    """Control: only a change of lane splits a page, so a lane's blocks carry state as any
+    session's do."""
+    text = f"""<!-- doctest: run needs=network -->
+{FENCE}bash
+ONLINE_ONE=1
+{FENCE}
+
+<!-- doctest: run needs=network -->
+{FENCE}bash
+test "$ONLINE_ONE" = 1
+{FENCE}
+"""
+    assert _session_numbers(_page(tmp_path, text)) == [1, 1]
+    _assert_all_ok(_run(tmp_path, text), 2)
+
+
+def test_the_blocks_of_a_lane_are_those_whose_needs_it_serves(tmp_path):
+    page = _page(tmp_path, LANE_PAGE)
+    assert [b.fence_line for b in runner.runnable_blocks(page)] == [3, 9, 15]
+    assert [b.fence_line for b in runner.runnable_blocks(page, BASE_LANE)] == [3, 15]
+    assert [b.fence_line for b in runner.runnable_blocks(page, ONLINE_LANE)] == [9]
+    assert runner.runnable_blocks(page, "docs-examples-container") == []
+
+
+def test_a_block_that_needs_the_network_is_not_run_in_the_base_lane(tmp_path):
+    """The planted defect for the lane filter: the examples test makes one case of each
+    session of the selected lane, so a block that needs what the base lane lacks is not a
+    case of it, and is one of the lane that has it."""
+    examples = _load("_ash_docs_examples", HERE / "test_docs_examples.py")
+    page = _page(tmp_path, LANE_PAGE)
+
+    def cases(lane: str) -> list[tuple[str, int]]:
+        return [(p.rel, number) for p, number in examples.session_cases([page], lane)]
+
+    assert cases(BASE_LANE) == [("page.md", 1), ("page.md", 3)]
+    assert cases(ONLINE_LANE) == [("page.md", 2)]
+    assert cases("docs-examples-nix") == []
+
+
+def test_every_session_of_a_page_runs_alone(tmp_path):
+    page = _page(tmp_path, LANE_PAGE)
+    for number, line in ((1, 3), (2, 9), (3, 15)):
+        scratch = tmp_path / f"session-{number}"
+        scratch.mkdir()
+        results = runner.PageRunner(page, scratch).run(session=number)
+        _assert_all_ok(results, 1)
+        assert [r.line for r in results] == [line]
+
+
+def test_a_run_with_no_session_runs_every_session_of_the_page(tmp_path):
+    """Control: what runs a whole page, the twins among them, keeps doing so."""
+    results = _run(tmp_path, LANE_PAGE)
+    _assert_all_ok(results, 3)
+    assert [r.line for r in results] == [3, 9, 15]
+
+
+def test_a_session_the_page_does_not_have_is_refused(tmp_path):
+    page = _page(tmp_path, LANE_PAGE)
+    scratch = tmp_path / "sessions"
+    scratch.mkdir()
+    for number in (0, 4):
+        with pytest.raises(ValueError, match=f"no session {number}"):
+            runner.PageRunner(page, scratch).run(session=number)
+
+
+def test_an_output_sample_follows_its_block_into_its_session(tmp_path):
+    page = _page(tmp_path, SAMPLE_LANE_PAGE)
+    assert _session_numbers(page) == [1, 2]
+    for number, lines in ((1, [3, 8]), (2, [13, 18])):
+        scratch = tmp_path / f"session-{number}"
+        scratch.mkdir()
+        results = runner.PageRunner(page, scratch).run(session=number)
+        _assert_all_ok(results, 2)
+        assert [r.line for r in results] == lines
+
+
+def test_a_block_no_lane_serves_is_refused_where_the_lane_is_chosen(tmp_path):
+    """The marker check reports it. The runner refuses it too, so a block that no lane
+    can run is never left out of every lane without a word."""
+    page = _page(
+        tmp_path,
+        f"""<!-- doctest: run needs=container,os:windows -->
+{FENCE}bash
+echo never
+{FENCE}
+""",
+    )
+    with pytest.raises(runner.LaneError) as caught:
+        runner.lane_sessions(page, BASE_LANE)
+    assert "page.md:1" in str(caught.value)
+    assert "container,os:windows" in str(caught.value)
+
+
+def test_the_lane_comes_from_the_option_then_the_variable_then_the_base_lane():
+    option = "docs-examples-nix"
+    assert runner.selected_lane(None, None) == BASE_LANE
+    assert runner.selected_lane(None, ONLINE_LANE) == ONLINE_LANE
+    assert runner.selected_lane(option, ONLINE_LANE) == option
+
+
+@pytest.mark.parametrize(
+    "option,value",
+    [
+        ("docs-examples-bogus", None),
+        (None, "docs-examples-bogus"),
+        ("", None),
+        (None, ""),
+    ],
+    ids=["unknown option", "unknown variable", "empty option", "empty variable"],
+)
+def test_a_lane_that_is_not_registered_is_refused_with_the_registered_ones(
+    option, value
+):
+    with pytest.raises(runner.LaneError) as caught:
+        runner.selected_lane(option, value)
+    for lane in checks.DOC_LANES:
+        assert lane in str(caught.value), lane
+
+
+def test_the_examples_test_takes_its_lane_from_the_option_then_the_variable(
+    monkeypatch,
+):
+    examples = _load("_ash_docs_examples", HERE / "test_docs_examples.py")
+    monkeypatch.delenv("ASH_DOCS_LANE", raising=False)
+    assert examples.lane_of(_Config()) == BASE_LANE
+    monkeypatch.setenv("ASH_DOCS_LANE", ONLINE_LANE)
+    assert examples.lane_of(_Config()) == ONLINE_LANE
+    option = _Config(**{"--docs-lane": "docs-examples-nix"})
+    assert examples.lane_of(option) == "docs-examples-nix"
+
+
+def test_a_lane_whose_command_is_missing_from_the_path_is_named(tmp_path):
+    needed = checks.DOC_LANES["docs-examples-container"].commands
+    present, missing = needed[:-1], needed[-1]
+    path = os.pathsep.join(
+        str(_planted_tool(tmp_path / name, name).parent) for name in present
+    )
+    problem = runner.lane_prerequisite_problem("docs-examples-container", path=path)
+    assert problem is not None
+    assert "docs-examples-container" in problem
+    assert problem.endswith(f": {missing}"), problem
+
+
+def test_a_lane_whose_commands_are_all_on_the_path_has_no_problem(tmp_path):
+    needed = checks.DOC_LANES["docs-examples-container"].commands
+    path = os.pathsep.join(
+        str(_planted_tool(tmp_path / name, name).parent) for name in needed
+    )
+    problem = runner.lane_prerequisite_problem("docs-examples-container", path=path)
+    assert problem is None, problem
+    # The control that matters: this host's own session path serves the base lane.
+    assert runner.lane_prerequisite_problem(BASE_LANE) is None
+
+
+def test_a_lane_that_is_not_registered_has_no_prerequisites_to_check():
+    with pytest.raises(runner.LaneError):
+        runner.lane_prerequisite_problem("docs-examples-bogus")
+
+
+def test_a_run_stops_before_its_first_session_when_the_lane_lacks_a_command(
+    monkeypatch,
+):
+    examples = _load("_ash_docs_examples", HERE / "test_docs_examples.py")
+    problem = "lane docs-examples-container: not found on the session PATH: docker"
+    monkeypatch.setattr(
+        runner, "lane_prerequisite_problem", lambda lane, path=None: problem
+    )
+    with pytest.raises(pytest.exit.Exception) as caught:
+        examples.require_lane_prerequisites("docs-examples-container")
+    assert "docker" in str(caught.value)
+    assert caught.value.returncode == 4
+    monkeypatch.setattr(
+        runner, "lane_prerequisite_problem", lambda lane, path=None: None
+    )
+    assert examples.require_lane_prerequisites("docs-examples-container") is None
