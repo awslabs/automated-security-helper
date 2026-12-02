@@ -39,6 +39,14 @@ tests/test_data/snapshot_fixture/workspace, resolving the plan with
 ``execute_workspace`` exposes for exactly this. The unified file is then loaded the way
 ``workspace.reporting`` loads it for the merged reporters.
 
+The ``support-notices`` variant is the single-directory scan with
+:func:`support_notices_fixture` recorded in its metadata, which is where a run writes
+the configurations it met that ASH supports only in part. The notices are a mix chosen
+so that one snapshot covers every shape a notice takes, and not the notices one run
+could record together. The variant takes the same steps as the ``single`` scan and
+differs from it in that one field, so a reporter's snapshot of this variant differs
+from its ``single`` one by what the reporter does with the notices.
+
 What is pinned, and how
 -----------------------
 Time is pinned at the source rather than masked afterwards: :func:`pin_clock` swaps the
@@ -359,7 +367,7 @@ def _scan_phase(model, manifest_dir: Path, context):
 
 
 def _build_model(
-    manifest_dir: Path, context, *, metadata: dict[str, str] | None = None
+    manifest_dir: Path, context, *, metadata: dict[str, Any] | None = None
 ):
     """Steps 1-3 of the module docstring, for any manifest and source tree."""
     from automated_security_helper.core.unified_metrics import (
@@ -379,7 +387,9 @@ def _build_model(
         description="Aggregated security scan results",
         ash_config=context.config,
     )
-    # ASHScanOrchestrator._apply_metadata, for a workspace project.
+    # ASHScanOrchestrator._apply_metadata, for a workspace project. The same seam
+    # records the support notices of the ``support-notices`` variant, which a run
+    # writes into its metadata as it meets each row.
     for key, value in (metadata or {}).items():
         setattr(model.metadata, key, value)
 
@@ -415,14 +425,50 @@ def finalize_fixture_model(model):
     return populate_metrics_from_unified_source(aggregated_results=model)
 
 
-def build_fixture_model(tmp_path: Path, context=None):
+def build_fixture_model(
+    tmp_path: Path, context=None, *, metadata: dict[str, Any] | None = None
+):
     """The single-directory fixture scan, as the report phase hands it to reporters.
 
     Call :func:`pin_clock` first (the ``fixture_model`` fixture does), or the
-    model carries the real time of the run.
+    model carries the real time of the run. ``metadata`` is set on the model's
+    metadata before the scan phase, as a workspace project's is; the
+    ``fixture_support_notices_model`` fixture records the support notices this way.
     """
     context = context or fixture_plugin_context(tmp_path)
-    return _build_model(SCANNER_OUTPUTS, context)
+    return _build_model(SCANNER_OUTPUTS, context, metadata=metadata)
+
+
+def support_notices_fixture() -> list[Any]:
+    """The support notices of the ``support-notices`` variant: one of each level.
+
+    A mix chosen so that one snapshot covers every shape a notice takes, and not what
+    ASH could record in one run. Each ``level`` is there (unsupported, degraded,
+    polyfilled). ``found`` is set on the first two notices and null on the third.
+    ``paths`` holds paths on this machine and elsewhere on the first, paths on this
+    machine only on the second and none on the third. ``polyfill`` is set on the third
+    and null on the others.
+
+    The notices contradict each other and the rest of the scan, on purpose. The
+    Landlock notice records ``sandbox_mode`` as auto, while the fixture's
+    configuration leaves the sandbox off, so no sandbox decision would have raised it.
+    Landlock is a Linux backend, and ``sandbox-exec``, the confinement the GuardDog
+    notice names, is macOS's, so no one run uses both. The GuardDog notice is about a
+    scanner that is in neither the configuration the results record nor their scanner
+    results. The snapshots show how each report writes a notice of each shape; they are
+    not an example of what one run writes.
+
+    Written out in tests/utils/support_notice_plants.py, not built from the support
+    register: the register's sentences are the register's to change, and what a
+    results file carries must not move in these snapshots when one of them does.
+    """
+    from tests.utils import support_notice_plants as plants
+
+    return [
+        plants.cpu_notice_of_three_paths(),
+        plants.sandbox_notice_of_one_path(),
+        plants.polyfill_notice(),
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -533,5 +579,6 @@ __all__ = [
     "fixture_config",
     "fixture_plugin_context",
     "pin_clock",
+    "support_notices_fixture",
     "workspace_reporter_context",
 ]
