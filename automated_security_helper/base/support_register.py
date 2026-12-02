@@ -1270,7 +1270,7 @@ _ADAPTATIONS: tuple[Polyfill, ...] = (
         code_sites=(
             (
                 f"{_PACKAGE}/plugin_modules/ash_builtin/scanners/checkov_scanner.py:"
-                "_known_ignore_skip_pattern"
+                "_known_directory_skip_values"
             ),
         ),
     ),
