@@ -40,6 +40,8 @@ file is not part of the first line. The command then prints only what the
 file does not account for, each line starting with a status field: ``new`` (a
 problem the file does not list: scanner, rule, JSON pointer, text) and ``stale``
 (a line of the file that no longer occurs: scanner, rule, JSON pointer, fix id).
+A row that says a check could not run is always ``new``: its pointer is
+``(check)``, which is no pointer of a problem a check found, so no line lists it.
 
 Exit status: 0 when nothing is printed, 1 when at least one problem (or, with
 ``--baseline``, one new problem or stale line) is printed, 2 for a usage error, a
@@ -87,6 +89,7 @@ from automated_security_helper.base.plugin_manifest import resolve_ref
 # its name and its reference are read, and how a problem row is made and merged).
 # The walk uses them as the rules do, so they are shared rather than written twice.
 from automated_security_helper.schemas.config_schema_check import (
+    COULD_NOT_RUN,
     RULES,
     Problem,
     RouteSources,
@@ -450,6 +453,10 @@ def compare_baseline(
     A line lists a problem when its first three fields are the scanner, rule and
     JSON pointer as the command prints them, so a line copied from the output
     lists its problem. The file's text is compared as it was read, not decoded.
+
+    A row that says a check could not run is always new, and no line occurs as
+    that row: it stands for every problem the check would have found, so a line for
+    a problem the check found once does not account for it.
     """
     keyed = [
         (scanner, row, _printed_key(scanner, row))
@@ -457,8 +464,12 @@ def compare_baseline(
         for row in findings[scanner]
     ]
     listed = {line.key for line in baseline}
-    occurring = {key for _, _, key in keyed}
-    new = [(scanner, row) for scanner, row, key in keyed if key not in listed]
+    occurring = {key for _, row, key in keyed if row.path != COULD_NOT_RUN}
+    new = [
+        (scanner, row)
+        for scanner, row, key in keyed
+        if row.path == COULD_NOT_RUN or key not in listed
+    ]
     stale = [line for line in baseline if line.key not in occurring]
     return new, stale
 

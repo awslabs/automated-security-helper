@@ -45,7 +45,9 @@ Problems
 Each check function takes classes (or a schema dict) and returns a list of
 ``Problem(rule, path, text)`` rows. None of them prints or raises: a check that
 fails to run comes back as a row of its own rule saying so, so a broken check
-cannot read as a pass. ``path`` is a JSON pointer into what the rule reads:
+cannot read as a pass. That row is at the path ``COULD_NOT_RUN``, ``(check)``,
+which is no JSON pointer, so no row of a problem a check found is at it. Any other
+``path`` is a JSON pointer into what the rule reads:
 
 * P2 to P8: C's JSON schema. ``""`` is C itself, ``/properties/options`` is its
   options field, ``/$defs/<Name>/properties/<key>`` a key of a nested model.
@@ -93,6 +95,7 @@ from pydantic import BaseModel, ValidationError
 from automated_security_helper.base.plugin_manifest import resolve_ref
 
 __all__ = [
+    "COULD_NOT_RUN",
     "RULES",
     "GeneratedModule",
     "Problem",
@@ -169,6 +172,10 @@ RULES: dict[str, str] = {
 #: section is checked as the config class of its plugin.
 _PLUGIN_SEGMENTS = ("scanners", "reporters", "converters")
 
+#: The path of the row that says a check could not run. It is not a JSON pointer, so
+#: it is never the path of a row a check found, and no baseline line can list it.
+COULD_NOT_RUN = "(check)"
+
 #: An undeclared key no model declares, used to probe what a model does with one.
 PROBE_KEY = "ash_schema_check_undeclared_key"
 
@@ -224,8 +231,9 @@ def _total(
     """Make a check return its rows merged, and never raise.
 
     An error inside a check comes back as one row of the check's rule saying it
-    could not run, so a defect in the checker, or in the model it was given, fails
-    the gate with a message instead of passing it or stopping it with a traceback.
+    could not run, at the path ``COULD_NOT_RUN``, so a defect in the checker, or in
+    the model it was given, fails the gate with a message instead of passing it or
+    stopping it with a traceback.
     """
 
     def decorate(check: Callable[P, list[Problem]]) -> Callable[P, list[Problem]]:
@@ -234,7 +242,13 @@ def _total(
             try:
                 return _merged(check(*args, **kwargs))
             except Exception as error:
-                return [_row(rule, "", f"the check could not run: {_describe(error)}")]
+                return [
+                    _row(
+                        rule,
+                        COULD_NOT_RUN,
+                        f"the check could not run: {_describe(error)}",
+                    )
+                ]
 
         return run
 
@@ -752,11 +766,15 @@ def _where(chain: tuple[str, ...]) -> str:
     return "the section itself" if not chain else "'" + ".".join(chain) + "'"
 
 
-def _nest(chain: tuple[str, ...], payload: Any) -> Any:
+def _nest(
+    chain: tuple[str, ...], payload: Any, selected: Mapping[str, Any] | None = None
+) -> Any:
+    """``payload`` under the keys of ``chain``. ``selected`` are the keys that choose
+    a model of a tagged union, written beside them at the top."""
     document = payload
     for name in reversed(chain):
         document = {name: document}
-    return document
+    return {**selected, **document} if selected else document
 
 
 def _names_probe_key(error: ValidationError) -> bool:
@@ -777,59 +795,208 @@ def _kept(result: BaseModel, chain: tuple[str, ...]) -> bool:
     return isinstance(node, Mapping) and PROBE_KEY in node
 
 
-def _undeclared_key_row(
-    config_class: type[BaseModel], chain: tuple[str, ...], path: str
-) -> Problem | None:
-    """A row when the model at ``chain`` does not refuse an undeclared key by name.
+class _Scope(NamedTuple):
+    """The model a probe validates with, and where that model sits.
 
-    Three outcomes are rows: the key is accepted and kept, accepted and dropped, or
-    refused with an error that does not name it. Any other exception ends the probe
-    without a row.
+    The model is the section's own class or, for one arm of a union of models, the
+    arm's class (None when no single class is behind the arm). ``selected`` are the
+    keys that choose the arm of a tagged union, ``above`` the property names from
+    the section down to the arm, and ``arm`` the arm's name.
     """
+
+    model: type[BaseModel] | None
+    selected: Mapping[str, Any]
+    above: tuple[str, ...]
+    arm: str
+
+
+class _Probe(NamedTuple):
+    """A node the run-time probe validates. ``chain`` names the properties from the
+    scope's model down to it."""
+
+    scope: _Scope
+    chain: tuple[str, ...]
+    path: str
+    node: Mapping[str, Any]
+
+    @property
+    def where(self) -> str:
+        """How a row names the node."""
+        arm = f" as {self.scope.arm}" if self.scope.arm and not self.chain else ""
+        return _where((*self.scope.above, *self.chain)) + arm
+
+
+def _definition_classes(
+    config_class: type[BaseModel], schema: Mapping[str, Any]
+) -> dict[str, type[BaseModel]]:
+    """The model class behind each definition of the schema, where one class is.
+
+    A definition is matched with a class by its title, which is the class's name,
+    the way ``_alias_rows`` matches a class with its definition. A name that two
+    classes of the section share, or that two definitions carry, is matched with
+    none of them.
+    """
+    pointers: dict[str, list[str]] = {}
+    for path, node, role in _walk(schema):
+        title = node.get("title")
+        if role == "def" and isinstance(title, str):
+            pointers.setdefault(title, []).append(path)
+    classes: dict[str, list[type[BaseModel]]] = {}
+    for model in _models_in(config_class):
+        classes.setdefault(model.__name__, []).append(model)
+    return {
+        paths[0]: classes[title][0]
+        for title, paths in pointers.items()
+        if len(paths) == 1 and len(classes.get(title, ())) == 1
+    }
+
+
+def _tag_keys(
+    schema: Mapping[str, Any], node: Mapping[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """The keys that choose each arm of the tagged unions at ``node``, by the pointer
+    of the arm's definition: the discriminator's property with the tag that maps to
+    the arm. A union whose discriminator has no mapping gives none."""
+    found: dict[str, dict[str, Any]] = {}
+    discriminator = node.get("discriminator")
+    if isinstance(discriminator, Mapping):
+        name = discriminator.get("propertyName")
+        for tag, ref in _mapping(discriminator.get("mapping")).items():
+            target = _lookup(schema, ref) if isinstance(ref, str) else None
+            if isinstance(name, str) and target is not None:
+                found.setdefault(target[0], {name: tag})
+    for key in ("anyOf", "oneOf", "allOf"):
+        for arm in _sequence(node.get(key)):
+            if isinstance(arm, Mapping):
+                for pointer, keys in _tag_keys(schema, arm).items():
+                    found.setdefault(pointer, keys)
+    return found
+
+
+def _probes(
+    config_class: type[BaseModel], schema: Mapping[str, Any]
+) -> Iterator[_Probe]:
+    """Each model or map the run-time probe validates, as ``_property_graph`` finds
+    them, each with the model to validate it with.
+
+    A property that is a union of models is probed arm by arm. Validating the whole
+    union judges an arm by whichever arm accepts the key, so each arm is validated
+    as its own class, with the keys that choose it when the union is tagged, and
+    what lies under an arm is reached through that class. An arm that no single
+    class is behind comes with no model.
+    """
+    root = _follow(schema, "", schema)
+    if root is None:
+        return
+    classes = _definition_classes(config_class, schema)
+    seen = {root[0]}
+
+    def visit(
+        scope: _Scope, chain: tuple[str, ...], path: str, node: Mapping[str, Any]
+    ) -> Iterator[_Probe]:
+        yield _Probe(scope, chain, path, node)
+        if scope.model is None:
+            return
+        for name, child in _mapping(node.get("properties")).items():
+            if not isinstance(child, Mapping):
+                continue
+            at = f"{path}/properties/{_esc(name)}"
+            targets = _object_targets(schema, at, child)
+            tags = _tag_keys(schema, child) if len(targets) > 1 else {}
+            for target_path, target in targets:
+                if target_path in seen:
+                    continue
+                seen.add(target_path)
+                if len(targets) > 1 and _is_model(target):
+                    model = classes.get(target_path)
+                    arm = _Scope(
+                        model,
+                        tags.get(target_path, {}),
+                        (*scope.above, *chain, str(name)),
+                        model.__name__ if model else target_path.rsplit("/", 1)[-1],
+                    )
+                    yield from visit(arm, (), target_path, target)
+                else:
+                    yield from visit(scope, (*chain, str(name)), target_path, target)
+
+    yield from visit(_Scope(config_class, {}, (), ""), (), root[0], root[1])
+
+
+def _raised_row(probe: _Probe, what: str, error: Exception) -> Problem:
+    """The row for a model that raised something other than a validation error."""
+    return _row(
+        "P3",
+        probe.path,
+        f"validating with {what} at {probe.where} raises {_describe(error)}, not a "
+        "validation error that names the key: refuse it with one, so a misspelled "
+        "option is easy to find",
+    )
+
+
+def _unprobed_row(probe: _Probe) -> Problem:
+    """The row for an arm of a union that the probe cannot validate on its own."""
+    return _row(
+        "P3",
+        probe.path,
+        f"{probe.where} is one arm of a union and no single class of the section is "
+        "its model, so it cannot be probed: give each arm a class with a name of "
+        "its own",
+    )
+
+
+def _undeclared_key_row(model: type[BaseModel], probe: _Probe) -> Problem | None:
+    """A row when the probe's model does not refuse an undeclared key by name.
+
+    Four outcomes are rows: the key is accepted and kept, accepted and dropped,
+    refused with an error that does not name it, or refused by an exception that is
+    not a validation error.
+    """
+    document = _nest(probe.chain, {PROBE_KEY: True}, probe.scope.selected)
     try:
-        result = config_class.model_validate(_nest(chain, {PROBE_KEY: True}))
+        result = model.model_validate(document)
     except ValidationError as error:
         if _names_probe_key(error):
             return None
         return _row(
             "P3",
-            path,
-            f"validating with an undeclared key at {_where(chain)} is refused, but "
+            probe.path,
+            f"validating with an undeclared key at {probe.where} is refused, but "
             "the error does not name the key: name it, so a misspelled option is "
             "easy to find",
         )
-    except Exception:
-        return None
-    effect = "keeps it as an extra" if _kept(result, chain) else "drops it silently"
+    except Exception as error:
+        return _raised_row(probe, "an undeclared key", error)
+    kept = _kept(result, probe.chain)
+    effect = "keeps it as an extra" if kept else "drops it silently"
     return _row(
         "P3",
-        path,
-        f"validating with an undeclared key at {_where(chain)} raises no error: the "
+        probe.path,
+        f"validating with an undeclared key at {probe.where} raises no error: the "
         f"model {effect}; refuse unknown keys so a misspelled option is not ignored",
     )
 
 
-def _wrong_type_row(
-    config_class: type[BaseModel], chain: tuple[str, ...], path: str
-) -> Problem | None:
-    """A row when a node whose schema types its values accepts a wrong-typed one."""
+def _wrong_type_row(model: type[BaseModel], probe: _Probe) -> Problem | None:
+    """A row when a node whose schema types its values accepts a wrong-typed one, or
+    refuses it by an exception that is not a validation error."""
     accepted = False
     for value in _WRONG_VALUES:
+        document = _nest(probe.chain, {PROBE_KEY: value}, probe.scope.selected)
         try:
-            config_class.model_validate(_nest(chain, {PROBE_KEY: value}))
+            model.model_validate(document)
         except ValidationError as error:
             if _names_probe_key(error):
                 return None
-        except Exception:
-            continue
+        except Exception as error:
+            return _raised_row(probe, "a value of the wrong type for a key", error)
         else:
             accepted = True
     if not accepted:
         return None
     return _row(
         "P3",
-        path,
-        f"the schema types the values of undeclared keys at {_where(chain)}, but "
+        probe.path,
+        f"the schema types the values of undeclared keys at {probe.where}, but "
         "the model accepts values of the wrong type: type the extras or the map "
         "values on the model, not only in the schema",
     )
@@ -845,15 +1012,18 @@ def _probe_rows(
         # the section does not construct, and says that this probe is skipped.
         return []
     rows: list[Problem] = []
-    for chain, path, node in _property_graph(schema):
-        if path in skip:
+    for probe in _probes(config_class, schema):
+        if probe.path in skip:
             continue
-        extra = node.get("additionalProperties")
+        model = probe.scope.model
+        extra = probe.node.get("additionalProperties")
         row: Problem | None = None
-        if isinstance(extra, Mapping) and extra:
-            row = _wrong_type_row(config_class, chain, path)
-        elif _is_model(node):
-            row = _undeclared_key_row(config_class, chain, path)
+        if model is None:
+            row = _unprobed_row(probe)
+        elif isinstance(extra, Mapping) and extra:
+            row = _wrong_type_row(model, probe)
+        elif _is_model(probe.node):
+            row = _undeclared_key_row(model, probe)
         if row is not None:
             rows.append(row)
     return rows
@@ -871,11 +1041,15 @@ def check_closed(
     Schema half: every model (an object that declares properties) says
     ``additionalProperties: false`` or gives a value schema, never ``true`` and
     never nothing. Run-time half: validating C with an undeclared key added at
-    each model reachable through properties must raise an error naming the key.
-    For a node that types its undeclared keys, a map or a model with typed extras,
-    the probe adds a key with a value of the wrong type instead and expects the
-    same. A model reached only through a list or a map is checked by the schema
-    half alone. A map whose values are untyped is P4's to report.
+    each model reachable through properties must raise an error naming the key; an
+    exception that is not a validation error is a row too. For a node that types its
+    undeclared keys, a map or a model with typed extras, the probe adds a key with a
+    value of the wrong type instead and expects the same. A property that is a
+    union of models is probed arm by arm, each on its own class (with the
+    discriminator's value for a tagged union), and an arm with no class of its own
+    gets a row saying it cannot be probed. A model reached only through a list or a
+    map is checked by the schema half alone. A map whose values are untyped is P4's
+    to report.
 
     ``open_nodes`` are pointers left open on purpose by the tool's own schema.
     """
@@ -1008,10 +1182,13 @@ def check_described(schema: Mapping[str, Any]) -> list[Problem]:
 
 
 def _round_trip_rows(
-    path: str, model: type[BaseModel], instance: BaseModel
+    path: str, model: type[BaseModel], instance: BaseModel, skip: str = ""
 ) -> list[Problem]:
+    """The rows for a default of ``model`` that its own field does not accept, at
+    ``path``. A field named in ``skip`` is left out of the round trip."""
+    exclude = {skip} if skip else None
     try:
-        dumped = instance.model_dump(mode="json", by_alias=True)
+        dumped = instance.model_dump(mode="json", by_alias=True, exclude=exclude)
         again = model.model_validate(dumped)
     except ValidationError as error:
         rows: list[Problem] = []
@@ -1073,8 +1250,9 @@ def check_defaulted(
     properties lists a required property (an item of a list or a value of a map
     may). And ``O.model_validate(O().model_dump(mode="json", by_alias=True))``
     equals ``O()``; a default that fails is reported at its key in O's
-    definition. When C does not construct, the row says that P3's undeclared-key
-    probe is skipped.
+    definition. The same holds for C's own fields, whose defaults are reported at
+    ``/properties/<key>``; C's ``options`` field is left to O's round trip. When C
+    does not construct, the row says that P3's undeclared-key probe is skipped.
     """
     rows: list[Problem] = []
     document = schema if schema is not None else _schema_or_none(config_class)
@@ -1095,6 +1273,8 @@ def check_defaulted(
             continue
         if model is options:
             rows += _round_trip_rows(_options_pointer(document), model, instance)
+        else:
+            rows += _round_trip_rows(path, model, instance, skip="options")
     if document is not None:
         for _chain, path, node in _property_graph(document):
             required = [str(name) for name in _sequence(node.get("required"))]
@@ -1180,9 +1360,12 @@ def check_bounded(
 
 
 def _is_reserved(bare: str, base: type | None) -> bool:
+    """Whether a trailing underscore is allowed on ``bare``: it is a Python keyword
+    or an attribute of BaseModel or of the base of the generated models. A soft
+    keyword is not one, so the answer is the same on every Python (``type`` is a soft
+    keyword from Python 3.12 on)."""
     return (
         keyword.iskeyword(bare)
-        or bare in keyword.softkwlist
         or hasattr(BaseModel, bare)
         or (base is not None and hasattr(base, bare))
     )
@@ -1366,6 +1549,24 @@ def _scanner_segment(
     return None
 
 
+def _section_ref(section: Mapping[str, Any]) -> str | None:
+    """The ``$ref`` a plugin's section stands on, or None. It is the section's own,
+    or the one inside an optional section (an anyOf with a null arm) or an allOf of
+    one."""
+    ref = section.get("$ref")
+    if isinstance(ref, str):
+        return ref
+    for key in ("anyOf", "allOf"):
+        arms = [
+            arm
+            for arm in _sequence(section.get(key))
+            if isinstance(arm, Mapping) and arm.get("type") != "null"
+        ]
+        if len(arms) == 1:
+            return _section_ref(arms[0])
+    return None
+
+
 @_total("P9")
 def check_published(
     published: Mapping[str, Any],
@@ -1375,7 +1576,9 @@ def check_published(
     """P9: the committed AshConfig.json has this scanner's section.
 
     ``published`` is the schema as a dict. The section sits under the scanners
-    segment, has a description and refers (``$ref``) to the scanner's config class.
+    segment, has a description and refers (``$ref``) to a definition the schema
+    holds, which is the scanner's config class. The reference is read through an
+    optional section and an allOf of one.
     """
     segment = _scanner_segment(published)
     if segment is None:
@@ -1398,10 +1601,19 @@ def check_published(
         rows.append(
             _row("P9", section_path, "the published section has no description")
         )
-    ref = section.get("$ref")
-    if not isinstance(ref, str):
+    ref = _section_ref(section)
+    if ref is None:
         rows.append(
             _row("P9", section_path, "the published section does not refer to a model")
+        )
+    elif _lookup(published, ref) is None:
+        rows.append(
+            _row(
+                "P9",
+                section_path,
+                f"the published section refers to {ref!r}, which the schema does "
+                "not define",
+            )
         )
     elif config_class is not None:
         target = ref.rsplit("/", 1)[-1]
@@ -1527,6 +1739,17 @@ def _same_version(left: str, right: str) -> bool:
     return left.removeprefix("v") == right.removeprefix("v")
 
 
+def _tag_ends_with(tag: str, version: str) -> bool:
+    """Whether ``tag`` ends with the whole of ``version`` (a leading ``v`` ignored):
+    what comes before it in the tag is not a digit or a dot, so ``v11.2.3`` does not
+    end with ``1.2.3``, and ``tool-v1.2.3`` does."""
+    bare = version.removeprefix("v")
+    if not tag.endswith(bare):
+        return False
+    before = tag[: len(tag) - len(bare)]
+    return not before or before[-1] not in "0123456789."
+
+
 def _provisioned(
     source: str, sources: RouteSources
 ) -> tuple[str | None, list[Problem]]:
@@ -1622,12 +1845,12 @@ def _version_rows(manifest: Any, route: Any, sources: RouteSources) -> list[Prob
         rows.append(
             _row("P10", "/tool_config/read_at", f"{read_at!r} is not 'owner/repo@tag'")
         )
-    elif version and version.removeprefix("v") not in read_at.partition("@")[2]:
+    elif version and not _tag_ends_with(read_at.partition("@")[2], version):
         rows.append(
             _row(
                 "P10",
                 "/tool_config/read_at",
-                f"the tag in {read_at!r} does not contain the version {version!r}",
+                f"the tag in {read_at!r} does not end with the version {version!r}",
             )
         )
     return rows
@@ -1790,8 +2013,8 @@ def check_route(
         (``toolpin:<name>``, ``third_party_licenses:<key>``,
         ``module:<dotted.module>:<NAME>`` or ``unpinned`` with a reason), a scanner
         whose Provisioning pins a tool reads it from that ToolPin, the route's
-        version equals the provisioned one (a leading ``v`` ignored) and occurs in
-        the tag of ``read_at``;
+        version equals the provisioned one (a leading ``v`` ignored) and is the
+        end of the tag of ``read_at``, on a route of either kind;
     (c) options: ``no_options_reason`` is set exactly when O declares no field of
         its own (``own_option_fields``);
     (d) upstream: the pin exists, ``read_at`` is its repository and tag, the
