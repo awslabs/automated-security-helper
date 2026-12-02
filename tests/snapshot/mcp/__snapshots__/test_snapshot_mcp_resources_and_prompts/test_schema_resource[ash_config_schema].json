@@ -5592,7 +5592,7 @@
       "properties": {
         "allowed_command_prefixes": {
           "default": [],
-          "description": "When not empty, every stdio command must be allowed by one of these entries (MEDIUM). An entry that is a path allows the commands that start with it, compared on path boundaries after the command is normalized. An entry that is a bare name such as `npx` allows exactly that bare command, which the client finds on PATH, and no command that has a path, `./npx` included. Empty turns the check off.",
+          "description": "When not empty, every stdio command must be allowed by one of these entries (MEDIUM). An entry that is a path allows the commands that start with it, compared on path boundaries after the command is normalized. An entry that is a bare name such as `npx` allows exactly that bare command, which the client finds on PATH, and no command that has a path, `./npx` included. A Windows client looks a bare name up in its working directory before PATH, so a bare-name entry does not allow its command when the scanned tree ships a program of that name (`.exe`, `.com`, `.cmd` or `.bat`) at its root or in the entry's `cwd`, whatever system runs the scan. Empty turns the check off.",
           "items": {
             "type": "string"
           },

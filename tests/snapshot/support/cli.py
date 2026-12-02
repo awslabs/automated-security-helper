@@ -28,6 +28,11 @@ models hold, so each of those is patched and its schema rebuilt, then all of it 
 back afterwards. ``tests/snapshot/config/test_snapshot_config_hosts.py`` asserts every
 path that reads the default sees the simulated value, so a change to how these
 defaults are built fails there rather than as a confusing snapshot diff on Windows.
+
+The host reader answers as the same host. The platform question a scanner answers (is
+it skipped on this system) reads the operating system from the reader, not from the
+``platform`` module, so a simulated Windows host skips semgrep because the reader says
+Windows.
 """
 
 from __future__ import annotations
@@ -38,8 +43,9 @@ import platform
 import shlex
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import ModuleType
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -119,20 +125,75 @@ def _set_import_time_defaults(enabled: bool) -> None:
     AshConfig.model_rebuild(force=True)
 
 
+#: The tokens the host reader uses for the systems and processors a ``Host`` names.
+_OS_TOKENS = {"linux": "linux", "darwin": "darwin", "windows": "windows"}
+_ARCH_TOKENS = {
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+}
+
+
+def host_reading(host: Host) -> Any:
+    """The host reader's reading of ``host``.
+
+    The reference host's facts with the operating system and the processor ``host``
+    names, settled as a run's facts are. For linux-amd64 that is the reading the
+    snapshot conftest pins.
+    """
+    from automated_security_helper.base import support_register as sr
+    from automated_security_helper.utils import host_facts
+
+    os_token = _OS_TOKENS.get(host.system.lower(), "other")
+    arch = _ARCH_TOKENS.get(host.machine.lower(), "other")
+    facts = sr.settle(
+        replace(
+            sr.REFERENCE_FACTS,
+            os=os_token,
+            host_os=os_token,
+            os_release=os_token,
+            arch=arch,
+        )
+    )
+    return host_facts.HostReading(
+        **{
+            name: getattr(facts, name)
+            for name in (*host_facts.FACT_FIELDS, "os_release")
+        }
+    )
+
+
 def pin_host(monkeypatch: pytest.MonkeyPatch, host: Host) -> Callable[[], None]:
     """Answer as ``host`` until ``monkeypatch`` is undone; returns the defaults' undo.
 
     ``platform.system``/``platform.machine`` are patched on ``monkeypatch`` itself, so
     they come back when it is undone, in LIFO order with every other patch made through
-    it. The import-time scanner defaults are not attributes ``monkeypatch`` can hold,
-    so the caller runs the returned function to put them back. They are rebuilt only
-    when ``host`` flips them relative to what ``platform.system()`` answers now, which
-    on a Linux or macOS machine simulating a non-Windows host is never.
+    it. So is the host reader, which answers with :func:`host_reading` of ``host``: the
+    platform question a scanner answers reads the operating system from it, not from the
+    ``platform`` module. The import-time scanner defaults are not attributes
+    ``monkeypatch`` can hold, so the caller runs the returned function to put them back.
+    They are rebuilt only when ``host`` flips them relative to what
+    ``platform.system()`` answers now, which on a Linux or macOS machine simulating a
+    non-Windows host is never.
     """
+    from automated_security_helper.utils import host_facts
+
     real_enabled = platform.system().lower() != "windows"
     simulated_enabled = not host.is_windows
     monkeypatch.setattr(platform, "system", lambda: host.system)
     monkeypatch.setattr(platform, "machine", lambda: host.machine)
+    reading = host_reading(host)
+    previous = host_facts.read_host_facts
+
+    def read_as_host(sources: Any = None, **kwargs: Any) -> Any:
+        # A read that names its own sources describes a host and reads what it
+        # describes, as the snapshot conftest's pin does.
+        if sources is not None:
+            return previous(sources, **kwargs)
+        return reading
+
+    monkeypatch.setattr(host_facts, "read_host_facts", read_as_host)
     if host.is_windows:
         # On a CI runner, get_logger then sets the process locale and
         # PYTHONIOENCODING, which outlived the simulated host (see the helper).
