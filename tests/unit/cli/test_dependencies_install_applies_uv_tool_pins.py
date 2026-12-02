@@ -20,6 +20,7 @@ import importlib.util
 import platform
 import re
 import shlex
+import types
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from typer.testing import CliRunner
 from automated_security_helper.base.uv_tool_mixin import UVToolMixin
 from automated_security_helper.cli.dependencies import dependencies_app
 from automated_security_helper.utils.tool_downloads import THIRD_PARTY_LICENSES
+from tests.utils.planted_host import plant_reader
 
 pytestmark = pytest.mark.unit
 
@@ -282,13 +284,14 @@ class TestTheDockerfileInstallsOnlyThroughThePins:
         assert install_steps[0] < python_license_step
 
 
-@pytest.mark.parametrize("system", ["Windows", "Linux", "Darwin"])
+@pytest.mark.parametrize("system", ["windows", "linux", "darwin"])
 def test_the_not_installable_set_is_the_scanners_own_rule(monkeypatch, system):
     """NOT_INSTALLABLE_HERE restates GuardDog's platform rule; hold the two equal."""
     from automated_security_helper.plugin_modules.ash_guarddog_plugins import (
         guarddog_scanner,
     )
 
-    monkeypatch.setattr(guarddog_scanner.platform, "system", lambda: system)
-    reason = guarddog_scanner.GuardDogScanner.unsupported_platform_reason(None)
-    assert (reason is not None) is (system == "Windows")
+    plant_reader(monkeypatch, system)
+    named = types.SimpleNamespace(config=types.SimpleNamespace(name="guarddog"))
+    reason = guarddog_scanner.GuardDogScanner.unsupported_platform_reason(named)
+    assert (reason is not None) is (system == "windows")
