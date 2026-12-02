@@ -794,16 +794,45 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         failed the completeness gate for a scanner that is permanently and deliberately
         absent there.
 
+        The default answers from the support register: the reason of the first row
+        whose behavior is to skip this scanner and whose facts match the operating
+        system the host reader reports (``utils/host_facts.py``, never the
+        ``platform`` module). The row ships in the register itself
+        (``base/support_register.py``) or is declared on the ``support`` field of
+        the scanner's platforms facet. The question never stops a scan: a failure
+        to read the register or the host is a scanner that runs.
+
         A scanner overriding this is stating a fact about the PLATFORM, not about this
-        host's installation. Return a reason only when no amount of installing would
-        help; a tool that is merely not installed yet belongs in
-        ``validate_plugin_dependencies``, where MISSING is the correct verdict and the
-        remediation is to install it.
+        host's installation, and an override still wins. Return a reason only when no
+        amount of installing would help; a tool that is merely not installed yet
+        belongs in ``validate_plugin_dependencies``, where MISSING is the correct
+        verdict and the remediation is to install it.
 
         The return is a plain string so the reason reaches the report and the log rather
         than being reconstructed from a boolean at the call site.
         """
-        return None
+        try:
+            from automated_security_helper.base.scanner_operational_facets import (
+                platform_skip_reason,
+            )
+
+            return platform_skip_reason(self)
+        except Exception as error:
+            ASH_LOGGER.debug(
+                "The platform question for a scanner went unanswered "
+                f"({type(error).__name__}); the scanner is not skipped."
+            )
+            return None
+
+    def support_facts(self) -> Dict[str, str]:
+        """The facts this scanner learned that the support register matches on, by
+        fact name (for example ``tool_sandbox``).
+
+        Empty by default. A fact here is the scanner's to state, because only the
+        scanner knows what its tool did; whoever asks the register which rows apply
+        adds these to the facts the host reader gives.
+        """
+        return {}
 
     def _setting_names(self, config: Any) -> str:
         """Which settings ``config``, this scanner's section, holds, never their

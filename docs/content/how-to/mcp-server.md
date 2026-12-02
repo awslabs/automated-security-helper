@@ -257,7 +257,9 @@ ash mcp --transport streamable-http --auth-header-name X-ASH-Token
 
 The header name is matched without regard to case, and every request, on
 every path and method, must carry the exact value. A request without it gets
-`401 Unauthorized`. The auth header is the server's only access control. The value is passed
+`401 Unauthorized`. The auth header is the server's only access control: a server started
+without it logs a warning at startup that names the address it listens on, and then serves every
+client that can reach that address. The value is passed
 on the command line, so anyone who can list the host's processes can read it: run the server
 where other users cannot read its command line. ASH writes no access log; log requests at
 your proxy if you need a record.
@@ -504,7 +506,9 @@ gives `git_clone_failed` or `git_checkout_failed`, with git's own message in `er
 - The finished zip must match the SHA-256 the client gives, and may be at most 100 MiB, with
   at most 500 MiB and 50,000 entries once extracted.
 - A zip with an entry that has an absolute path, a `..` component, or a symbolic link is
-  refused as a whole, before anything is extracted.
+  refused as a whole, before anything is extracted. So is a zip with git's own metadata: a
+  `.git` directory or file at any depth, in any case, or an entry below one. Leave it out of the
+  archive (`git archive` writes none), or deliver the repository with `set_source_git`.
 - A new zip is extracted beside the old tree and replaces it only when extraction succeeds.
 
 A session can deliver a container image as its scan subject instead of a tree.
@@ -540,8 +544,24 @@ dropped without telling the server. The upload and the bound profile are removed
 workspace, so the client selects the profile again and sends the upload again from chunk 0.
 A session whose SSE event stream is still open is kept whatever its age; see
 [Clean up](#clean-up).
-ASH sets no quota on uploads per session or in total. The server's config limits how many scans run and
-for how long; see [Limit how many scans run and for how long](#limit-how-many-scans-run-and-for-how-long).
+A session may hold at most four uploads in progress, 200 MiB in all. Beyond each session's own
+limits, the server bounds all its sessions together: under its workspace root it keeps at most 256
+session workspaces, and the files in them together may not pass 8 GiB, counting what a failed delete
+of an ended session left behind. A session that has no workspace yet is refused while the server
+holds 256. An upload, a zip extraction, or a clone is refused before it writes anything when the
+workspaces already hold so much that it could take them past 8 GiB, counting an upload as 100 MiB,
+a clone as 500 MiB, and an extraction as the size of the tree it unpacks. A delivery keeps that room
+until it ends, so deliveries that start at the same moment cannot pass the bound together. An
+upload keeps its 100 MiB for as long as its partial archive exists: until its last chunk makes it a
+zip, which counts as its own size, or until its session ends or its workspace is removed for being
+unused. A clone or an extraction keeps its room until its tree is in place, however that ends. A
+delivery is also refused when the server cannot read its workspace root, or a directory in it, to
+tell what the workspaces hold. Each refusal has `error_type` `session_workspace_unavailable`. A
+refused finalize keeps its uploaded zip and the session's tree, so the same call can be sent
+again once another session has ended or its workspace has been removed for going unused. These
+bounds apply to deliveries; they do not stop a scan from writing its results. The server's config
+limits how many scans run and for how long; see
+[Limit how many scans run and for how long](#limit-how-many-scans-run-and-for-how-long).
 
 ## What a delivered config cannot set
 

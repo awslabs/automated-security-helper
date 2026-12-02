@@ -16,6 +16,7 @@ import signal
 
 import pytest
 
+from automated_security_helper.base import support_register
 from automated_security_helper.express import client, runtime
 
 pytestmark = pytest.mark.unit
@@ -230,7 +231,10 @@ class TestColdRoads:
             client, "_connect", lambda *_: pytest.fail("unsupported must not connect")
         )
         assert client.delegated_exit_code(["scan", "--express"], environ={}) is None
-        assert "running cold" in capsys.readouterr().err
+        # The line is the support register's row for it (row 13), in the form every
+        # support notice has; the reason sentence appears once.
+        reason = support_register.REGISTER.row("host.express.unavailable").message
+        assert " ".join(capsys.readouterr().err.split()).count(reason) == 1
 
     def test_no_socket_and_no_express_flag_runs_cold(self, monkeypatch, tmp_path):
         monkeypatch.setattr(runtime, "express_supported", lambda: True)
