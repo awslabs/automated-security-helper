@@ -27,6 +27,7 @@ from automated_security_helper.interactions.run_ash_nix import (
     shown_flake_ref,
 )
 from tests.utils.helpers import checkout_env
+from tests.utils.planted_host import plant_reader
 
 
 @pytest.mark.unit
@@ -540,6 +541,18 @@ class TestRunAshNix:
         # error has to rule it out explicitly rather than just reporting a missing binary.
         assert "not found on PATH" in message
         assert "will not fall back" in message
+
+    def test_a_missing_nix_is_reported_when_the_machine_reads_as_windows(
+        self, monkeypatch
+    ):
+        """On a machine that reads as Windows the support register refuses Nix mode
+        with its own text (test_nix_mode_refusal_on_windows.py). The check above is
+        about a missing Nix on a host that supports Nix mode, so it reaches that
+        error wherever the suite runs: this runs it with the process reading
+        Windows."""
+        plant_reader(monkeypatch, "windows")
+
+        self.test_missing_nix_raises_and_does_not_fall_back(monkeypatch)
 
     def test_recursion_guard_refuses_a_nested_run(self, monkeypatch):
         monkeypatch.setenv(ASH_IN_NIX_ENV_VAR, "1")
