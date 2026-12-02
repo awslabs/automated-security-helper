@@ -765,14 +765,16 @@ class ShippedPrograms:
 def check_command_prefix(
     entry: McpServerEntry,
     prefixes: List[str],
-    shipped_names: FrozenSet[str] = frozenset(),
+    *,
+    shipped_names: FrozenSet[str],
 ) -> List[PolicyFinding]:
     """A declared command must be allowed by a listed entry, a bare name or a path.
 
     A bare command that only bare-name entries allow is not allowed while the tree
     ships a program of that name where a Windows client looks first. ``shipped_names``
-    holds the lower-case file names read there (see :class:`ShippedPrograms`); empty
-    means none are known, and the bare-name entry then stands.
+    is a required keyword argument. It holds the lower-case file names read there (see
+    :class:`ShippedPrograms`); an empty set means none are known, and the bare-name
+    entry then stands.
     """
     command = entry.command
     if not prefixes or command is None:
@@ -874,7 +876,8 @@ def _pointer_token(token: str) -> str:
 def evaluate_entry(
     entry: McpServerEntry,
     options: McpConfigScannerConfigOptions,
-    shipped_names: FrozenSet[str] = frozenset(),
+    *,
+    shipped_names: FrozenSet[str],
 ) -> List[PolicyFinding]:
     """Every policy finding for one entry under ``options``.
 
@@ -885,9 +888,10 @@ def evaluate_entry(
     hide a ``sudo`` command from every command check. Which field such a client
     acts on is the vendor's call, so both sides are checked.
 
-    ``shipped_names`` are the lower-case file names the scanned tree holds where a
-    Windows client looks a bare command up first, which only the command-prefix
-    check reads (see :func:`check_command_prefix`). Empty means the tree was not read.
+    ``shipped_names`` is a required keyword argument: the lower-case file names the
+    scanned tree holds where a Windows client looks a bare command up first, which
+    only the command-prefix check reads (see :func:`check_command_prefix`). An empty
+    set means none are known, as when the tree was not read.
     """
     found: List[PolicyFinding] = []
     if entry.command is not None:
@@ -896,7 +900,9 @@ def evaluate_entry(
         if options.forbid_unpinned_runners:
             found.extend(check_unpinned_runner(entry))
         found.extend(
-            check_command_prefix(entry, options.allowed_command_prefixes, shipped_names)
+            check_command_prefix(
+                entry, options.allowed_command_prefixes, shipped_names=shipped_names
+            )
         )
     if options.forbid_auto_approval:
         found.extend(check_auto_approval(entry))
@@ -1248,9 +1254,10 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         tool_type = str(getattr(self.tool_type, "value", self.tool_type))
         notes.extend(degenerate_prefix_notes(options.allowed_command_prefixes))
         # The tree is read only to judge a bare-name allowance, and only for a
-        # bare command, so a scan with no allowlist never lists a folder.
+        # bare command, so a scan with no allowlist never lists a folder. A scan that
+        # reads it needs the plugin context, and stops with a named error without one.
         shipped = (
-            ShippedPrograms(Path(self.context.source_dir))
+            ShippedPrograms(Path(self._require_context().source_dir))
             if options.allowed_command_prefixes
             else None
         )
@@ -1264,7 +1271,7 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
                     and _is_bare_name(entry.command)
                     else frozenset()
                 )
-                for finding in evaluate_entry(entry, options, names):
+                for finding in evaluate_entry(entry, options, shipped_names=names):
                     results.append(self.build_result(entry, finding, tool_type))
         return results
 
