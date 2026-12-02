@@ -54,12 +54,12 @@ What is asserted
   workspace FILE` with the workflow's options, and this tree's own CLI reads that
   command line strictly, as the scan of that workspace with its policy file. An ASH
   that does not have the subject keeps ash-args as it was written, on the spelling it
-  has, where `ash scan fs` refuses `--workspace` by name or hands it on to the engine;
-  it is never dropped. A workspace that no scan takes is refused by the step itself,
-  by the position of its word, before the ASH is asked anything: one named twice, one
-  named beside --source-dir, and --workspace-config with no --workspace. A workspace
-  named beside a clone or an image is not routed: the options stay as written, for
-  ASH to refuse.
+  has, where `ash scan fs` refuses `--workspace` by name and the `ash` group hands it
+  on to the engine; it is never dropped. A workspace that no scan takes is refused by
+  the step itself, by the position of its word, before the ASH is asked anything: one
+  named twice, one named beside --source-dir, and --workspace-config with no
+  --workspace. A workspace named beside a clone or an image is not routed: the options
+  stay as written, for ASH to refuse.
 * A clone or an image named in ash-args (`--source-git`, `--image`, `--image-archive`,
   `--image-layout`) is what `ash scan fs` scans in place of the checkout: the step gives
   `fs` no directory and ash-args as it was written, which this tree's own CLI accepts,
@@ -98,6 +98,7 @@ command's own parsing and refusals that are read, and nothing is scanned.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -113,14 +114,21 @@ import yaml
 from typer._click.exceptions import UsageError
 
 from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
-from tests.utils.workflow_one_line import COMMAND_TEXT, command_lines, write_helper
+from tests.utils import github_actions as ga
+from tests.utils.workflow_one_line import COMMAND_TEXT, write_helper
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "run-ash-security-scan.yml"
 
 
+@functools.cache
+def _workflow() -> dict:
+    """The workflow file, parsed once for the module. Read only: the tests share it."""
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
 def _steps() -> list[dict]:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ash"]["steps"]
+    return _workflow()["jobs"]["ash"]["steps"]
 
 
 def _run_ash_step() -> dict:
@@ -246,10 +254,10 @@ def _run(
 
     A call whose last word is ``--help`` is the step asking which spelling the ASH it
     installed reads: the stand-in prints ``help_text``, or ``in_color`` (the same text
-    unless given) when NO_COLOR is not set, exits ``help_exit``, and writes the
-    directory it was started in to ``uvx-help-cwd``. Any other call is the scan, whose
-    argv is returned. ``inputs`` gives the step's own inputs a value on top of the ones
-    left empty (VERBOSE, CHANGED_FILES_ONLY, BASE_REF), as ASH_CONFIG and
+    unless given) when NO_COLOR is not set, exits ``help_exit``, and adds the directory
+    it was started in to ``uvx-help-cwd``, a line per probe. Any other call is the
+    scan, whose argv is returned. ``inputs`` gives the step's own inputs a value on top
+    of the ones left empty (VERBOSE, CHANGED_FILES_ONLY, BASE_REF), as ASH_CONFIG and
     USE_BETTERLEAKS, which are not set at all otherwise.
     """
     bin_dir = tmp_path / "bin"
@@ -265,7 +273,7 @@ def _run(
         "#!/bin/sh\n"
         "for last; do :; done\n"
         'if [ "${last:-}" = "--help" ]; then\n'
-        f'  pwd > "{help_cwd}"\n'
+        f'  pwd >> "{help_cwd}"\n'
         '  if [ -n "${NO_COLOR:-}" ]; then\n'
         f'    cat "{help_file}"\n'
         "  else\n"
@@ -318,11 +326,19 @@ posix_only = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _in_a_directory_of_its_own(tmp_path, monkeypatch):
+    """Each test runs in a directory of its own: the command lines this tree's CLI
+    parses here name relative paths (`.`, `out`, `sub`, `ash.yaml`), which would
+    otherwise be read against the checkout pytest was started in."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _assert_refused(result, argv) -> None:
     message = result.stdout + result.stderr
     assert result.returncode != 0, message
     assert argv is None, f"uvx ran with {argv}"
-    commands = [line for line in message.splitlines() if line.startswith("::")]
+    commands = ga.workflow_command_lines(result.stdout, result.stderr)
     assert len(commands) == 1 and commands[0].startswith("::error::"), commands
     assert "ash-args" in commands[0], commands
 
@@ -371,7 +387,7 @@ def test_a_refused_word_cannot_add_a_workflow_command(tmp_path, ash_args):
     result, argv = _run(tmp_path, ash_args)
 
     _assert_refused(result, argv)
-    (line,) = command_lines(result.stdout + result.stderr)
+    (line,) = ga.workflow_command_lines(result.stdout, result.stderr)
     assert line.startswith("::error::ash-args word "), line
 
 
@@ -409,7 +425,7 @@ def test_an_option_with_no_value_after_it_is_refused(tmp_path, ash_args, positio
     result, argv = _run(tmp_path, ash_args)
 
     _assert_refused(result, argv)
-    (command,) = command_lines(result.stdout + result.stderr)
+    (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
     assert command.startswith(f"::error::ash-args word {position} is "), command
 
 
@@ -620,14 +636,13 @@ def test_an_ash_with_the_fs_subject_scans_the_checkout_as_its_path(
 @pytest.mark.integration
 @posix_only
 def test_the_help_is_asked_outside_the_checkout(tmp_path):
-    """The install preflight asks `ash scan fs --help` from RUNNER_TEMP, with no
-    config of the scanned repository to read, and the step asks it the same way."""
+    """The step asks `ash scan fs --help` from RUNNER_TEMP, with no config of the
+    scanned repository to read."""
     result, argv = _run(tmp_path, "", help_text=SUBJECT_HELP)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "uvx-help-cwd").read_text(encoding="utf-8").strip() == str(
-        tmp_path / "runner_temp"
-    )
+    asked_from = (tmp_path / "uvx-help-cwd").read_text(encoding="utf-8").splitlines()
+    assert asked_from == [str(tmp_path / "runner_temp")], asked_from
 
 
 @pytest.mark.integration
@@ -742,23 +757,21 @@ def test_a_workspace_in_ash_args_is_refused_or_handed_on_never_dropped(
     """--workspace is an option that takes a value, so it reaches uvx as the caller typed
     it. A scan of the checkout is not a scan of a workspace: `ash` refuses the pair
     (--workspace and --source-dir are exclusive) once the engine has it, and `ash scan
-    fs` either takes the option and hands it on to the same refusal or refuses it as an
-    option it does not have. It is not left out of the scan. The ASH here has no
-    `workspace` subject (its help names `scan fs` and no other), so the step leaves the
-    option as typed; the tests below are for an ASH that has it."""
+    fs`, which has no such option, refuses it by name. It is not left out of the scan.
+    The ASH here has no `workspace` subject (its help names `scan fs` and no other), so
+    the step leaves the option as typed; the tests below are for an ASH that has it."""
     result, argv = _run(tmp_path, f"--workspace {_WORKSPACE}", help_text=help_text)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert argv == own + ["--workspace", _WORKSPACE], argv
-    try:
-        given = _what_the_scan_is_given(argv, monkeypatch)
-    except UsageError as refusal:
-        assert "--workspace" in str(refusal), refusal
-    except typer.Exit as refusal:
-        # The root group prints a usage error and exits with the usage-error code.
-        assert refusal.exit_code == ASH_EXIT_USAGE_ERROR, refusal
+    if own == _OWN_OPTIONS:
+        # The `ash` group, which an older ASH runs the scan with, has --workspace and
+        # hands it on to the engine, which refuses it beside --source-dir.
+        assert _what_the_scan_is_given(argv, monkeypatch)["workspace"] == _WORKSPACE
     else:
-        assert given["workspace"] == _WORKSPACE, given
+        # `ash scan fs` has no --workspace, and refuses it by name.
+        with pytest.raises(UsageError, match="--workspace"):
+            _what_the_scan_is_given(argv, monkeypatch)
 
 
 #: What the step passes before ash-args to an ASH that has the `workspace` subject, for
@@ -801,10 +814,10 @@ def test_a_workspace_in_ash_args_goes_to_the_workspace_subject_of_an_ash_with_it
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert argv == _WORKSPACE_OPTIONS + ["--workspace-config", "policy.yaml"], argv
-    # The subject is asked as `fs` is: from RUNNER_TEMP.
-    assert (tmp_path / "uvx-help-cwd").read_text(encoding="utf-8").strip() == str(
-        tmp_path / "runner_temp"
-    )
+    # Both probes, for `fs` and then for the subject, are asked from RUNNER_TEMP.
+    runner_temp = str(tmp_path / "runner_temp")
+    asked_from = (tmp_path / "uvx-help-cwd").read_text(encoding="utf-8").splitlines()
+    assert asked_from == [runner_temp, runner_temp], asked_from
     given = _what_the_scan_is_given(argv, monkeypatch)
     assert given["workspace"] == _WORKSPACE, given
     assert given["workspace_config"] == "policy.yaml", given
@@ -856,7 +869,7 @@ def test_a_workspace_no_scan_takes_is_refused_by_position_before_the_ash_is_aske
     result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
 
     _assert_refused(result, argv)
-    (command,) = command_lines(result.stdout + result.stderr)
+    (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
     assert command.startswith(f"::error::ash-args word {position} is --workspace"), (
         command
     )
@@ -920,7 +933,7 @@ def test_a_second_image_or_clone_is_refused_by_position_before_the_ash_is_asked(
     result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
 
     _assert_refused(result, argv)
-    (command,) = command_lines(result.stdout + result.stderr)
+    (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
     assert command.startswith(f"::error::ash-args word {position} is {said}"), command
     assert why in command, command
     # The stand-in writes where it was started whenever it is asked for a help.
@@ -1034,7 +1047,7 @@ def _value_option_lists() -> dict[str, set[str]]:
     Run ASH reads ash-args with it, and the changed-files-only base step reads it to
     find the mode the scan runs in; each step has its own copy.
     """
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ash"]["steps"]
+    steps = _steps()
     lists = {}
     for step in steps:
         found = re.findall(
@@ -1162,7 +1175,7 @@ def test_a_document_of_parameters_in_ash_args_is_refused_by_name(
     assert result.returncode == 1, result.stdout + result.stderr
     _assert_refused(result, argv)
     output = result.stdout + result.stderr
-    (command,) = command_lines(output)
+    (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
     assert command.startswith(f"::error::ash-args word {position} "), command
     assert "--cli-json-input" in command, command
     assert "a document of parameters" in command, command
@@ -1187,7 +1200,7 @@ def test_the_ash_args_input_says_what_makes_the_step_fail():
     """A caller reads the input's description before writing ash-args, so it names the
     words the step refuses: one that is no option or value, `--`, a document of
     parameters in either spelling, and an option that takes a value and has none."""
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    workflow = _workflow()
     # PyYAML reads the key `on` as a Boolean.
     description = workflow[True]["workflow_call"]["inputs"]["ash-args"]["description"]
     text = " ".join(description.split())

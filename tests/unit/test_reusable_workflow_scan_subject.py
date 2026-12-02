@@ -40,6 +40,8 @@ would and records every other call:
 * ``refusing-otherwise`` refuses with the other two phrases the steps read as a
   refusal: "No such command 'fs'" for the scan and "Got unexpected extra argument
   (results)" for the report, which ``refusing`` has the other way round;
+* ``config-refused`` refuses the probe with click's usage error for a ``--config`` it
+  cannot open (exit 2), after a usage line that names the command;
 * ``no-name`` exits 0 with a help that names neither command;
 * ``broken`` exits non-zero with only an error on stderr, as uvx does when it cannot
   install the source;
@@ -58,8 +60,9 @@ ways the step reads as a refusal, or one whose probe fails.
 1. The scan runs ``ash scan fs .`` on 3.9 and ``ash --source-dir .`` on the releases
    that answer without the subject, with the same options after the directory on
    both, for each value the step's env selects a flag from; its exit status is the
-   step's. On ``broken``, ``names-it-and-fails``, ``numbered-failure`` and ``hostile``
-   the step fails with status 70 and the probe's last 20 lines, and runs no scan.
+   step's on every command it runs. On ``broken``, ``names-it-and-fails``,
+   ``numbered-failure`` and ``hostile`` the step fails with status 70 and the probe's
+   last 20 lines, and runs no scan.
 2. A ``--source-dir`` in ``ash-args``, written either way, is the directory on both;
    one that is another option's value is left as that value; one that names no
    directory (the last word, or nothing after its equals sign) is refused by the step,
@@ -68,7 +71,8 @@ ways the step reads as a refusal, or one whose probe fails.
    path; a directory whose name starts with a dash is given as ``./`` plus the name,
    the same directory.
 3. The 3.9 command line, run through this tree's CLI with the scan engine stubbed,
-   scans that directory and prints no deprecation line.
+   scans that directory and prints no deprecation line. A deprecated spelling run the
+   same way prints its line, so that check can fail.
 4. The report runs ``ash results report`` on 3.9 and ``ash --output-dir ... report``
    on the releases that answer without ``results``, and its exit status is the step's.
    On ``broken``, ``names-it-and-fails``, ``numbered-failure`` and ``hostile`` the
@@ -81,7 +85,8 @@ ways the step reads as a refusal, or one whose probe fails.
    not there. This tree's ``ash scan fs --help`` reads no config, which a row
    measures. No uvx call in the workflow file drops the runner's own uv settings:
    none passes ``--no-config`` or ``--config-file``, and none has UV_NO_CONFIG or
-   UV_CONFIG_FILE set for it. uv's tool commands, which uvx runs, ignore the scanned
+   UV_CONFIG_FILE set for it by an env map, an export, an assignment on its line or a
+   write into GITHUB_ENV. uv's tool commands, which uvx runs, ignore the scanned
    repository's uv settings whatever they pass, so the probes, the scan, the report
    and the tool installs all read the runner's own, such as a self-hosted runner's
    package index mirror, and the probes resolve ASH as the scan does.
@@ -94,13 +99,14 @@ ways the step reads as a refusal, or one whose probe fails.
    scan workspace FILE``. The subject's operand comes first, then the step's own
    options, then the rest of ash-args in the order it was written. The same options
    stay on ``ash scan fs`` as they were written, for it to refuse by name, when the ASH
-   answers with a usage error or with a help that does not name the subject, when
-   ash-args names a clone or an image as well, when the value is empty, and in the
-   older spelling, which asks nothing more.
-   An answer of any other kind ends the step with status 70 and what the probe printed,
-   as the first probe does. The probe is asked as the first one is: colour off, no
-   ``--reinstall``, the scan's config named by its absolute path, from RUNNER_TEMP,
-   and without ``--no-config``, which no uvx call in the job passes.
+   answers with the usage error that refuses the subject or with a help that does not
+   name it, when ash-args names a clone or an image as well, when the value is empty,
+   and in the older spelling, which asks nothing more.
+   An answer of any other kind, a usage error that refuses something else included,
+   ends the step with status 70 and what the probe printed, as the first probe does.
+   The probe is asked as the first one is: colour off, no ``--reinstall``, the scan's
+   config named by its absolute path, from RUNNER_TEMP, and without ``--no-config``,
+   which no uvx call in the job passes.
 8. The routed command line is accepted by this tree's own CLI: the ``workspace`` forms
    are run through it with the scan engine stubbed, and a workspace left on ``fs`` is
    refused by name, never dropped.
@@ -156,7 +162,8 @@ from typer.testing import CliRunner
 from automated_security_helper.cli import scan_group
 from automated_security_helper.cli.main import app
 from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
-from tests.utils.workflow_one_line import command_lines, write_helper
+from tests.utils import github_actions as ga
+from tests.utils.workflow_one_line import write_helper
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "run-ash-security-scan.yml"
@@ -234,6 +241,9 @@ if [ "${last:-}" = "--help" ]; then
     "hostile:--from ash-source ash scan fs"|"hostile:--from ash-source ash results report")
       printf '%s\n' "::warning::planted by the probe" "##[warning]planted too" >&2
       exit 1 ;;
+    "config-refused:--from ash-source ash scan fs"|"config-refused:--from ash-source ash results report")
+      printf '%s\n' "Usage: ash $4 $5 [OPTIONS]" "Try 'ash $4 $5 --help' for help." "" "Error: Invalid value for '--config': Path 'ops/ash.yaml' does not exist." >&2
+      exit 2 ;;
   esac
   if [ "${4:-}" = "scan" ] && [ -f "$SUBJECT_ANSWERS/${5:-}.status" ]; then
     cat "$SUBJECT_ANSWERS/$5"
@@ -248,7 +258,9 @@ config_env >> "$CALL_ENV_LOG"
 exit "${UVX_EXIT:-0}"
 """
 
-#: The values the Run ASH step's env gives it when every input is at its default.
+#: The values the Run ASH step's env gives it when every input is at its default,
+#: except `verbose`: it is on by default and adds `--verbose` to each scan command
+#: line, so the tests read those lines without it and the ones that need it give it.
 SCAN_ENV = {
     "ASH_MODE": "local",
     "ASH_ARGS": "",
@@ -257,6 +269,18 @@ SCAN_ENV = {
     "CHANGED_FILES_ONLY": "",
     "BASE_REF": "",
 }
+#: Where SCAN_ENV is not the step's env with every input at its default.
+SCAN_ENV_OFF_DEFAULT = {"VERBOSE": "--verbose"}
+#: The variables of the step's env that SCAN_ENV leaves out. `_run` gives
+#: ASH_OUTPUT_DIR. ASH_CONFIG and USE_BETTERLEAKS are empty when every input is at
+#: its default, which test_scan_env_is_the_steps_env_with_every_input_at_its_default
+#: checks; the tests that need them give them, and the script reads each through
+#: ${VAR:-} or ${VAR:+}, and bare only where one of those found it non-empty, so
+#: unset and empty are the same to it. ASH reads ASH_CFN_GUARD_RULES_DIR, and the
+#: script never does.
+NOT_IN_SCAN_ENV = frozenset(
+    {"ASH_OUTPUT_DIR", "ASH_CONFIG", "USE_BETTERLEAKS", "ASH_CFN_GUARD_RULES_DIR"}
+)
 
 #: uvx's own words before the scan's.
 UVX_SCAN = ["--reinstall", "--from", "ash-source", "ash"]
@@ -281,8 +305,14 @@ SCAN_SUBJECTS = frozenset(typer.main.get_command(app).commands["scan"].commands)
 HELP_PADDING = "".join(f"  --option-{i} TEXT  A line of help.\n" for i in range(4000))
 
 
+@functools.cache
+def _workflow() -> dict:
+    """The workflow file, parsed once for the module. Read only: the tests share it."""
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
 def _steps() -> list[dict]:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ash"]["steps"]
+    return _workflow()["jobs"]["ash"]["steps"]
 
 
 def _script(name: str) -> str:
@@ -528,6 +558,29 @@ def test_this_trees_help_names_both_commands():
     assert "results report" in _help("results", "report")
 
 
+@pytest.mark.unit
+def test_scan_env_is_the_steps_env_with_every_input_at_its_default():
+    """SCAN_ENV is written out by hand, so it is held to the step's own env map, read
+    from the workflow with every input at its default, as a caller that passes no
+    `with:` gets it. A renamed variable or a new one fails here, and so does a changed
+    default that moves a value SCAN_ENV gives or makes ASH_CONFIG or USE_BETTERLEAKS
+    non-empty, the two that SCAN_ENV leaves out as empty. ASH_OUTPUT_DIR and
+    ASH_CFN_GUARD_RULES_DIR are held by name only: `_run` gives the first, and the
+    script never reads the second."""
+    workflow = ga.load_workflow(WORKFLOW)
+    context = ga.base_context()
+    context = ga.with_inputs(context, ga.call_inputs({}, workflow, context))
+    (step,) = [s for s in workflow.jobs["ash"]["steps"] if s.get("name") == RUN_ASH]
+    env = ga.render_env(step.get("env"), context)
+
+    assert set(env) == set(SCAN_ENV) | NOT_IN_SCAN_ENV, sorted(env)
+    expected = {**SCAN_ENV, **SCAN_ENV_OFF_DEFAULT}
+    assert {name: env[name] for name in SCAN_ENV} == expected, env
+    assert env["ASH_CONFIG"] == "", env
+    assert env["USE_BETTERLEAKS"] == "", env
+    assert "ASH_CFN_GUARD_RULES_DIR" not in step["run"]
+
+
 @pytest.mark.integration
 @posix_only
 @pytest.mark.parametrize(
@@ -618,16 +671,6 @@ def test_both_spellings_pass_the_same_options(tmp_path, helps, env):
 
 @pytest.mark.integration
 @posix_only
-@pytest.mark.parametrize("release", ["3.9", "3.8"])
-def test_the_scans_exit_status_is_the_steps(tmp_path, helps, release):
-    # Findings exit 2: the probe in front of the scan must not change the verdict.
-    ran = _run(tmp_path, helps, RUN_ASH, release, {**SCAN_ENV, "UVX_EXIT": "2"})
-    assert ran.result.returncode == 2, _output(ran)
-    assert len(ran.calls) == 1
-
-
-@pytest.mark.integration
-@posix_only
 @pytest.mark.parametrize(
     "ash_args, directory, path, rest",
     [
@@ -699,6 +742,16 @@ def _cli(argv: list[str]):
     return CliRunner().invoke(app, argv, prog_name="ash")
 
 
+def _prints_a_deprecation_line(result) -> bool:
+    """Whether this tree's CLI printed a deprecation line of the kind ``scan fs`` and
+    ``scan workspace`` print for a deprecated spelling before the engine runs: it
+    starts `Deprecated:` and goes to stderr, which CliRunner keeps in `result.output`.
+    The CLI's `DeprecationWarning:` lines, for a renamed command and for `--scanners`,
+    do not contain `Deprecated`, and none prints here: `_cli` runs only those two
+    commands, and the `engine` fixture stubs the engine, which prints the second."""
+    return "Deprecated" in result.output
+
+
 @pytest.mark.integration
 @posix_only
 @pytest.mark.parametrize(
@@ -724,7 +777,7 @@ def test_the_new_spelling_scans_that_directory_with_no_deprecation_line(
     assert result.exit_code == 0, result.output
     assert [kwargs["source_dir"] for kwargs in engine.calls] == [directory]
     assert engine.calls[0]["fail_on_findings"] is True
-    assert "Deprecated" not in result.output, result.output
+    assert not _prints_a_deprecation_line(result), result.output
 
 
 @pytest.mark.integration
@@ -758,7 +811,7 @@ def test_a_source_dir_with_no_directory_is_refused_before_anything_runs(
 
     assert ran.result.returncode == 1, _output(ran)
     assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
-    (command,) = command_lines(_output(ran))
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
     assert command.startswith(
         f"::error::ash-args word {position} is --source-dir with no directory after it"
     ), command
@@ -819,6 +872,35 @@ def test_the_report_does_not_read_a_failed_probe_as_an_older_ash(
     ],
     ids=["scan", "report"],
 )
+def test_a_probe_refused_with_another_usage_error_stops_the_step(
+    tmp_path, helps, step, env, asked
+):
+    """The refusal of the word the new spelling adds is a usage error, and click's
+    usage errors exit 2. A usage error that refuses something else first, here a
+    `--config` path the probe does not name, says nothing about the ASH's commands,
+    though its usage line names the command: the step stops with status 70 and runs
+    neither spelling."""
+    ran = _run(tmp_path, helps, step, "config-refused", env)
+
+    assert ran.result.returncode == 70, _output(ran)
+    assert ran.calls == [], ran.calls
+    output = _output(ran)
+    could_not_tell = "Could not tell whether the ASH this workflow installs has"
+    assert f"{could_not_tell} '{asked}'" in output
+    assert f"'{asked} --help' exited 2" in output
+    assert "Invalid value for '--config'" in output
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    "step, env, asked",
+    [
+        (RUN_ASH, SCAN_ENV, "ash scan fs"),
+        (REPORT, {"ASH_CONFIG": ""}, "ash results report"),
+    ],
+    ids=["scan", "report"],
+)
 def test_a_failed_probe_shows_its_last_twenty_lines_and_no_others(
     tmp_path, helps, step, env, asked
 ):
@@ -862,7 +944,7 @@ def test_what_a_failed_probe_printed_is_not_read_as_a_workflow_command(
     # Shown, not dropped.
     assert "planted by the probe" in output and "planted too" in output
     # The one workflow command is the step's own error.
-    (own,) = command_lines(output)
+    (own,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
     assert own.startswith("::error::Could not tell whether the ASH"), own
 
 
@@ -943,6 +1025,72 @@ _SETTINGS_ASSIGNED = re.compile(r"(?<![\w$])(UV_NO_CONFIG|UV_CONFIG_FILE)=")
 _SETTINGS_EXPORTED = re.compile(
     r"(?<![\w-])export\s+(?:[^#;&|]*\s)?(UV_NO_CONFIG|UV_CONFIG_FILE)(?!\w)"
 )
+#: A line that writes into GITHUB_ENV, which sets a variable for the steps after it:
+#: a redirection or a tee whose target is GITHUB_ENV.
+_WRITES_GITHUB_ENV = re.compile(r"(?:>>?|\btee\b[^;&|]*?)\s*[\"']?\$\{?GITHUB_ENV\b")
+
+
+def _simple_commands(line: str) -> list[str]:
+    """*line* cut into the simple commands bash reads in it: at each `;`, `&&`, `||`,
+    `|` or `|&` that stands outside quotes, backticks and `$(...)`, and up to a `#`
+    that starts a word there, which begins a comment. Outside single quotes a
+    backslash escapes the next character, and inside double quotes `$(` or a backtick
+    opens a command whose own quotes nest."""
+    commands = []
+    start = 0
+    # What closes each context opened so far, innermost last: a quote, `)` for `$(`
+    # or for a parenthesis inside one, and a backtick.
+    closers: list[str] = []
+    at = 0
+    while at < len(line):
+        char = line[at]
+        inner = closers[-1] if closers else ""
+        if inner == "'":
+            if char == "'":
+                closers.pop()
+            at += 1
+            continue
+        if char == "\\":
+            at += 2
+            continue
+        if inner == '"':
+            if char == '"':
+                closers.pop()
+            elif line.startswith("$(", at):
+                closers.append(")")
+                at += 1
+            elif char == "`":
+                closers.append("`")
+            at += 1
+            continue
+        if char in "'\"":
+            closers.append(char)
+        elif line.startswith("$(", at):
+            closers.append(")")
+            at += 1
+        elif char == "`":
+            if inner == "`":
+                closers.pop()
+            else:
+                closers.append("`")
+        elif inner == ")" and char == "(":
+            closers.append(")")
+        elif inner == ")" and char == ")":
+            closers.pop()
+        elif not closers:
+            if char == "#" and (at == 0 or line[at - 1].isspace()):
+                break
+            if line.startswith(("&&", "||", "|&"), at):
+                commands.append(line[start:at])
+                at += 2
+                start = at
+                continue
+            if char in ";|":
+                commands.append(line[start:at])
+                start = at + 1
+        at += 1
+    commands.append(line[start:at])
+    return [command.strip() for command in commands if command.strip()]
 
 
 def _dropped_uv_settings(workflow: dict) -> list[tuple[str, list[str]]]:
@@ -953,14 +1101,37 @@ def _dropped_uv_settings(workflow: dict) -> list[tuple[str, list[str]]]:
     A call drops them when it passes --no-config or --config-file among uv's own
     words, those before `ash`, the command it runs, or when UV_NO_CONFIG or
     UV_CONFIG_FILE is set for it: in the workflow's, the job's or the step's env map,
-    by an export in the step's script, or on the call's line before it, bare or after
-    `env`. The scripts are read as bash reads them for this: a line that ends in a
-    backslash goes on on the next one, and a comment, or a message that names uvx
-    (echo or printf), makes no call and exports nothing.
+    by an export in the step's script, by a write into GITHUB_ENV, or on the call's
+    line before it, bare or after `env`. The scripts are read as bash reads them for
+    this: a line that ends in a backslash goes on on the next one; a line is read
+    command by command, at a `;`, `&&`, `||` or `|` outside quotes and command
+    substitutions; a comment makes no call, and a command that is a message (echo or
+    printf) makes none and exports nothing; and a step whose script writes into
+    GITHUB_ENV and gives either variable a value there, by echo, printf or a
+    heredoc, is read as setting it for every call of the job, those of the steps
+    after it included.
     """
     found = []
     for job in workflow["jobs"].values():
-        for step in job.get("steps") or []:
+        steps = job.get("steps") or []
+        scripts = [
+            str(step.get("run") or "").replace("\\\n", " ").splitlines()
+            for step in steps
+        ]
+        # Set for every call of the job, those of the steps after it included: by a
+        # step whose script writes into GITHUB_ENV and gives either variable a value.
+        for_the_job: list[str] = []
+        for lines in scripts:
+            # A blank line or a comment has no commands, and writes nothing.
+            written = [line for line in lines if _simple_commands(line)]
+            if not any(_WRITES_GITHUB_ENV.search(line) for line in written):
+                continue
+            for line in written:
+                for assigned in _SETTINGS_ASSIGNED.finditer(line):
+                    entry = f"GITHUB_ENV {assigned.group(1)}"
+                    if entry not in for_the_job:
+                        for_the_job.append(entry)
+        for step, lines in zip(steps, scripts):
             # Set for every call the step makes: by an env map, or by an export.
             for_the_step = [
                 f"{level} env {variable}"
@@ -973,25 +1144,27 @@ def _dropped_uv_settings(workflow: dict) -> list[tuple[str, list[str]]]:
                 if variable in (env or {})
             ]
             calls = []
-            script = str(step.get("run") or "").replace("\\\n", " ")
-            for line in script.splitlines():
-                words = line.split()
-                if not words or words[0].startswith("#"):
-                    continue
-                if words[0] in ("echo", "printf"):
-                    continue
-                for exported in _SETTINGS_EXPORTED.finditer(line):
+            commands = [
+                command
+                for line in lines
+                for command in _simple_commands(line)
+                if command.split()[0] not in ("echo", "printf")
+            ]
+            for command in commands:
+                for exported in _SETTINGS_EXPORTED.finditer(command):
                     for_the_step.append(f"export {exported.group(1)}")
-                for call in _TOOL_RUNNER.finditer(line):
-                    own = re.match(r"\s+(.*?)\s+ash(?=\s|$)", line[call.end() :])
-                    assert own, f"{step.get('name')!r} runs uvx without ash: {line}"
+                for call in _TOOL_RUNNER.finditer(command):
+                    own = re.match(r"\s+(.*?)\s+ash(?=\s|$)", command[call.end() :])
+                    assert own, f"{step.get('name')!r} runs uvx without ash: {command}"
                     options = {word.split("=", 1)[0] for word in own.group(1).split()}
                     dropped = sorted(options.intersection(_SETTINGS_OPTIONS))
-                    for assigned in _SETTINGS_ASSIGNED.finditer(line[: call.start()]):
+                    for assigned in _SETTINGS_ASSIGNED.finditer(
+                        command[: call.start()]
+                    ):
                         dropped.append(f"{assigned.group(1)}= before the call")
                     calls.append(dropped)
             name = str(step.get("name"))
-            found += [(name, dropped + for_the_step) for dropped in calls]
+            found += [(name, dropped + for_the_step + for_the_job) for dropped in calls]
     return found
 
 
@@ -1019,7 +1192,7 @@ def test_no_uvx_call_in_the_workflow_drops_the_runners_uv_settings():
     test_the_check_flags_each_way_to_drop_the_runners_uv_settings feeds the check
     each way to set them.
     """
-    found = _dropped_uv_settings(yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")))
+    found = _dropped_uv_settings(_workflow())
 
     assert len(found) == TOOL_RUNS, found
     assert [(step, dropped) for step, dropped in found if dropped] == []
@@ -1102,13 +1275,45 @@ def _one_call(
             ["UV_CONFIG_FILE= before the call"],
             id="env",
         ),
+        pytest.param(
+            _one_call(script='echo "UV_NO_CONFIG=1" >> "$GITHUB_ENV"\n'),
+            ["GITHUB_ENV UV_NO_CONFIG"],
+            id="github-env-by-echo",
+        ),
+        pytest.param(
+            _one_call(
+                script=(
+                    "cat >> \"${GITHUB_ENV}\" <<'EOF'\n"
+                    "UV_CONFIG_FILE=/etc/ash/uv.toml\n"
+                    "EOF\n"
+                )
+            ),
+            ["GITHUB_ENV UV_CONFIG_FILE"],
+            id="github-env-by-heredoc",
+        ),
+        pytest.param(
+            _one_call(
+                'echo probing && uvx --no-config --from "${ASH_UVX_SOURCE}"'
+                " ash scan fs ."
+            ),
+            ["--no-config"],
+            id="a-call-after-an-echo",
+        ),
+        pytest.param(
+            _one_call(script='echo "uvx exited $(one_line "${status}"); uvx said:"\n'),
+            [],
+            id="a-message-that-names-uvx",
+        ),
     ],
 )
 def test_the_check_flags_each_way_to_drop_the_runners_uv_settings(workflow, dropped):
     """The check of the test above, fed one call for each way to drop the runner's uv
     settings, and one that keeps them as the probes are written: NO_COLOR and, by
     `env`, ASH_CONFIG put in its environment, in a script that exports another
-    variable. The workflow sets neither UV_NO_CONFIG nor UV_CONFIG_FILE, so these
+    variable. A write into GITHUB_ENV, by echo and by a heredoc, drops them for every
+    call of the job. A call after a message on the same line is still a call, and a
+    message whose quoted text names uvx after a semicolon is not one. The
+    workflow sets neither UV_NO_CONFIG nor UV_CONFIG_FILE, so these
     rows show that the check reads them."""
     assert _dropped_uv_settings(workflow) == [("Run ASH", dropped)]
 
@@ -1326,7 +1531,9 @@ def test_a_workspace_in_ash_args_goes_to_the_workspace_subject(
 
 @pytest.mark.integration
 @posix_only
-def test_the_options_the_step_adds_stay_ahead_of_the_rest_of_ash_args(tmp_path, helps):
+def test_the_steps_own_options_come_before_the_rest_of_ash_args_and_betterleaks_after_it(
+    tmp_path, helps
+):
     # An absolute config, which the probes take as it is; a relative one is the
     # next test's.
     config = str(tmp_path / "ops" / "ash.yaml")
@@ -1489,7 +1696,39 @@ def test_the_workspace_command_line_is_one_this_trees_cli_accepts(
     assert kwargs["workspace"] == file, kwargs
     assert kwargs.get("workspace_config") == policy, kwargs
     assert kwargs["fail_on_findings"] is True, kwargs
-    assert "Deprecated" not in result.output, result.output
+    assert not _prints_a_deprecation_line(result), result.output
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "argv, variables",
+    [
+        pytest.param(
+            ["scan", "fs", "--source-dir", ".", *OWN_OPTIONS], {}, id="source-dir-on-fs"
+        ),
+        pytest.param(
+            ["scan", "workspace", *OWN_OPTIONS],
+            {"ASH_WORKSPACE": WORKSPACE_FILE},
+            id="workspace-from-the-variable",
+        ),
+    ],
+)
+def test_a_deprecated_spelling_prints_the_line_the_rows_look_for(
+    engine, tmp_path, monkeypatch, argv, variables
+):
+    """The control for the checks that find no deprecation line in the scans the step
+    runs: a deprecated spelling, run through the same CLI with the engine stubbed,
+    prints the line where those checks look for it. It is printed before the engine
+    is called, so the stub does not hide it."""
+    monkeypatch.chdir(tmp_path)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+    result = _cli(argv)
+
+    assert result.exit_code == 0, result.output
+    assert len(engine.calls) == 1, engine.calls
+    assert _prints_a_deprecation_line(result), result.output
 
 
 @pytest.mark.integration
@@ -1505,6 +1744,34 @@ def test_a_workspace_stays_on_fs_when_its_ash_refuses_the_subject(
 
     ran = _run(
         tmp_path, helps, RUN_ASH, "3.9", _args(ash_args), subjects=_refusing(shape)
+    )
+
+    assert ran.result.returncode == 0, _output(ran)
+    assert ran.calls == [
+        [*UVX_SCAN, "scan", "fs", ".", *OWN_OPTIONS, *ash_args.split()]
+    ], _output(ran)
+    assert ran.probes == [FS_PROBE, _probe("workspace")], ran.probes
+    assert _kept("workspace") in ran.result.stderr, _output(ran)
+
+
+@pytest.mark.integration
+@posix_only
+def test_a_workspace_stays_on_fs_when_its_ash_answers_with_a_help_that_names_no_subject(
+    tmp_path, helps
+):
+    """An answer to `ash scan workspace --help` that exits 0 with a help which does
+    not name the subject (here the usage line of `ash scan` alone) is read as no
+    subject, as a refusal is: ash-args stays on `fs` as it was written, for it to
+    refuse by name, and the step does not fail."""
+    ash_args = f"--workspace {WORKSPACE_FILE} --workspace-config policy.yaml"
+
+    ran = _run(
+        tmp_path,
+        helps,
+        RUN_ASH,
+        "3.9",
+        _args(ash_args),
+        subjects={"workspace": (0, "\n Usage: ash scan [OPTIONS]\n")},
     )
 
     assert ran.result.returncode == 0, _output(ran)
@@ -1593,6 +1860,18 @@ DIRECTORY_BESIDE_ANOTHER_SOURCE = (
             False,
             id="a-directory-and-a-clone",
         ),
+        pytest.param(
+            "--image-archive images/app.tar --image-layout images/app-layout",
+            None,
+            [
+                "--image-archive",
+                "images/app.tar",
+                "--image-layout",
+                "images/app-layout",
+            ],
+            False,
+            id="an-image-archive-and-an-image-layout",
+        ),
     ],
 )
 def test_what_names_two_sources_stays_on_fs_as_written(
@@ -1601,9 +1880,11 @@ def test_what_names_two_sources_stays_on_fs_as_written(
     """No scan has two subjects, and a directory named with --source-dir is a scan of
     that directory: the options stay on `fs` as written, for it to refuse by name, and
     the ASH is not asked about a subject. The ASH here has all three, so only the
-    step's own rule keeps them there. A clone or an image takes the place of the
-    directory, so `fs` is given none unless --source-dir names one; the step says so,
-    and when a workspace is named beside it, says that too."""
+    step's own rule keeps them there. Two different image options, an archive and a
+    layout, are two sources as well, which the step leaves to ASH as written. A clone
+    or an image takes the place of the directory, so `fs` is given none unless
+    --source-dir names one; the step says so, and when a workspace is named beside it,
+    says that too."""
     ran = _run(
         tmp_path, helps, RUN_ASH, "3.9", _args(ash_args), subjects=_wave_2_subjects()
     )
@@ -1707,7 +1988,7 @@ def test_a_workspace_no_scan_can_take_is_refused_by_position_before_any_probe(
 
     assert ran.result.returncode == 1, _output(ran)
     assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
-    (command,) = command_lines(_output(ran))
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
     assert command.startswith(f"::error::ash-args word {position} is --workspace"), (
         command
     )
@@ -1734,6 +2015,35 @@ def test_an_empty_workspace_stays_on_fs_with_the_directory(tmp_path, helps):
         [*UVX_SCAN, "scan", "fs", ".", *OWN_OPTIONS, "--workspace="]
     ], _output(ran)
     assert ran.probes == [FS_PROBE], ran.probes
+
+
+@pytest.mark.integration
+@posix_only
+def test_an_empty_policy_file_goes_with_its_workspace_as_written(tmp_path, helps):
+    """An empty `--workspace-config=` names no policy file, so the step routes nothing
+    for it: the workspace beside it goes to its subject, and the word goes with it as
+    it was written, after the step's own options."""
+    ran = _run(
+        tmp_path,
+        helps,
+        RUN_ASH,
+        "3.9",
+        _args(f"--workspace {WORKSPACE_FILE} --workspace-config="),
+    )
+
+    assert ran.result.returncode == 0, _output(ran)
+    assert ran.calls == [
+        [
+            *UVX_SCAN,
+            "scan",
+            "workspace",
+            WORKSPACE_FILE,
+            *OWN_OPTIONS,
+            "--workspace-config=",
+        ]
+    ], _output(ran)
+    assert ran.probes == [FS_PROBE, _probe("workspace")], ran.probes
+    assert _routed("workspace") in ran.result.stderr, _output(ran)
 
 
 @pytest.mark.integration
@@ -1767,8 +2077,46 @@ def test_a_subject_probe_that_gets_no_answer_stops_the_step(tmp_path, helps):
     assert "error: Failed to fetch the source" in output
     # What the probe printed is shown, and is not read as a workflow command.
     assert "planted by the probe" in output and "planted too" in output
-    (own,) = command_lines(output)
+    (own,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
     assert own.startswith("::error::Could not tell whether the ASH"), own
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    "status", [2, ASH_EXIT_USAGE_ERROR], ids=["exit-2", "usage-error-code"]
+)
+def test_a_subject_probe_refused_with_another_usage_error_stops_the_step(
+    tmp_path, helps, status
+):
+    """A usage error that refuses something other than the subject, here a `--config`
+    path the probe does not name, says nothing about whether the ASH has the subject,
+    though its usage line names it. It is no answer at click's status 2 or at the
+    status this tree gives a usage error: the step ends with status 70 and the end of
+    what the probe printed, and scans with neither command."""
+    printed = (
+        "Usage: ash scan workspace [OPTIONS] FILE\n"
+        "Try 'ash scan workspace --help' for help.\n\n"
+        "Error: Invalid value for '--config': Path 'ops/ash.yaml' does not exist.\n"
+    )
+
+    ran = _run(
+        tmp_path,
+        helps,
+        RUN_ASH,
+        "3.9",
+        _args(f"--workspace {WORKSPACE_FILE}"),
+        subjects={"workspace": (status, printed)},
+    )
+
+    assert ran.result.returncode == 70, _output(ran)
+    assert ran.calls == [], ran.calls
+    assert ran.probes == [FS_PROBE, _probe("workspace")], ran.probes
+    output = _output(ran)
+    could_not_tell = "Could not tell whether the ASH this workflow installs has"
+    assert f"{could_not_tell} 'ash scan workspace'" in output
+    assert f"'ash scan workspace --help' exited {status}" in output
+    assert "Invalid value for '--config'" in output
 
 
 @pytest.mark.integration
@@ -1890,7 +2238,53 @@ def test_the_image_or_clone_command_line_is_one_this_trees_fs_accepts(
     for name, value in handed.items():
         assert _plain(kwargs[name]) == value, (name, kwargs)
     assert kwargs["fail_on_findings"] is True, kwargs
-    assert "Deprecated" not in result.output, result.output
+    assert not _prints_a_deprecation_line(result), result.output
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    "release, ash_args, asked, words",
+    [
+        pytest.param(
+            "3.9", "", "this-tree", ["scan", "fs", ".", *OWN_OPTIONS], id="3.9"
+        ),
+        pytest.param(
+            "3.8", "", "this-tree", ["--source-dir", ".", *OWN_OPTIONS], id="3.8"
+        ),
+        pytest.param(
+            "3.9",
+            f"--workspace {WORKSPACE_FILE}",
+            "this-tree",
+            ["scan", "workspace", WORKSPACE_FILE, *OWN_OPTIONS],
+            id="workspace",
+        ),
+        pytest.param(
+            "3.9",
+            "--image alpine:3.20",
+            "an-ash-with-the-subjects",
+            ["scan", "fs", *OWN_OPTIONS, "--image", "alpine:3.20"],
+            id="image",
+        ),
+    ],
+)
+def test_the_scans_exit_status_is_the_steps(
+    tmp_path, helps, release, ash_args, asked, words
+):
+    """Findings exit 2, and the probes in front of the scan must not change the
+    verdict, on each command the step can run the scan with: `fs`, the older
+    spelling, the `workspace` subject, and `fs` with an image and no directory."""
+    ran = _run(
+        tmp_path,
+        helps,
+        RUN_ASH,
+        release,
+        {**_args(ash_args), "UVX_EXIT": "2"},
+        subjects=_subjects_of(asked),
+    )
+
+    assert ran.result.returncode == 2, _output(ran)
+    assert ran.calls == [[*UVX_SCAN, *words]], _output(ran)
 
 
 OTHER_CLONE_URL = "https://example.invalid/other.git"
@@ -1909,13 +2303,19 @@ OTHER_CLONE_URL = "https://example.invalid/other.git"
             "--image alpine:3.20 --exclude-scanners grype,trivy",
             id="a-comma-in-another-options-value",
         ),
+        pytest.param("--image-archive=", id="an-empty-image-archive"),
+        pytest.param("--image-layout=", id="an-empty-image-layout"),
+        pytest.param(
+            f"--source-git {CLONE_URL} --git-ref=", id="an-empty-git-ref-beside-a-clone"
+        ),
     ],
 )
 def test_the_step_reads_no_value_of_an_image_or_a_clone(tmp_path, helps, ash_args):
     """The step notes that an image or a clone is named and judges no value of one (a
     value that starts with a dash, an empty one): each word goes to `fs` as it was
-    written, with no directory. A comma in the value of another option, beside one
-    `--image`, names no second image, and the step routes it the same way."""
+    written, with no directory. An empty qualifier of a clone goes as written too. A
+    comma in the value of another option, beside one `--image`, names no second
+    image, and the step routes it the same way."""
     ran = _run(
         tmp_path, helps, RUN_ASH, "3.9", _args(ash_args), subjects=_wave_2_subjects()
     )
@@ -2056,7 +2456,7 @@ def test_a_second_image_or_clone_is_refused_by_position_before_any_probe(
 
     assert ran.result.returncode == 1, _output(ran)
     assert ran.probes == [] and ran.calls == [], (ran.probes, ran.calls)
-    (command,) = command_lines(_output(ran))
+    (command,) = ga.workflow_command_lines(ran.result.stdout, ran.result.stderr)
     assert command.startswith(f"::error::ash-args word {position} is {said}"), command
     assert why in command, command
 
