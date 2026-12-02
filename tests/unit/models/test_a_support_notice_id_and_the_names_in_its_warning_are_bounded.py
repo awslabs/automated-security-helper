@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The id of a support notice, and the path ids its combined warning names, are bounded.
 
 Why this exists

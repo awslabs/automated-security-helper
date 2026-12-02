@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``combined_support_notices`` reads a record that is a mapping as far as this version can.
 
 Why this exists
