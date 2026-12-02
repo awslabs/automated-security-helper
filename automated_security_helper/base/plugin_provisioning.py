@@ -392,6 +392,31 @@ _CHECKOV = Provisioning(
     )
 )
 
+#: CredSweeper installs as a uv tool with an environment of its own. The specifier is
+#: the plugin's default version constraint (a test holds the two equal). The python
+#: marker is the cap of the scanner's runtime-compatibility row (``>=3.11,<3.14``); the
+#: scanner names no platform it cannot install on, so there is no platform marker.
+#: Membership in an extra is held for a maintainer decision, so the pin is excluded.
+_CREDSWEEPER = Provisioning(
+    pypi_pins=(
+        PypiPin(
+            distribution="credsweeper",
+            specifier=">=1.19.6,<2.0.0",
+            runtime="uv-tool",
+            python_marker="python_version < '3.14'",
+            excluded=Exclusion(
+                reason=ExclusionReason.OWNER_HOLD,
+                detail="membership in an extra waits on a maintainer decision",
+                measured="not a measurement: the pin is held for that decision",
+            ),
+            note=(
+                "the specifier is the plugin's default version constraint; the "
+                "marker is the cap of the scanner's runtime-compatibility row"
+            ),
+        ),
+    )
+)
+
 #: ferret-scan is a PyPI package installed into the environment ASH runs in. The
 #: specifier is the plugin's default version constraint (a test holds the two equal).
 #: Membership in an extra is held for a maintainer decision, so the pin is excluded.
@@ -401,6 +426,27 @@ _FERRET_SCAN = Provisioning(
             distribution="ferret-scan",
             specifier=">=2.4.5,<2.7.0",
             runtime="ash-environment",
+            excluded=Exclusion(
+                reason=ExclusionReason.OWNER_HOLD,
+                detail="membership in an extra waits on a maintainer decision",
+                measured="not a measurement: the pin is held for that decision",
+            ),
+            note="the specifier is the plugin's default version constraint",
+        ),
+    )
+)
+
+#: ggshield installs as a uv tool with an environment of its own. The specifier is the
+#: plugin's default version constraint (a test holds the two equal). The scanner
+#: declares no runtime-compatibility row and no platform it cannot install on, so the
+#: pin carries no marker. Membership in an extra is held for a maintainer decision, so
+#: the pin is excluded.
+_GGSHIELD = Provisioning(
+    pypi_pins=(
+        PypiPin(
+            distribution="ggshield",
+            specifier="==1.56.1",
+            runtime="uv-tool",
             excluded=Exclusion(
                 reason=ExclusionReason.OWNER_HOLD,
                 detail="membership in an extra waits on a maintainer decision",
@@ -726,7 +772,9 @@ PROVISIONING: Mapping[str, Provisioning] = MappingProxyType(
         "betterleaks": _BETTERLEAKS,
         "cfn-guard": _CFN_GUARD,
         "checkov": _CHECKOV,
+        "credsweeper": _CREDSWEEPER,
         "ferret-scan": _FERRET_SCAN,
+        "ggshield": _GGSHIELD,
         "gitleaks": _GITLEAKS,
         "gosec": _GOSEC,
         "grype": _GRYPE,
