@@ -191,6 +191,7 @@ jobs:
               echo
               echo "This change touches none of the files the check reads:"
               echo
+              # shellcheck disable=SC2016  # the backticks are literal markdown code-span delimiters
               printf -- '- `%s`\n' "${inputs[@]}"
             } >> "${GITHUB_STEP_SUMMARY}"
           fi
