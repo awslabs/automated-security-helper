@@ -13,8 +13,10 @@ branches, so only a Windows run would measure what they assert.
 
 Each test here calls one of those page-claim tests with the page-claims module's
 ``os`` naming ``nt``, so the test takes its Windows branch, and with a child ASH that
-reads a Windows host from a planted host reader and finds no ``nix`` on its PATH. The
-assertions of the page-claim test are then the ones a Windows run makes.
+reads a Windows host from a planted host reader and finds no ``nix``, on its PATH or in
+the other directories it searches. The assertions of the page-claim test are then the
+ones a Windows run makes. A machine that holds a ``nix`` in one of those directories
+skips these tests.
 """
 
 from __future__ import annotations
@@ -49,8 +51,9 @@ _NIX_CTRL_C_CASES = [
 
 
 def _path_without_nix() -> str:
-    """The test's PATH without a directory that holds ``nix``, so that a Nix installed
-    on the machine running the test is not one the child ASH finds."""
+    """The test's PATH without the entries that hold ``nix``. The child ASH also
+    searches directories whatever PATH says, and ``a_windows_host`` skips when one of
+    them holds a ``nix``."""
     entries = os.environ.get("PATH", "").split(os.pathsep)
     return os.pathsep.join(
         entry for entry in entries if entry and shutil.which("nix", path=entry) is None
@@ -65,7 +68,18 @@ def a_windows_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ``os`` and not as ``os.name``, which pathlib reads on every ``Path()``. The child
     ASH has a host reader that answers Windows on its ``PYTHONPATH``, and the PATH it
     inherits holds no ``nix``.
+
+    ``ASH_BIN_PATH`` is unset, as the page-claims module's own fixture leaves it. The
+    child also searches the directories ``path_independent_dirs()`` names whatever
+    PATH says, so the test is skipped when one of them holds a ``nix``.
     """
+    monkeypatch.delenv("ASH_BIN_PATH", raising=False)
+    for directory in subprocess_utils.path_independent_dirs():
+        if shutil.which("nix", path=str(directory)) is not None:
+            pytest.skip(
+                f"{directory} holds a nix, which the child ASH finds there whatever "
+                "its PATH says"
+            )
     plant = write_plant(tmp_path / "plant", windows_reading())
     path = os.pathsep.join(filter(None, [str(plant), os.environ.get("PYTHONPATH")]))
     monkeypatch.setattr(page_claims, "os", WindowsOs())
