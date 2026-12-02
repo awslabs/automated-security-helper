@@ -70,6 +70,13 @@ class McpServerEntry(BaseModel):
     command: Optional[str] = None
     args: List[str] = Field(default_factory=list)
     env: Dict[str, str] = Field(default_factory=dict)
+    cwd: Optional[str] = Field(
+        default=None,
+        description=(
+            "Working directory the entry declares for its command, as written. "
+            "None when the entry declares none, or one that is not text."
+        ),
+    )
     url: Optional[str] = None
     url_pointer: Optional[str] = Field(
         default=None,
