@@ -53,7 +53,9 @@ runtimes polars would try only after the one that loads are never looked up.
 
 On Linux the translation is read from the same processor file as the level: an x86-64
 machine whose file shows no x86-64 processor runs under an emulator that presents the
-host's own processor, so its translation is ``unknown``, not ``native``.
+host's own processor, so its translation is ``unknown``, not ``native``. For any other
+Linux architecture the translation is ``native`` and no file is read: that is assumed,
+not read, so an emulated guest of such an architecture reads ``native`` too.
 
 This module is the only reader of the kernel release, ``/proc/cpuinfo``, the macOS
 translation and feature sysctls and the two Windows calls named in
