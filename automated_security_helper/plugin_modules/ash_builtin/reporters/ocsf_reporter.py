@@ -50,6 +50,8 @@ reads of the result's own structure), the serialization of each record
 from typing import Any, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import polars as pl
+
     from automated_security_helper.models.asharp_model import AshAggregatedResults
 from automated_security_helper.base.options import ReporterOptionsBase
 from automated_security_helper.base.reporter_plugin import (
@@ -89,8 +91,6 @@ import re
 from datetime import datetime, timezone
 import uuid
 from typing import Dict, Optional, List, Sequence, Tuple
-
-import polars as pl
 
 from automated_security_helper.utils.frame_ops import ordered_counts, ordinal_over
 from automated_security_helper.utils.frame_text import wire
@@ -457,9 +457,11 @@ def _fallback_identities(
     ]
 
 
-def _occurrence_frame(keys: Sequence[Optional[str]]) -> pl.DataFrame:
+def _occurrence_frame(keys: Sequence[Optional[str]]) -> "pl.DataFrame":
     """The results' identity keys as a frame, each with its occurrence number
     (see the module docstring for the columns)."""
+    import polars as pl
+
     frame = pl.DataFrame(
         {
             "i": pl.Series(range(len(keys)), dtype=pl.Int64),
@@ -480,6 +482,8 @@ def _outcome_counts(
     """How many results had each outcome, and how many records are degraded
     (the ``degraded`` entry), from the outcome frame (see the module docstring).
     An outcome none of the results had counts 0."""
+    import polars as pl
+
     frame = pl.DataFrame(
         {
             "outcome": pl.Series(list(outcomes), dtype=pl.String),
