@@ -66,12 +66,9 @@ registry and scans it.
 `verify` is used only when the operator sets it, with `--config-overrides` or in a
 config file outside every git checkout and the scanned directory. Set by a config inside
 one, or by an MCP client, it is ignored with a warning, and GuardDog runs its local scan
-only. For example, with `ash_guarddog_plugins` in `ash_plugin_modules`:
-
-<!-- doctest: illustrative reason="runs a scan that needs GuardDog installed and network access" -->
-```bash
-ash --config-overrides 'scanners.guarddog.options.verify=true'
-```
+only. For example, with `ash_guarddog_plugins` in `ash_plugin_modules`,
+`ash --config-overrides 'scanners.guarddog.options.verify=true'` turns it on for one
+run.
 
 This needs network access and can take a long time on a large manifest. Each manifest
 is bounded by `options.verify_timeout` (600 seconds by default). A finding in a
