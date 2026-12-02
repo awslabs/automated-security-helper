@@ -17,38 +17,67 @@ made there, one per finding, and arrive here as boolean columns.
 Ordering is part of the output. Every group-by and sort below keeps first-seen
 order among ties (``maintain_order=True``), which is what ``Counter`` and the
 stable ``list.sort`` the reports used to run gave.
+
+polars is imported inside each function that uses it, never at module scope, and
+``GRADED_SCHEMA`` is built when first read. Plugin discovery imports the emitter,
+which imports this module, so a run that builds no frame starts without loading
+polars.
 """
 
 from __future__ import annotations
 
-from typing import Any, Iterable, List, Sequence
-
-import polars as pl
+import functools
+from typing import TYPE_CHECKING, Any, Iterable, List, Sequence
 
 from automated_security_helper.utils.frame_ops import ordered_counts, stable_top
 from automated_security_helper.utils.frame_text import ranks, unwire, wire
 
+if TYPE_CHECKING:
+    import polars as pl
 
-#: The graded frame's declared shape. The rows are per-finding gradings computed
-#: on the host (no model to derive a spec from), so the one schema dict here is
-#: the record, and the drift gate pins the frame against it. The columns of
-#: :func:`graded_frame`, always all four, in this order.
-#:
-#: - ``level`` is the severity BUCKET (``_severity_level`` of the finding's
-#:   severity, ``unknown`` for none), not ``FlatVulnerability.severity``.
-#: - ``is_suppressed`` is ``FlatVulnerability.is_suppressed``, the name
-#:   ``flat_frame`` gives it.
-#: - ``left_out`` is the report's policy grading (``is_policy_not_gating``), not
-#:   a model field.
-#: - ``actionable`` is the report's threshold grading; null in each row the
-#:   caller did not grade, so a null is "not decided", never "no", and a total
-#:   over the column counts only the rows that were graded.
-GRADED_SCHEMA: dict[str, Any] = {
-    "level": pl.String,
-    "is_suppressed": pl.Boolean,
-    "left_out": pl.Boolean,
-    "actionable": pl.Boolean,
-}
+
+@functools.cache
+def _graded_schema() -> dict[str, Any]:
+    """The graded frame's declared shape: the value of ``GRADED_SCHEMA``.
+
+    The rows are per-finding gradings computed on the host (no model to derive a
+    spec from), so the one schema dict here is the record, and the drift gate pins
+    the frame against it. It is built on its first call, not at import, so this
+    module loads no polars when imported; it is then kept, so every caller reads
+    the one dict. The columns of :func:`graded_frame`, always all four, in this
+    order.
+
+    - ``level`` is the severity BUCKET (``_severity_level`` of the finding's
+      severity, ``unknown`` for none), not ``FlatVulnerability.severity``.
+    - ``is_suppressed`` is ``FlatVulnerability.is_suppressed``, the name
+      ``flat_frame`` gives it.
+    - ``left_out`` is the report's policy grading (``is_policy_not_gating``), not
+      a model field.
+    - ``actionable`` is the report's threshold grading; null in each row the
+      caller did not grade, so a null is "not decided", never "no", and a total
+      over the column counts only the rows that were graded.
+    """
+    import polars as pl
+
+    return {
+        "level": pl.String,
+        "is_suppressed": pl.Boolean,
+        "left_out": pl.Boolean,
+        "actionable": pl.Boolean,
+    }
+
+
+def __getattr__(name: str) -> Any:
+    """The public name ``GRADED_SCHEMA``, read through this hook (PEP 562).
+
+    It stays importable, and this module loads no polars until it is read. A bare
+    ``GRADED_SCHEMA`` inside the module skips the hook, so the functions below call
+    :func:`_graded_schema`. Any other missing name raises ``AttributeError``, as
+    it did before.
+    """
+    if name == "GRADED_SCHEMA":
+        return _graded_schema()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def graded_frame(
@@ -66,6 +95,8 @@ def graded_frame(
     is left out) was not graded. The frame has the same four columns either way
     (:data:`GRADED_SCHEMA`); a row that was not graded has a null there.
     """
+    import polars as pl
+
     rows = len(levels)
     return pl.DataFrame(
         {
@@ -74,7 +105,7 @@ def graded_frame(
             "left_out": list(left_out),
             "actionable": list(actionable) if actionable is not None else [None] * rows,
         },
-        schema=GRADED_SCHEMA,
+        schema=_graded_schema(),
     )
 
 
@@ -85,6 +116,8 @@ def flag_total(frame: pl.DataFrame, flag: str) -> int:
 
 def active_level_counts(frame: pl.DataFrame) -> List[tuple[str, int]]:
     """``(level, count)`` for the unsuppressed rows, levels in first-seen order."""
+    import polars as pl
+
     counted = ordered_counts(frame.filter(~pl.col("is_suppressed")), "level")
     return [(level, int(count)) for level, count in counted.iter_rows()]
 
@@ -96,6 +129,8 @@ def top_locations(locations: Iterable[str], limit: int | None) -> List[tuple[str
     first seen in. A limit of 0 or less selects nothing (``head`` would read a
     negative one as "all but the last"); ``None`` selects every location.
     """
+    import polars as pl
+
     if limit is not None and limit <= 0:
         return []
     found = pl.DataFrame(
@@ -125,6 +160,8 @@ def severity_order(
     each group keeps the ordering above. Each flag is read through ``bool()``, so
     a row whose flag is None sorts as live.
     """
+    import polars as pl
+
     if not keys:
         return []
     if suppressed is not None and len(suppressed) != len(keys):

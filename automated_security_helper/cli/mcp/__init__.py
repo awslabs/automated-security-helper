@@ -409,6 +409,39 @@ def _validate_auth_options(
         raise ASHValidationError(_AUTH_VALUE_NOT_LATIN_1)
 
 
+def _warn_when_started_without_authentication(
+    host: str,
+    port: int,
+    auth_header_name: Optional[str],
+    auth_header_value: Optional[str],
+) -> None:
+    """Log a WARNING when an HTTP server starts with no auth header configured.
+
+    The header ``--auth-header-name`` and ``--auth-header-value`` set (the value may
+    come from ``--auth-header-value-file`` or ``--auth-header-value-fd``) is the HTTP
+    transports' only access control. Without it every client that can reach the
+    address can use every tool. The server still starts and serves as it always has;
+    this line says so, names the address, and names the options that turn
+    authentication on, for a deployment whose proxy authenticates its callers to read
+    and set aside.
+
+    Called once per start, after the app is built and before it is handed to uvicorn,
+    so a start that is refused logs nothing. The two options are set together or not
+    at all (:func:`_validate_auth_options`).
+    """
+    if auth_header_name and auth_header_value:
+        return
+    address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    _logger.warning(
+        "The MCP server is starting WITHOUT authentication: every client that can "
+        "reach %s can use every tool the server offers, source delivery and scans "
+        "included. Set --auth-header-name together with --auth-header-value-file "
+        "(or --auth-header-value-fd) so that each request has to carry the header, "
+        "or put the server behind a proxy that authenticates its callers.",
+        address,
+    )
+
+
 def _validate_stateless_http(transport: Transport, stateless_http: bool) -> None:
     """Reject ``--stateless-http`` on a transport that has no sessions to skip.
 
@@ -1758,6 +1791,9 @@ def mcp_command(
                     f"[green]Streamable-HTTP MCP server listening on "
                     f"{escape_markup(f'http://{host}:{port}{mount_path}')}[/green]"
                 )
+            _warn_when_started_without_authentication(
+                host, port, auth_header_name, auth_header_value
+            )
             _run_uvicorn(
                 app,
                 host=host,
@@ -1789,6 +1825,9 @@ def mcp_command(
                     f"[green]SSE MCP server listening on "
                     f"{escape_markup(f'http://{host}:{port}{sse_path}')}[/green]"
                 )
+            _warn_when_started_without_authentication(
+                host, port, auth_header_name, auth_header_value
+            )
             _run_uvicorn(
                 app,
                 host=host,

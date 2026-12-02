@@ -1360,15 +1360,25 @@ def _results_model_of(
     has parsed the file itself and must not parse it again: a second read of
     the file is a second document when the scan replaces the file in between,
     so counts from one read beside coverage from the next described no scan
-    that ever existed. ``output_dir`` names the file in the log line only.
+    that ever existed. ``output_dir`` names the file in the log lines only.
     """
     if not isinstance(raw, dict):
         return None
     is_valid, _ = validate_result_structure(raw)
     if not is_valid:
         return None
+    # Read as get_scan_results reads the file: a support notice this version of ASH
+    # cannot read is dropped and counted in one warning, not a reason to call the
+    # results not assessable. The context reaches the model through validation;
+    # calling the model with the mapping takes none.
+    source = (
+        Path(output_dir) / "ash_aggregated_results.json"
+        if output_dir is not None
+        else "ash_aggregated_results.json"
+    )
     try:
-        return AshAggregatedResults(**raw)
+        with warning_of_dropped_keys(source) as context:
+            return AshAggregatedResults.model_validate(raw, context=context)
     except Exception as e:  # noqa: BLE001 -- "not assessable" is the answer
         _logger.debug(
             f"Aggregated results in {output_dir} did not load: {error_text(e)}",

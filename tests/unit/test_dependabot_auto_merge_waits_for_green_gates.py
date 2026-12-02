@@ -27,6 +27,10 @@ What is pinned
   or pending required check does not, a non-required failure does not hold it, the
   workflow's own check never blocks it, and a fork, a stale head or a human author
   never approves.
+* The one exception to "a non-required failure does not hold it" is the soft gate:
+  two checks that no ruleset requires yet, the platform wheels check and the alpha
+  extra drift check, hold the approval while their latest run on the head concluded
+  FAILURE. Their names are read back from the workflow files that declare them.
 
 Known limits
 ------------
@@ -584,6 +588,83 @@ def test_commit_text_is_never_echoed_into_the_log(tmp_path):
     out = _run(tmp_path, commits=[hostile])
     assert out["approve"] == "false"
     assert "::set-output" not in out["_stdout"]
+
+
+# ----------------------------------------------------------------------------
+# The soft gate: two checks that no ruleset requires yet
+# ----------------------------------------------------------------------------
+
+
+def _check_name(workflow_file: str, job_id: str) -> str:
+    """The name of the check a job reports: its ``name``, else its id."""
+    jobs = _load(WORKFLOWS / workflow_file)["jobs"]
+    assert job_id in jobs, f"{workflow_file} has no job {job_id!r}"
+    return jobs[job_id].get("name") or job_id
+
+
+#: The workflow file and the job of each check the soft gate names. The names the gate
+#: carries are read back from these files, so a renamed job turns a test red instead of
+#: turning the gate into a list of names no check has.
+SOFT_GATED = {
+    "ash-platform-wheels.yml": "platform-wheels",
+    "ash-alpha-extra-drift.yml": "alpha-extra-matches-register",
+}
+SOFT_GATED_CHECKS = [_check_name(path, job) for path, job in SOFT_GATED.items()]
+
+
+def test_the_soft_gate_names_the_checks_their_workflows_declare():
+    script = _decide_script()
+    for name in SOFT_GATED_CHECKS:
+        assert f'"{name}"' in script, (
+            f"the decision step does not name the check {name!r}, so a failed run of "
+            "it holds nothing"
+        )
+
+
+@pytest.mark.parametrize("path", sorted(SOFT_GATED))
+def test_a_completion_of_each_soft_gated_workflow_re_arms_the_decision(path):
+    listened = _triggers(WORKFLOW)["workflow_run"]["workflows"]
+    assert _load(WORKFLOWS / path)["name"] in listened
+
+
+@needs_jq
+@pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
+def test_a_failed_run_of_a_check_no_ruleset_requires_yet_holds_the_approval(
+    tmp_path, name
+):
+    failed = _check(name, "COMPLETED", "FAILURE", required=False)
+    out = _run(tmp_path, pages=[[_run_ok("build"), failed]])
+    assert out["approve"] == "false"
+    assert name in out["_stdout"]
+
+
+@needs_jq
+@pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
+def test_a_failed_run_on_a_later_page_of_contexts_holds_the_approval(tmp_path, name):
+    failed = _check(name, "COMPLETED", "FAILURE", required=False)
+    pages = [[_run_ok("build")], [failed]]
+    assert _run(tmp_path, pages=pages)["approve"] == "false"
+    pages = [[_run_ok("build")], [_check(name, "COMPLETED", "SUCCESS", required=False)]]
+    assert _run(tmp_path, pages=pages)["approve"] == "true"
+
+
+@needs_jq
+@pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
+@pytest.mark.parametrize("conclusion", ["SUCCESS", "SKIPPED", "NEUTRAL", "CANCELLED"])
+def test_a_run_of_those_checks_that_did_not_fail_does_not_hold_the_approval(
+    tmp_path, name, conclusion
+):
+    check = _check(name, "COMPLETED", conclusion, required=False)
+    assert _run(tmp_path, pages=[[_run_ok("build"), check]])["approve"] == "true"
+
+
+@needs_jq
+def test_a_failed_run_of_any_other_check_no_ruleset_requires_still_holds_nothing(
+    tmp_path,
+):
+    # The control for the soft gate: it names two checks and no others.
+    other = _check("informational", "COMPLETED", "FAILURE", required=False)
+    assert _run(tmp_path, pages=[[_run_ok("build"), other]])["approve"] == "true"
 
 
 def test_the_decision_step_is_a_real_script():
