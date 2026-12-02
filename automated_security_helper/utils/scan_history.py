@@ -22,12 +22,13 @@ scanner payloads and the whole resolved configuration, and fifty of them are a
 disk and privacy cost a trend never reads. A record holds one row per finding
 with what ``utils.finding_diff.match_findings`` needs to pair it with the same
 finding in the next run (its id, scanner, rule, severity, suppression state, place,
-and the identity ingredients ``fallback_key`` reads), the kind of its SARIF result,
-which the trend reads to leave out a row that states no finding, plus the run's
-metadata and the coverage markers ``coverage_warnings`` compares. ``record_version``
-is 1, and a row with no kind, from before it was stored, reads as a finding.
-``result_kind_recorded`` says that the rows name their kind, so a record with no
-rows still tells the trend it was not written before the kind was stored.
+and the identity ingredients ``fallback_key`` reads), the kind of its SARIF result
+and the verdict its result gave (``is_finding``), which the trend reads to leave out
+a row that states no finding, plus the run's metadata and the coverage markers
+``coverage_warnings`` compares. ``record_version`` is 1, and a row with no verdict,
+from before the kind and the verdict were stored, reads as a finding.
+``result_kind_recorded`` says that the rows name their kind and verdict, so a record
+with no rows still tells the trend it was not written before they were stored.
 
 Which scans are recorded
 ------------------------
@@ -178,9 +179,9 @@ def _finding_row(finding: "FlatVulnerability") -> dict[str, Any]:
         "identity_message": finding.identity_message,
         "source_report": finding.source_report,
         # The trend leaves a row whose result states no finding out of its
-        # counts. ``is_finding`` is the verdict the whole result gave; a record
-        # written before it falls back to the row's kind and severity, and a record
-        # written before ``result_kind`` reads as a finding.
+        # counts. ``is_finding`` is the verdict the whole result gave, stored with
+        # the kind; a row of a record written before either was stored reads as a
+        # finding.
         "result_kind": finding.result_kind,
         "is_finding": finding.is_finding,
     }
