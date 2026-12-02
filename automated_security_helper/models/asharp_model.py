@@ -465,11 +465,6 @@ class InputNotScanned(RecordModel):
 #: ``warning_of_dropped_keys`` logs per results file.
 _DROPPED_RECORD_KEYS = "dropped_record_keys"
 
-#: The validation-context key under which a read counts the support-notice entries it
-#: left out because this version of ASH cannot read them (a notice, a fact or an
-#: upgrade path), for the one warning ``warning_of_dropped_keys`` logs per results file.
-_LEFT_OUT_SUPPORT_NOTICE_ENTRIES = "left_out_support_notice_entries"
-
 
 def _count_dropped_record_keys(
     model: type[BaseModel], data: Any, info: ValidationInfo
@@ -2946,7 +2941,6 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
         _DROPPED_RECORD_KEYS: 0,
         _DROPPED_SUPPORT_NOTICES: 0,
         _DROPPED_SUPPORT_FACTS: 0,
-        _LEFT_OUT_SUPPORT_NOTICE_ENTRIES: 0,
     }
     yield context
     dropped: List[str] = []
