@@ -12,12 +12,7 @@ ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_kics_plugins
 ```
 
-or, for one run:
-
-<!-- doctest: illustrative reason="runs a full ash scan of the current directory" -->
-```bash
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kics_plugins
-```
+or, for one run, name it on the command line: `ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kics_plugins`.
 
 Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is dropped with a warning, and the scan reports itself incomplete, naming the entry (with `fail_on_incomplete_scanners` on, the default). A config an MCP client delivers with such an entry is refused whole under the server's default policy. KICS makes three requests of its own, which ASH turns off, and the refusal stays as a second layer.
 
@@ -25,12 +20,7 @@ With the module listed, `kics` runs by default. `scanners.kics.enabled: false` t
 
 ## Installing the tool
 
-The KICS release archive holds the `kics` binary only. The queries and libraries come from the same release's assets, which ASH looks for in `assets` beside the binary or in `../share/kics/assets`. ASH does not install KICS yet, so you put both there. Once the download rows listed under "Central registration still owed" exist, installing the module's tool puts both in place:
-
-<!-- doctest: illustrative reason="downloads and installs the scanner's tool" -->
-```bash
-ash dependencies install --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_kics_plugins]" --tool kics
-```
+The KICS release archive holds the `kics` binary only. The queries and libraries come from the same release's assets, which ASH looks for in `assets` beside the binary or in `../share/kics/assets`. ASH does not install KICS yet, so you put both there. Once the download rows listed under "Central registration still owed" exist, installing the module's tool puts both in place: `ash dependencies install --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_kics_plugins]" --tool kics`.
 
 ## Configuration
 

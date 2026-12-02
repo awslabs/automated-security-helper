@@ -12,11 +12,7 @@ ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_kics_plugins
 ```
 
-<!-- doctest: illustrative reason="runs a full scan, which needs every scanner installed" -->
-```bash
-# For one run
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kics_plugins
-```
+For one run, name the module on the command line: `ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kics_plugins`.
 
 Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is dropped with a warning, and the scan reports itself incomplete, naming the entry (with `fail_on_incomplete_scanners` on, the default). A config an MCP client delivers with such an entry is refused whole under the server's default policy ([What a delivered config cannot set](../../../how-to/mcp-server.md#what-a-delivered-config-cannot-set)). The exception is a module that the operator's own list names, or whose package it names: ASH keeps the file's entry for it. KICS makes three requests of its own, which ASH turns off ([What KICS sends](#what-kics-sends)), and the refusal stays as a second layer. Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_kics_plugins"]'`, or a config file outside every git checkout and the scanned directory, passed with `--config`.
 

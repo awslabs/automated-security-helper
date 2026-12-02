@@ -12,25 +12,13 @@ ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_secretlint_plugins
 ```
 
-or, for one run:
-
-<!-- doctest: illustrative reason="runs a full ash scan of the current directory" -->
-```bash
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_secretlint_plugins
-```
+or, for one run, name it on the command line: `ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_secretlint_plugins`.
 
 With the module listed, `secretlint` runs by default. `scanners.secretlint.enabled: false` turns it off again. If Node.js or Secretlint is not installed, the scanner is reported `MISSING`.
 
 ## Installing the tool
 
-Locally, with Node.js 22 or later and `npm` on `PATH`:
-
-<!-- doctest: illustrative reason="downloads and installs the scanner's tool" -->
-```bash
-ash dependencies install --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_secretlint_plugins]" --tool secretlint
-```
-
-This runs `npm install -g secretlint@14.0.1` and `npm install -g @secretlint/secretlint-formatter-sarif@14.0.1`.
+Locally, with Node.js 22 or later and `npm` on `PATH`: `ash dependencies install --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_secretlint_plugins]" --tool secretlint`. This runs `npm install -g secretlint@14.0.1` and `npm install -g @secretlint/secretlint-formatter-sarif@14.0.1`.
 
 ## Configuration
 

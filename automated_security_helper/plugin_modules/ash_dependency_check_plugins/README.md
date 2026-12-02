@@ -12,12 +12,7 @@ ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_dependency_check_plugins
 ```
 
-or, for one run:
-
-<!-- doctest: illustrative reason="runs a full ash scan of the current directory" -->
-```bash
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_dependency_check_plugins
-```
+or, for one run, name it on the command line: `ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_dependency_check_plugins`.
 
 Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is dropped with a warning, and the scan reports itself incomplete, naming the entry (with `fail_on_incomplete_scanners` on, the default). A config an MCP client delivers with such an entry is refused whole under the server's default policy. Dependency-Check downloads vulnerability data, looks packages up at Maven Central, and sends a payload built from `package-lock.json` and `package.json` to the npm audit service. ASH turns off its telemetry call and OSS Index. It also turns off the six analyzers that start a program (`yarn`, `pnpm`, `bundle-audit`, `mix_audit`, `go` or `dotnet`); the plugin page lists each send and each analyzer that is off.
 
@@ -30,12 +25,7 @@ With the module listed, `dependency-check` runs by default. `scanners.dependency
 
 ## Installing the tool
 
-<!-- doctest: illustrative reason="downloads and installs the scanner's tool" -->
-```bash
-ash dependencies install --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_dependency_check_plugins]" --tool dependency-check
-```
-
-This downloads the pinned v13.0.0 release zip, verifies its SHA-256 digest, unpacks it beside ASH's bin directory and writes a `dependency-check` launcher there. Linux and macOS only; a `dependency-check` already on `PATH` is also used.
+Install it with `ash dependencies install --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_dependency_check_plugins]" --tool dependency-check`. This downloads the pinned v13.0.0 release zip, verifies its SHA-256 digest, unpacks it beside ASH's bin directory and writes a `dependency-check` launcher there. Linux and macOS only; a `dependency-check` already on `PATH` is also used.
 
 ## Configuration
 

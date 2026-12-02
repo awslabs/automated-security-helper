@@ -15,12 +15,7 @@ With the module listed, `polaris` runs by default. `scanners.polaris.enabled: fa
 
 ## Installing Polaris
 
-ASH pins Polaris v10.2.6 in the plugin's own install module (`ash_polaris_plugins/polaris_install.py`: the version, one release asset per platform, a SHA256 for each archive and for the executable inside it, taken from the release's `checksums.txt`). Install it with:
-
-<!-- doctest: illustrative reason="downloads a release binary" -->
-```bash
-ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_polaris_plugins"]' --tool polaris
-```
+ASH pins Polaris v10.2.6 in the plugin's own install module (`ash_polaris_plugins/polaris_install.py`: the version, one release asset per platform, a SHA256 for each archive and for the executable inside it, taken from the release's `checksums.txt`). Install it with `ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_polaris_plugins"]' --tool polaris`.
 
 A download that does not hash to its pin is refused. If `polaris` is already on `PATH`, ASH uses it. The ASH container image installs it the same way.
 

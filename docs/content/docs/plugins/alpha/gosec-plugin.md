@@ -15,11 +15,7 @@ ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_gosec_plugins
 ```
 
-<!-- doctest: illustrative reason="runs a full scan, which needs every scanner installed" -->
-```bash
-# For one run
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_gosec_plugins
-```
+For one run, name the module on the command line: `ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_gosec_plugins`.
 
 With the module listed, `gosec` runs by default, like every other scanner. `scanners.gosec.enabled: false` turns it off again, and `--scanners` and `--exclude-scanners` select it as they select any scanner. `--scanners gosec` without the module listed is refused, with a message naming the module to add. If gosec or the Go toolchain is not installed, the scanner is reported `MISSING` and the scan exits 1 (the incomplete-scan gate).
 

@@ -12,12 +12,7 @@ ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_kingfisher_plugins
 ```
 
-or, for one run:
-
-<!-- doctest: illustrative reason="runs a full ash scan of the current directory" -->
-```bash
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kingfisher_plugins
-```
+or, for one run, name it on the command line: `ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kingfisher_plugins`.
 
 Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is dropped with a warning, and the scan reports itself incomplete, naming the entry (with `fail_on_incomplete_scanners` on, the default). A config an MCP client delivers with such an entry is refused whole under the server's default policy. Kingfisher sends candidate credentials to the providers that issued them once the operator turns validation on, and never in an offline scan.
 

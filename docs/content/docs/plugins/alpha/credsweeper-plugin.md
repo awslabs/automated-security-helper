@@ -12,11 +12,7 @@ ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_credsweeper_plugins
 ```
 
-<!-- doctest: illustrative reason="runs a full scan, which needs every scanner installed" -->
-```bash
-# For one run
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_credsweeper_plugins
-```
+For one run, name the module on the command line: `ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_credsweeper_plugins`.
 
 With the module listed, `credsweeper` runs by default, like every other scanner. `scanners.credsweeper.enabled: false` turns it off again, and `--scanners` and `--exclude-scanners` select it as they select any scanner. `--scanners credsweeper` without the module listed is refused, with a message naming the module to add. If the tool is not installed, ASH installs it with uv during the scan, except in offline mode. The scanner is reported `MISSING` only when no route provides it: ASH cannot install it, and no usable `credsweeper` is on `PATH`.
 
@@ -24,12 +20,7 @@ CredSweeper runs beside the builtin `detect-secrets` and `gitleaks` scanners, no
 
 ## Installing CredSweeper
 
-CredSweeper is a Python tool. ASH installs it with uv, from PyPI, into its own tool environment.
-
-<!-- doctest: illustrative reason="downloads and installs from PyPI" -->
-```bash
-ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_credsweeper_plugins"]' --tool credsweeper
-```
+CredSweeper is a Python tool. ASH installs it with uv, from PyPI, into its own tool environment. Install it with `ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_credsweeper_plugins"]' --tool credsweeper`.
 
 - The default version constraint is `>=1.19.6,<2.0.0`, installed into a Python in `>=3.11,<3.14`. Set `scanners.credsweeper.options.tool_version` in the operator's configuration (`--config-overrides`, or a config file outside every git checkout and the scanned directory) to change the constraint; a value any other config sets is replaced by the operator's value or the default, with a warning.
 - A `credsweeper` already on `PATH` is also used when uv is not available, but a copy whose `credsweeper --version` exits non-zero is refused. ASH cannot check the version constraint without uv, so it logs a warning and uses the copy unverified.
