@@ -373,7 +373,7 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
             ),
             runtime=opsf.RuntimeFacet(
                 kind=opsf.RuntimeKind.USER_INSTALLED_CLI,
-                external_programs=(),
+                external_programs=("polaris",),
                 invocations=opsf.Invocations.ONE,
                 python_only=False,
                 use_uv_tool=False,
