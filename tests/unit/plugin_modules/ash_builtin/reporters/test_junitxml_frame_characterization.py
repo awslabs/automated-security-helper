@@ -4,11 +4,13 @@
 """The JUnit report, differentially, against the per-result loop it replaced.
 
 ``_oracle_report`` is ``JunitXmlReporter.report`` as it stood before the per-result
-projection moved onto a frame (comments dropped, logic verbatim). The reporter's
-output over a corpus that crosses every input of the grading cascade must be the
-oracle's, byte for byte: result kind, level, issue severity, suppression state,
-the ``below_threshold`` and ``severity_threshold`` properties, the scanner and the
-workspace project, text a XML 1.0 document cannot hold, and every threshold source.
+projection moved onto a frame (comments dropped), with one rule added: with the
+severity threshold respected, a result is an error exactly when the exit code's
+gate fails it. The reporter's output over a corpus that crosses every input of the
+grading cascade must be the oracle's, byte for byte: result kind, level, issue
+severity, suppression state, the ``below_threshold`` and ``severity_threshold``
+properties, the scanner and the workspace project, text a XML 1.0 document cannot
+hold, and every threshold source.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from automated_security_helper.utils.sarif_utils import (
 )
 from automated_security_helper.utils.severity_ladder import (
     SEVERITIES,
+    result_states_no_finding,
     sarif_level_fails_threshold,
     severity_fails_threshold,
 )
@@ -106,6 +109,13 @@ def _oracle_report(reporter, model) -> str:
                 actual_scanner = "ash"
             project = extract_workspace_project(result)
             in_effect = suppressions_in_effect(result.suppressions)
+            respect = reporter.config.options.respect_severity_threshold
+            policy_excluded = bool(
+                project
+                and is_policy_origin(props)
+                and policy_gates.get(project) is False
+            )
+            states_finding = not result_states_no_finding(result)
             if in_effect:
                 test_case.result = [
                     Skipped(
@@ -117,18 +127,16 @@ def _oracle_report(reporter, model) -> str:
                         type_="suppression",
                     )
                 ]
-            elif result.kind == "notApplicable":
+            elif result.kind == "notApplicable" and (
+                policy_excluded or not respect or not states_finding
+            ):
                 test_case.result = [
                     Skipped(
                         message="Rule was not evaluated for this target",
                         type_="not-evaluated",
                     )
                 ]
-            elif (
-                project
-                and is_policy_origin(props)
-                and policy_gates.get(project) is False
-            ):
+            elif policy_excluded:
                 test_case.result = [
                     Skipped(
                         message=(
@@ -179,8 +187,24 @@ def _oracle_report(reporter, model) -> str:
                         is_actionable = sarif_level_fails_threshold(
                             result.level, threshold
                         )
-                if is_actionable:
-                    level_type = jx._ERROR_TYPE_BY_LEVEL.get(str(result.level))
+                level_type = jx._ERROR_TYPE_BY_LEVEL.get(str(result.level))
+                if respect and states_finding and is_actionable:
+                    # The exit code fails on this result, whatever its kind.
+                    test_case.result = [
+                        Error(
+                            message=message_text,
+                            type_=level_type
+                            or ("error" if result.kind == "fail" else "note"),
+                        )
+                    ]
+                elif result.kind == "notApplicable":
+                    test_case.result = [
+                        Skipped(
+                            message="Rule was not evaluated for this target",
+                            type_="not-evaluated",
+                        )
+                    ]
+                elif is_actionable:
                     if result.kind in FINDING_KINDS:
                         error_type = level_type or (
                             "error" if result.kind == "fail" else "note"
