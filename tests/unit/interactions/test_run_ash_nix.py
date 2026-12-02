@@ -529,6 +529,10 @@ def entered_shell(monkeypatch) -> _EnteredShell:
 @pytest.mark.unit
 class TestRunAshNix:
     def test_missing_nix_raises_and_does_not_fall_back(self, monkeypatch):
+        # The error under test is the one a host that supports Nix mode gets. A host
+        # read as Windows gets the support register's refusal instead
+        # (test_nix_mode_refusal_on_windows.py), so this test states its host.
+        plant_reader(monkeypatch, "linux")
         monkeypatch.setattr(
             "automated_security_helper.interactions.run_ash_nix.find_executable",
             lambda _: None,
