@@ -483,6 +483,52 @@ class TestAHelpRequestOnTheSameLineBehavesAsBefore:
         assert recorders.calls() == {}, result.output
 
 
+class TestAScanTokenThatDoesNotParseIsReportedAsBefore:
+    """A usage error in the scan's own tokens is the one reported.
+
+    The repeat refusal names every value the option is given. When the tokens after
+    ``scan`` do not parse, those values cannot all be read, so the line is refused
+    for the parse error, as it is on a line that repeats nothing.
+    """
+
+    def test_an_unknown_option_after_scan_is_the_error_reported(self, recorders):
+        result = _ash(
+            "--source-git",
+            URL,
+            "--source-git",
+            OTHER_URL,
+            "scan",
+            "--source-git",
+            THIRD_URL,
+            "--no-such-option",
+        )
+        output = result.output
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, output
+        assert recorders.calls() == {}, output
+        assert "No such option" in output, output
+        assert "--no-such-option" in output, output
+        assert "is given" not in output, output
+
+    def test_an_option_without_its_value_after_scan_is_the_error_reported(
+        self, recorders
+    ):
+        result = _ash(
+            "--source-git",
+            URL,
+            "--source-git",
+            OTHER_URL,
+            "scan",
+            "--source-git",
+            THIRD_URL,
+            "--git-ref",
+        )
+        output = result.output
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, output
+        assert recorders.calls() == {}, output
+        assert "requires an argument" in output, output
+        assert "is given" not in output, output
+
+
 class TestShellCompletionIsLeftAlone:
     """Completion parses a partial line: it keeps reading the values as it did."""
 
