@@ -1564,7 +1564,15 @@ def _best_time(text, values, expected, bound, limit=None, **options):
     limit, so one or two runs stopped on a busy host do not decide the cell,
     and only every run stopping fails it. A shape that is too slow therefore
     fails within about three limits of the larger size's start, and within
-    *bound* where the limit is the bound itself."""
+    *bound* where the limit is the bound itself.
+
+    The time returned is at least one step of the clock. A clock that moves in
+    steps (15.625 ms on Windows before Python 3.13) reads a run shorter than a
+    step as 0.0 s, and a limit or a ratio taken from that would be zero for the
+    larger size whatever its shape. Where the clock is finer than the runs, the
+    shortest run reads above a step and its time is returned as it was read."""
+    import time
+
     best = None
     cap = bound if limit is None else min(limit, bound)
     for _ in range(3):
@@ -1574,7 +1582,7 @@ def _best_time(text, values, expected, bound, limit=None, **options):
             continue
         best = elapsed if best is None else min(best, elapsed)
     assert best is not None, f"every run reached its {cap:.3f} s limit"
-    return best
+    return max(best, time.get_clock_info("monotonic").resolution)
 
 
 #: The absolute ceiling of a timed run, in seconds. The cells below are decided by
