@@ -64,7 +64,7 @@ The buildspec collects everything in `.ash/ash_output` as the build artifact, wi
 
 You can customize the ASH execution by modifying the `ash` commands in the build phase. If you change `--output-dir`, change the artifact and report `base-directory` paths to match. For example, the end of the build command, the lines that follow its probe in the same block, with `--scanners` added to both spellings. Keep the probe above them in that block: it sets the variable the `if` reads, and without it the `if` runs the older spelling:
 
-<!-- doctest: config kind=buildspec runner=none reason="an excerpt of examples/AWSCodeBuild/buildspec.yml, the lines after its probe; container mode needs a privileged CodeBuild project" -->
+<!-- doctest: config kind=buildspec runner=none reason="an excerpt of examples/AWSCodeBuild/buildspec.yml; container mode needs a privileged CodeBuild project" -->
 ```yaml
 build:
   commands:

@@ -53,7 +53,7 @@ render on the site.
 ````markdown
 <!-- doctest: illustrative reason="needs Docker" -->
 ```bash
-ash scan fs . --mode container
+# a command that needs Docker
 ```
 ````
 

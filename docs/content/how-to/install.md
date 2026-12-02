@@ -404,12 +404,7 @@ Completion offers the subcommands, the subject after `scan` (`ash scan <TAB>` of
 ASH.
 
 **The installed `ash` command** completes through Typer. Install the script for your
-shell once, then open a new shell:
-
-<!-- doctest: illustrative reason="writes a completion script into the reader's shell configuration" -->
-```bash
-ash --install-completion
-```
+shell once with `ash --install-completion`, then open a new shell.
 
 `ash --show-completion` prints the script instead, to copy it or to put it where you
 keep your shell configuration. Both work for bash, zsh, fish, and PowerShell, and
@@ -417,14 +412,8 @@ detect the shell you run them from.
 
 **`./ash`**, the wrapper that runs ASH in a container on a host with no Python, prints a
 bash completion function of its own. It is generated from the same tables the wrapper
-reads its arguments with, so it offers the same subcommands and options:
-
-<!-- doctest: illustrative reason="loads a completion function into the reader's shell" -->
-```bash
-eval "$(./ash --show-completion)"
-```
-
-Add that line to `~/.bashrc` to keep it. In PowerShell, `Invoke-ASH` completes the
+reads its arguments with, so it offers the same subcommands and options. Load it with
+`eval "$(./ash --show-completion)"`, and add that line to `~/.bashrc` to keep it. In PowerShell, `Invoke-ASH` completes the
 words you give `-AshArgs`, and the arguments after it, once `utils/ash_helpers.ps1` is
 loaded; there is nothing to install.
 

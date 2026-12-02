@@ -173,14 +173,10 @@ pushed:
    [Migrate to scan subjects](../how-to/migrate-to-scan-subjects.md) lists each earlier
    spelling beside its replacement. `tests/unit/test_docs_no_legacy_spellings.py` and
    `tests/unit/test_agent_plugin_scan_spellings.py` name each line that still has one.
-2. Rebuild the generated agent plugin trees with the command below, which is the one
-   `pre_bump_hooks` runs. `cz bump` rebuilt them before the sources changed.
+2. Rebuild the generated agent plugin trees with
+   `uv run --project ash-agent-plugins/agentic-coding/transpiler agentic-plugins build`,
+   the command `pre_bump_hooks` runs. `cz bump` rebuilt them before the sources changed.
 3. Commit the files and the rebuilt trees to the branch, and push it.
-
-<!-- doctest: illustrative reason="runs in a checkout of this repository" -->
-```bash
-uv run --project ash-agent-plugins/agentic-coding/transpiler agentic-plugins build
-```
 
 ### The release App
 
