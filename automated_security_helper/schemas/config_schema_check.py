@@ -840,11 +840,12 @@ def _definition_classes(
 
     A definition is matched with a class by its own key, the last segment of its
     pointer. A model that sets its own schema title has a title that is not its
-    name, so the key comes first. Only a definition whose key names no class is
-    matched by its title, which is the class's name, the way ``_alias_rows``
-    matches a class with its definition. A definition that more than one class of
-    the section matches, or whose title another definition carries, is matched
-    with none of them.
+    name, so the key comes first. A definition matched by its key is matched
+    whatever titles the other definitions carry. Only a definition whose key names
+    no class is matched by its title, which is the class's name, the way
+    ``_alias_rows`` matches a class with its definition, and it needs a title that
+    no other definition carries. A definition that more than one class of the
+    section matches is matched with none of them.
     """
     models = _models_in(config_class)
     defs = [(path, node) for path, node, role in _walk(schema) if role == "def"]
@@ -1191,23 +1192,21 @@ def check_described(schema: Mapping[str, Any]) -> list[Problem]:
 # ---------------------------------------------------------------------------
 
 
-def _round_trip_differs(
-    model: type[BaseModel], instance: BaseModel, again: BaseModel, skip: str
-) -> bool:
+def _round_trip_differs(instance: BaseModel, again: BaseModel, skip: str) -> bool:
     """Whether ``again``, read back from the dump of ``instance``, is not it.
 
     With no field skipped the two models are compared whole. With one skipped, the
-    comparison is field by field, by value, over the model's other fields: what the
-    dump does not carry (the skipped field, a private attribute, an extra) is
-    rebuilt from its default, and a fresh value there is not a default that changed.
+    two are compared by their dumps, in Python mode, with that field left out. A
+    private attribute is not in a dump, at any depth, and a field marked
+    ``exclude=True`` is in neither dump, so a value that is new for each instance in
+    either place is not a default that changed.
     """
     if not skip:
         return again != instance
-    return any(
-        getattr(again, name) != getattr(instance, name)
-        for name in model.model_fields
-        if name != skip
-    )
+    exclude = {skip}
+    before = instance.model_dump(by_alias=True, exclude=exclude)
+    after = again.model_dump(by_alias=True, exclude=exclude)
+    return after != before
 
 
 def _round_trip_rows(
@@ -1241,7 +1240,7 @@ def _round_trip_rows(
         ]
     except Exception as error:
         return [_row("P6", path, f"the defaults do not round trip: {_describe(error)}")]
-    if _round_trip_differs(model, instance, again, skip):
+    if _round_trip_differs(instance, again, skip):
         return [
             _row(
                 "P6",
@@ -1284,10 +1283,12 @@ def check_defaulted(
     may). And ``O.model_validate(O().model_dump(mode="json", by_alias=True))``
     equals ``O()``; a default that fails is reported at its key in O's
     definition. The same holds for C's own fields, whose defaults are reported at
-    ``/properties/<key>``; C's ``options`` field is left to O's round trip, and C's
-    other fields are compared one by one, so a private attribute or an extra that is
-    new for each instance is not a default that changed. When C does not construct,
-    the row says that P3's undeclared-key probe is skipped.
+    ``/properties/<key>``. C's ``options`` field is left to O's round trip, and C is
+    compared with its read-back by their dumps, with ``options`` left out. A private
+    attribute is not in a dump, at any depth, and a field marked ``exclude=True`` is
+    in neither, so a value that is new for each instance in either place is not a
+    default that changed. When C does not construct, the row says that P3's
+    undeclared-key probe is skipped.
     """
     rows: list[Problem] = []
     document = schema if schema is not None else _schema_or_none(config_class)
