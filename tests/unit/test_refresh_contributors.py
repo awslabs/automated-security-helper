@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """scripts/refresh_contributors.py: the one script that reads GitHub for the README list.
 
 It asks ``gh api`` for the repository's contributors and for each person's display name,

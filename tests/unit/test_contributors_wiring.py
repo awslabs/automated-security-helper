@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What runs the contributors list: the commit hook, the workflow and the lists that name it.
 
 The README block is rendered by scripts/_contributors_block.py and its data is read from

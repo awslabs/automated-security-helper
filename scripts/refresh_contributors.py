@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Refresh docs/data/contributors.json from GitHub.
 
 This is the one script that reads GitHub for the README's contributors list. It asks the

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Render the README's contributors list from docs/data/contributors.json.
 
 README.md and README.md.template each carry one generated block, ``contributors``,

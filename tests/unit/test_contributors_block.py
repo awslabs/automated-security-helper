@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """scripts/_contributors_block.py: the README's contributors list, rendered from data.
 
 README.md and README.md.template each carry one generated block, ``contributors``: an
