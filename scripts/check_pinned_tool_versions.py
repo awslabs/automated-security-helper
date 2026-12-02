@@ -1165,6 +1165,15 @@ def _release_binary_steps(pins: Any, pin: Pin, latest: str) -> list[str]:
             "hashed from each verified archive's members; re-read the member listing "
             "for a file added, renamed or dropped"
         )
+    linkage = getattr(pins, "_LINKAGE_READS", {})
+    read = [n for n in filenames if n in linkage]
+    if read:
+        steps.append(
+            f"_LINKAGE_READS: {len(read)} linkage reading(s) of {tool} assets, "
+            f"taken at {pin.version}; a reading is of one release, so the assets "
+            "read as unread once the pin moves. Read each asset's linkage again "
+            f"and set the entry's version -> {latest}"
+        )
     return steps + _license_steps(pins, tool, latest)
 
 

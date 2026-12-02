@@ -11,8 +11,8 @@ equivalent when the operator asks for it with ``--providers``:
 - ``uv`` and ``pipx`` install Python tools into per-tool environments, ``pip`` installs
   into one interpreter, ``release-download`` is the pinned-release downloader
   (``utils/download_utils``), ``nix`` realizes the repository flake's pinned
-  toolchain, and ``apt``, ``dnf``, ``yum``, ``zypper``, ``brew``, ``npm``, ``pnpm``,
-  ``conda``, ``choco`` and ``gem`` are one generic system-package shape
+  toolchain, and ``apt``, ``dnf``, ``yum``, ``zypper``, ``apk``, ``brew``, ``npm``,
+  ``pnpm``, ``conda``, ``choco`` and ``gem`` are one generic system-package shape
   (:class:`PackageManagerProvider`) parameterized by the manager: nothing is special
   cased per manager. ``go`` and ``cargo`` are declared stubs that refuse with "not
   implemented" so the value set says what is planned. ``custom`` is the pseudo-provider
@@ -193,6 +193,7 @@ _NATIVE_MANAGERS: Dict[str, str] = {
     "dnf": "dnf",
     "yum": "yum",
     "zypper": "zypper",
+    "apk": "apk",
     "brew": "brew",
     "npm": "npm",
     "pnpm": "pnpm",
@@ -949,13 +950,21 @@ def _registry() -> Dict[str, InstallProvider]:
             "yum",
             ("yum", "install", "-y"),
             privileged=True,
-            description="Amazon Linux and older Red Hat packages",
+            description="the yum front end of the Red Hat family",
         ),
         PackageManagerProvider(
             "zypper",
             ("zypper", "--non-interactive", "install"),
             privileged=True,
             description="SUSE packages",
+        ),
+        # apk(8) takes its global options before the command, so the flags that keep
+        # it from caching or prompting sit in the prefix, ahead of ``add``.
+        PackageManagerProvider(
+            "apk",
+            ("apk", "--no-cache", "--no-interactive", "add"),
+            privileged=True,
+            description="Alpine packages",
         ),
         PackageManagerProvider(
             "brew",

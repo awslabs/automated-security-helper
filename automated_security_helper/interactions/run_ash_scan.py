@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import functools
 import inspect
 import json
@@ -17,6 +18,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     NamedTuple,
     NoReturn,
@@ -75,6 +77,7 @@ from automated_security_helper.core.enums import (
     DEFAULT_EXECUTION_PHASES,
     AshExitCode,
     AshLogLevel,
+    BuildEngine,
     BuildTarget,
     ExecutionPhase,
     ExecutionStrategy,
@@ -123,12 +126,15 @@ from automated_security_helper.interactions.run_ash_container import (
     ContainerInputError,
     OperatorConfigReads,
     _require_mountable_directories,
+    build_engine_refusal,
     container_build_refusal,
     container_input_refusal,
     container_output_dir_refusal,
     container_was_started,
+    named_run_engine_refusal,
     oci_wrapper_refusal,
     run_ash_container,
+    run_engine_to_look_for,
     sweep_leftovers_before_run,
 )
 from automated_security_helper.interactions.run_ash_nix import (
@@ -382,6 +388,7 @@ class ScanOptions(BaseModel):
     run: bool = True
     force: bool = False
     oci_runner: Optional[str] = None
+    build_engine: BuildEngine = BuildEngine.RUNNER
     build_target: Optional[BuildTarget] = None
     offline_semgrep_rulesets: str = "p/ci"
     container_uid: Optional[str] = None
@@ -4318,6 +4325,89 @@ def _shown_container_command(container_result) -> str:
     return text_without_values(joined, subprocess_utils._SPAWN_VALUES.get())
 
 
+def _this_run_scans(opts: ScanOptions) -> bool:
+    """Whether a scanner runs for *opts*: the question both start-time notices ask.
+
+    What a notice says about the host, or about a choice the run made, only matters to
+    a run that runs scanners. Saved results (``--use-existing``) keep what their own
+    scan recorded, a run without the scan phase has no scanner for the host to affect,
+    and container mode with ``--no-run`` builds an image and exits. The start check and
+    the dropped-sandbox notice read this one answer, so they cannot disagree about
+    which runs scan.
+    """
+    if opts.existing_results:
+        return False
+    if ExecutionPhase.SCAN not in (opts.phases or DEFAULT_EXECUTION_PHASES):
+        return False
+    return opts.mode != RunMode.container or bool(opts.run)
+
+
+#: What container mode said, in one line, before the support register worded it. It is
+#: the fallback of the dropped-sandbox notice: a notice that cannot be raised must not
+#: leave an operator who asked for a sandbox with no word that the scan runs without one.
+_DROPPED_SANDBOX_ROW = "host.sandbox.not-applied-in-container"
+
+
+def _the_dropped_sandbox_in_one_line(requested_sandbox: List[str]) -> str:
+    return (
+        f"WARNING: The scanner sandbox ({', '.join(requested_sandbox)}, from "
+        "sandbox.mode in a config file, --config-overrides or the operator's "
+        "config) is not applied in container mode: the scanners run "
+        "unsandboxed inside the container, and the container is the boundary. "
+        "Run with --mode local to sandbox each scanner."
+    )
+
+
+def _report_a_dropped_sandbox(requested_sandbox: List[str]) -> None:
+    """Say that the scanner sandbox the configuration asks for is not applied here.
+
+    Row ``host.sandbox.not-applied-in-container`` of the support register: its reason,
+    the modes asked for (``Found:``) and the ways to a scan that does sandbox each
+    scanner. It is raised here and not by the start check, because only here is it
+    known which modes the configuration asks for. A row prints once per run, and a
+    host the reader cannot read still gets it, since the row is about the run's own
+    choices.
+
+    Never stops a scan, and never lets the word go missing: a notice that cannot be
+    raised (the register or the sink fails, which ``raise_row`` answers with False)
+    is said in the one line this notice was before it was a register row. It is said
+    on stderr with the console's own echo, as the notice is, so ``--quiet`` and
+    ``--log-level ERROR`` cannot hide it either. A row that this run showed already is
+    not said again.
+    """
+    try:
+        from automated_security_helper.core import support_notices
+        from automated_security_helper.interactions import support_notice_handoff
+
+        facts = support_notices.run_facts(
+            "container",
+            sandbox_mode="auto" if "auto" in requested_sandbox else "named",
+        )
+        found = (
+            f"the scanner sandbox was asked for ({', '.join(requested_sandbox)}, "
+            "from sandbox.mode in a config file, --config-overrides or the "
+            "operator's config)."
+        )
+        raised = support_notices.raise_row(
+            _DROPPED_SANDBOX_ROW, facts, found=found, raised="start"
+        )
+        if raised:
+            # The scan inside the container writes the results and matches none of
+            # this: it is told the row, to record it without saying it again.
+            support_notice_handoff.remember_row(
+                _DROPPED_SANDBOX_ROW, facts, found=found, raised="start"
+            )
+        sink = support_notices.current_sink()
+        if raised or (sink is not None and _DROPPED_SANDBOX_ROW in sink.shown):
+            return
+    except Exception:
+        ASH_LOGGER.debug(
+            "the dropped-sandbox notice could not be raised; saying it in one line",
+            exc_info=True,
+        )
+    echo(_the_dropped_sandbox_in_one_line(requested_sandbox), err=True)
+
+
 def _run_container_mode(
     opts: ScanOptions,
     logger,
@@ -4375,19 +4465,14 @@ def _run_container_mode(
             "--changed-files-only is not supported in container mode; performing full scan"
         )
     # The sandbox is turned off for the scan inside (sandbox.mode=off, below). That
-    # is by design, and dropping a sandbox the operator asked for is announced. On
-    # stderr directly rather than logged, so --quiet and --log-level ERROR, which
-    # hide log records, cannot hide it either.
-    requested_sandbox = _sandbox_modes_requested(opts) if opts.run else []
-    if requested_sandbox:
-        echo(
-            f"WARNING: The scanner sandbox ({', '.join(requested_sandbox)}, from "
-            "sandbox.mode in a config file, --config-overrides or the operator's "
-            "config) is not applied in container mode: the scanners run "
-            "unsandboxed inside the container, and the container is the boundary. "
-            "Run with --mode local to sandbox each scanner.",
-            err=True,
-        )
+    # is by design, and dropping a sandbox the operator asked for is announced: row
+    # host.sandbox.not-applied-in-container of the support register, with the modes
+    # asked for and the ways to get a sandbox. On stderr directly rather than
+    # logged, so --quiet and --log-level ERROR, which hide log records, cannot hide
+    # it either. Asked for only by a run that scans (_this_run_scans); said below,
+    # after the refusals of this function, because the notice ends "The scan
+    # continues." and a run that is refused does not.
+    requested_sandbox = _sandbox_modes_requested(opts) if _this_run_scans(opts) else []
 
     # Use the CLI-supplied value when present; fall back to the value already read from
     # the config file on the host.  Passing the resolved value avoids a race where the
@@ -4436,6 +4521,26 @@ def _run_container_mode(
 
     container_selection = _container_selection(opts, image_may_differ, reads)
     if opts.run:
+        # A build engine that names none, or none with code to start it, is refused
+        # before anything below clears the previous run's output. It needs no host
+        # IDs, so it is checked ahead of the build inputs, which are skipped when the
+        # IDs cannot be read. run_ash_container refuses the same value for a caller
+        # that reaches it directly.
+        engine_refusal = build_engine_refusal(opts.build_engine)
+        if engine_refusal is not None:
+            secho(engine_refusal[1], fg=typer.colors.RED)
+            sys.exit(engine_refusal[0])
+        # A run engine the image a build engine writes cannot be handed to (buildah's
+        # image is read by podman only) is refused here too, for the same reason and
+        # with no host IDs: it is not asked in container_build_refusal below, which is
+        # skipped when the IDs cannot be read and is not told the engine.
+        if opts.build:
+            run_engine_refusal = named_run_engine_refusal(
+                opts.build_engine, opts.oci_runner, opts.run
+            )
+            if run_engine_refusal is not None:
+                secho(run_engine_refusal[1], fg=typer.colors.RED)
+                sys.exit(run_engine_refusal[0])
         # The scan inputs were checked once, above, before anything else of this
         # function ran; nothing between there and here changes them. The build
         # inputs too: IDs that are not numbers, a revision the build cannot take,
@@ -4473,14 +4578,23 @@ def _run_container_mode(
         if wrapper_refusal is not None:
             secho(wrapper_refusal[1], fg=typer.colors.RED)
             sys.exit(wrapper_refusal[0])
+        # Every refusal above has passed, so the scan goes on: now the dropped
+        # sandbox is said, ahead of the sweeps and the clear below.
+        if requested_sandbox:
+            _report_a_dropped_sandbox(requested_sandbox)
         # Only when a scan is actually being asked for. --no-run builds an image and
         # stops; it never claims to have scanned anything, so it has no business
         # discarding a report from a run that did.
         #
         # A container an earlier run left behind is removed first. It may still be
         # writing declared outputs, and one written after the clear below and before
-        # the read would be vouched for as this run's.
-        sweep_leftovers_before_run(opts.oci_runner)
+        # the read would be vouched for as this run's. It is removed through the
+        # runtime the run will start its container in: a leftover goes only through
+        # the runtime that recorded it, and a buildah run starts podman, which the
+        # usual order does not always find first.
+        sweep_leftovers_before_run(
+            run_engine_to_look_for(opts.build_engine, opts.oci_runner, build=opts.build)
+        )
         # The private directories a SIGKILLed run stranded go too, ahead of the clear.
         sweep_env_dirs()
         _discard_prior_run_artifacts(opts, logger)
@@ -4504,6 +4618,7 @@ def _run_container_mode(
         run=opts.run,
         force=opts.force,
         oci_runner=opts.oci_runner,
+        build_engine=opts.build_engine,
         build_target=opts.build_target,
         offline_semgrep_rulesets=opts.offline_semgrep_rulesets,
         container_uid=opts.container_uid,
@@ -4553,6 +4668,7 @@ def _run_container_mode(
         # scan inside as --config is (_host_file_in_container).
         workspace_config=workspace_config,
         reads=reads,
+        **_notices_for_the_inner_run(),
     )
 
     if opts.debug:
@@ -4830,7 +4946,7 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
       resolved path), ``client_overrides`` and ``selection_origin`` (who gave
       the options on this side; the inner scan's own are the CLI's), and the
       container-only fields (``build``, ``run``, ``force``, ``oci_runner``,
-      ``build_target``, ``container_uid``, ``container_gid``,
+      ``build_engine``, ``build_target``, ``container_uid``, ``container_gid``,
       ``container_network``, ``ash_revision_to_install``,
       ``custom_containerfile``, ``custom_build_arg``), which no shell reads.
 
@@ -5005,7 +5121,10 @@ def _run_nix_mode(
         # did not finish is not read back as a verdict. See utils/inner_run_outcome.py.
         outer_run_id = new_outer_run_id()
         nix_result = run_ash_nix(
-            argv=_nix_inner_argv(opts), debug=opts.debug, outer_run_id=outer_run_id
+            argv=_nix_inner_argv(opts),
+            debug=opts.debug,
+            outer_run_id=outer_run_id,
+            **_notices_for_the_inner_run(),
         )
     except NixModeRefused as e:
         # `nix` missing, or the recursion guard. A message and exit 1, not a traceback.
@@ -7058,6 +7177,26 @@ def display_path(path: Path | str) -> str:
     return (path.relative_to(cwd) if path.is_relative_to(cwd) else path).as_posix()
 
 
+def _an_unsupported_notice_was_raised() -> bool:
+    """Whether this run raised a notice for an unsupported configuration.
+
+    False outside a run (no sink is bound) and for a run that raised only degraded or
+    polyfilled rows, which say what they lose where they are raised and need no
+    reminder at the end.
+    """
+    try:
+        from automated_security_helper.core import support_notices
+
+        sink = support_notices.current_sink()
+        return sink is not None and sink.unsupported_raised
+    except Exception:
+        ASH_LOGGER.debug(
+            "the run's support notices could not be read for the end-of-run line",
+            exc_info=True,
+        )
+        return False
+
+
 def _print_summary(
     results: Optional[AshAggregatedResults],
     opts: ScanOptions,
@@ -7096,6 +7235,13 @@ def _print_summary(
                         )
                     )
                 print("")
+
+        if _an_unsupported_notice_was_raised():
+            # One reminder, no reason: the notice above said it, with the ways out.
+            print(
+                "\nThis scan ran on an unsupported configuration; the notice above "
+                "and the reports list the upgrade paths."
+            )
 
         print(
             f"\n[cyan]=== ASH Scan Completed in {duration_str}: Next Steps ===[/cyan]"
@@ -7418,6 +7564,7 @@ def run_ash_scan(
     run: bool = True,
     force: bool = False,
     oci_runner: str | None = None,
+    build_engine: BuildEngine = BuildEngine.RUNNER,
     build_target: BuildTarget | None = None,
     offline_semgrep_rulesets: str = "p/ci",
     container_uid: str | None = None,
@@ -7603,6 +7750,7 @@ def run_ash_scan(
         run=run,
         force=force,
         oci_runner=oci_runner,
+        build_engine=build_engine,
         build_target=build_target,
         offline_semgrep_rulesets=offline_semgrep_rulesets,
         container_uid=container_uid,
@@ -7815,13 +7963,116 @@ def run_ash_scan(
         return _run_with_options(opts, scan_start_time, outer_load, reads)
 
 
+def _check_support_at_start(opts: ScanOptions) -> None:
+    """Raise the support rows this host matches, now that the logger is up.
+
+    Called before any mode runs, so a polars crash on import comes after the text
+    (core/support_notices.py). A run that scans nothing evaluates nothing
+    (:func:`_this_run_scans`: saved results keep what their own scan recorded, a run
+    without the scan phase has no scanner for the host to affect, and container mode
+    with ``--no-run`` only builds an image). Never stops a scan: a check that fails
+    raises no notice, and says why at debug level.
+    """
+    if not _this_run_scans(opts):
+        return
+    try:
+        from automated_security_helper.core import support_notices
+
+        printed = support_notices.check_start(RunMode(opts.mode).value)
+        if RunMode(opts.mode) in (RunMode.container, RunMode.nix):
+            # What the inner run is told it need not say again, and must record.
+            from automated_security_helper.interactions import support_notice_handoff
+
+            support_notice_handoff.remember_start(printed)
+    except Exception:
+        ASH_LOGGER.debug(
+            "the start check of the support notices failed; the scan goes on",
+            exc_info=True,
+        )
+        return
+
+
+@contextlib.contextmanager
+def _the_runs_support_notices() -> Iterator[None]:
+    """Bind the run's support-notice sink for the length of the block.
+
+    A run that cannot bind one (the module fails to import, or the sink to build) goes
+    on without it, and says why at debug level. Every site that raises a notice
+    already refuses to stop a scan, and this is the one place that entered the
+    sink with no such guard: a failure here stopped every scan in every mode before any
+    of them ran.
+
+    The inner run of a container or Nix scan is told what its outer run showed
+    (``interactions/support_notice_handoff.py``): those rows are recorded for its
+    results and not printed a second time. The outer run keeps what it raises, to hand
+    on (:func:`_notices_for_the_inner_run`).
+    """
+    stack = contextlib.ExitStack()
+    try:
+        from automated_security_helper.core.support_notices import run_support_notices
+        from automated_security_helper.interactions import support_notice_handoff
+
+        # Before the run starts any process, so none of them inherits the value.
+        handed_over = support_notice_handoff.take()
+        sink = stack.enter_context(
+            run_support_notices(shown=handed_over.shown if handed_over else ())
+        )
+        stack.enter_context(support_notice_handoff.recording())
+        if handed_over is not None:
+            support_notice_handoff.adopt(handed_over, sink)
+    except Exception:
+        ASH_LOGGER.debug(
+            "the support notices could not be bound to this run; the scan goes on "
+            "without them",
+            exc_info=True,
+        )
+    with stack:
+        yield
+
+
+def _notices_for_the_inner_run() -> Dict[str, Any]:
+    """The keyword that hands this run's support notices to its inner run's runner.
+
+    Empty when this run raised nothing the inner run has to know, so the runner's call
+    is the one it was before. Never stops a scan: an inner run that is not told raises
+    what its own host matches.
+    """
+    try:
+        from automated_security_helper.interactions import support_notice_handoff
+
+        text = support_notice_handoff.encode_for_inner()
+    except Exception:
+        ASH_LOGGER.debug(
+            "the support notices could not be handed to the inner run; going on",
+            exc_info=True,
+        )
+        return {}
+    return {} if text is None else {"support_notice_handoff": text}
+
+
 def _run_with_options(
     opts: ScanOptions,
     scan_start_time: float,
     outer_load: "Optional[_OuterModeConfigLoad]" = None,
     reads: "OperatorConfigReads | None" = None,
 ):
-    """The rest of ``run_ash_scan``, from the logger on, with its root registered."""
+    """The rest of ``run_ash_scan``, from the logger on, with its root registered.
+
+    The run's support notices are bound for exactly this long, so the start check,
+    every site that raises a row and the end-of-run line share one sink. A run nested
+    in this one (the projects of a workspace) joins the sink already bound.
+    """
+    with _the_runs_support_notices():
+        return _run_scan_from_the_logger_on(opts, scan_start_time, outer_load, reads)
+
+
+def _run_scan_from_the_logger_on(
+    opts: ScanOptions,
+    scan_start_time: float,
+    outer_load: "Optional[_OuterModeConfigLoad]" = None,
+    reads: "OperatorConfigReads | None" = None,
+):
+    """What ``_run_with_options`` runs inside the run's support-notice sink."""
     if opts.baseline and opts.baseline_data is None:
         from automated_security_helper.utils.scan_baseline import (
             BaselineRefused,
@@ -7839,6 +8090,7 @@ def _run_with_options(
             echo(shown_on_one_line(message), err=True)
             raise ScanRefusedExit(ASH_EXIT_USAGE_ERROR, message) from None
     logger = _setup_logger(opts)
+    _check_support_at_start(opts)
     _ignore_output_dir_in_git(opts)
 
     if opts.workspace_plan is not None and opts.mode not in (
