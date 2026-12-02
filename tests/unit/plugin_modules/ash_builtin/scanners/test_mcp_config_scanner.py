@@ -21,6 +21,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import pytest
 
+from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     mcp_config_scanner as scanner_module,
 )
@@ -1454,6 +1455,35 @@ def scan_files(context, monkeypatch, files: Dict[str, str], **changes):
             configs.append(str(path))
     monkeypatch.setattr(f"{MODULE}.scan_set", lambda **kwargs: list(configs))
     return run_scan(make_scanner(context, **changes), context)
+
+
+# ---------------------------------------------------------------------------
+# The tree is listed only to judge a bare-name allowance, and its location comes from
+# the scanner's plugin context. A scan with an allowlist and no context stops with a
+# named error before it reads anything, and a scan with no allowlist lists no folder.
+# ---------------------------------------------------------------------------
+
+
+def test_a_scan_that_reads_the_tree_needs_the_plugin_context(
+    test_plugin_context,
+) -> None:
+    scanner = make_scanner(
+        test_plugin_context, allowed_command_prefixes=["npx"], **ALLOWLIST_ONLY
+    )
+    scanner.context = None
+    with pytest.raises(ScannerError, match="McpConfigScanner") as raised:
+        scanner.evaluate_files({}, [])
+    assert "context" in str(raised.value)
+
+
+def test_a_scan_with_no_allowlist_needs_no_plugin_context(
+    test_plugin_context,
+) -> None:
+    scanner = make_scanner(test_plugin_context, **ALLOWLIST_ONLY)
+    scanner.context = None
+    notes: List[str] = []
+    assert scanner.evaluate_files({}, notes) == []
+    assert notes == []
 
 
 class TreeRow(NamedTuple):
