@@ -1164,7 +1164,8 @@ class PageRunner:
         example whose sample no longer matches claims something it does not show.
         ``expected`` is the exit the block's marker names, which the gate reads to
         tell an example of ASH working from one of ASH refusing something. A run that
-        raised never gets here, so that page leaves no record and gives no evidence.
+        raised never gets here, so each session it ran leaves no record and gives no
+        evidence.
         """
         assert self.coverage is not None
         sessions = {id(block): number for number, _, block in page_sessions(self.page)}
