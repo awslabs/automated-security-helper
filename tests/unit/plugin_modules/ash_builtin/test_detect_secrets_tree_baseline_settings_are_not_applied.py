@@ -26,8 +26,10 @@ verification filter, which ASH applies only from the operator's own settings, is
 reported at INFO as well: nothing it excludes is lost.
 
 The warning's advice for keeping a baseline's exclusions is to copy the entries
-of its ``filters_used`` into ``scan_settings.filters_used``, and it is given only
-when a filter other than the verification filter differs. It does not point at
+of its ``filters_used`` into ``scan_settings.filters_used``, except its
+``is_baseline_file`` entry, which would skip every file of the baseline's name in
+the scanned tree, and it is given only when a filter other than the verification
+filter differs. It does not point at
 ``global_settings.ignore_paths``, whose entries are globs with a reason that drop
 every scanner's findings under their path. For a baseline the scan reads from the
 directory of an enclosing checkout, the text also says where its patterns are
@@ -118,12 +120,15 @@ PATTERNS_WRITTEN_RELATIVE_TO = "its patterns are written relative to "
 REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY = (
     "rewrite a pattern you copy so that it is relative to the scanned directory"
 )
-# The warning's advice for keeping a baseline's exclusions: a copy of its filters,
-# and what listing a filter does to the defaults.
+# The warning's advice for keeping a baseline's exclusions: a copy of its filters
+# but the one that skips files by name, and what listing a filter does to the
+# defaults.
 HOW_TO_KEEP_EXCLUSIONS = (
     "copy the entries you rely on from its filters_used into "
-    "scan_settings.filters_used; once any filter is listed there, "
-    "detect-secrets' default filters no longer apply unless you list them too"
+    f"scan_settings.filters_used, except its {IS_BASELINE_FILE_FILTER} entry, "
+    "which would skip every file of the baseline's name in the scanned tree; "
+    "once any filter is listed there, detect-secrets' default filters no longer "
+    "apply unless you list them too"
 )
 VERIFICATION_FILTER = (
     "detect_secrets.filters.common.is_ignored_due_to_verification_policies"
@@ -1130,11 +1135,14 @@ def test_the_warning_advises_copying_filters_used_and_not_global_ignore_paths(
     tmp_path, monkeypatch, caplog
 ):
     """The advice for keeping a baseline's exclusions is a copy of its filters,
-    the same filters with the same patterns, and it says what listing a filter
-    does to detect-secrets' default filters. It does not send the exclusions to
-    ``global_settings.ignore_paths``: those entries are globs with a reason, and
-    each drops the findings of every scanner under its path, which is more than
-    the baseline's regular expressions did for detect-secrets alone."""
+    the same filters with the same patterns, but for the one that skips files by
+    name, and it says what listing a filter does to detect-secrets' default
+    filters. It does not send the exclusions to ``global_settings.ignore_paths``:
+    those entries are globs with a reason, and each drops the findings of every
+    scanner under its path, which is more than the baseline's regular expressions
+    did for detect-secrets alone.
+
+    Red at a5a3a352: the sentence names no entry to leave out of the copy."""
     (tmp_path / ".secrets.baseline").write_text(
         json.dumps(_baseline_document()), encoding="utf-8"
     )
@@ -1331,7 +1339,10 @@ def test_the_advice_to_copy_filters_never_names_the_verification_filter(
     scan does not apply. The advice to copy filters stays, and the verification
     filter the same baseline lists is left out of it: copying that one would turn
     verification on, which sends each candidate secret to the service that issued
-    it, so the text gives ASH's policy for that filter instead."""
+    it, so the text gives ASH's policy for that filter instead.
+
+    Red at a5a3a352: the sentence that holds the advice reads as it did before it
+    named the one entry to leave out of the copy."""
     document = _standard_baseline()
     document["filters_used"].append(
         {"path": EXCLUDE_VALUE_FILTER, "pattern": ["PLANTED-FILTER-PATTERN"]}
@@ -1350,6 +1361,42 @@ def test_the_advice_to_copy_filters_never_names_the_verification_filter(
     assert VERIFICATION_FILTER not in advice
     assert NEVER_VERIFIES_FROM_REPOSITORY_FILES in warning
     assert "PLANTED-FILTER-PATTERN" not in warning
+
+
+def test_the_advice_to_copy_filters_leaves_the_name_filter_out_of_the_copy(
+    tmp_path, monkeypatch, caplog
+):
+    """An updated baseline lists ``is_baseline_file`` naming itself, and the advice
+    for keeping its exclusions is to copy the entries of its ``filters_used`` into
+    the operator's own ``scan_settings.filters_used``. A copy of that entry is
+    handed to the worker as the operator's own and skips every file of its name in
+    the scanned tree, the repository's own baseline among them. The warning never
+    lists that filter among the ones that differ (the baseline file is scanned like
+    any file), so the sentence has to name it as the one entry not to copy. It is
+    pinned here whole, for a baseline that lists the name filter and two exclusions
+    the scan does not run.
+
+    Red at a5a3a352: the sentence says to copy the entries the operator relies on
+    and names no entry to leave out."""
+    document = _baseline_document()
+    document["filters_used"].append(
+        {"path": IS_BASELINE_FILE_FILTER, "filename": ".secrets.baseline"}
+    )
+    (tmp_path / ".secrets.baseline").write_text(json.dumps(document), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch)
+
+    (warning,) = _not_applied_warnings(caplog)
+    # The premises: two exclusions differ, so the advice is given, and the name
+    # filter the baseline lists is not among the filters the warning names.
+    assert sorted(_listed(warning, NOT_APPLIED_FILTERS)) == sorted(
+        [EXCLUDE_VALUE_FILTER, EXCLUDE_LINE_FILTER]
+    )
+    assert (
+        f"To keep a baseline's exclusions without naming it, {HOW_TO_KEEP_EXCLUSIONS}."
+        in warning
+    )
 
 
 def test_the_warning_says_the_default_filters_still_apply_when_none_are_listed(
@@ -1757,6 +1804,12 @@ REPOSITORY_CONFIG_PATTERNS_ARE_MATCHED_AT = (
     "A pattern that a configuration file in the repository lists is matched "
     "relative to "
 )
+# What the text says of such a pattern when the operator's own settings name it
+# too: it is the operator's then, and is matched from the scanned directory.
+UNLESS_THE_OPERATOR_NAMES_IT_TOO = (
+    "unless your own settings name the same pattern: it is then yours, and is "
+    "matched relative to the scanned directory"
+)
 
 
 def _config_read_from_the_repository(config) -> None:
@@ -1847,7 +1900,12 @@ def test_a_pattern_rewritten_in_the_repositorys_config_is_named_with_its_rule(
     directory, as the advice for the operator's own settings says: matched at the
     baseline's directory, ``^tests/`` matches nothing there. The filter is named,
     and the text says where a pattern of the repository's configuration is
-    matched."""
+    matched, and that a pattern the operator's own settings name too is the
+    operator's and is matched from the scanned directory
+    (``_exclude_filters_by_author``).
+
+    Red at a5a3a352: the text says where the repository's patterns are matched
+    and names no exception for a pattern the operator's own settings name too."""
     checkout, service = _monorepo_service(tmp_path)
     listed = DetectSecretsScanSettings(
         filters_used=[{"path": SHOULD_EXCLUDE_FILE_FILTER, "pattern": ["^tests/"]}]
@@ -1866,6 +1924,7 @@ def test_a_pattern_rewritten_in_the_repositorys_config_is_named_with_its_rule(
     where = Path(os.path.realpath(checkout)).as_posix()
     assert _listed(warning, OTHER_FILTER_PARAMETERS) == [SHOULD_EXCLUDE_FILE_FILTER]
     assert f"{REPOSITORY_CONFIG_PATTERNS_ARE_MATCHED_AT}{where}" in warning
+    assert UNLESS_THE_OPERATOR_NAMES_IT_TOO in warning
 
 
 # ---------------------------------------------------------------------------
