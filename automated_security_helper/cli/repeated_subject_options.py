@@ -72,7 +72,7 @@ def refuse_a_repeated_subject_option(command: Any, ctx: Any, args: list[str]) ->
             scan_opts, _, _ = _collect(scan, ctx, rest[1:], interspersed=True)
         except UsageError:
             # The scan's own parse reports it, as it did before this check.
-            scan_opts = {}
+            return
         if _eager(scan_opts):
             return
         values += scan_opts.get(name, [])
