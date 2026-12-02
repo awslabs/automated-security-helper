@@ -830,9 +830,10 @@ class PageRunner:
         self.checks = load_docs_checks()
         self.page = page
         #: When set, every session is measured by coverage.py, each block under its
-        #: own context, and ``run`` writes the page's record. Only the docs examples
-        #: test sets it: the twins and the runner's own failure proofs do not, so
-        #: their deliberately failing or synthetic blocks never reach the data.
+        #: own context, and ``run`` writes a record for each session it ran. Only the
+        #: docs examples test sets it: the twins and the runner's own failure proofs
+        #: do not, so their deliberately failing or synthetic blocks never reach the
+        #: data.
         self.coverage = coverage
         # Fixtures are docs data, so they come from the docs tree; the commands run
         # with the ASH in this interpreter's environment, whichever tree that is.
