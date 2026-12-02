@@ -969,17 +969,11 @@ data directory: a run adds to the data files already there under the same block 
 so a block that no longer reaches a feature would still be credited with it by the
 earlier run.
 
-<!-- doctest: illustrative reason="runs in a checkout of this repository" -->
-```bash
-# Start from an empty data directory, since a run adds to the one it finds
-rm -rf .docs-coverage
-
-# The examples, measured into a directory given as an absolute path
-ASH_DOCS_COVERAGE_DIR="$PWD/.docs-coverage" uv run pytest tests/integration/docs/test_docs_examples.py --run-integration
-
-# The report and the gate, as the job runs them
-uv run python scripts/docs_feature_coverage.py check --data .docs-coverage --out .docs-coverage/report
-```
+So delete `.docs-coverage`, then run the examples with the data directory given as an
+absolute path,
+`ASH_DOCS_COVERAGE_DIR="$PWD/.docs-coverage" uv run pytest tests/integration/docs/test_docs_examples.py --run-integration`,
+and build the report and run the gate as the job does, with
+`uv run python scripts/docs_feature_coverage.py check --data .docs-coverage --out .docs-coverage/report`.
 
 ## Run the CI examples with their runners
 
