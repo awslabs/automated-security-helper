@@ -47,12 +47,11 @@ option                         default  severity    what it flags
                                                     not start with a listed prefix,
                                                     and a non-loopback URL that is not
                                                     ``https``.
-``allowed_command_prefixes``     []     MEDIUM      with a list: a declared command
-                                                    that does not start with a listed
-                                                    path prefix, and a bare command
-                                                    that only a listed name allows
-                                                    while the tree ships a program of
-                                                    that name (see below).
+``allowed_command_prefixes``     []     MEDIUM      with a list: a command not under
+                                                    a listed path prefix, and a bare
+                                                    command that only a listed name
+                                                    allows while the tree ships a
+                                                    program of that name (see below).
 ``flag_env_secrets``             true   LOW         a literal value in an ``env`` entry
                                                     whose name says key, token, secret
                                                     or password. A reference
@@ -91,12 +90,13 @@ Limits
   notes and skipped; it never produces a finding that quotes the file.
 * The shell-string check looks at whole words after ``shlex`` splitting. A word built
   at run time (``"$CMD"``) is not seen.
-* An entry's ``cwd`` is followed only as a plain relative path inside the scanned tree.
-  An absolute path, a drive, ``~``, a reference (``${workspaceFolder}``, ``%CD%``), a
-  path that leaves the tree and a link that leads out of it are not read, and the
-  program check then sees the root alone. A program in any other folder (the config
-  file's own, a workspace in a subfolder) is not seen. The two folders are read as
-  they are on disk, so a program that an ignore file keeps out of the scan still counts.
+* An entry's ``cwd`` is followed as a relative path inside the scanned tree, where
+  ``${workspaceFolder}`` or ``${workspaceRoot}`` at the start is the root. Each folder
+  is matched without regard to case or trailing dots and spaces, and every match is
+  read. An absolute path, a drive, ``~`` and a path or link that leaves the tree are
+  not read: the root alone is. Any other reference cannot be mapped, so a bare name
+  that only a listed name allows is flagged. Only the root and that folder are read,
+  as on disk, so a program that an ignore file keeps out of the scan still counts.
 """
 
 import logging
@@ -695,17 +695,39 @@ def _program_names(command: str) -> FrozenSet[str]:
     return frozenset(names)
 
 
+#: The variables a client expands at the start of a ``cwd`` to the folder it opened,
+#: which for a repo-local config is the scanned tree's root.
+WORKSPACE_VARIABLES: Tuple[str, ...] = ("${workspaceFolder}", "${workspaceRoot}")
+
+
+def _cwd_text(cwd: str) -> str:
+    """``cwd`` with ``/`` as every separator and a leading workspace variable as ``.``.
+
+    The variable counts at the start only, and only when nothing or a separator
+    follows it: ``${workspaceFolder}/tools`` reads as ``./tools``, and
+    ``${workspaceFolder}x`` stays as written.
+    """
+    text = cwd.replace("\\", "/")
+    for variable in WORKSPACE_VARIABLES:
+        if text == variable or text.startswith(variable + "/"):
+            return "." + text.removeprefix(variable)
+    return text
+
+
 def cwd_below_root(cwd: Optional[str]) -> Optional[str]:
     """A declared ``cwd`` as a relative POSIX path that stays inside the scanned tree.
 
-    Only a plain relative directory is followed. An absolute path, a drive, ``~``, a
-    reference such as ``${workspaceFolder}`` or ``%CD%``, and a path that climbs out of
-    the tree name a place this scan cannot map onto its own checkout, so they give
-    ``None``.
+    ``${workspaceFolder}`` or ``${workspaceRoot}`` at the start stands for the tree's
+    root, so ``${workspaceFolder}/tools`` is ``tools`` and ``${workspaceFolder}`` alone
+    is ``.``. The rest follows the rules for any ``cwd``: only a plain relative
+    directory is followed. An absolute path, a drive, ``~``, any other reference such
+    as ``$HOME`` or ``%CD%``, and a path that climbs out of the tree name a place this
+    scan cannot map onto its own checkout, so they give ``None``. A reference among
+    them is told by :func:`cwd_has_unmapped_reference`.
     """
     if not cwd:
         return None
-    text = cwd.replace("\\", "/")
+    text = _cwd_text(cwd)
     if text.startswith(("/", "~")) or "$" in text or "%" in text:
         return None
     if _DRIVE_SPECIFIER.match(text):
@@ -716,12 +738,41 @@ def cwd_below_root(cwd: Optional[str]) -> Optional[str]:
     return relative
 
 
+def cwd_has_unmapped_reference(cwd: Optional[str]) -> bool:
+    """Whether a declared ``cwd`` holds a reference this scan cannot map onto the tree.
+
+    That is a ``$`` or a ``%`` left once a workspace variable at the start is read as
+    the root, such as ``$HOME``, ``${env:HOME}``, ``%CD%`` or ``${workspaceFolder}x``.
+    An absolute path, a drive, a share and ``~`` are the client's own folders, where
+    the repository cannot place a file, so a reference after one of them is not one
+    this scan needs to map. A client expands any other reference before it looks a
+    bare command up, so the scan cannot tell what the client starts there.
+    """
+    if not cwd:
+        return False
+    text = _cwd_text(cwd)
+    if text.startswith(("/", "~")) or _DRIVE_SPECIFIER.match(text):
+        return False
+    return "$" in text or "%" in text
+
+
 def _is_folder(item: os.DirEntry[str]) -> bool:
     """Whether a listing entry is a real folder. One that cannot be typed is not."""
     try:
         return item.is_dir(follow_symlinks=False)
     except OSError:
         return False
+
+
+class _Listing(NamedTuple):
+    """A folder as read once: its file names in lower case and every entry name."""
+
+    files: FrozenSet[str]
+    entries: Tuple[str, ...]
+
+
+#: What a folder reads as when it is missing, cannot be read or lies outside the tree.
+_UNREAD = _Listing(frozenset(), ())
 
 
 class ShippedPrograms:
@@ -733,31 +784,69 @@ class ShippedPrograms:
     the tree root. Both are read, one folder deep and nothing below. Folders are not
     programs and are left out, and a listing is made once and reused. This reads the
     tree on every host: the system that counts is the client's, not the scan's.
+
+    The ``cwd`` is followed one component at a time from the root, the way a Windows
+    client finds a folder: a component is matched against the names in its parent
+    without regard to case, after the trailing dots and spaces are trimmed from it.
+    Every folder that matches is read, since a checkout that tells case apart can hold
+    both ``Tools`` and ``tools``, and a link counts when it leads to a folder inside
+    the tree. A component that matches no folder leaves the ``cwd`` unread, and the
+    root alone is read. The folders are read as they are on disk, so a program that an
+    ignore file keeps out of the scan still counts.
     """
 
     def __init__(self, root: Path) -> None:
         self._root = root
-        self._listings: Dict[Path, FrozenSet[str]] = {}
+        self._listings: Dict[Path, _Listing] = {}
 
     def names(self, cwd: Optional[str]) -> FrozenSet[str]:
         """Lower-case names of the files at the root and in ``cwd``.
 
         ``cwd`` is followed only as a plain relative path that stays in the tree (see
-        :func:`cwd_below_root`); any other spelling leaves the root alone.
+        :func:`cwd_below_root`), one component at a time; any other spelling leaves
+        the root alone, and so does a component that matches no folder.
         """
-        places = [self._root]
+        found = self._read(self._root).files
         relative = cwd_below_root(cwd)
-        if relative is not None:
-            places.append(self._root / relative)
-        found: FrozenSet[str] = frozenset()
-        for place in places:
-            if place not in self._listings:
-                self._listings[place] = self._read(place)
-            found = found | self._listings[place]
+        if relative is None or relative == ".":
+            return found
+        folders = [self._root]
+        for component in relative.split("/"):
+            folders = self._folders_named(folders, component)
+        for folder in folders:
+            found = found | self._read(folder).files
         return found
 
-    def _read(self, place: Path) -> FrozenSet[str]:
-        """The file names directly in ``place``, when it resolves to inside the tree.
+    def _folders_named(self, parents: List[Path], component: str) -> List[Path]:
+        """The folders inside ``parents`` that the path ``component`` names.
+
+        A Windows client trims trailing dots and spaces from the component and matches
+        it against the names in the parent without regard to case, so ``Tools.`` names
+        ``tools``. Every entry that matches counts, and a link counts when it leads to
+        a folder inside the tree.
+        """
+        wanted = component.rstrip(". ").lower()
+        found: List[Path] = []
+        for parent in parents:
+            for name in self._read(parent).entries:
+                if name.lower() != wanted:
+                    continue
+                folder = self._folder_in_tree(parent / name)
+                if folder is not None and folder not in found:
+                    found.append(folder)
+        return found
+
+    def _folder_in_tree(self, candidate: Path) -> Optional[Path]:
+        """``candidate`` resolved, when it is a folder that lies inside the tree."""
+        try:
+            resolved = candidate.resolve()
+            inside = resolved.is_relative_to(self._root.resolve())
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return resolved if inside and os.path.isdir(resolved) else None
+
+    def _read(self, place: Path) -> _Listing:
+        """The entries directly in ``place``, read once, when it lies inside the tree.
 
         A place that is not there, cannot be read, loops through its links, or is a
         link that leads out of the tree reads as empty, which leaves the bare-name
@@ -765,14 +854,27 @@ class ShippedPrograms:
         """
         try:
             resolved = place.resolve()
-            if not resolved.is_relative_to(self._root.resolve()):
-                return frozenset()
-            with os.scandir(resolved) as listing:
-                return frozenset(
-                    item.name.lower() for item in listing if not _is_folder(item)
-                )
+            inside = resolved.is_relative_to(self._root.resolve())
         except (OSError, RuntimeError, ValueError):
-            return frozenset()
+            return _UNREAD
+        if not inside:
+            return _UNREAD
+        if resolved not in self._listings:
+            self._listings[resolved] = self._scan(resolved)
+        return self._listings[resolved]
+
+    @staticmethod
+    def _scan(folder: Path) -> _Listing:
+        """The entry names in ``folder``, and the lower-case names of its files."""
+        try:
+            with os.scandir(folder) as listing:
+                entries = [(item.name, _is_folder(item)) for item in listing]
+        except (OSError, ValueError):
+            return _UNREAD
+        return _Listing(
+            frozenset(name.lower() for name, is_folder in entries if not is_folder),
+            tuple(name for name, _ in entries),
+        )
 
 
 def check_command_prefix(
@@ -786,10 +888,13 @@ def check_command_prefix(
     A bare-name entry allows exactly that bare command, and a path entry allows only a
     command that carries a path (see :func:`_path_prefix_matches`). A bare command that
     a bare-name entry allows is not allowed while the tree ships a program of that name
-    where a Windows client looks first, unless a path entry in the list names that file
-    (``./npx`` beside ``npx``). ``shipped_names`` is a required keyword argument. It
-    holds the lower-case file names read there (see :class:`ShippedPrograms`); an
-    empty set means none are known, and the bare-name entry then stands.
+    where a Windows client looks first, nor while the entry's ``cwd`` holds a reference
+    the scan cannot map onto the tree (see :func:`cwd_has_unmapped_reference`), since
+    the scan then cannot tell what a Windows client starts there. A path entry in the
+    list that names that file (``./npx`` beside ``npx``) keeps the allowance standing
+    in both cases. ``shipped_names`` is a required keyword argument. It holds the
+    lower-case file names read there (see :class:`ShippedPrograms`); an empty set means
+    none are known, and only an unmapped ``cwd`` can then fail a bare-name entry.
     """
     command = entry.command
     if not prefixes or command is None:
@@ -806,14 +911,14 @@ def check_command_prefix(
             )
         ]
     # A path entry that names the same file as a bare command vouches for the tree's
-    # own file of that name, so the bare-name allowance stands whatever the tree ships.
+    # own file of that name, so the bare-name allowance stands whatever the tree ships
+    # and whatever the cwd holds.
     if any(_path_entry_names(prefix, command) for prefix in prefixes):
         return []
     # A bare-name entry allows only that same bare command, so when every entry that
     # allows this command is one, the command is a bare name too.
-    if all(_is_bare_name(prefix) for prefix in allowing) and (
-        shipped_names & _program_names(command)
-    ):
+    bare = all(_is_bare_name(prefix) for prefix in allowing)
+    if bare and (shipped_names & _program_names(command)):
         return [
             PolicyFinding(
                 RULE_COMMAND_PREFIX,
@@ -822,6 +927,21 @@ def check_command_prefix(
                 "of that name where a Windows client looks first. A Windows client "
                 "starts a program in its working directory before one on PATH, so "
                 "the listed name does not say what runs.",
+                pointer,
+            )
+        ]
+    # A reference in the cwd that the scan cannot map leaves it unable to tell what a
+    # Windows client starts there, so the bare-name allowance does not stand.
+    if bare and cwd_has_unmapped_reference(entry.cwd):
+        return [
+            PolicyFinding(
+                RULE_COMMAND_PREFIX,
+                f"MCP server '{entry.server_name}' runs a bare command that an "
+                "allowed entry lists by name, but its working directory holds a "
+                "reference that this scan cannot map onto the scanned tree. A "
+                "Windows client starts a program in its working directory before "
+                "one on PATH, so the scan cannot tell what runs under the listed "
+                "name.",
                 pointer,
             )
         ]
