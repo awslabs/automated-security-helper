@@ -1556,11 +1556,13 @@ class HostFactsReader:
     ) -> Optional[tuple[str, ...]]:
         """The parts of the prefix under ``directory``, or None when it is not under it.
 
-        ``normal`` is the prefix as written, normalized. The directory is compared with
-        its links followed, and so is the prefix when it is not under the directory as
-        written: an environment is made at the spelling of the directory it is made in,
-        so a home reached through a link (or a Windows junction) puts the link's
-        spelling in ``sys.prefix``.
+        ``normal`` is the prefix as written, normalized. An environment is made at the
+        spelling of the directory it is made in, so a home reached through a link (or a
+        Windows junction) puts the link's spelling in ``sys.prefix``, and the
+        environment's own directory may be a link as well. So the prefix as written is
+        compared with the directory as written first, then with the directory's links
+        followed; the prefix's own links are followed only when its spelling is under
+        neither.
         """
         if not flavor.isabs(directory):
             return None
@@ -1568,9 +1570,12 @@ class HostFactsReader:
         separator = flavor.sep
         if base.endswith(separator):
             return None
+        written = flavor.normcase(flavor.normpath(directory)) + separator
         under = base + separator
         spelled = normal
-        if not spelled.startswith(under):
+        if spelled.startswith(written):
+            under = written
+        elif not spelled.startswith(under):
             spelled = flavor.normcase(flavor.normpath(self._src("realpath", prefix)))
             if not spelled.startswith(under):
                 return None
