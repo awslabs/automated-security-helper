@@ -4939,38 +4939,55 @@ def test_min_severity_decides_which_findings_fail_the_scan_and_refuses_another_v
 
 
 @pytest.mark.parametrize(
-    "sandbox_args, warned",
+    "sandbox_args, noticed",
     [
         pytest.param(
             ("--config-overrides", "sandbox.mode=bwrap"),
             True,
             id="a-requested-sandbox-is-named",
         ),
-        pytest.param((), False, id="control-no-sandbox-no-warning"),
+        pytest.param((), False, id="control-no-sandbox-no-notice"),
     ],
 )
 @pytest.mark.integration
 def test_container_mode_runs_the_scan_inside_unsandboxed_and_says_so(
-    tmp_path: Path, sandbox_args: Tuple[str, ...], warned: bool
+    tmp_path: Path, sandbox_args: Tuple[str, ...], noticed: bool
 ) -> None:
     """run-in-a-container.md (The scanner sandbox) and sandbox.md (What it does not do).
 
     The command the fake runtime is given ends its overrides with ``sandbox.mode=off``
     whatever was asked for. With ``sandbox.mode=bwrap`` from ``--config-overrides`` the
-    host logs the warning the page quotes; with no sandbox asked for it logs none, which
-    is the control. That an explicit ``--sandbox`` is refused before the container runs
-    is the page's own runnable block.
+    host prints the notice the page quotes; with no sandbox asked for it prints no
+    notice, which is the control. The other cases the page lists for no notice are held
+    by the page pin alone. The reason sentence of the notice's first line is read from
+    the support register, so the page cannot quote a message the code no longer prints.
+    The notice is also logged as a one-line warning record, so the sandbox page's "logs
+    a warning" and this page's "prints a notice" describe two places the same notice
+    goes; this test reads what the host prints, not the log file. That an explicit
+    ``--sandbox`` is refused before the container runs is the page's own runnable
+    block.
     """
+    from automated_security_helper.base import support_register
+
+    reason = support_register.REGISTER.row(
+        "host.sandbox.not-applied-in-container"
+    ).message
+    first_line = _normalize(f"ASH: degraded configuration: {reason}")
     assert_on_page(
         RUN_IN_A_CONTAINER,
-        "The scan inside the container gets `sandbox.mode=off` as its last override, and "
-        "`ash scan --mode container` logs a warning that names the mode, such as `The "
-        "scanner sandbox (bwrap, from sandbox.mode in a config file, --config-overrides or "
-        "the operator's config) is not applied in container mode`.",
+        "The scan inside the container gets `sandbox.mode=off` as its last override. "
+        "When a sandbox was asked for, `ash scan --mode container` prints one notice "
+        "on stderr before the container starts. `--quiet` and `--log-level` do not "
+        f"hide it. Its first line is `{first_line}` A `Found:` line names the "
+        "modes asked for, such as `Found: the scanner sandbox was asked for (bwrap, "
+        "from sandbox.mode in a config file, --config-overrides or the operator's "
+        "config)`.",
     )
     assert_on_page(
         RUN_IN_A_CONTAINER,
-        "With no sandbox asked for, or with `--no-run`, it logs no warning.",
+        "ASH prints no notice when no sandbox was asked for, with `--no-run`, with "
+        "`--use-existing`, when `--phases` leaves out `scan`, or when the run is "
+        "refused before it starts, for example because the config cannot be used.",
     )
     assert_on_page(
         SANDBOX,
@@ -4986,14 +5003,15 @@ def test_container_mode_runs_the_scan_inside_unsandboxed_and_says_so(
         inner[i + 1] for i, arg in enumerate(inner) if arg == "--config-overrides"
     ]
     assert overrides and overrides[-1] == "sandbox.mode=off", inner
-    warning = (
-        "The scanner sandbox (bwrap, from sandbox.mode in a config file, "
-        "--config-overrides or the operator's config) is not applied in container mode"
+    asked_for = (
+        "Found: the scanner sandbox was asked for (bwrap, from sandbox.mode in a config "
+        "file, --config-overrides or the operator's config)"
     )
-    # The log wraps long lines; whitespace is collapsed before matching.
+    # Long lines may wrap; whitespace is collapsed before matching.
     output = _normalize(result.stdout + result.stderr)
-    assert (warning in output) is warned, _output_tail(result)
-    assert ("is not applied in container mode" in output) is warned, _output_tail(
+    assert (first_line in output) is noticed, _output_tail(result)
+    assert (asked_for in output) is noticed, _output_tail(result)
+    assert ("is not applied in container mode" in output) is noticed, _output_tail(
         result
     )
 
@@ -5872,9 +5890,9 @@ def test_the_sarif_member_writes_every_field_and_ash_sarif_leaves_out_what_ash_d
     what makes them the same run written two ways, except the one the page names the
     report as adding: a result's ``ash/correlationId``, which the sarif reporter
     writes on a copy of the run and so never into the member. A detect-secrets result
-    is a secret detection, so each report result carries a ``secret/<sha256>`` id
-    there and the member none. The control is that the report is not nearly empty, so
-    that comparison is not made over nothing.
+    is a secret detection, so each report result carries a ``secret/<sha256>`` id in
+    its own ``properties``, and the member holds that value at no key. The control is
+    that the report is not nearly empty, so that comparison is not made over nothing.
     """
     assert_on_page(
         _OUTPUTS_PAGE,
@@ -5909,16 +5927,19 @@ def test_the_sarif_member_writes_every_field_and_ash_sarif_leaves_out_what_ash_d
 
     member_leaves, report_leaves = _outputs_leaves(member), _outputs_leaves(report)
     assert len(report_leaves) > 20, "reports/ash.sarif is nearly empty"
-    # The property key is ``ash/correlationId``, so its pointer ends in these two parts.
-    correlation = {
-        pointer: value
-        for pointer, value in report_leaves.items()
-        if pointer.endswith("/properties/ash/correlationId")
-    }
-    assert len(correlation) == len(in_report), correlation
-    for pointer, value in correlation.items():
-        assert pointer not in member_leaves, pointer
+    # Each report result carries its own id, at its own pointer. The property key is
+    # ``ash/correlationId``, so the pointer ends in these two parts. An id anywhere
+    # else in the report is not one of these, so the comparison below reports it.
+    correlation: Dict[str, str] = {}
+    for index, result in enumerate(in_report):
+        pointer = f"/runs/0/results/{index}/properties/ash/correlationId"
+        value = (result.get("properties") or {}).get("ash/correlationId")
+        assert isinstance(value, str), (pointer, result)
         assert re.fullmatch(r"secret/[0-9a-f]{64}", value), (pointer, value)
+        assert pointer not in member_leaves, pointer
+        # The member holds the id under no key, not only not at this pointer.
+        assert value not in member_leaves.values(), (pointer, value)
+        correlation[pointer] = value
     differ = {
         pointer: (member_leaves.get(pointer, "<absent>"), value)
         for pointer, value in report_leaves.items()
@@ -11834,11 +11855,17 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
 
     The session's scan lock is held as a running scan holds it, and the MCP tools are
     called for that session: a chunk is accepted, and each of the five tools the page
-    names -- the zip finalize, a clone from an allowed https host, an image ref, an
-    image-archive finalize, and clearing the source -- is refused with the error type
-    the page names, with git never run and the delivered tree as it was. git is a
+    names -- the zip finalize, a clone from an allowed https host, an image ref into
+    an allowed registry, an image-archive finalize, and clearing the source -- is
+    refused with the error type the page names, with git never run and the delivered
+    tree and its subject as they were. The git host and the registry are both allowed
+    before the lock is taken, so the lock alone refuses those two calls, and a ref
+    into a registry the operator did not list is refused as busy too. git is a
     stand-in that records its commands. The control is the same calls once the lock is
-    released, which deliver, clone through the stand-in and clear.
+    released, which deliver, clone through the stand-in, record the image ref and
+    clear; the unlisted registry is then refused for the registry, and the
+    image-archive finalize of an upload that was never made reaches the upload lookup
+    and is refused for that, not for the lock.
     """
     assert_on_page(
         MCP_SERVER,
@@ -11852,8 +11879,14 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
         MCP_SERVER, "Chunks are still accepted, because they land beside the tree."
     )
     from automated_security_helper.cli.mcp.sessions import get_default_registry
+    from automated_security_helper.cli.mcp.source_delivery import (
+        get_session_image_locator,
+    )
 
     url, git_calls = _delivery_git_stand_in(tmp_path, monkeypatch)
+    # The registry is allowed before the lock is taken, as the git host is, so the
+    # lock is the only thing that can refuse the ref: the case a client's call is in.
+    monkeypatch.setenv("ASH_MCP_IMAGE_ALLOWED_REGISTRIES", "registry.example.com")
     data = _delivery_zip({"app/main.py": b"during the scan\n"})
     first = _delivery_deliver({"app/main.py": b"before the scan\n"}, "before")
     assert first["success"] is True, first
@@ -11865,6 +11898,11 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
             "set_source_git": _delivery_tool("set_source_git", url=url),
             "set_source_image": _delivery_tool(
                 "set_source_image", image_ref="registry.example.com/team/app:1"
+            ),
+            # A registry the operator did not list: the busy guard answers before
+            # the registry check, so the lock refuses this ref as well.
+            "set_source_image_unlisted_registry": _delivery_tool(
+                "set_source_image", image_ref="unlisted.example.com/team/app:1"
             ),
             # The busy guard answers before the upload is looked for, so an
             # id that was never uploaded still measures the refusal.
@@ -11881,6 +11919,8 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
         assert answer["success"] is False, (tool, answer)
         assert answer.get("error_type") == "source_delivery_busy", (tool, answer)
     assert not git_calls.exists(), git_calls.read_text(encoding="utf-8")
+    # A refused ref left no subject behind: the scan still reads the delivered tree.
+    assert get_session_image_locator(_DELIVERY_SESSION) is None
     assert (Path(first["source_dir"]) / "app" / "main.py").read_bytes() == (
         b"before the scan\n"
     )
@@ -11894,16 +11934,21 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
     assert cloned["success"] is True, cloned
     assert (Path(cloned["source_dir"]) / "cloned.txt").is_file(), cloned
     assert url in git_calls.read_text(encoding="utf-8")
-    # The two image tools' controls: the SAME calls once the lock is free must
-    # answer something other than busy, or a tool that always said busy would
-    # have passed the refusal arm above. The ref delivers (its registry is
-    # allowed for this control); the finalize of the never-uploaded id now
+    # The image tools' controls: the SAME calls once the lock is free must answer
+    # something other than busy, or a tool that always said busy would have passed
+    # the refusal arm above. The ref is the very call the locked arm made, with its
+    # registry allowed throughout, and it delivers; the unlisted registry is refused
+    # for the registry, not for the lock; the finalize of the never-uploaded id now
     # reaches the upload lookup and is refused for THAT, not for the lock.
-    monkeypatch.setenv("ASH_MCP_IMAGE_ALLOWED_REGISTRIES", "registry.example.com")
     imaged = _delivery_tool(
         "set_source_image", image_ref="registry.example.com/team/app:1"
     )
     assert imaged["success"] is True, imaged
+    unlisted = _delivery_tool(
+        "set_source_image", image_ref="unlisted.example.com/team/app:1"
+    )
+    assert unlisted["success"] is False, unlisted
+    assert unlisted.get("error_type") == "image_registry_not_permitted", unlisted
     finalize_missing = _delivery_tool(
         "set_source_image_archive_finalize",
         upload_id="never-uploaded",
@@ -15020,10 +15065,14 @@ def _no_container_runtime(parent: Path) -> Tuple[Dict[str, str], Path]:
         pytest.param("container-scan", ".ash", id="scan-dot-ash-link"),
         pytest.param("container-scan-no-run", ".ash", id="scan-no-run-dot-ash-link"),
         pytest.param("container-scan", "control-no-link", id="scan-control-no-link"),
-        pytest.param("build-image-no-run", ".ash", id="build-image-dot-ash-link"),
-        pytest.param("build-image-no-run", "control-no-link", id="build-image-control"),
-        pytest.param("build-image", ".ash", id="build-image-run-dot-ash-link"),
-        pytest.param("build-image", "control-no-link", id="build-image-run-control"),
+        pytest.param("container-build-no-run", ".ash", id="build-image-dot-ash-link"),
+        pytest.param(
+            "container-build-no-run", "control-no-link", id="build-image-control"
+        ),
+        pytest.param("container-build", ".ash", id="build-image-run-dot-ash-link"),
+        pytest.param(
+            "container-build", "control-no-link", id="build-image-run-control"
+        ),
     ],
 )
 @pytest.mark.integration
@@ -15036,18 +15085,18 @@ def test_container_mode_refuses_a_linked_output_directory_before_it_runs_anythin
     ``ash scan --mode container`` runs on a tree whose output directory is a symlink, or
     whose ``.ash`` is a symlink on the way to the default ``.ash/ash_output``, also
     with ``--no-run``, and ``ash container build`` runs on the second, with and without
-    ``--no-run``. The build-image ids keep the name of the 3.8 spelling, which #1133
-    deprecated; the page names ``ash container build``, so that is the command the
-    probe runs. Each names a container runtime that does not exist, also in
-    ``OCI_RUNNER``, so looking it up would fail with exit 1, and runs with logging
-    stand-ins for the runtimes first on PATH, none of which may be called. Each must
-    exit 3 and refuse the output directory, which shows the refusal came before the
-    runtime was looked up, and write nothing through the link. The control has no
-    link: it gets past that check and stops at the runtime, with another code and no
-    refusal of the output directory.
+    ``--no-run``. The ids that begin build-image keep the name of the 3.8 spelling,
+    which #1133 deprecated; the command values say ``container-build``, which is the
+    command the page names and the probe runs. Each names a container runtime that
+    does not exist, also in ``OCI_RUNNER``, so looking it up would fail with exit 1,
+    and runs with logging stand-ins for the runtimes first on PATH, none of which
+    may be called. Each must exit 3 and refuse the output directory, which shows the
+    refusal came before the runtime was looked up, and write nothing through the
+    link. The control has no link: it gets past that check and stops at the runtime,
+    with another code and no refusal of the output directory.
     """
     assert_on_page(EXIT_CODES, _CONTAINER_LINKED_OUTPUT)
-    if command != "build-image-no-run":
+    if command != "container-build-no-run":
         assert_on_page(RUN_IN_A_CONTAINER, _CONTAINER_SCAN_REFUSES_A_LINKED_OUTPUT)
     tree = _config_scan_tree(tmp_path, {"app.py": "x = 1\n"})
     runner = str(tmp_path / "no-such-runtime" / "docker")
@@ -18422,24 +18471,30 @@ def test_the_extras_table_lists_each_extra_and_what_it_adds() -> None:
     assert "tree-sitter" in extras["symbols"], sorted(extras["symbols"])
 
 
+def _ci_matrix_reader() -> Any:
+    """scripts/_ci_matrix.py, the one expansion of a workflow's matrices, loaded by path."""
+    from tests.utils.ci_matrix_loader import load_ci_matrix
+
+    return load_ci_matrix()
+
+
 def _install_matrix(workflow: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every job of ``workflow`` that a matrix with a ``method`` key expands to."""
+    """Every job of ``workflow`` that a matrix with a ``method`` key expands to.
+
+    The workflow's full matrix: its manual run, where the pull-request overlay of the
+    ``exclude`` entries is void. The expansion is the shared reader's.
+    """
+    reader = _ci_matrix_reader()
     rows: List[Dict[str, Any]] = []
     for job in workflow["jobs"].values():
         matrix = (job.get("strategy") or {}).get("matrix")
         if not isinstance(matrix, dict) or "method" not in matrix:
             continue
-        assert "include" not in matrix, "expand matrix include entries here first"
-        keys = [k for k in matrix if k != "exclude"]
-        combos = [
-            dict(zip(keys, v)) for v in itertools.product(*(matrix[k] for k in keys))
-        ]
-        excluded = matrix.get("exclude") or []
-        rows += [
-            c
-            for c in combos
-            if not any(all(c.get(k) == v for k, v in e.items()) for e in excluded)
-        ]
+        assert "include" not in matrix, (
+            "an include entry changes the rows this claim reads; check the claim "
+            "against them first"
+        )
+        rows += reader.cells(job, "workflow_dispatch")
     return rows
 
 
@@ -18447,11 +18502,16 @@ def _install_matrix(workflow: Dict[str, Any]) -> List[Dict[str, Any]]:
 def test_ci_installs_ash_on_the_pythons_and_runners_the_page_names() -> None:
     """install.md (Requirements).
 
-    The install-methods workflow's matrix, with its excludes applied, must run pip and
-    pipx on every Python requires-python allows and uvx on the one version the sentence
-    names, each on Ubuntu x86-64 and arm64, Windows and a macOS runner, and on no Intel
-    macOS runner. macos-15 and macos-latest are GitHub's Apple silicon labels. The
-    control is that the matrix holds all three methods.
+    The install-methods workflow's full matrix, as its manual run expands it, must run
+    pip and pipx on every Python requires-python allows and uvx on the one version the
+    sentence names, each on Ubuntu x86-64 and arm64, Windows and a macOS runner, and on
+    no Intel macOS runner. The full matrix is the right set for this sentence: it
+    describes the coverage CI has, which the whole matrix defines, and it does not say
+    which cells one pull request keeps. A pull-request run drops cells through the
+    workflow's ``exclude`` overlay, which is void for a manual run, so reading a pull
+    request's cells would hold the sentence to fewer Pythons and runners than it
+    names. macos-15 and macos-latest are GitHub's Apple silicon labels. The control is
+    that the matrix holds all three methods.
     """
     sentence = (
         "CI installs ASH with pip and pipx on Python 3.11 to 3.14 and with uvx on 3.12, "
