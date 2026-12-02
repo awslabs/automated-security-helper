@@ -1887,14 +1887,57 @@ DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED = (
     "once any filter is listed there, detect-secrets' default filters no longer "
     "apply unless you list them too"
 )
+# The whole verification sentence for the operator of a pinned plugin list, in the
+# two parts the scan builds it around the default filters it names
+# (``_default_filter_paths``): everything before the list, and everything after
+# it. The sentence is the same whatever the baseline lists of the default filters,
+# and never says to copy the baseline's whole filters_used: that list holds the
+# is_baseline_file entry ``detect-secrets scan --baseline`` writes, which skips
+# every file of its name in the scanned tree once it is in the operator's own
+# settings.
+VERIFICATION_ADVICE_BEFORE_THE_DEFAULTS = (
+    "The baseline's verification filter was not loaded either. To verify "
+    "candidates with the configured plugins, name the verification filter in "
+    "scan_settings.filters_used of your own settings; once any filter is listed "
+    "there, detect-secrets' default filters no longer apply unless you list them "
+    "too: "
+)
+VERIFICATION_ADVICE_AFTER_THE_DEFAULTS = (
+    ". Verification runs only online, and it sends each candidate secret to the "
+    "service that issued it."
+)
+# What the sentence said before it named the default filters, in its two clauses:
+# copy the baseline's whole filters_used. No sentence says either now.
 WHOLE_FILTERS_USED_KEEPS_THEM = "copying the baseline's whole filters_used keeps them"
-# What the text says instead when the baseline does not list the default filters that
-# run: a copy of its list drops the ones it leaves out.
 LIST_THE_DEFAULTS_TOO = "when you copy its filters_used, list the default filters too"
 # What the text says of a word list the baseline names with a relative name.
 NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH = (
     "name the word list there by its absolute path, "
 )
+
+
+def _default_filter_paths() -> list[str]:
+    """The default filters detect-secrets runs while none is listed, less its two
+    always-on ones, by path and sorted: the filters an operator who lists any
+    filter has to list too to keep them. Read from the library, so a release that
+    changes its defaults changes the expected text with it; the asserts are the
+    controls that the set is the defaults and nothing else."""
+    from detect_secrets.settings import Settings
+
+    paths = sorted(set(Settings().filters) - set(Settings.DEFAULT_FILTERS))
+    assert SEQUENTIAL_FILTER in paths
+    assert VERIFICATION_FILTER not in paths
+    assert IS_BASELINE_FILE_FILTER not in paths
+    return paths
+
+
+def _with_the_name_filter(filters: list[dict]) -> list[dict]:
+    """*filters* and the entry ``detect-secrets scan --baseline`` adds to the
+    baseline it updates: ``is_baseline_file``, naming the baseline file."""
+    return [
+        *filters,
+        {"path": IS_BASELINE_FILE_FILTER, "filename": ".secrets.baseline"},
+    ]
 
 
 def test_the_pinned_operators_baseline_says_how_to_keep_its_verification_filter(
@@ -1934,10 +1977,12 @@ def test_the_pinned_verification_advice_carries_the_default_filters_caveat(
     unless they are listed too. The caveat sat only on the advice to copy an
     exclusion, which is not given when the verification filter is the one
     difference, so an operator with no filters of their own who followed this
-    advice lost the heuristic defaults unwarned. The advice says so, and that
-    copying the baseline's whole ``filters_used`` keeps them.
+    advice lost the heuristic defaults unwarned. The advice says so, and names the
+    default filters to list.
 
-    Red at 5349d369: the sentence carries no such caveat."""
+    Red at 5349d369: the sentence carries no such caveat. Red at 10eacc7b: the
+    sentence says that copying the baseline's whole ``filters_used`` keeps them,
+    and names no filter."""
     named = tmp_path_factory.mktemp("operator") / "shared.baseline"
     named.write_text(json.dumps(_standard_baseline()), encoding="utf-8")
     pinned = DetectSecretsScanSettings(
@@ -1955,7 +2000,9 @@ def test_the_pinned_verification_advice_carries_the_default_filters_caveat(
     assert HOW_TO_KEEP_VERIFICATION in warning
     advice = warning[warning.index(HOW_TO_KEEP_VERIFICATION) :]
     assert DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED in advice
-    assert WHOLE_FILTERS_USED_KEEPS_THEM in advice
+    defaults = ", ".join(_default_filter_paths())
+    assert f"{DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED}: {defaults}. " in advice
+    assert WHOLE_FILTERS_USED_KEEPS_THEM not in advice
 
 
 def test_a_repositorys_verification_filter_gets_the_policy_and_no_copy_advice(
@@ -1989,18 +2036,20 @@ def test_a_repositorys_verification_filter_gets_the_policy_and_no_copy_advice(
 def test_the_verification_advice_tells_an_uncovering_baseline_to_list_the_defaults(
     tmp_path, tmp_path_factory, monkeypatch, caplog
 ):
-    """The advice to name the verification filter says that copying the baseline's
-    whole ``filters_used`` keeps detect-secrets' default filters. That holds only when
-    the baseline lists the default filters that are running: the scan applies every
-    default filter while ``scan_settings`` lists none, and a copy of a baseline that
-    leaves one out drops it. This baseline lists the verification filter and one
-    default filter (which runs, so it stays out of the group of filters that do not
-    apply), so the advice says to list the default filters too and does not promise
-    that the copy keeps them. The round-1 cell above covers a baseline that lists
-    them all, and keeps the original sentence.
+    """The advice to name the verification filter does not depend on what the
+    baseline lists of detect-secrets' default filters. The scan applies every
+    default filter while ``scan_settings`` lists none, and an operator who names the
+    verification filter keeps only the ones they list, so the advice names them all.
+    This baseline lists the verification filter and one default filter (which runs,
+    so it stays out of the group of filters that do not apply), and the advice is
+    the one for a baseline that lists them all: it does not promise that a copy of
+    the baseline's ``filters_used`` keeps the defaults, and it does not tell the
+    operator to copy it.
 
     Red at 4e0fef0b: the clause that promises the copy keeps them is the same for
-    every baseline."""
+    every baseline. Red at 10eacc7b: the sentence tells the operator to copy the
+    baseline's ``filters_used`` and to list the default filters too, and names
+    none."""
     named = tmp_path_factory.mktemp("operator") / "shared.baseline"
     document = _standard_baseline()
     document["filters_used"] = [
@@ -2025,7 +2074,73 @@ def test_the_verification_advice_tells_an_uncovering_baseline_to_list_the_defaul
     advice = warning[warning.index(HOW_TO_KEEP_VERIFICATION) :]
     assert DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED in advice
     assert WHOLE_FILTERS_USED_KEEPS_THEM not in advice
-    assert LIST_THE_DEFAULTS_TOO in advice
+    assert LIST_THE_DEFAULTS_TOO not in advice
+    defaults = ", ".join(_default_filter_paths())
+    assert f"{DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED}: {defaults}. " in advice
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        pytest.param(None, id="a-baseline-that-lists-the-running-defaults"),
+        pytest.param([SEQUENTIAL_FILTER], id="a-baseline-that-lists-one-of-them"),
+    ],
+)
+def test_an_updated_baselines_verification_advice_names_the_defaults_to_list(
+    tmp_path, tmp_path_factory, monkeypatch, caplog, listed
+):
+    """An updated baseline lists the default filters, the verification filter and
+    ``is_baseline_file`` naming ``.secrets.baseline``, and the operator's plugin
+    list took precedence over it. The sentence for the verification filter is
+    pinned here whole: it says to name the verification filter, names every default
+    filter to list (sorted by path), the same whatever the baseline lists of them,
+    and says nothing of copying the baseline's ``filters_used``. A copy of that list into the operator's own settings carries
+    the ``is_baseline_file`` entry, which the scan hands the worker as the
+    operator's own and which then skips every file of that name in the scanned
+    tree.
+
+    Red at 10eacc7b: for a baseline that lists the running defaults the sentence
+    says that copying the baseline's whole ``filters_used`` keeps them, and for one
+    that lists one of them it says to list the default filters too when the
+    operator copies its ``filters_used``; it names no filter either way."""
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    document = _standard_baseline()
+    document["filters_used"] = _with_the_name_filter(
+        document["filters_used"]
+        if listed is None
+        else [
+            {"path": VERIFICATION_FILTER, "min_level": 2},
+            *({"path": path} for path in listed),
+        ]
+    )
+    named.write_text(json.dumps(document), encoding="utf-8")
+    pinned = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner(
+            tmp_path, monkeypatch, baseline_file=str(named), scan_settings=pinned
+        )
+
+    # The premises: the baseline is the operator's and lists the name filter, which
+    # the report never names, and the verification filter is the one filter that
+    # does not apply, so no advice to copy an exclusion comes before the sentence.
+    assert scanner._baseline_entries_trusted()
+    assert document["filters_used"][-1]["path"] == IS_BASELINE_FILE_FILTER
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, NOT_APPLIED_FILTERS) == [VERIFICATION_FILTER]
+    assert HOW_TO_KEEP_EXCLUSIONS not in warning
+    assert VERIFICATION_NOT_LOADED_EITHER in warning
+    # The sentence is the last of the warning: nothing else is advised for this
+    # baseline, so the text from its opening on is the sentence, whole.
+    advice = warning[warning.index(VERIFICATION_NOT_LOADED_EITHER) :]
+    assert advice == (
+        VERIFICATION_ADVICE_BEFORE_THE_DEFAULTS
+        + ", ".join(_default_filter_paths())
+        + VERIFICATION_ADVICE_AFTER_THE_DEFAULTS
+    )
+    assert IS_BASELINE_FILE_FILTER not in advice
 
 
 def test_a_word_list_copy_is_told_to_name_the_file_by_its_absolute_path(
@@ -2105,4 +2220,87 @@ def test_no_word_list_name_is_printed_for_a_list_the_operator_did_not_copy(
     baseline_anchored = (Path(os.path.realpath(tmp_path)) / "words.txt").as_posix()
     assert NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH not in warning
     assert baseline_anchored not in warning
+    assert "words.txt" not in warning
+
+
+def test_a_word_list_copy_spelled_another_way_is_told_to_name_it_absolutely(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """``./words.txt`` and ``words.txt`` are one file name, so a copy that writes
+    ``./words.txt`` keeps the baseline's relative name as much as one that copies
+    it as it is: read from the config file's directory it is another file than the
+    baseline's, and the warning tells the operator to name it by its absolute path.
+    The two names were compared as text, so the sentence the plain spelling gets
+    was lost for this one.
+
+    Red at 10eacc7b: the warning names the filter and gives no sentence for the
+    word list."""
+    _word_list_package_is_installed(monkeypatch)
+    (tmp_path / "words.txt").write_text("EXAMPLEWORD\n", encoding="utf-8")
+    elsewhere = tmp_path_factory.mktemp("operator-config")
+    (elsewhere / "words.txt").write_text("OTHERWORD\n", encoding="utf-8")
+    _tree_baseline_listing(
+        tmp_path, [{"path": WORDLIST_FILTER, "file_name": "words.txt"}]
+    )
+    copied = DetectSecretsScanSettings(
+        filters_used=[{"path": WORDLIST_FILTER, "file_name": "./words.txt"}]
+    )
+
+    def read_from_elsewhere(config) -> None:
+        config._loaded_from = elsewhere / "ash.yaml"
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner_with_config_set_up(
+            tmp_path, monkeypatch, read_from_elsewhere, scan_settings=copied
+        )
+
+    # The premise: the copy names the config directory's list, not the baseline's.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    assert kept.file_name == Path(os.path.realpath(elsewhere / "words.txt")).as_posix()
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [WORDLIST_FILTER]
+    absolute = (Path(os.path.realpath(tmp_path)) / "words.txt").as_posix()
+    assert f"{NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH}{absolute}" in warning
+
+
+def test_a_word_list_copy_in_a_directory_of_its_own_is_not_told_the_baselines_name(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """Control for the cell above: ``sub/words.txt`` ends in the baseline's file
+    name but is another file, and the two names read differently once each is
+    normalized (``sub/words.txt`` against ``words.txt``), so the copy has no
+    sentence and the baseline's name is not printed for a file the scan never
+    opens. It fails a comparison that took the name's last part.
+
+    Control: green at 10eacc7b and after."""
+    _word_list_package_is_installed(monkeypatch)
+    (tmp_path / "words.txt").write_text("EXAMPLEWORD\n", encoding="utf-8")
+    elsewhere = tmp_path_factory.mktemp("operator-config")
+    (elsewhere / "sub").mkdir()
+    (elsewhere / "sub" / "words.txt").write_text("OTHERWORD\n", encoding="utf-8")
+    _tree_baseline_listing(
+        tmp_path, [{"path": WORDLIST_FILTER, "file_name": "words.txt"}]
+    )
+    copied = DetectSecretsScanSettings(
+        filters_used=[{"path": WORDLIST_FILTER, "file_name": "sub/words.txt"}]
+    )
+
+    def read_from_elsewhere(config) -> None:
+        config._loaded_from = elsewhere / "ash.yaml"
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner_with_config_set_up(
+            tmp_path, monkeypatch, read_from_elsewhere, scan_settings=copied
+        )
+
+    # The premises: the copy is kept, naming the list in its own directory, and it
+    # runs with other parameters than the baseline's entry does.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    assert (
+        kept.file_name
+        == Path(os.path.realpath(elsewhere / "sub" / "words.txt")).as_posix()
+    )
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [WORDLIST_FILTER]
+    assert NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH not in warning
     assert "words.txt" not in warning

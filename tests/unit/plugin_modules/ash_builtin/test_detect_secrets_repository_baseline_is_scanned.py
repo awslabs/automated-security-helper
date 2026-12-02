@@ -16,11 +16,21 @@ The first group replaces the worker with a stand-in that returns findings of
 several types on a hash the baseline lists. The second group runs the real
 worker over a baseline with two entries, which is the only way to see what the
 detectors really make of the file.
+
+The last group is about the filter that skips every file of one name
+(``is_baseline_file``), which detect-secrets matches by base name. The operator's
+own copy of it is handed to the worker and the scan says what it does, once; and
+the advice for an operator whose plugin list took precedence over their baseline
+never leads to a copy of it, since that copy would skip the tree's own
+``.secrets.baseline`` too.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import os
+import re
 from pathlib import Path
 
 import pytest
@@ -40,6 +50,7 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.detect_secret
     DetectSecretsScannerConfigOptions,
     DetectSecretsScanSettings,
     DetectSecretsScanSettingsFiltersUsed,
+    DetectSecretsScanSettingsPluginsUsed,
     _detect_secrets_api,
 )
 
@@ -761,3 +772,640 @@ def test_one_entry_holding_both_writers_patterns_is_split_by_writer(
     scanner.scan(target=source, target_type="source")
 
     assert seen["names"] == [BASELINE_NAME, "kept.py"]
+
+
+# --------------------------------------------------------------------------- #
+# The operator's own name filter, and the advice that must not lead to one
+# --------------------------------------------------------------------------- #
+
+NOT_APPLIED = "plugins and filters were not applied"
+VERIFICATION_NOT_LOADED_EITHER = (
+    "The baseline's verification filter was not loaded either"
+)
+VERIFICATION_FILTER = (
+    "detect_secrets.filters.common.is_ignored_due_to_verification_policies"
+)
+SEQUENTIAL_FILTER = "detect_secrets.filters.heuristic.is_sequential_string"
+
+#: A sentence that tells the operator to copy the baseline's list of filters, in
+#: either of the ways the verification advice has said it.
+COPIES_THE_BASELINES_FILTERS = re.compile(
+    r"\bcop(?:y|ying) (?:the baseline's|its) (?:whole )?filters_used\b"
+)
+#: A filter the sentence names by its path.
+NAMED_FILTER = re.compile(r"\bdetect_secrets(?:\.\w+)+")
+
+#: The sentence as it was worded at 10eacc7b for a baseline that lists the running
+#: default filters, and for one that does not: the controls of the reader below.
+ADVICE_TO_COPY_THE_WHOLE_LIST = (
+    f"{VERIFICATION_NOT_LOADED_EITHER}. To verify candidates with the configured "
+    "plugins, name the verification filter in scan_settings.filters_used of your "
+    "own settings; once any filter is listed there, detect-secrets' default "
+    "filters no longer apply unless you list them too, and copying the baseline's "
+    "whole filters_used keeps them. Verification runs only online, and it sends "
+    "each candidate secret to the service that issued it."
+)
+ADVICE_TO_COPY_AND_LIST_THE_DEFAULTS = (
+    f"{VERIFICATION_NOT_LOADED_EITHER}. To verify candidates with the configured "
+    "plugins, name the verification filter in scan_settings.filters_used of your "
+    "own settings; once any filter is listed there, detect-secrets' default "
+    "filters no longer apply unless you list them too, and this baseline does not "
+    "list all of them: when you copy its filters_used, list the default filters "
+    "too. Verification runs only online, and it sends each candidate secret to the "
+    "service that issued it."
+)
+
+
+def _default_filter_paths() -> list[str]:
+    """The default filters detect-secrets runs while none is listed, less its two
+    always-on ones, by path and sorted: the filters an operator who lists any
+    filter has to list too to keep them."""
+    from detect_secrets.settings import Settings
+
+    paths = sorted(set(Settings().filters) - set(Settings.DEFAULT_FILTERS))
+    assert SEQUENTIAL_FILTER in paths
+    assert IS_BASELINE_FILE_FILTER not in paths
+    return paths
+
+
+def _the_advice_in(warning: str) -> str:
+    """The sentence of a baseline warning that tells the operator of a pinned plugin
+    list how to keep the baseline's verification filter, from its opening to the end
+    of the warning. A warning without it fails the test: a reader that found
+    nothing would otherwise go on with nothing."""
+    assert VERIFICATION_NOT_LOADED_EITHER in warning, warning
+    return warning[warning.index(VERIFICATION_NOT_LOADED_EITHER) :]
+
+
+def _filters_the_operator_lists(
+    advice: str, baseline_filters: list[dict]
+) -> list[dict]:
+    """The ``filters_used`` of an operator who does what *advice* says, read from
+    the text alone.
+
+    A sentence that tells the operator to copy the baseline's ``filters_used``
+    means every entry of it. A filter the sentence names by its path, or as the
+    verification filter, means the baseline's entry with that path, or a bare entry
+    for a path the baseline does not list. A sentence that does neither fails the
+    test by an assertion: an operator who reads no instruction hands the worker
+    nothing, and a test that went on from there would pass while the advice led
+    somewhere it never checked.
+    """
+    if COPIES_THE_BASELINES_FILTERS.search(advice):
+        return [dict(entry) for entry in baseline_filters]
+    wanted = NAMED_FILTER.findall(advice)
+    if "name the verification filter" in advice:
+        wanted.append(VERIFICATION_FILTER)
+    assert wanted, f"this advice names no filter and tells no copy: {advice!r}"
+    by_path = {entry["path"]: entry for entry in baseline_filters}
+    return [dict(by_path.get(path, {"path": path})) for path in dict.fromkeys(wanted)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "advice",
+    [ADVICE_TO_COPY_THE_WHOLE_LIST, ADVICE_TO_COPY_AND_LIST_THE_DEFAULTS],
+    ids=["copy-the-whole-list", "copy-and-list-the-defaults"],
+)
+def test_the_reader_of_the_advice_takes_every_entry_when_told_to_copy_the_list(advice):
+    """Control for the reader the cells below use: a sentence that tells the
+    operator to copy the baseline's ``filters_used``, in either of the ways the
+    advice said it at 10eacc7b, leaves the operator with every entry of it, the
+    name filter among them.
+
+    Control: green at 10eacc7b and after."""
+    baseline = [
+        {"path": SEQUENTIAL_FILTER},
+        {"path": VERIFICATION_FILTER, "min_level": 2},
+        dict(SKIP_BY_NAME),
+    ]
+
+    assert _filters_the_operator_lists(advice, baseline) == baseline
+
+
+@pytest.mark.unit
+def test_the_reader_of_the_advice_takes_the_filters_the_sentence_names():
+    """Control: a sentence that names filters leaves the operator with those and no
+    other: the baseline's entry for a path it lists, the verification filter
+    (named as such) with its level, and a bare entry for a default filter the
+    baseline does not list. The name filter the baseline lists is not among them.
+
+    Control: green at 10eacc7b and after."""
+    advice = (
+        f"{VERIFICATION_NOT_LOADED_EITHER}. To verify, name the verification filter "
+        "in scan_settings.filters_used of your own settings; list them too: "
+        f"{SEQUENTIAL_FILTER}, detect_secrets.filters.heuristic.is_lock_file. "
+        "Verification runs only online."
+    )
+    baseline = [
+        {"path": SEQUENTIAL_FILTER, "marker": "listed"},
+        {"path": VERIFICATION_FILTER, "min_level": 2},
+        dict(SKIP_BY_NAME),
+    ]
+
+    assert _filters_the_operator_lists(advice, baseline) == [
+        {"path": SEQUENTIAL_FILTER, "marker": "listed"},
+        {"path": "detect_secrets.filters.heuristic.is_lock_file"},
+        {"path": VERIFICATION_FILTER, "min_level": 2},
+    ]
+
+
+@pytest.mark.unit
+def test_the_reader_of_the_advice_fails_on_a_text_it_cannot_read():
+    """Control: a sentence that names no filter and tells no copy fails by an
+    assertion, so a cell that reads the advice can never pass by reading nothing.
+
+    Control: green at 10eacc7b and after."""
+    with pytest.raises(AssertionError):
+        _filters_the_operator_lists(
+            f"{VERIFICATION_NOT_LOADED_EITHER}. Nothing is advised.", [SKIP_BY_NAME]
+        )
+    with pytest.raises(AssertionError):
+        _the_advice_in("A warning that holds no such sentence.")
+
+
+def _scanner_over_the_operators_baseline(
+    tmp_path: Path, baseline: Path, filters: list[dict]
+) -> DetectSecretsScanner:
+    """A scanner for the tree under ``tmp_path/src`` that names *baseline*, which sits
+    outside it, and whose own settings pin ``JwtTokenDetector`` and list *filters*.
+    Each call builds its own context."""
+    settings = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")],
+        filters_used=[
+            DetectSecretsScanSettingsFiltersUsed(**entry) for entry in filters
+        ],
+    )
+    return DetectSecretsScanner(
+        context=PluginContext(
+            source_dir=tmp_path / "src",
+            output_dir=tmp_path / "out",
+            work_dir=tmp_path / "out" / "converted",
+            config=get_default_config(),
+        ),
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(
+                baseline_file=str(baseline), scan_settings=settings
+            )
+        ),
+    )
+
+
+def _recording_worker_by_path(scanner, monkeypatch) -> dict:
+    """``_recording_worker``, and the files the worker was handed by their path
+    from the scan root under ``seen["paths"]``: the names alone cannot tell the
+    tree's root ``.secrets.baseline`` from one in a directory."""
+    seen = _recording_worker(scanner, monkeypatch)
+    recorded = type(scanner)._scan_in_worker
+
+    def scanned(self, **kwargs):
+        root = self._secrets_collection.root
+        seen["paths"] = sorted(
+            Path(os.path.relpath(path, root)).as_posix()
+            for path in kwargs["scan_paths"]
+        )
+        return recorded(self, **kwargs)
+
+    monkeypatch.setattr(type(scanner), "_scan_in_worker", scanned)
+    return seen
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "listed_defaults",
+    ["every-default", "one-default"],
+    ids=["a-baseline-that-lists-the-running-defaults", "a-baseline-that-lists-one"],
+)
+def test_an_operator_who_follows_the_verification_advice_does_not_skip_the_trees_baseline(
+    tmp_path, monkeypatch, capture, listed_defaults
+):
+    """The operator's own baseline is an updated one: it lists default filters, the
+    verification filter and ``is_baseline_file`` naming ``.secrets.baseline``, and
+    the operator's plugin list took precedence over it. The warning says how to
+    keep the verification filter, and the operator does what it says. What they
+    list is handed to the worker as their own, and an ``is_baseline_file`` entry
+    among it skips every file named ``.secrets.baseline`` in the scanned tree,
+    where the repository's own file holds a key unread. So the advice has to lead
+    to the verification filter and the default filters and to no name filter.
+
+    The operator's list is built from the advice this test's scanner logged
+    (``_filters_the_operator_lists``), which fails on a text it cannot read.
+
+    Red at 10eacc7b: the advice tells the operator to copy the baseline's
+    ``filters_used``, so the filters handed to the worker include
+    ``is_baseline_file`` naming ``.secrets.baseline``, and the scan would skip the
+    tree's own file of that name."""
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    defaults = _default_filter_paths()
+    baseline_filters = [
+        *(
+            [{"path": path} for path in defaults]
+            if listed_defaults == "every-default"
+            else [{"path": SEQUENTIAL_FILTER}]
+        ),
+        {"path": VERIFICATION_FILTER, "min_level": 2},
+        dict(SKIP_BY_NAME),
+    ]
+    operator = tmp_path / "operator.baseline"
+    _write_baseline(source, filters_used=baseline_filters, path=operator)
+
+    # The scanner that logs the advice: the baseline is the operator's, and the
+    # plugin list they pinned took precedence over it.
+    advising = _scanner_over_the_operators_baseline(tmp_path, operator, [])
+    assert advising._baseline_entries_trusted() is True
+    logged = [
+        record.getMessage()
+        for record in capture.records
+        if record.levelno == logging.WARNING and NOT_APPLIED in record.getMessage()
+    ]
+    assert len(logged) == 1, logged
+    listed = _filters_the_operator_lists(_the_advice_in(logged[0]), baseline_filters)
+
+    scanner = _scanner_over_the_operators_baseline(tmp_path, operator, listed)
+    seen = _recording_worker(scanner, monkeypatch)
+    scanner.scan(target=source, target_type="source")
+
+    # The filters the worker is handed are the verification filter and the default
+    # filters, and none that skips a file by name: the filter skips every file whose
+    # base name is its filename, so no scanned file may carry one.
+    skipped_by_name = {
+        entry.get("filename")
+        for entry in seen["entries"]
+        if entry.get("path") == IS_BASELINE_FILE_FILTER
+    }
+    assert skipped_by_name.isdisjoint(seen["names"]), skipped_by_name
+    assert IS_BASELINE_FILE_FILTER not in seen["filters"]
+    assert sorted(seen["filters"]) == sorted([*defaults, VERIFICATION_FILTER])
+    assert BASELINE_NAME in seen["names"]
+
+
+def _name_filter_records(caplog) -> list[logging.LogRecord]:
+    """The WARNING records that name the ``is_baseline_file`` filter."""
+    return [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+        and IS_BASELINE_FILE_FILTER in record.getMessage()
+    ]
+
+
+def _name_filter_warnings(caplog) -> list[str]:
+    """The WARNING lines that name the ``is_baseline_file`` filter."""
+    return [record.getMessage() for record in _name_filter_records(caplog)]
+
+
+def _warning_for_a_file_name(filename: str) -> str:
+    """The line the scan logs when it hands the worker the operator's own name
+    filter and its filename is a file name: the filter skips every file of that
+    name in the scanned tree."""
+    return (
+        f"The scan hands the detect-secrets worker the {IS_BASELINE_FILE_FILTER} "
+        f"filter from your scan_settings.filters_used, with filename {filename}. "
+        "detect-secrets compares the base name of every scanned file with that "
+        f"filename, so the filter skips every file named {filename}, wherever it "
+        "sits in the scanned tree. Remove the entry if you do not mean to leave "
+        "those files out of the scan."
+    )
+
+
+def _warning_for_a_path(filename: str) -> str:
+    """The line the scan logs when the filename of the operator's own name filter
+    has a directory part: no base name equals it, so the filter skips no file."""
+    return (
+        f"The scan hands the detect-secrets worker the {IS_BASELINE_FILE_FILTER} "
+        f"filter from your scan_settings.filters_used, with filename {filename}. "
+        "detect-secrets compares only the base name of each scanned file with that "
+        "filename, and a base name has no directory part, so this entry skips no "
+        "file and can be removed."
+    )
+
+
+def _scanner_with_own_name_filters(
+    context: PluginContext, *filenames: str
+) -> DetectSecretsScanner:
+    """A scanner whose own settings hold an ``is_baseline_file`` entry for each of
+    *filenames*, in order."""
+    settings = DetectSecretsScanSettings(
+        filters_used=[
+            DetectSecretsScanSettingsFiltersUsed(
+                path=IS_BASELINE_FILE_FILTER, filename=filename
+            )
+            for filename in filenames
+        ]
+    )
+    return DetectSecretsScanner(
+        context=context,
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(scan_settings=settings)
+        ),
+    )
+
+
+def _name_filters_handed_on(seen: dict) -> list:
+    """The ``filename`` of each ``is_baseline_file`` entry the worker was handed."""
+    return [
+        item.get("filename")
+        for item in seen["entries"]
+        if item.get("path") == IS_BASELINE_FILE_FILTER
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "filename",
+    ["vendored.baseline", BASELINE_NAME],
+    ids=["a-file-name", "the-trees-own-baseline-name"],
+)
+def test_the_operators_own_name_filter_is_handed_on_with_one_warning(
+    tmp_path, monkeypatch, capture, filename
+):
+    """The filter in the operator's own settings is theirs to use, and the scan
+    hands it to the worker as written. detect-secrets compares each scanned file's
+    base name with its filename and skips the file on a match, so the entry skips
+    every file of that name in the scanned tree, the repository's own
+    ``.secrets.baseline`` among them when that is the name. The scan says so in one
+    WARNING that names the filter and the filename and what the filter does with
+    it. It warns and does not refuse: the entry is handed on exactly as before.
+
+    Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
+    line is expected)."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = _scanner_with_own_name_filters(context, filename)
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert _name_filters_handed_on(seen) == [filename]
+    assert _name_filter_warnings(capture) == [_warning_for_a_file_name(filename)]
+
+
+@pytest.mark.unit
+def test_a_name_filter_with_a_directory_part_is_warned_of_as_skipping_nothing(
+    tmp_path, monkeypatch, capture
+):
+    """detect-secrets compares only the base name of each scanned file with the
+    filename, and a base name has no directory part, so an entry whose filename
+    has one (``.ash/.secrets.baseline``) skips no file. The line says that, and not
+    that it skips files of that name. The entry is still handed on as written.
+
+    Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
+    line is expected)."""
+    filename = f".ash/{BASELINE_NAME}"
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = _scanner_with_own_name_filters(context, filename)
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert _name_filters_handed_on(seen) == [filename]
+    assert _name_filter_warnings(capture) == [_warning_for_a_path(filename)]
+
+
+@pytest.mark.unit
+def test_the_name_filter_warning_is_given_once_per_scanner_for_the_entry_that_runs(
+    tmp_path, monkeypatch, capture
+):
+    """The scan runs once per target, and the scanner has said it already. With two
+    name filter entries in the operator's settings both are handed on, and
+    detect-secrets keeps the last entry of a path (``configure_filters``), so only
+    that entry skips files, and it is the one the line names: a line for the
+    first would say what the library never does.
+
+    Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
+    line is expected)."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = _scanner_with_own_name_filters(
+        context, "first.baseline", "second.baseline"
+    )
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+    scanner.scan(target=source, target_type="source")
+
+    assert _name_filters_handed_on(seen) == ["first.baseline", "second.baseline"]
+    assert _name_filter_warnings(capture) == [
+        _warning_for_a_file_name("second.baseline")
+    ]
+
+
+@pytest.mark.unit
+def test_the_name_filter_warning_is_one_line_of_text_that_markup_does_not_read(
+    tmp_path, monkeypatch, capture
+):
+    """The filename is the operator's text and can hold anything. The line shows
+    the whole message as one pass of ``shown_on_one_line`` and logs it without
+    markup, as the module's other lines about configured values do: a newline is
+    written as an escape and a tag is printed as written.
+
+    Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
+    line is expected)."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = _scanner_with_own_name_filters(context, "[bold]first\nsecond.baseline")
+    _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert _name_filter_warnings(capture) == [
+        _warning_for_a_file_name("[bold]first\\x0asecond.baseline")
+    ]
+    (record,) = _name_filter_records(capture)
+    assert getattr(record, "markup", None) is False
+
+
+@pytest.mark.unit
+def test_the_name_filter_warning_hides_a_filename_read_from_the_environment(
+    tmp_path, monkeypatch, capture
+):
+    """A filename the config read from the environment is redacted with the config's
+    environment values, as every configured value a line shows is: the line is still
+    logged, naming the filter, and the value is not in it.
+
+    Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
+    line is expected)."""
+    canary = "ENVCANARY-5e2b.baseline"
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    context.config._environment_values = [canary]
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = _scanner_with_own_name_filters(context, canary)
+    _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    warnings = _name_filter_warnings(capture)
+    assert len(warnings) == 1, warnings
+    assert "ENVCANARY" not in warnings[0], warnings[0]
+
+
+@pytest.mark.unit
+def test_a_name_filter_the_operators_baseline_supplies_draws_no_warning(
+    tmp_path, monkeypatch, capture
+):
+    """Control: the operator's own baseline, outside the tree, lists the name filter
+    as an updated baseline does. The entry is loaded into the settings and left out
+    of what the worker is handed (it is not the operator's own entry), so there is
+    nothing to warn of.
+
+    Control: green at 10eacc7b and after."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    operator = tmp_path / "operator.baseline"
+    _write_baseline(source, filters_used=[SKIP_BY_NAME], path=operator)
+    scanner = DetectSecretsScanner(
+        context=context,
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(baseline_file=str(operator))
+        ),
+    )
+    assert scanner._baseline_entries_trusted() is True
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    # The premises: the scan reached the worker, handed it no name filter, and left
+    # the tree's own baseline in the scan set.
+    assert IS_BASELINE_FILE_FILTER not in seen["filters"]
+    assert BASELINE_NAME in seen["names"]
+    assert _name_filter_warnings(capture) == []
+
+
+@pytest.mark.unit
+def test_a_name_filter_the_repositorys_config_wrote_draws_no_warning(
+    tmp_path, monkeypatch, capture
+):
+    """Control: a configuration read from the repository's own files names the
+    filter. The entry is the repository's, and the worker is not handed it, so
+    there is nothing to warn of; the repository's other filter is handed on.
+
+    Control: green at 10eacc7b and after."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = _scanner_read_from_the_repository(
+        context, [NAME_FILTER_OF_THE_REPOSITORY, UUID_FILTER]
+    )
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert UUID_FILTER["path"] in seen["filters"]
+    assert IS_BASELINE_FILE_FILTER not in seen["filters"]
+    assert _name_filter_warnings(capture) == []
+
+
+@pytest.mark.unit
+def test_operator_filters_without_a_name_filter_draw_no_warning(
+    tmp_path, monkeypatch, capture
+):
+    """Control: the operator's own settings list a filter that is not the name
+    filter. It is handed on, and the scan has nothing to say of it.
+
+    Control: green at 10eacc7b and after."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = DetectSecretsScanner(
+        context=context,
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(
+                scan_settings=DetectSecretsScanSettings(
+                    filters_used=[DetectSecretsScanSettingsFiltersUsed(**UUID_FILTER)]
+                )
+            )
+        ),
+    )
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert seen["filters"] == [UUID_FILTER["path"]]
+    assert _name_filter_warnings(capture) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "operator_filters",
+    [[], [UUID_FILTER]],
+    ids=["no-operator-filters", "an-operator-filter"],
+)
+def test_an_updated_baseline_in_the_ash_directory_does_not_skip_the_trees_baseline(
+    tmp_path, monkeypatch, capture, operator_filters
+):
+    """ASH looks for ``.ash/.secrets.baseline`` before ``.secrets.baseline``. An
+    updated baseline found there lists ``is_baseline_file`` naming
+    ``.secrets.baseline`` and a canary filter. It is a file of the scanned tree, so
+    its settings are not loaded and its name filter is not handed to the worker,
+    and the tree's own ``.secrets.baseline`` at the root stays in the scan set. With
+    an operator filter of their own the hand-on of filters is the code that runs,
+    and the worker is handed that filter alone.
+
+    Pin: green at 10eacc7b and after. It turns red when the scan hands the worker a
+    name filter for the baseline it found (an entry added to what the worker is
+    handed, such as one written after ``scan_settings_dict["filters_used"] =
+    kept_filters``), or when the in-tree baseline's settings are loaded
+    (``settings_trusted = True`` in ``_process_config_options``: the canary filter
+    reaches the worker)."""
+    canary = {"path": SEQUENTIAL_FILTER}
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    ash_directory = source / ".ash"
+    ash_directory.mkdir()
+    _write_baseline(
+        source, filters_used=[SKIP_BY_NAME, canary], path=ash_directory / BASELINE_NAME
+    )
+    _write_baseline(source, notes=PLANTED)
+    settings = DetectSecretsScanSettings(
+        filters_used=[
+            DetectSecretsScanSettingsFiltersUsed(**entry) for entry in operator_filters
+        ]
+    )
+    scanner = DetectSecretsScanner(
+        context=context,
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(scan_settings=settings)
+        ),
+    )
+    # The premises: ASH's own lookup chose the baseline in the ``.ash`` directory,
+    # and it is the repository's file.
+    assert scanner._baseline_in_use()
+    assert scanner._baseline_named.as_posix().endswith(f".ash/{BASELINE_NAME}")
+    assert scanner._baseline_entries_trusted() is False
+    seen = _recording_worker_by_path(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert BASELINE_NAME in seen["paths"]
+    assert seen["filters"] == [item["path"] for item in operator_filters]
+    assert IS_BASELINE_FILE_FILTER not in seen["filters"]
+    assert _name_filter_warnings(capture) == []
