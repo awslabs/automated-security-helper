@@ -19,16 +19,24 @@ one route only gets a P1 problem by name. The keys of AshConfig.json outside its
 plugin sections, and those of AshWorkspaceConfig.json, are checked too and
 reported under the labels ``(root)`` and ``(workspace-root)``. A manifest name
 matches ``[a-z0-9]+(?:-[a-z0-9]+)*``, so no manifest name can collide with them.
+A plugin package that fails to import, with any exception or ``SystemExit``,
+gets a P1 problem naming it, and the walk goes on with the other packages. Every
+manifest is checked: manifests that name one entry point each get a P1 problem
+saying so.
 
 ``--path DIR`` checks the plugin package in directory DIR instead. The package is
 imported in the command's own process, so run it where registering plugins does
 no harm. Only the class half of P1 and P2 to P8 apply: the package has no
 manifest and is not published, so the manifest half of P1, P9 and P10 do not. A
-package that fails to import gives one P1 problem naming the module.
+package that fails to import gives one P1 problem naming the module, and so does
+a directory whose name is that of a module already loaded from elsewhere. Two
+classes that name one scanner keep the problems of both, and the repeated name
+is a P1 problem.
 
 ``--baseline FILE`` reads a file of known problems, one per line, with four
 tab-separated fields: scanner, rule, JSON pointer, fix id. The lines are LF
-terminated, sorted and free of duplicates. The command then prints only what the
+terminated, sorted and free of duplicates. A byte order mark at the start of the
+file is not part of the first line. The command then prints only what the
 file does not account for, each line starting with a status field: ``new`` (a
 problem the file does not list: scanner, rule, JSON pointer, text) and ``stale``
 (a line of the file that no longer occurs: scanner, rule, JSON pointer, fix id).
@@ -65,6 +73,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import pkgutil
 import sys
 from collections.abc import Iterator, Mapping, Sequence
@@ -143,15 +152,44 @@ def _plugin_packages() -> list[str]:
     return sorted(info.name for info in pkgutil.iter_modules(paths) if info.ispkg)
 
 
+def _import_failure(module: str) -> Problem | None:
+    """A P1 problem when importing ``module`` fails with anything at all, an
+    exception of any kind or ``SystemExit``; None when it imports."""
+    try:
+        resolve_ref(f"{module}:__name__")
+    except (Exception, SystemExit) as error:
+        return _row("P1", "", f"importing {module} failed: {_describe(error)}")
+    return None
+
+
+def _sharing_rows(entry: str, manifests: Sequence[Any]) -> dict[str, list[Problem]]:
+    """One P1 problem per manifest, by name, when several name one entry point."""
+    rows: dict[str, list[Problem]] = {}
+    for manifest in manifests:
+        others = ", ".join(repr(str(m.name)) for m in manifests if m is not manifest)
+        rows.setdefault(str(manifest.name), []).append(
+            _row(
+                "P1",
+                "/entry_points/scanner",
+                f"shares its scanner class {entry!r} with {others}: each manifest "
+                "names a class of its own",
+            )
+        )
+    return rows
+
+
 def enumerate_scanners() -> Enumeration:
     """The union of the two routes that name a scanner.
 
     Route 1: the classes the packages under ``plugin_modules`` export in
     ``ASH_SCANNERS``, after the builtin package has retried the plugin groups an
-    import-order cycle cost it. Route 2: ``scanner_manifests()``, which imports no
+    import-order cycle cost it. A package that fails to import, with any exception
+    or ``SystemExit``, gets a P1 problem naming it; one that imports and exports no
+    ``ASH_SCANNERS`` is skipped. Route 2: ``scanner_manifests()``, which imports no
     plugin. A class and a manifest are the same scanner when the manifest's entry
     point is the class; one found by one route only is a subject of its own, so it
-    gets its P1 problem by name.
+    gets its P1 problem by name. Every manifest is a subject: manifests that name
+    one entry point are each a subject, and each gets a P1 problem saying so.
     """
     from automated_security_helper.plugin_manifests import scanner_manifests
 
@@ -164,6 +202,10 @@ def enumerate_scanners() -> Enumeration:
     classes: list[type] = []
     for package in _plugin_packages():
         dotted = f"{_PLUGIN_PACKAGE}.{package}"
+        failure = _import_failure(dotted)
+        if failure is not None:
+            failures.setdefault(dotted, []).append(failure)
+            continue
         try:
             exported = resolve_ref(f"{dotted}:ASH_SCANNERS")
         except AttributeError:
@@ -176,18 +218,23 @@ def enumerate_scanners() -> Enumeration:
         for cls in exported:
             if isinstance(cls, type) and cls not in classes:
                 classes.append(cls)
-    by_entry = {
-        str(getattr(m.entry_points, "scanner", "")): m for m in scanner_manifests()
-    }
+    by_entry: dict[str, list[Any]] = {}
+    for manifest in scanner_manifests():
+        entry = str(getattr(manifest.entry_points, "scanner", ""))
+        by_entry.setdefault(entry, []).append(manifest)
+    for entry, sharing in by_entry.items():
+        if entry and len(sharing) > 1:
+            for name, rows in _sharing_rows(entry, sharing).items():
+                failures.setdefault(name, []).extend(rows)
     subjects: list[Subject] = []
     for cls in classes:
-        manifest = by_entry.pop(_ref_of(cls), None)
-        if manifest is not None:
-            name = str(manifest.name)
-        else:
+        manifests = by_entry.pop(_ref_of(cls), [])
+        subjects += [Subject(str(m.name), cls, m) for m in manifests]
+        if not manifests:
             name = _name_default(_declared_config(cls)) or cls.__name__
-        subjects.append(Subject(name, cls, manifest))
-    subjects += [Subject(str(m.name), None, m) for m in by_entry.values()]
+            subjects.append(Subject(name, cls, None))
+    for manifests in by_entry.values():
+        subjects += [Subject(str(m.name), None, m) for m in manifests]
     return Enumeration(sorted(subjects, key=lambda s: s.name), failures)
 
 
@@ -247,11 +294,32 @@ def check_registry(
     return findings
 
 
+def _loaded_from(module: str) -> str:
+    """The file an imported module was loaded from, or an empty string."""
+    try:
+        located = resolve_ref(f"{module}:__file__")
+    except AttributeError:
+        return ""
+    return located if isinstance(located, str) else ""
+
+
+def _same_file(left: str, right: Path) -> bool:
+    """Whether the two paths name one existing file."""
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return False
+
+
 def check_package(path: Path) -> dict[str, list[Problem]]:
     """The class half of P1 and P2 to P8 for the plugin package in a directory.
 
     The package is imported in this process, with the directory's parent on the
     import path while it loads, and every class in its ``ASH_SCANNERS`` is checked.
+    A module of the directory's name that was already loaded from somewhere else is
+    not the package, so it gets a P1 problem naming both places. Two classes that
+    name one scanner both keep their problems, and the second gets a P1 problem
+    for the repeated name.
     """
     directory = Path(path).resolve()
     module = directory.name
@@ -264,14 +332,25 @@ def check_package(path: Path) -> dict[str, list[Problem]]:
     parent = str(directory.parent)
     sys.path.insert(0, parent)
     try:
-        resolve_ref(f"{module}:__name__")
-    except (Exception, SystemExit) as error:
-        return {
-            module: [_row("P1", "", f"importing {module} failed: {_describe(error)}")]
-        }
+        failure = _import_failure(module)
     finally:
         if parent in sys.path:
             sys.path.remove(parent)
+    if failure is not None:
+        return {module: [failure]}
+    loaded_from = _loaded_from(module)
+    if not _same_file(loaded_from, directory / "__init__.py"):
+        return {
+            module: [
+                _row(
+                    "P1",
+                    "",
+                    f"the module {module!r} was already loaded from "
+                    f"{loaded_from or 'no file'}, not from {directory}: the package "
+                    "in the directory was not checked",
+                )
+            ]
+        }
     try:
         exported = resolve_ref(f"{module}:ASH_SCANNERS")
     except AttributeError:
@@ -286,6 +365,7 @@ def check_package(path: Path) -> dict[str, list[Problem]]:
             ]
         }
     findings: dict[str, list[Problem]] = {}
+    named: dict[str, type] = {}
     for cls in exported:
         if not isinstance(cls, type):
             findings.setdefault(module, []).append(
@@ -293,7 +373,20 @@ def check_package(path: Path) -> dict[str, list[Problem]]:
             )
             continue
         name = _name_default(_declared_config(cls)) or cls.__name__
-        findings[name] = check_scanner(cls, None, require_manifest=False, name=name)
+        if named.get(name) is cls:
+            continue
+        rows = check_scanner(cls, None, require_manifest=False, name=name)
+        if name in named:
+            rows.append(
+                _row(
+                    "P1",
+                    "/config/name",
+                    f"{named[name].__name__} and {cls.__name__} both name their "
+                    f"scanner {name!r}: give each class a name of its own",
+                )
+            )
+        named.setdefault(name, cls)
+        findings[name] = _merged([*findings.get(name, []), *rows])
     if not findings:
         findings[module] = [_row("P1", "", f"{module} exports an empty ASH_SCANNERS")]
     return findings
@@ -320,10 +413,12 @@ class BaselineLine(NamedTuple):
 
 
 def read_baseline(path: Path) -> list[BaselineLine]:
-    """The lines of a baseline file. Raises ValueError for a line that is not four
+    """The lines of a baseline file. A byte order mark at the start of the file is
+    not part of the first line. Raises ValueError for a line that is not four
     tab-separated fields (the JSON pointer may be empty, for a root problem)."""
     lines: list[BaselineLine] = []
-    for number, raw in enumerate(Path(path).read_text(encoding="utf-8").split("\n"), 1):
+    text = Path(path).read_text(encoding="utf-8-sig")
+    for number, raw in enumerate(text.split("\n"), 1):
         if not raw.strip():
             continue
         fields = raw.split("\t")
