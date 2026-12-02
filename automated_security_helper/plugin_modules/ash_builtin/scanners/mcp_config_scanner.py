@@ -73,9 +73,9 @@ compared. A list entry with a slash allows only a command that carries a path.
 A list entry with no slash is a bare name and allows exactly that bare command, which a
 client finds on PATH. A Windows client looks a bare name up in its working directory
 before PATH, so the scanner also reads the scanned tree's root and the entry's ``cwd``
-(one folder deep, on every host, because the client's system is what counts) and does
-not let the entry allow a command when a ``.exe``, ``.com``, ``.cmd`` or ``.bat`` of
-that name is there. A finding says so without naming the command or the file.
+(on any host) and does not let the entry allow a command when a program of that name is
+there: the name plus one of ``.com .exe .bat .cmd .vbs .vbe .js .jse .wsf .wsh .msc``
+(the default PATHEXT). A finding says so without naming the command or the file.
 
 An entry that is only ``~``, ``..`` or a drive (``C:``) has no slash, so it is a bare
 name too, and it allows only a command spelled exactly like it. The scan says so in a
@@ -678,9 +678,22 @@ def _path_entry_names(prefix: str, command: str) -> bool:
 
 
 #: What a Windows client may start for the bare command name ``npx``: ``npx.exe`` and
-#: ``npx.com`` through CreateProcess or libuv, ``npx.cmd`` and ``npx.bat`` through
-#: PATHEXT or a shell.
-WINDOWS_PROGRAM_EXTENSIONS: Tuple[str, ...] = (".exe", ".com", ".cmd", ".bat")
+#: ``npx.com`` through CreateProcess or libuv, and ``npx`` with any other extension of
+#: the default PATHEXT (``.bat``, ``.cmd``, ``.vbs``, ``.vbe``, ``.js``, ``.jse``,
+#: ``.wsf``, ``.wsh``, ``.msc``) through PATHEXT or a shell.
+WINDOWS_PROGRAM_EXTENSIONS: Tuple[str, ...] = (
+    ".com",
+    ".exe",
+    ".bat",
+    ".cmd",
+    ".vbs",
+    ".vbe",
+    ".js",
+    ".jse",
+    ".wsf",
+    ".wsh",
+    ".msc",
+)
 
 #: A drive specifier at the start of a path: ``C:``, ``c:tools``, ``C:/tools``.
 _DRIVE_SPECIFIER = re.compile(r"[A-Za-z]:")
