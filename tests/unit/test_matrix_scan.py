@@ -1166,11 +1166,17 @@ def test_a_scanner_is_managed_exactly_when_its_plugin_declares_a_custom_install_
     for manifest in live_registers().manifests:
         with r.described_scanner(manifest) as instance:
             table = getattr(instance, "custom_install_commands", None) or {}
+            # A plugin may declare packages instead (secretlint's npm packages), and
+            # get_installation_commands renders them as install commands too.
+            packages = getattr(instance, "dependencies", None) or {}
         declares = any(
             commands for per_arch in table.values() for commands in per_arch.values()
         )
+        lists_packages = any(
+            listed for per_arch in packages.values() for listed in per_arch.values()
+        )
         cell = rows[manifest.name].cells["managed"]
-        assert cell == ("yes" if declares else "no"), manifest.name
+        assert cell == ("yes" if declares or lists_packages else "no"), manifest.name
 
 
 # --- package managers, programs and prerequisites -------------------------------
