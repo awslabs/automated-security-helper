@@ -191,13 +191,13 @@ them out.
 ## JUnit {#junit}
 
 `ash.junit.xml` has one test suite per scanner and one test case per finding. Suppressed
-findings and findings below the severity threshold are written as skipped test cases,
-and actionable findings as `<error>` elements, with three exceptions where a CI test
-view and the scan disagree. A result of kind `pass` or `informational` at level `note`,
-or at level `none` or `null` with an `issue_severity` above INFO, is a passing test case
-where another finding would be an `<error>`, though the scan fails on it at or above the
-threshold. A `notApplicable` result is a skipped test case whatever its level, while
-the scan counts one whose level or `issue_severity` reports a problem. To report
+findings and findings below the severity threshold are written as skipped test cases.
+By default the report follows the exit code: a result is an `<error>` exactly when the
+scan fails on it. Its kind and level decide only the `type` of the error. A result of
+kind `pass`, `informational` or `notApplicable` states no finding when its level is
+`none` or not stated and no `issue_severity` it declares is above INFO. The scan does
+not fail on it, so it is a passing test case, or a skipped one when it is below the
+severity threshold, and a `notApplicable` one is skipped as not evaluated. To report
 findings below the threshold as errors too, set
 `reporters.junitxml.options.respect_severity_threshold: false`.
 
