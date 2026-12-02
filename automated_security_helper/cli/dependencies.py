@@ -1036,31 +1036,46 @@ def run_command(args: List[str], shell: bool = False):
         return 1
 
 
-#: Seconds to wait before the second and third attempt of an ``apt-get install``.
-#: apt and DNS fail transiently on a fresh runner; the other package managers
-#: are left to fail on their first error as before.
-_APT_RETRY_DELAYS_SECONDS = (2, 5)
+#: Seconds to wait before the second and third attempt of an ``apt-get install`` or
+#: an ``apk add``. Both fetch from a package mirror, and that fails transiently on a
+#: fresh runner (DNS, mirror errors); the other package managers are left to fail on
+#: their first error as before.
+_INSTALL_RETRY_DELAYS_SECONDS = (2, 5)
+
+
+def _retried_install_name(cmd: List[str], shell: bool) -> Optional[str]:
+    """How the retry line names ``cmd``, or None when ``cmd`` is not retried.
+
+    An ``apt-get install ...`` and an ``apk ... add ...`` are retried. The apk verb is
+    looked for among the four arguments after ``apk``, where the global options ASH
+    puts before it end. A command declared for the shell is never retried.
+    """
+    if shell:
+        return None
+    if len(cmd) > 1 and cmd[0] == "apt-get" and cmd[1] == "install":
+        return "apt-get install"
+    if cmd and cmd[0] == "apk" and "add" in cmd[1:5]:
+        return "apk add"
+    return None
 
 
 def _run_install_command(cmd: List[str], shell: bool = False) -> int:
-    """Run one install command, retrying an ``apt-get install`` that exits non-zero.
+    """Run one install command, retrying an ``apt-get install`` or ``apk add``.
 
-    Up to three attempts with short, increasing pauses. Only a non-zero exit is
-    retried, and the last attempt's exit code is returned unchanged, so a
+    Only one that exits non-zero is retried: up to three attempts with short,
+    increasing pauses, and the last attempt's exit code is returned unchanged, so a
     persistent failure is reported exactly as a single failed attempt was.
     """
-    is_apt_install = (
-        not shell and len(cmd) > 1 and cmd[0] == "apt-get" and cmd[1] == "install"
-    )
-    if not is_apt_install:
+    retried = _retried_install_name(cmd, shell)
+    if retried is None:
         return run_command(cmd, shell=shell) if shell else run_command(cmd)  # nosec B604
     code = run_command(cmd)
-    for attempt, delay in enumerate(_APT_RETRY_DELAYS_SECONDS, start=2):
+    for attempt, delay in enumerate(_INSTALL_RETRY_DELAYS_SECONDS, start=2):
         if code == 0:
             break
         print(
-            f"apt-get install failed with exit code {code}; retrying in "
-            f"{delay}s (attempt {attempt} of {len(_APT_RETRY_DELAYS_SECONDS) + 1})"
+            f"{retried} failed with exit code {code}; retrying in "
+            f"{delay}s (attempt {attempt} of {len(_INSTALL_RETRY_DELAYS_SECONDS) + 1})"
         )
         time.sleep(delay)
         code = run_command(cmd)

@@ -680,6 +680,27 @@ ALLOWLIST: tuple[Entry, ...] = (
             "assembly rather than the whole of cdk.out."
         ),
     ),
+    Entry(
+        file=".github/workflows/ash-platform-wheels.yml",
+        kind=KIND_UPLOAD,
+        action=_UPLOAD,
+        publishes=(
+            "name=platform-wheels-measured "
+            "path=${{ runner.temp }}/platform_wheels.measured.json"
+        ),
+        reason=(
+            "What the platform-wheels comparison measured, in the record's own "
+            "format (scripts/platform_wheels.json): one JSON file with the outcome "
+            "of each resolution cell, that is, whether ASH's requirements resolve "
+            "from wheels on a platform and a Python version, with the third-party "
+            "distributions that have no usable wheel. Public PyPI package names "
+            "and versions, the index URL and the cutoff time; nothing this project "
+            "built. A maintainer reads it after a red run and, when the change is "
+            "wanted, commits it in place of the record without a second round of "
+            "resolutions. Uploaded after every run that was not cancelled, and "
+            "kept 14 days."
+        ),
+    ),
     # -- Standalone caches ----------------------------------------------------
     # The grype database: restored everywhere, saved only from a push to the default
     # branch, keyed on the time bucket content_databases.py derives from the bound grype

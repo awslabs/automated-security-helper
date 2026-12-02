@@ -100,6 +100,7 @@ if TYPE_CHECKING:
     # Typing only: the runtime import stays local to the tools that need it.
     from automated_security_helper.config.mcp_sandbox import ConfigInputCheck
     from automated_security_helper.core.asset import Asset
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
     from automated_security_helper.config.ash_config import (
         AshConfig,
         MCPResourceManagementConfig,
@@ -4444,6 +4445,30 @@ _SEVERITY_RATIONALE: Dict[str, str] = {
 }
 
 
+def _read_results_file(path: Path) -> "AshAggregatedResults":
+    """The results model of a results file that another run wrote.
+
+    Read as ``ash report`` reads one: a support notice this version of ASH cannot
+    read is dropped and counted in one warning (``warning_of_dropped_keys``), not a
+    reason to refuse the whole file, which another ASH version can have written.
+    ASH writes its results files as UTF-8; the locale default is cp1252 on Windows,
+    which cannot decode every byte they hold.
+
+    Raises what reading and validating the file raise (``OSError``,
+    ``UnicodeDecodeError``, pydantic's ``ValidationError``), for each tool that calls
+    it to answer as its own failure.
+    """
+    from automated_security_helper.models.asharp_model import (
+        AshAggregatedResults,
+        warning_of_dropped_keys,
+    )
+
+    with warning_of_dropped_keys(path) as context:
+        return AshAggregatedResults.model_validate_json(
+            path.read_text(encoding="utf-8"), context=context
+        )
+
+
 def _load_flat_vulns_for_explain(
     results_path: Optional[str], *, results_dir: Optional[Path] = None
 ) -> list:
@@ -4457,8 +4482,6 @@ def _load_flat_vulns_for_explain(
     directory is derived here: ``results_path`` itself when it is a directory,
     else its parent, and the working directory's ``.ash/ash_output`` for None.
     """
-    from automated_security_helper.models.asharp_model import AshAggregatedResults
-
     if results_dir is not None:
         output_dir = results_dir
     elif results_path is None:
@@ -4470,9 +4493,7 @@ def _load_flat_vulns_for_explain(
     agg_file = output_dir / "ash_aggregated_results.json"
     if not agg_file.exists():
         raise FileNotFoundError(f"Results file not found: {agg_file}")
-    # ASH writes its results files as UTF-8; the locale default is cp1252 on
-    # Windows, which cannot decode every byte they hold.
-    model = AshAggregatedResults.from_json(agg_file.read_text(encoding="utf-8"))
+    model = _read_results_file(agg_file)
     return model.to_flat_vulnerabilities()
 
 
@@ -4768,8 +4789,6 @@ def mcp_diff_scan_results(
         On error, returns {"success": False, "error": <message>}. Results files
         that cannot be compared also carry "error_type": "results_not_comparable".
     """
-    from automated_security_helper.models.asharp_model import AshAggregatedResults
-
     before_file = Path(before_path)
     after_file = Path(after_path)
 
@@ -4794,14 +4813,8 @@ def mcp_diff_scan_results(
         }
 
     try:
-        # ASH writes its results files as UTF-8; the locale default is cp1252 on
-        # Windows, which cannot decode every byte they hold.
-        before_results = AshAggregatedResults.from_json(
-            before_file.read_text(encoding="utf-8")
-        )
-        after_results = AshAggregatedResults.from_json(
-            after_file.read_text(encoding="utf-8")
-        )
+        before_results = _read_results_file(before_file)
+        after_results = _read_results_file(after_file)
     except Exception as e:
         return {
             "success": False,
@@ -6566,7 +6579,6 @@ def mcp_suggest_suppression(
 
     from pydantic import ValidationError
 
-    from automated_security_helper.models.asharp_model import AshAggregatedResults
     from automated_security_helper.models.core import (
         AshSuppression,
         expiration_date_problem,
@@ -6613,11 +6625,7 @@ def mcp_suggest_suppression(
         }
 
     try:
-        # ASH writes its results files as UTF-8; the locale default is cp1252 on
-        # Windows, which cannot decode every byte they hold.
-        results = AshAggregatedResults.from_json(
-            results_file.read_text(encoding="utf-8")
-        )
+        results = _read_results_file(results_file)
     except Exception as e:
         return {
             "success": False,
