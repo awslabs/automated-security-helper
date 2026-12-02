@@ -719,7 +719,7 @@ def test_linux_translation_is_native_beside_an_x86_processor(tmp_path):
 
 
 def only_the_kernel_release(sources: Sources) -> Sources:
-    """The host with every read of ``/proc/cpuinfo`` left unplanted."""
+    """The host with every path left unplanted except the kernel release."""
     inner = sources.read_text
 
     def read_text(path: str, limit: int) -> str:
@@ -730,11 +730,25 @@ def only_the_kernel_release(sources: Sources) -> Sources:
     return dataclasses.replace(sources, read_text=read_text)
 
 
-@pytest.mark.parametrize("machine", ["aarch64", "arm64", "i686", "ppc64le"])
-def test_linux_translation_off_x86_64_is_native_and_reads_no_cpuinfo(tmp_path, machine):
+@pytest.mark.parametrize(
+    ("machine", "bits"),
+    [
+        pytest.param("aarch64", 64, id="aarch64"),
+        pytest.param("arm64", 64, id="arm64"),
+        # Only a 32-bit interpreter runs on an i686 machine, so the host is planted
+        # with the pointer size such an interpreter has.
+        pytest.param("i686", 32, id="i686"),
+        pytest.param("ppc64le", 64, id="ppc64le"),
+    ],
+)
+def test_linux_translation_off_x86_64_is_native_and_reads_no_cpuinfo(
+    tmp_path, machine, bits
+):
     # The processor file is unplanted: a read of it raises UnplantedRead.
     sources = dataclasses.replace(
-        only_the_kernel_release(linux_host(tmp_path)), machine=lambda: machine
+        only_the_kernel_release(linux_host(tmp_path)),
+        machine=lambda: machine,
+        pointer_bits=lambda: bits,
     )
     assert read(sources).translation == "native"
 
