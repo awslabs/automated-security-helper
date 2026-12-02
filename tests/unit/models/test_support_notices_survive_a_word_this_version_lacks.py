@@ -1,21 +1,19 @@
-"""A results file loads when a support notice in it holds a word this version lacks.
+"""A results file loads whole when this version reads every support notice in it.
 
 Why this exists
 ---------------
 A support notice is written in closed words: a level, a behavior, a moment, an upgrade
-path kind and group, and fact names the support register declares. Those words are
-checked when ASH builds a notice, and they were checked again when a results file was
-read, so one word another ASH version wrote and this one lacks failed the load of the
-whole results. ``ash merge`` then refused the shards of a fan-out whose runners are
-mid-upgrade, and ``ash report`` and ``ash diff`` broke on a baseline that an older or
-a newer ASH had stored.
+path kind and group, and fact names the support register declares. A results file
+another ASH version wrote can hold a word this version lacks. A read that passes the
+context of ``warning_of_dropped_keys``, as ``load_model`` does, drops what this version
+cannot read and counts it: a fact whose name the register does not declare goes alone,
+and a notice with anything else this version cannot accept goes whole. Validated with
+no such context, or built in code, a notice this version cannot accept is refused.
+Both are pinned in test_a_results_file_drops_the_support_notices_it_cannot_read.py.
 
-Reading is tolerant now. A notice, a fact or an upgrade path this version cannot read
-is left out and counted, one warning per file says how many and names none of them,
-and the rest of the file loads. Writing stays strict: building a notice with a word it
-lacks still fails. The tests read through the paths a results file really takes:
-``load_model`` (``ash report``, ``--use-existing``), a plain validation that asked for
-no count, and the shard loader of ``ash merge``.
+The two tests here hold the cases the dropping does not touch: a file whose notices
+this version reads loads whole through ``load_model``, and building a notice with a
+word it lacks fails.
 """
 
 import json
