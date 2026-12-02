@@ -766,6 +766,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -821,6 +823,34 @@ SOFTWARE.
     
   
     Install ASH
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supported-configurations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Supported configurations
   
 
     
@@ -1474,10 +1504,10 @@ SOFTWARE.
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_18" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_19" >
         
           
-          <label class="md-nav__link" for="__nav_4_18" id="__nav_4_18_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_4_19" id="__nav_4_19_label" tabindex="0">
             
   
   
@@ -1495,8 +1525,8 @@ SOFTWARE.
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_18_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4_18">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_19_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_19">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2134,6 +2164,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -2310,6 +2342,34 @@ SOFTWARE.
     
   
     Scanner facets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/support-matrix/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support matrix
   
 
     
@@ -4151,16 +4211,25 @@ mode but <code>off</code> stops the scan with exit code 5 before anything is bui
 <code>--sandbox</code> the same way, and <code>Invoke-ASH</code> sets <code>$LASTEXITCODE</code> to 5 and throws.</p>
 <p>A <code>sandbox.mode</code> from a config file or <code>--config-overrides</code> is not refused, so one config
 file serves local and container scans. The scan inside the container gets
-<code>sandbox.mode=off</code> as its last override, and <code>ash scan --mode container</code> logs a warning
-that names the mode, such as <code>The scanner sandbox (bwrap, from sandbox.mode in a config
-file, --config-overrides or the operator's config) is not applied in container mode</code>.
+<code>sandbox.mode=off</code> as its last override. When a sandbox was asked for,
+<code>ash scan --mode container</code> prints one notice on stderr before the container starts.
+<code>--quiet</code> and <code>--log-level</code> do not hide it. Its first line is <code>ASH: degraded
+configuration: The per-scanner sandbox is not applied in container mode, so the
+container is the only boundary around the scanners.</code> A <code>Found:</code> line names the modes
+asked for, such as <code>Found: the scanner sandbox was asked for (bwrap, from sandbox.mode
+in a config file, --config-overrides or the operator's config)</code>. The notice ends with
+the upgrade paths and <code>The scan continues.</code> The scan inside the container does not
+print the notice again. ASH also logs the notice to <code>ash.log</code> as one line and records it
+in the scan's results (<code>metadata.support_notices</code>), which the reports list.
 The mode can come from <code>--config-overrides</code>, the config file, a workspace project's
 config, or a trusted config whose mode applies under a repository's own: an operator
 <code>--config</code> under a workspace project's config, or <code>ASH_CONFIG</code> under an in-tree
-<code>--config</code>. When the host cannot resolve the config, ASH still warns about a mode that
-<code>--config-overrides</code> or the operator's config asks for. With no sandbox asked for, or
-with <code>--no-run</code>, it logs no warning. <code>./ash</code> and <code>Invoke-ASH</code> also give the scan inside
-<code>sandbox.mode=off</code> as its last override, and log no warning about it.</p>
+<code>--config</code>. When the host cannot resolve the config, ASH still prints the notice for a
+mode that <code>--config-overrides</code> or the operator's config asks for. ASH prints no notice
+when no sandbox was asked for, with <code>--no-run</code>, with <code>--use-existing</code>, when <code>--phases</code>
+leaves out <code>scan</code>, or when the run is refused before it starts, for example because the
+config cannot be used. <code>./ash</code> and <code>Invoke-ASH</code> also give the scan inside
+<code>sandbox.mode=off</code> as its last override, and print no notice about it.</p>
 <h2 id="own-image">Build and host your own image<a class="headerlink" href="#own-image" title="Permanent link">&para;</a></h2>
 <p>Build the image once, push it to a registry your organization controls, and run that
 image in CI instead of building per run. With <code>ASH_IMAGE_NAME</code> set, <code>ash container build</code> tags

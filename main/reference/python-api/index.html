@@ -764,6 +764,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -819,6 +821,34 @@ SOFTWARE.
     
   
     Install ASH
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/supported-configurations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Supported configurations
   
 
     
@@ -1303,10 +1333,10 @@ SOFTWARE.
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_18" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_19" >
         
           
-          <label class="md-nav__link" for="__nav_4_18" id="__nav_4_18_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_4_19" id="__nav_4_19_label" tabindex="0">
             
   
   
@@ -1324,8 +1354,8 @@ SOFTWARE.
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_18_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4_18">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_19_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_19">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1965,6 +1995,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -2141,6 +2173,34 @@ SOFTWARE.
     
   
     Scanner facets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../support-matrix/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support matrix
   
 
     
@@ -3996,6 +4056,11 @@ SOFTWARE.
 <td><code>oci_runner</code></td>
 <td><code>None</code></td>
 <td>Container mode only.</td>
+</tr>
+<tr>
+<td><code>build_engine</code></td>
+<td><code>BuildEngine.RUNNER</code></td>
+<td>Container mode only: the program that builds the image, a <code>BuildEngine</code> from <code>automated_security_helper.core.enums</code>. The default, <code>BuildEngine.RUNNER</code>, builds with the container runtime that runs the scan. <code>BuildEngine.BUILDAH</code> builds with <code>buildah build --layers --pull=missing</code> and runs nothing: podman runs the scan from the same container storage, and ASH asks <code>podman image exists</code> before the run. A run engine other than podman, named or found, exits 3 before anything is built; buildah missing from <code>PATH</code> and an image podman cannot see both exit 1. A value that names no <code>BuildEngine</code> exits 3.</td>
 </tr>
 <tr>
 <td><code>build_target</code></td>

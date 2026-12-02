@@ -766,6 +766,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -821,6 +823,34 @@ SOFTWARE.
     
   
     Install ASH
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../supported-configurations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Supported configurations
   
 
     
@@ -1307,10 +1337,10 @@ SOFTWARE.
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_18" checked>
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_19" checked>
         
           
-          <label class="md-nav__link" for="__nav_4_18" id="__nav_4_18_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_4_19" id="__nav_4_19_label" tabindex="0">
             
   
   
@@ -1328,8 +1358,8 @@ SOFTWARE.
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_18_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_4_18">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_19_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4_19">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2152,6 +2182,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -2328,6 +2360,34 @@ SOFTWARE.
     
   
     Scanner facets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/support-matrix/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support matrix
   
 
     
@@ -4284,10 +4344,9 @@ run builds one; see <a href="../../run-in-a-container/">Run ASH in a container</
 </span></code></pre></div>
 <p>The <code>install-*</code> inputs only matter in local mode, where they download scanner tools onto
 the runner. In container mode the scanners run inside the image, so the example sets none
-of them. The inputs a workflow accepts depend on its version: the workflow at <code>v3.8.0</code>
-defines only <code>install-grype</code>, <code>install-syft</code>, and <code>install-opengrep</code>, all defaulting to
-<code>false</code>, and a caller that passes an input the referenced workflow does not define fails
-before any job starts. Check the workflow file at the tag you pin before adding one.</p>
+of them. The inputs a workflow accepts depend on its version, and a caller that passes an
+input the referenced workflow does not define fails before any job starts. Before adding
+one, read the <code>inputs:</code> block of the workflow file at the tag you pin.</p>
 <p><code>changed-files-only</code> does not work with container mode. The workflow checks the mode before
 it runs ASH, whether it comes from <code>ash-mode</code> or from <code>--mode container</code> in <code>ash-args</code>, and
 stops the job with its own error (a non-zero exit) instead of starting the scan. The check

@@ -16,7 +16,7 @@
         <link rel="prev" href="../../getting-started/platform-teams/">
       
       
-        <link rel="next" href="../../docs/advanced-usage/">
+        <link rel="next" href="../supported-configurations/">
       
       
         
@@ -766,6 +766,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -1086,6 +1088,34 @@ SOFTWARE.
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../supported-configurations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Supported configurations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -1562,10 +1592,10 @@ SOFTWARE.
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_18" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_19" >
         
           
-          <label class="md-nav__link" for="__nav_4_18" id="__nav_4_18_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_4_19" id="__nav_4_19_label" tabindex="0">
             
   
   
@@ -1583,8 +1613,8 @@ SOFTWARE.
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_18_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4_18">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_19_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_19">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2222,6 +2252,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -2398,6 +2430,34 @@ SOFTWARE.
     
   
     Scanner facets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/support-matrix/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support matrix
   
 
     
@@ -4262,7 +4322,7 @@ its plugin declares, which is what the command did before the option existed.</p
 <td>The toolchain the repository flake pins, by realizing the dev shell that <code>--mode nix</code> runs. One realization serves every tool in the run, and it takes no interpreter request or exact version pin. The realized tools live in the Nix store and are not placed on <code>PATH</code> or in the bin directory, so the post-install verdict can read a nix-only tool as missing; a <code>--mode nix</code> scan finds them</td>
 </tr>
 <tr>
-<td><code>apt</code>, <code>dnf</code>, <code>yum</code>, <code>zypper</code>, <code>brew</code>, <code>npm</code>, <code>pnpm</code>, <code>conda</code>, <code>choco</code>, <code>gem</code></td>
+<td><code>apt</code>, <code>dnf</code>, <code>yum</code>, <code>zypper</code>, <code>apk</code>, <code>brew</code>, <code>npm</code>, <code>pnpm</code>, <code>conda</code>, <code>choco</code>, <code>gem</code></td>
 <td>One generic system-package shape: the install command of that manager for the package that provides the tool</td>
 </tr>
 <tr>
@@ -4278,8 +4338,8 @@ its plugin declares, which is what the command did before the option existed.</p
 <p>A package manager installs a tool from the name the install-package facet declares for
 it. A tool with no declared name for that manager is refused naming the missing row, and
 a package manager installs the version it carries, not the range the plugin declares;
-the command's output says so. <code>apt</code>, <code>dnf</code>, <code>yum</code> and <code>zypper</code> are declared as root-only,
-and ASH does not add <code>sudo</code>: run as root, or list another provider.</p>
+the command's output says so. <code>apt</code>, <code>dnf</code>, <code>yum</code>, <code>zypper</code> and <code>apk</code> are declared as
+root-only, and ASH does not add <code>sudo</code>: run as root, or list another provider.</p>
 <h3 id="system-tools">System tools<a class="headerlink" href="#system-tools" title="Permanent link">&para;</a></h3>
 <p><code>--inherit-system-tools</code> is the default, and it is the behavior the command has always
 had: a tool already on <code>PATH</code> or in a system directory counts as present, and an
@@ -4546,8 +4606,8 @@ with <code>brew untap awslabs/automated-security-helper</code>.</p>
     </a>
     
     
-    <a class="ash-pagination__next" href="../../docs/advanced-usage/" rel="next">
-      <span><span class="ash-pagination__direction">NEXT</span>Manage scanner tools</span><span class="ash-icon " aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M220.24,132.24l-72,72a6,6,0,0,1-8.48-8.48L201.51,134H40a6,6,0,0,1,0-12H201.51L139.76,60.24a6,6,0,0,1,8.48-8.48l72,72A6,6,0,0,1,220.24,132.24Z"/></svg></span>
+    <a class="ash-pagination__next" href="../supported-configurations/" rel="next">
+      <span><span class="ash-pagination__direction">NEXT</span>Supported configurations</span><span class="ash-icon " aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M220.24,132.24l-72,72a6,6,0,0,1-8.48-8.48L201.51,134H40a6,6,0,0,1,0-12H201.51L139.76,60.24a6,6,0,0,1,8.48-8.48l72,72A6,6,0,0,1,220.24,132.24Z"/></svg></span>
     </a>
     
   </div>

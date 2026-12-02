@@ -764,6 +764,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -819,6 +821,34 @@ SOFTWARE.
     
   
     Install ASH
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../how-to/supported-configurations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Supported configurations
   
 
     
@@ -1303,10 +1333,10 @@ SOFTWARE.
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_18" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_19" >
         
           
-          <label class="md-nav__link" for="__nav_4_18" id="__nav_4_18_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_4_19" id="__nav_4_19_label" tabindex="0">
             
   
   
@@ -1324,8 +1354,8 @@ SOFTWARE.
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_18_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4_18">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_19_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_19">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1963,6 +1993,8 @@ SOFTWARE.
       
         
       
+        
+      
     
     
     
@@ -2139,6 +2171,34 @@ SOFTWARE.
     
   
     Scanner facets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../../reference/support-matrix/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support matrix
   
 
     
@@ -3916,7 +3976,7 @@ SOFTWARE.
 <td><code>allowed_command_prefixes</code></td>
 <td><code>[]</code></td>
 <td>MEDIUM</td>
-<td>With a list: a declared command that no listed entry allows. An entry that is a path allows the commands that start with it. An entry that is a bare name such as <code>npx</code> allows exactly that bare command, which the client finds on PATH, and no command that has a path, <code>./npx</code> included. An empty list turns the check off.</td>
+<td>With a list: a declared command that no listed entry allows. An entry that is a path allows the commands that start with it. An entry that is a bare name such as <code>npx</code> allows exactly that bare command, which the client finds on PATH, and no command that has a path, <code>./npx</code> included. A Windows client looks a bare name up in its working directory before PATH, so a bare-name entry does not allow its command when the scanned tree ships a program of that name (<code>.exe</code>, <code>.com</code>, <code>.cmd</code> or <code>.bat</code>) at its root or in the entry's <code>cwd</code>, whatever system runs the scan. An empty list turns the check off.</td>
 </tr>
 <tr>
 <td><code>flag_env_secrets</code></td>
@@ -3928,6 +3988,8 @@ SOFTWARE.
 </table>
 <p>The three <code>forbid_*</code> checks are on by default because each is a hazard the MCP specification and the clients' own documentation name, and each fires on an exact whole-word or exact-flag match, so a clean repository stays quiet. The prefix policies depend on the site, so they stay off until configured. An unknown option name is refused, and an error message never repeats a configured value.</p>
 <p>Prefix matching is on path and URL boundaries. <code>/opt/mcp</code> allows <code>/opt/mcp/server</code> and not <code>/opt/mcp-evil/server</code>. <code>https://api.example.com</code> allows <code>https://api.example.com/v1</code> and not <code>https://api.example.com.evil.test</code>. A command path is normalized before it is compared, so <code>/opt/mcp/../../bin/sh</code> is read as <code>/bin/sh</code>.</p>
+<p>A bare name on the list is matched as written, and it names the program a client finds on PATH. A Windows client looks a bare name up in its working directory before it reads PATH, so a tree that ships <code>npx.exe</code>, <code>npx.com</code>, <code>npx.cmd</code> or <code>npx.bat</code> where the client runs would start that file and not the one on PATH. The scan reads the folder it scans and the entry's <code>cwd</code>, one level deep and on every host, because the client's system is what counts, and it reports the command under <code>MCP-COMMAND-PREFIX</code> when a program of that name is there. The finding names neither the command nor the file. A <code>cwd</code> is followed only as a plain relative path inside the tree. An absolute path, a drive, <code>~</code>, a reference such as <code>${workspaceFolder}</code>, a path that leaves the tree and a link that leads out of it are not read, and a program in any other folder is not seen. The two folders are read as they are on disk, so a program that an ignore file keeps out of the scan still counts.</p>
+<p>An entry that is only <code>~</code>, <code>..</code> or a drive such as <code>C:</code> has no slash, so it is a bare name too, and it allows only a command spelled exactly like it. The scan says so in a note that names the entry and the spelling that allows the folder: <code>~/</code>, <code>../</code> or <code>C:/</code>.</p>
 <p>A finding's rule id is one of <code>MCP-PRIVILEGE-ESCALATION</code>, <code>MCP-AUTO-APPROVAL</code>, <code>MCP-UNPINNED-RUNNER</code>, <code>MCP-REMOTE-NOT-LOCAL</code>, <code>MCP-REMOTE-URL-PREFIX</code>, <code>MCP-REMOTE-URL-INSECURE</code>, <code>MCP-COMMAND-PREFIX</code> or <code>MCP-ENV-SECRET</code>. Its file, line and column are the position of the field in the original config file.</p>
 <h3 id="example-a-team-policy">Example: a team policy<a class="headerlink" href="#example-a-team-policy" title="Permanent link">&para;</a></h3>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">scanners</span><span class="p">:</span>
