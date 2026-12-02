@@ -26,7 +26,7 @@ Each step's own shell is run (``tests/utils/github_actions.py``) against a real 
 repository: an ``origin`` holding a base commit, and a checkout whose working tree
 holds a different config, as a pull request's merge commit would. The repository, the
 pull request context and the runner of the config-ref steps are in
-``tests/utils/config_ref_step.py``, which other test files use too.
+``tests/utils/config_ref_steps.py``, which other test files use too.
 
 1. For a same-repository pull request, a fork pull request and a pull request into
    a branch other than the default, the required check asks for its config from the
