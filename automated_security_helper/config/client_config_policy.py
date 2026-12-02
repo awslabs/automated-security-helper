@@ -1354,6 +1354,7 @@ def apply_client_config_rules(
     client_overrides: bool = False,
     names: Optional[Mapping[Path, Sequence[Path]]] = None,
     filled: Optional[Mapping[Path, Sequence[Any]]] = None,
+    twin_keys: Optional[Mapping[Path, bool]] = None,
 ) -> AshConfig:
     """``config``, checked for denied fields its client-delivered files set.
 
@@ -1376,6 +1377,10 @@ def apply_client_config_rules(
     ``filled`` gives, for each file of ``documents`` the load filled from the
     operator's profile, the references it read
     (``ResolvedConfigDocument.filled_references``; see ``client_file_denials``).
+    ``twin_keys`` gives, for each file of ``documents`` the load decided it for,
+    whether the load read the file's twin keys (``ResolvedConfigDocument.twin_keys``):
+    the marks fold each file as written the way the load folded it, and by its own
+    keys a file it holds no decision for.
     """
     from automated_security_helper.config.client_scanner_exclusions import (
         strip_client_scanner_exclusions,
@@ -1430,7 +1435,9 @@ def apply_client_config_rules(
         )
     if found:
         config = _drop_denied_fields(config, found, rules.base)
-    config = _mark_client_supplied(config, documents, rules.base, is_delivered)
+    config = _mark_client_supplied(
+        config, documents, rules.base, is_delivered, twin_keys
+    )
     return strip_client_scanner_exclusions(
         config,
         documents,
@@ -1483,6 +1490,7 @@ def _mark_client_supplied(
     documents: Mapping[Path, Any],
     base: AshConfig,
     is_delivered: Optional[Callable[[Path], bool]] = None,
+    twin_keys: Optional[Mapping[Path, bool]] = None,
 ) -> AshConfig:
     """Mark every effective suppression and ignore path the operator did not supply.
 
@@ -1498,6 +1506,11 @@ def _mark_client_supplied(
     that fails; the walk here starts without the bases the file extends, so a
     ``test`` that passed there can fail here. Ending the walk at it would drop
     the operator's entries after it, and they would be marked as the client's.
+
+    ``twin_keys`` is the load's decision for each file by resolved path
+    (``ResolvedConfigDocument.twin_keys``): each file is folded as the load folded
+    it, so its patch pointers and its keys name the same places. A file it holds no
+    decision for is folded by its own keys.
     """
     from automated_security_helper.config import spellings
     from automated_security_helper.config.mcp_sandbox import config_is_client_supplied
@@ -1516,12 +1529,21 @@ def _mark_client_supplied(
         "exclusions": AshExclusion,
     }
     operators: Dict[str, List[Dict[str, Any]]] = {field: [] for field in models}
+
+    def decided(path: Path) -> Optional[bool]:
+        """Whether the load read the twin keys of the file at ``path``, when it
+        decided; None leaves the fold to the file's own keys."""
+        return None if twin_keys is None else twin_keys.get(path)
+
     # Each file is recorded as it was written, so its own patch is applied to a
     # copy with its old key spellings read as the canonical ones, as the loader
     # applied it: a pointer that names an entry's expiry in the other spelling
-    # than the entry writes it reaches it there too.
+    # than the entry writes it reaches it there too, and the file's twin keys and
+    # its pointers are read together, as the load read them.
     sources: List[Any] = [
-        _with_own_patch(spellings.fold_written_spellings(document), base)
+        _with_own_patch(
+            spellings.fold_written_spellings(document, twin_keys=decided(path)), base
+        )
         for path, document in documents.items()
         if not delivered(path)
     ]

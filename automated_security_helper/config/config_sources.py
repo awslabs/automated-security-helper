@@ -3057,6 +3057,18 @@ class ResolvedConfigDocument:
     #: the canonical key, since that is what it validated; a message that names a
     #: place in the file says the written one (``config_validator.written_location``).
     written_keys: Dict[Tuple[Any, ...], Dict[str, str]] = field(default_factory=dict)
+    #: For each file of ``chain``, by resolved path, whether the loader read its
+    #: ``-``/``_`` twin keys (``spellings.fold_spellings``'s ``twin_keys``): it
+    #: merged the file over another document, as it does a file that holds
+    #: ``extends``, a base that is not the first of its parent's ``extends`` list,
+    #: a base of a file that is itself merged over another document (the document
+    #: that file returns carries the base's keys into the merge), and an operator's
+    #: overlay (``resolve_config_document``'s ``layered``). A file reached at places
+    #: that decide differently reads them when any place does.
+    #: Every view of a file as it was written reads its twin keys as this says
+    #: (``_file_references``, ``config_validator.environment_record_read``, and the
+    #: readers that take ``twin_keys``), so each pairs with ``data`` key for key.
+    twin_keys: Dict[Path, bool] = field(default_factory=dict)
 
     def shown_path(self, path: Path) -> str:
         """How a message names ``path``, a file of ``chain``: as
@@ -3134,6 +3146,11 @@ class _ChainState:
     #: ``ResolvedConfigDocument.spelling_warnings``, in the order the files were
     #: folded, a line once however many times its file is reached.
     spelling_warnings: List[str] = field(default_factory=list)
+    #: Whether the fold of each file read its twin keys (``spellings.fold_spellings``'s
+    #: ``twin_keys``), by resolved path: ``_resolve`` decides it where the layering is
+    #: known. A file the walk reaches at places that decide differently is recorded
+    #: as reading them when any place does. ``ResolvedConfigDocument.twin_keys``.
+    twin_keys: Dict[Path, bool] = field(default_factory=dict)
     #: The keys the files of the chain wrote under an old spelling, as the merge
     #: has left them (``_resolve``): a record a later file wrote over is dropped
     #: (``_survives``) and the rest follow a ``patch`` to where it puts their
@@ -4162,6 +4179,7 @@ def _file_references(
     reader: Callable[[Path], Any],
     text: Optional[str] = None,
     parsed_as: Optional[Path] = None,
+    twin_keys: Optional[bool] = None,
 ) -> List[EnvironmentReference]:
     """What the file at ``path``, which ``reader`` read as ``data``, read from the
     environment, each at the place the file wrote it (environment_record).
@@ -4183,6 +4201,9 @@ def _file_references(
     there would leave the file's environment reads resolved into the data
     with no reference recorded anywhere, so it is a TypeError instead.
     Nothing for the literal reader, which reads nothing from the environment.
+
+    ``twin_keys`` is the decision the fold of ``data`` was given (``_resolve``):
+    the as-written view is folded with it, so the two pair key for key.
     """
     if reader is read_config_file_literally:
         return []
@@ -4206,7 +4227,7 @@ def _file_references(
         # spelling of a renamed key (spellings: the renames alone, with no gate
         # and no line, since ``_resolve`` has said both already).
         written = fold_known_plugin_sections(written)
-        written = spellings.fold_written_spellings(written)
+        written = spellings.fold_written_spellings(written, twin_keys=twin_keys)
     except (ASHConfigSourceError, yaml.YAMLError, OSError, ValueError):
         return []
     return [
@@ -4976,6 +4997,7 @@ def _resolve(
     above: Tuple[Path, ...] = (),
     expect: Optional[FileIdentity] = None,
     operator_context: bool = True,
+    layered: bool = False,
 ) -> Tuple[Any, Any, Optional[Dict[str, Set[str]]]]:
     """The document ``path`` resolves to, the same document as its files
     wrote it, without the chain's confine hook (what a patch operation of an
@@ -4984,6 +5006,17 @@ def _resolve(
     file's patch pointers resolve against, _normalize_pointer; None when the
     chain tracks none). ``named`` is the name that reached it, for a base
     (``_base_named``); the root config's is ``path`` itself.
+
+    ``layered`` says the loader merges this file over another document though the
+    file may hold no ``extends``: a base that is not the first of its parent's
+    list (it is merged over the bases before it), a base of a file that is itself
+    layered (the document that file returns carries the base's keys into the
+    merge), or the operator's overlay (it is layered over the project's document).
+    The file's twin keys are read then, as they are in a file that holds
+    ``extends``: the merge reads a twin key as the field it names onto a key a
+    lower document holds. The decision is made once here and recorded in
+    ``state.twin_keys``; the fold of the file and each view of it as written read
+    it.
 
     Ownership follows the rule the operator view reads the chain by
     (resolve_config's _with_operator_chain_reporters): a file is the
@@ -5226,9 +5259,22 @@ def _resolve(
     # spellings with different values, is refused naming the file, the place in
     # it and the keys, and no value. A TOML file is edited by hand, from the edit
     # the rewrite command prints, so its refusal ends with that sentence.
+    # The merge reads a twin key (``global-settings``) as the field it names only
+    # onto a key a lower document holds, so the file's twin keys, and the twin
+    # segments of its patch pointers, are read where the loader merges the file over
+    # another document: the file holds ``extends``, or the caller says it is layered
+    # (a base that is not the first of its parent's list, a base of a layered file,
+    # the operator's overlay). Decided here, where that is known, and recorded for
+    # every view of the file as it was written, which reads the file's twin keys
+    # exactly when this fold does.
+    twin_keys = layered or spellings.reads_twin_keys(data)
+    state.twin_keys[real] = state.twin_keys.get(real, False) or twin_keys
     try:
         folded = spellings.fold_spellings(
-            data, state.shown(real), by_hand=is_toml_file(parsed_as)
+            data,
+            state.shown(real),
+            by_hand=is_toml_file(parsed_as),
+            twin_keys=twin_keys,
         )
     except spellings.SpellingRefused as exc:
         raise ASHConfigSourceError(str(exc)) from None
@@ -5245,7 +5291,12 @@ def _resolve(
     # one position that resolved to the same text is recorded: the extending
     # file's, whose value the merge keeps.
     read = _file_references(
-        real, data, state.reader, state.texts.get(real), parsed_as=parsed_as
+        real,
+        data,
+        state.reader,
+        state.texts.get(real),
+        parsed_as=parsed_as,
+        twin_keys=twin_keys,
     )
     state.read.extend(read)
     own_references, from_ops = _split_references(read, data)
@@ -5320,7 +5371,13 @@ def _resolve(
         merged: Any = {}
         # Followed only where a confine hook can leave something out.
         unconfined: Any = None if state.confine is None else {}
-        for base_ref in refs:
+        # The bases are merged in order, each over the ones before it: the first is
+        # merged over nothing, every later one over another document, so a later
+        # base's twin keys are read (the ``layered`` of its ``_resolve``). The
+        # document this file returns carries every base's keys, and it is merged
+        # over another one when this file is layered, so each base of a layered file
+        # is layered too, whatever its position.
+        for position, base_ref in enumerate(refs):
             # A base the environment chose, by this entry or by the path of the
             # file that names it, is named `<value>` in every message about it.
             entry_read = base_ref in read_bases
@@ -5350,6 +5407,7 @@ def _resolve(
                 (real, named, *above),
                 expect=checked,
                 operator_context=operator_file,
+                layered=layered or position > 0,
             )
             if not isinstance(base_document, dict):
                 # A base's own patch can replace its whole document (the root
@@ -5500,8 +5558,15 @@ def resolve_config_document(
     confine: Optional[Callable[[Path, Path, Any], Any]] = None,
     repository_file: Optional[Callable[[Path, Path], bool]] = None,
     expect: Optional[FileIdentity] = None,
+    layered: bool = False,
 ) -> ResolvedConfigDocument:
     """Read `config_path` and every base it extends into one merged document.
+
+    `layered` says the caller layers this document over another, as
+    resolve_config layers the operator's overlay over each project's document, so
+    the root file's twin keys, and those of the bases it carries, are read though
+    the root holds no ``extends`` (``ResolvedConfigDocument.twin_keys``). The
+    caller's own decision, since only it knows what the document is merged over.
 
     `expect` is ``identity_to_hold(config_path)`` as its caller took it when it
     checked the path: the root is then read only if it is still that file, and
@@ -5616,7 +5681,7 @@ def resolve_config_document(
     root_identity = expect if expect is not None else identity_to_hold(config_path)
     try:
         data, _unconfined, _owned = _resolve(
-            config_path, (), state, expect=root_identity
+            config_path, (), state, expect=root_identity, layered=layered
         )
     except ASHConfigSourceError as error:
         if reader is read_config_file_literally:
@@ -5647,7 +5712,12 @@ def resolve_config_document(
             opened.close()
     if blind_for is not None:
         blind = _environment_blind_error(
-            config_path, root, permit_base, blind_for, expect=root_identity
+            config_path,
+            root,
+            permit_base,
+            blind_for,
+            expect=root_identity,
+            layered=layered,
         )
         # The fresh error's traceback carries this frame, and a walker that
         # prints frame locals (a debugger, a verbose traceback renderer) would
@@ -5684,6 +5754,7 @@ def resolve_config_document(
         reference_places=places,
         spelling_warnings=tuple(state.spelling_warnings),
         written_keys=_written_keys(state.renamed, data),
+        twin_keys=dict(state.twin_keys),
     )
 
 
@@ -5693,6 +5764,7 @@ def _environment_blind_error(
     permit_base: Optional[PermitBase],
     error: ASHConfigSourceError,
     expect: Optional[FileIdentity] = None,
+    layered: bool = False,
 ) -> ASHConfigSourceError:
     """Why `config_path`'s chain does not resolve, without environment values.
 
@@ -5717,6 +5789,8 @@ def _environment_blind_error(
     returned here ``from None``, which drops what it was raised from, so the
     fact that a file changed rides on the error as a mark
     (``_FILE_CHANGED_MARK``), whichever of the two resolutions met the change.
+    ``layered`` is the first resolution's as well, so the literal one folds the
+    root as that one did.
     """
     changed = config_file_changed(error)
     if isinstance(error, ASHConfigUnsetVariableError):
@@ -5743,6 +5817,7 @@ def _environment_blind_error(
             permit_base=permit_base,
             reader=read_config_file_literally,
             expect=expect,
+            layered=layered,
         )
     except ASHConfigSourceError as literal_error:
         changed = changed or config_file_changed(literal_error)

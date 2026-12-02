@@ -1291,7 +1291,11 @@ def load_config_file_for_run(
     # Each rewrite at the place the load followed its reference to, through
     # every patch of the chain (document.reference_places).
     values, rewrites = environment_record_read(
-        document.chain, reads, texts, places=document.reference_places
+        document.chain,
+        reads,
+        texts,
+        places=document.reference_places,
+        twin_keys=document.twin_keys,
     )
     # The client's copy holds those references as text, so reading its file
     # pairs none of them: they are recorded as the operator's copy read them,
@@ -1308,7 +1312,9 @@ def load_config_file_for_run(
         *filled_rewrites,
         *placed_at_appends(config, rewrites),
     ]
-    config._written_key_mappings = _written_key_mappings(document.chain, texts)
+    config._written_key_mappings = _written_key_mappings(
+        document.chain, texts, document.twin_keys
+    )
     # Each value and key the chain read from the environment, at its place in
     # the merged configuration (config/environment_record.py): what a message
     # or a view of the config shows as `<value>` or `<from ${VAR}>`. Set before
@@ -1354,13 +1360,19 @@ def load_config_file_for_run(
 
 
 def _written_key_mappings(
-    chain: Sequence[Path], texts: Dict[Path, str]
+    chain: Sequence[Path],
+    texts: Dict[Path, str],
+    twin_keys: Optional[Mapping[Path, bool]] = None,
 ) -> Tuple[WrittenKeyMapping, ...]:
     """Each mapping where a file of ``chain`` writes a key as a reference, set
     or not (mappings_with_written_reference_keys), parsed from the text the load
     read, by each file's resolved path in ``texts``. YAML files only: JSON and
     TOML resolve no key. A file that cannot be read as written again counts as
-    one such mapping with no place, which the rules refuse."""
+    one such mapping with no place, which the rules refuse.
+
+    ``twin_keys`` is the load's decision for each file by resolved path
+    (``ResolvedConfigDocument.twin_keys``): each file is folded as the load folded
+    it. A file it holds no decision for is folded by its own keys."""
     found: List[WrittenKeyMapping] = []
     for path in dict.fromkeys(Path(file) for file in chain):
         if is_json_file(path) or is_toml_file(path):
@@ -1378,7 +1390,9 @@ def _written_key_mappings(
             # mapping under a respelled known-plugin section or an old key is
             # named at the place the configuration uses.
             written = fold_known_plugin_sections(written)
-            written = fold_written_spellings(written)
+            written = fold_written_spellings(
+                written, twin_keys=None if twin_keys is None else twin_keys.get(key)
+            )
         except (ASHConfigSourceError, yaml.YAMLError, OSError, ValueError):
             found.append((None, frozenset()))
             continue
@@ -1412,7 +1426,11 @@ def _record_overlay_reads(
     load read.
     """
     values, rewrites = environment_record_read(
-        overlay.chain, reads, texts, places=overlay.reference_places
+        overlay.chain,
+        reads,
+        texts,
+        places=overlay.reference_places,
+        twin_keys=overlay.twin_keys,
     )
     config._environment_values = list(
         dict.fromkeys([*config._environment_values, *values])
@@ -1423,7 +1441,7 @@ def _record_overlay_reads(
     ]
     config._written_key_mappings = (
         *tuple(config._written_key_mappings or ()),
-        *_written_key_mappings(overlay.chain, texts),
+        *_written_key_mappings(overlay.chain, texts, overlay.twin_keys),
     )
     config._environment_references = (
         *tuple(config._environment_references or ()),
@@ -2201,6 +2219,9 @@ def resolve_config(
     client_documents: Dict[Path, Any] = {}
     client_names: Dict[Path, Tuple[Path, ...]] = {}
     client_filled: Dict[Path, Tuple[Any, ...]] = {}
+    # Whether the load read each of those files' twin keys, which the views of a
+    # file as it was written read it by.
+    client_twin_keys: Dict[Path, bool] = {}
     # What the repository's files write for the options only the operator sets
     # is left out as the chain is read, before the model validates it
     # (config/operator_only_options.py). A file inside ANY checkout is the
@@ -2262,6 +2283,7 @@ def resolve_config(
         documents_out=client_documents,
         names_out=client_names,
         filled_references_out=client_filled,
+        twin_keys_out=client_twin_keys,
         expect=expect,
     )
     # The ASH_CONFIG slice of the files read: the one load's own chain, or
@@ -2480,6 +2502,7 @@ def resolve_config(
         client_overrides=client_overrides,
         names=client_names,
         filled=client_filled,
+        twin_keys=client_twin_keys,
     )
 
     # Which tool paths in the configuration the operator named, recorded on the
@@ -2504,6 +2527,7 @@ def resolve_config(
         overrides=list(operator_overrides),
         reads=reads,
         default_config=(carried_default_config[0] if carried_default_config else None),
+        twin_keys=client_twin_keys,
     )
     if overlay is not None and isinstance(overlay.data, dict):
         # The overlay's merged document is the operator's by construction
@@ -5126,6 +5150,7 @@ def _resolve_config(
     names_out: Optional[Dict[Path, Tuple[Path, ...]]] = None,
     filled_references_out: Optional[Dict[Path, Tuple[Any, ...]]] = None,
     expect: Optional[FileIdentity] = None,
+    twin_keys_out: Optional[Dict[Path, bool]] = None,
 ) -> AshConfig:
     """resolve_config without the sandbox confinement.
 
@@ -5156,7 +5181,9 @@ def _resolve_config(
     receive the selected chain's per-file documents and the paths each file
     was reached by, and ``filled_references_out`` the references the fill read
     in each (``ResolvedConfigDocument.filled_references``), for the client
-    config rules.
+    config rules. ``twin_keys_out`` receives whether the load read each file's
+    twin keys (``ResolvedConfigDocument.twin_keys``), the selected chain's and the
+    overlay's, for the views of a file as it was written.
     """
 
     def overlaid_fallback(
@@ -5179,6 +5206,8 @@ def _resolve_config(
             documents_out.update(overlay.documents)
         if names_out is not None:
             names_out.update(overlay.names)
+        if twin_keys_out is not None:
+            twin_keys_out.update(overlay.twin_keys)
         # The scan's own context (_entry_warn_context), so the overlay used
         # alone warns about an unknown suppression key as it does when it is
         # merged over a selected document, instead of refusing; an override
@@ -5507,6 +5536,8 @@ def _resolve_config(
                 names_out.update(document.names)
             if filled_references_out is not None:
                 filled_references_out.update(document.filled_references)
+            if twin_keys_out is not None:
+                twin_keys_out.update(document.twin_keys)
             config._loaded_from = config_path
             if named is not None:
                 named.append(config_path)
@@ -5521,6 +5552,8 @@ def _resolve_config(
                     documents_out.update(overlay.documents)
                 if names_out is not None:
                     names_out.update(overlay.names)
+                if twin_keys_out is not None:
+                    twin_keys_out.update(overlay.twin_keys)
                 # What the overlay's files read from the environment was
                 # recorded on the config by the load (_record_overlay_reads
                 # in load_config_file_for_run): values, rewrites, key mappings
@@ -6533,6 +6566,7 @@ def _operator_paths(
     overrides: Optional[List[str]],
     reads: Optional[Dict[Path, Any]] = None,
     default_config: Optional[AshConfig] = None,
+    twin_keys: Optional[Mapping[Path, bool]] = None,
 ) -> OperatorPaths:
     """Which tool paths in the config the operator named; see path_trust.
 
@@ -6554,6 +6588,10 @@ def _operator_paths(
     the configuration holds them, where a raw re-read of the file held the
     path as written, which never equaled the anchored value a scanner passes,
     so an operator's relative tool path was judged repository-named.
+
+    ``twin_keys`` is the load's decision for each file by resolved path
+    (``ResolvedConfigDocument.twin_keys``): the root's own writes are folded as the
+    load folded the root, and by its own keys when it holds no decision for it.
     """
     record = OperatorPaths(overrides=parse_overrides(overrides))
     if untrusted or scan_root is None:
@@ -6581,7 +6619,9 @@ def _operator_paths(
             own = fold_known_plugin_sections(own)
             # And the renamed-key spellings, as the load folded the merged
             # document, so the file's keys pair with it.
-            own = fold_written_spellings(own)
+            own = fold_written_spellings(
+                own, twin_keys=None if twin_keys is None else twin_keys.get(own_root)
+            )
             record.documents = [
                 _own_writes(document, own) if isinstance(document, dict) else own
             ]
@@ -7857,6 +7897,13 @@ def _load_overlay(
     validate on its own: the caller asked for its fields to be final, and
     dropping the file would scan with the project's values for them instead.
 
+    The file is read as one layered over another document: its twin keys are read
+    whether or not it extends a base (``ResolvedConfigDocument.twin_keys``), and
+    so are those of the bases it does extend. That is decided here, before any
+    project's document is known, so it holds where the overlay is not layered too:
+    over a project whose document is not a mapping, and as the whole configuration
+    where the project has none, where the model drops a twin section.
+
     ``reads`` and ``texts`` are the run's caches (``load_config_file_for_run``):
     given both, the overlay's files are read through the same cached reader as
     the selected chain, so the record of what they read from the environment
@@ -7898,6 +7945,10 @@ def _load_overlay(
                 else None
             ),
             texts=texts,
+            # The overlay is layered over each project's document, so its twin keys
+            # (and its bases') are read though it extends nothing; the load decides
+            # it here, before the project's document is known.
+            layered=True,
         )
     except ASHConfigValidationError:
         raise

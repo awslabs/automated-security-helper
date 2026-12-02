@@ -3487,6 +3487,7 @@ def environment_record_read(
     reads: Dict[Path, Any],
     texts: Optional[Dict[Path, str]] = None,
     places: Optional[Dict[Tuple[Any, ...], List[Tuple[Any, ...]]]] = None,
+    twin_keys: Optional[Mapping[Path, bool]] = None,
 ) -> Tuple[List[str], List[EnvironmentRewrite]]:
     """The values and keys the files of a resolved chain read from the
     environment, and how to record each value as the file wrote it, for a chain
@@ -3516,6 +3517,11 @@ def environment_record_read(
     append's index left for placed_at_appends to fill in. That placing missed
     an operation after the one that put the value, and gave two equal appends
     one index, so the record named another entry and kept the value.
+
+    ``twin_keys`` is the load's decision for each file by resolved path
+    (``ResolvedConfigDocument.twin_keys``): both readings of a file are folded as
+    the load folded it, so a rewrite's path is the one ``places`` holds for it. A
+    file it holds no decision for is folded by its own keys.
     """
     values: List[str] = []
     rewrites: List[EnvironmentRewrite] = []
@@ -3539,8 +3545,9 @@ def environment_record_read(
             # caller's ``reads`` cache keeps the file as parsed.
             resolved = fold_known_plugin_sections(resolved)
             written = fold_known_plugin_sections(written)
-            resolved = fold_written_spellings(resolved)
-            written = fold_written_spellings(written)
+            decision = None if twin_keys is None else twin_keys.get(key)
+            resolved = fold_written_spellings(resolved, twin_keys=decision)
+            written = fold_written_spellings(written, twin_keys=decision)
         except (ASHConfigSourceError, yaml.YAMLError, OSError, ValueError):
             # Read once already for the load; one that cannot be read again
             # holds nothing to redact or rewrite.

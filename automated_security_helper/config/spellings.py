@@ -37,17 +37,27 @@ The walk reads a key as the field it names the way the loader reads it
 ``-``/``_`` twin of one, and, in a plugin's segment, under another spelling of a
 section's name. A twin is read only where the loader reads it. The model reads
 ``global_settings`` alone. The merge reads ``global-settings`` as the same key,
-but only onto a key a base already holds, so only in a file that extends a base
-(:func:`reads_twin_keys`): in a file that extends nothing the twin is a key the
-model drops, and an old spelling under it is neither said nor refused. A
-pointer's twin segment is read in any file, since a pointer is resolved against
-the document the patch applies to. A key inside the value of a patch operation
+but only onto a key a lower document already holds, so only in a file the loader
+merges over another document: a file that extends a base, a base that is not the
+first of its parent's ``extends`` list, a base of a file that is itself merged
+over another document (the document that file returns carries the base's keys
+into the merge), and an operator's overlay, which is layered over the project's
+document. The loader knows that where it walks the chain and hands the fold its
+decision (``twin_keys`` of :func:`fold_spellings` and
+:func:`fold_written_spellings`); a document handed none reads a twin key when it
+holds ``extends`` (:func:`reads_twin_keys`), which is also the decision lint
+makes for one file. In a file merged over nothing the twin is a key the model
+drops, and an old spelling under it is neither said nor refused. A pointer's twin
+segment is read exactly when the file's keys are, since a pointer is resolved
+against the document the patch applies to, which is the file's own document as
+the fold leaves it: where the file's twin keys are not read, the pointer is left
+as written, beside the keys it names. A key inside the value of a patch operation
 is read only as itself, since the value is written whole and never merged. A
 document an override or a runtime patch is applied to is merged over a
 configuration that holds every field under its own name, so the removal check
-reads a twin key in any document. The fold sees one file: a twin in a file that
-extends a base is read whether or not the base holds the key, and a twin in an
-operator's overlay that extends nothing is not read.
+reads a twin key, and a pointer's twin segment, in any document. The fold sees
+one file: a twin in a file merged over another document is read whether or not
+that document holds the key.
 
 A message names the key as the file wrote it. A plugin's section that the
 configuration does not declare is walked only for a scanner ASH ships whose
@@ -439,12 +449,12 @@ def field_at(
     alike name none.
 
     ``twins`` says whether the second step is taken. The merge reads a twin key
-    only onto a key a base already holds, so a reader of the keys of a file leaves
-    it off for a file that extends nothing (:func:`reads_twin_keys`), where the
-    model drops the twin as an unknown key. A pointer is resolved against the
-    document the patch applies to, and a document an override or a patch is applied
-    to is merged over a configuration that holds every field under its own name:
-    those readers leave it on.
+    only onto a key a lower document already holds, so a reader of the keys of a
+    file, and of the pointers of its ``patch``, leaves it off for a file the loader
+    merges over nothing (:func:`reads_twin_keys` is the per-document answer), where
+    the model drops the twin as an unknown key. A document an override or a patch
+    is applied to is merged over a configuration that holds every field under its
+    own name: the reader of such a document leaves it on.
 
     With ``known_plugins``, the scanners segment has one more: when none of those
     names a field, the one shipped scanner whose manifest gives it no typed section
@@ -533,15 +543,21 @@ def key_in(
 
 def reads_twin_keys(document: Any) -> bool:
     """Whether the keys of ``document``, one config file's parsed mapping, can be
-    read as the ``-``/``_`` twin of a field's name.
+    read as the ``-``/``_`` twin of a field's name, as far as the document itself
+    says: it holds the ``extends`` key.
 
     The merge reads ``global-settings`` as the key ``global_settings`` only onto a
     key the document below it already holds (``config_sources.deep_merge`` maps a
-    key through ``_resolve_dict_key``), and a file is merged over another only when
-    it holds the ``extends`` key (the loader returns a file with neither ``extends``
-    nor ``patch`` as it is). In any other file the twin is a key the model does not
-    read, and no entry under it has an effect. A document that is not a mapping
-    holds no key to read."""
+    key through ``_resolve_dict_key``), and a file that holds ``extends`` is merged
+    over its bases. That is the whole answer for a reader that sees one document and
+    not the chain it is read in: lint, and the fold of a document handed no
+    decision. The loader also merges a base that is not the first of its parent's
+    ``extends`` list, the bases of a file merged over another document, and an
+    operator's overlay, over another document without any of them holding
+    ``extends``; it knows that where it walks the chain and hands the fold its
+    decision (``twin_keys``), which is this answer or those places. In a
+    file merged over nothing the twin is a key the model does not read, and no entry
+    under it has an effect. A document that is not a mapping holds no key to read."""
     return isinstance(document, dict) and _EXTENDS_KEY in document
 
 
@@ -707,10 +723,12 @@ class _Fold:
     (``field_at``), which imports its module: the loader's fold of a file and its
     as-written view read it, and they agree, and the check of a document a client
     wrote does not. ``twin_keys`` is whether a key of the document's own mappings
-    is read as the field its ``-``/``_`` twin names: a file's fold says so by
+    is read as the field its ``-``/``_`` twin names: the loader says so for a file
+    it merges over another document, a fold handed no decision says so by
     ``reads_twin_keys``, and a document an override or a patch is applied to
-    always does. A pointer's segment is read through its twin in any document, and
-    a key inside the value of a patch operation is not, since the value is written
+    always does. A pointer's segment is read through its twin exactly when the keys
+    are, since the patch applies to the document the key fold leaves, and a key
+    inside the value of a patch operation is not, since the value is written
     whole.
     """
 
@@ -763,7 +781,8 @@ class _Fold:
         recorded. A key is read as the field it names the way the loader reads it
         (``field_at``): under the field's name or another spelling of it, under the
         ``-``/``_`` twin of one when ``twins`` (the merge reads a twin as the same
-        key only where a base holds it), and, in a plugin's segment, as the section
+        key only where a lower document holds it, so only in a file merged over
+        another document), and, in a plugin's segment, as the section
         it names under another spelling or, when the fold reads plugins, as the
         section of a shipped scanner that has no typed one. ``place`` and ``path``
         keep the key as the file wrote it. The same object when nothing changes."""
@@ -962,9 +981,16 @@ class _Fold:
         self, shape: Shape, segment: str, place: str
     ) -> Tuple[str, Optional[Shape]]:
         if shape.kind == "model":
-            # A pointer's twin is read in any document: it is resolved against the
-            # document the patch applies to.
-            found = field_at(shape.model, segment, known_plugins=self.known_plugins)
+            # A pointer's twin is read exactly when the keys are: the patch applies to
+            # the document the key fold left, where the section stands as the twin
+            # the file wrote and the keys under it are respelled only if its twin
+            # keys are read.
+            found = field_at(
+                shape.model,
+                segment,
+                known_plugins=self.known_plugins,
+                twins=self.twin_keys,
+            )
             if found is None:
                 return segment, None
             field, matched = found
@@ -990,6 +1016,7 @@ def fold_spellings(
     model: Optional[type[BaseModel]] = None,
     version: Optional[str] = None,
     by_hand: bool = False,
+    twin_keys: Optional[bool] = None,
 ) -> FoldedDocument:
     """``document``, one config file's parsed mapping, with each old spelling a
     row of the table names written as the canonical one, keys in place.
@@ -1002,6 +1029,13 @@ def fold_spellings(
     is respelled along the model, and a value an operation adds, replaces or tests
     is read as the model its path names (the whole configuration, for the root
     pointer). Never changes ``document``.
+
+    ``twin_keys`` is the loader's decision whether the file's keys, and the twin
+    segments of its ``patch`` pointers, are read as the field a ``-``/``_`` twin
+    names: the loader merges the file over another document (it extends a base, it
+    is a base that is not the first of its parent's list or a base of a layered
+    file, it is an operator's overlay). None takes the document's own answer,
+    ``reads_twin_keys``: it holds ``extends``.
 
     Raises SpellingRefused, naming ``source``, the place and the keys, when an old
     spelling is read at or after the row's ``removed_in`` (``version`` is the
@@ -1022,14 +1056,17 @@ def fold_spellings(
         version,
         by_hand=by_hand,
         known_plugins=True,
-        twin_keys=reads_twin_keys(document),
+        twin_keys=reads_twin_keys(document) if twin_keys is None else twin_keys,
     )
     folded = fold.document(document)
     return FoldedDocument(folded, tuple(fold.lines.values()), tuple(fold.renamed))
 
 
 def fold_written_spellings(
-    document: Any, *, model: Optional[type[BaseModel]] = None
+    document: Any,
+    *,
+    model: Optional[type[BaseModel]] = None,
+    twin_keys: Optional[bool] = None,
 ) -> Any:
     """``document`` with the same renames :func:`fold_spellings` makes, and
     nothing else: no gate, no refusal, no warning, no line.
@@ -1038,12 +1075,14 @@ def fold_written_spellings(
     file as written, with its environment references). Where both spellings are
     written the canonical key stays, as in the folded data. It reads a plugin's
     section and a twin key as :func:`fold_spellings` does, so the two documents
-    keep the same keys.
+    keep the same keys. ``twin_keys`` is the decision the fold of the same file
+    was given: the loader records it for each file of a chain, and a view of one
+    of them passes it on. None takes the document's own answer, as the fold does.
     """
     return _Fold(
         model if model is not None else _root_model(),
         known_plugins=True,
-        twin_keys=reads_twin_keys(document),
+        twin_keys=reads_twin_keys(document) if twin_keys is None else twin_keys,
     ).document(document)
 
 
