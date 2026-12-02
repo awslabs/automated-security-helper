@@ -452,7 +452,7 @@ def test_a_failed_reload_of_the_existing_results_is_redacted(
 
     with patch.object(
         AshAggregatedResults,
-        "from_json",
+        "model_validate",
         side_effect=ValueError(f"results cannot use {QUOTED}"),
     ):
         with pytest.raises(ASHValidationError) as raised:

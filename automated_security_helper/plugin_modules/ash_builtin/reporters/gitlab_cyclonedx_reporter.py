@@ -38,11 +38,12 @@ with the operator's overrides applied; it has no key to group or join on.
 import json
 from typing import Literal, Optional, TYPE_CHECKING
 
-import polars as pl
 from pydantic import Field
 from typing import Annotated
 
 if TYPE_CHECKING:
+    import polars as pl
+
     from automated_security_helper.models.asharp_model import AshAggregatedResults
 
 from automated_security_helper.base.options import ReporterOptionsBase
@@ -537,13 +538,15 @@ def _build_gitlab_properties_for_component(
     return props
 
 
-def _vote_frame(components: list[dict], with_paths: bool = False) -> pl.DataFrame:
+def _vote_frame(components: list[dict], with_paths: bool = False) -> "pl.DataFrame":
     """The declared components as one row each: ``pm``, ``lang`` and ``path``.
 
     ``pm`` and ``lang`` are what :func:`_ecosystem_of` gives (null when no table
     maps the component); ``path`` is the component's normalized input file, null
     when it has none, and is read only when *with_paths* asks for it.
     """
+    import polars as pl
+
     declared = _declared_components(components)
     ecosystems = [_ecosystem_of(component) for component in declared]
     columns = {
@@ -569,12 +572,14 @@ def _vote_frame(components: list[dict], with_paths: bool = False) -> pl.DataFram
     return pl.DataFrame(columns)
 
 
-def _winner(frame: pl.DataFrame, columns: list[str]) -> tuple | None:
+def _winner(frame: "pl.DataFrame", columns: list[str]) -> tuple | None:
     """The most common non-null combination of *columns*, or None.
 
     Ties go to the combination seen first: the group-by keeps first-seen order
     and the sort is stable, which is what ``Counter.most_common(1)`` gave.
     """
+    import polars as pl
+
     counted = stable_top(
         ordered_counts(
             frame.filter(pl.all_horizontal(pl.col(c).is_not_null() for c in columns)),
@@ -670,6 +675,8 @@ class GitLabCycloneDXReporter(ReporterPluginBase[GitLabCycloneDXReporterConfig])
 
         *components* is the flat list :func:`_walk_components` returns.
         """
+        import polars as pl
+
         dominant_pm = None
         if dominant_type in PURL_TYPE_TO_GITLAB:
             dominant_pm = PURL_TYPE_TO_GITLAB[dominant_type][0]
