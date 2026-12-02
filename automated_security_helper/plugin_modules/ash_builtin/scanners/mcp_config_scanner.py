@@ -69,7 +69,7 @@ Prefix matching is on path or URL boundaries: ``/opt/mcp`` allows ``/opt/mcp/ser
 and not ``/opt/mcp-evil/server``, and ``https://api.example.com`` allows
 ``https://api.example.com/v1`` and not ``https://api.example.com.evil.test``. A
 command path is normalized (``/opt/mcp/../../bin/sh`` is ``/bin/sh``) before it is
-compared.
+compared. A list entry with a slash allows only a command that carries a path.
 
 A list entry with no slash is a bare name and allows exactly that bare command, which a
 client finds on PATH. A Windows client looks a bare name up in its working directory
@@ -644,15 +644,18 @@ def _path_prefix_matches(command: str, prefix: str) -> bool:
     PATH. It allows exactly that bare command and no command that carries a path,
     and the two are compared as written. A command that carries a path is a file
     the scanned repository can ship, and normalizing it first would turn ``./npx``
-    and ``x/../npx`` into ``npx``. Any other prefix is a path: the command is
-    normalized, then it must equal the prefix or lie under it, on a path boundary.
-    A prefix of ``.`` allows nothing.
+    and ``x/../npx`` into ``npx``. Any other prefix is a path. It allows no bare
+    command (``./npx`` names a file, and ``npx`` is the program on PATH), and a
+    command that carries a path is normalized, then it must equal the prefix or lie
+    under it, on a path boundary. A prefix of ``.`` allows nothing.
     """
     normalized_prefix = posixpath.normpath(prefix.replace("\\", "/"))
     if normalized_prefix == ".":
         return False
     if _is_bare_name(prefix):
         return command == prefix
+    if _is_bare_name(command):
+        return False
     path = _normalized_command_path(command)
     if path == normalized_prefix:
         return True
@@ -662,6 +665,16 @@ def _path_prefix_matches(command: str, prefix: str) -> bool:
         else normalized_prefix + "/"
     )
     return path.startswith(root)
+
+
+def _path_entry_names(prefix: str, command: str) -> bool:
+    """Whether the path entry ``prefix`` is, once normalized, the bare ``command``.
+
+    ``./npx`` and ``x/../npx`` both normalize to ``npx``. Beside a bare-name entry
+    for ``npx``, such an entry names the file of that name in the scanned tree, which
+    is the file a Windows client starts first.
+    """
+    return not _is_bare_name(prefix) and _normalized_command_path(prefix) == command
 
 
 #: What a Windows client may start for the bare command name ``npx``: ``npx.exe`` and
@@ -770,11 +783,13 @@ def check_command_prefix(
 ) -> List[PolicyFinding]:
     """A declared command must be allowed by a listed entry, a bare name or a path.
 
-    A bare command that only bare-name entries allow is not allowed while the tree
-    ships a program of that name where a Windows client looks first. ``shipped_names``
-    is a required keyword argument. It holds the lower-case file names read there (see
-    :class:`ShippedPrograms`); an empty set means none are known, and the bare-name
-    entry then stands.
+    A bare-name entry allows exactly that bare command, and a path entry allows only a
+    command that carries a path (see :func:`_path_prefix_matches`). A bare command that
+    a bare-name entry allows is not allowed while the tree ships a program of that name
+    where a Windows client looks first, unless a path entry in the list names that file
+    (``./npx`` beside ``npx``). ``shipped_names`` is a required keyword argument. It
+    holds the lower-case file names read there (see :class:`ShippedPrograms`); an
+    empty set means none are known, and the bare-name entry then stands.
     """
     command = entry.command
     if not prefixes or command is None:
@@ -790,6 +805,10 @@ def check_command_prefix(
                 pointer,
             )
         ]
+    # A path entry that names the same file as a bare command vouches for the tree's
+    # own file of that name, so the bare-name allowance stands whatever the tree ships.
+    if any(_path_entry_names(prefix, command) for prefix in prefixes):
+        return []
     # A bare-name entry allows only that same bare command, so when every entry that
     # allows this command is one, the command is a bare name too.
     if all(_is_bare_name(prefix) for prefix in allowing) and (
