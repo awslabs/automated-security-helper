@@ -12,12 +12,25 @@ A text block marked ``<!-- doctest: output -->`` directly after a block that run
 that block's output sample: the runner compares the two (docs_checks.normalize_output
 says what is ignored) and fails the sample when a line of it is not in the output.
 
-One page is one session. Its blocks run in document order in one copy of a fixture
-project, so a later block sees the files an earlier one wrote. Each shell block is its
-own bash process, and the session is carried between them: the working directory, and
-every variable the block exported or assigned (blocks run under ``set -a``, so a plain
-``FOO=bar`` is exported too). A python block runs in a fresh interpreter, in the
-session's directory and environment, and changes neither.
+A page runs as one or more sessions (page_sessions), and the first block starts the
+first. A session's blocks run in document order in one copy of a fixture project, so a
+later block sees the files an earlier one wrote. A block starts a new session when it is
+marked ``fresh``, when it is on another fixture than the session in use, and when it runs
+in another lane than the session does. Each shell block is its own bash process, and the
+session is carried between them: the working directory, and every variable the block
+exported or assigned (blocks run under ``set -a``, so a plain ``FOO=bar`` is exported
+too). A python block runs in a fresh interpreter, in the session's directory and
+environment, and changes neither.
+
+A block that needs more than the offline session says so with ``needs=<capability>``
+(docs_checks.DOC_CAPABILITIES), and runs in the lane that provides it (block_lane). A run
+selects one lane, by ASH_DOCS_LANE or ``--docs-lane``, and the base lane when neither is
+set (selected_lane), and makes one test case of each session of that lane
+(lane_sessions, test_docs_examples.py). A lane names the commands its sessions need on
+their PATH, and a run stops before its first session when one is missing
+(lane_prerequisite_problem). The environment of a lane beyond the base one is the work of
+the unit that adds the lane's leg: until then every session is built as the offline
+session below, whatever its lane.
 
 What a block can reach is narrowed, not sandboxed. HOME and the XDG directories are
 private to the session. PATH is the interpreter's bin directory, the directories ASH
@@ -144,10 +157,23 @@ class BlockResult:
         )
 
 
-def runnable_blocks(page) -> list:
-    """The blocks of a page the runner executes: unmarked or ``run`` shell and python."""
+def block_lane(block) -> str | None:
+    """The lane a block runs in: the base lane with no needs=, else the one lane that
+    provides what it needs; None when no single lane does (docs_checks.block_lane)."""
+    return load_docs_checks().block_lane(block)
+
+
+def runnable_blocks(page, lane: str | None = None) -> list:
+    """The blocks of a page the runner executes: unmarked or ``run`` shell and python.
+
+    With ``lane``, only the blocks that run in that lane.
+    """
     checks = load_docs_checks()
-    return [block for block in page.blocks if checks.runner_runs(block)]
+    return [
+        block
+        for block in page.blocks
+        if checks.runner_runs(block) and (lane is None or block_lane(block) == lane)
+    ]
 
 
 def compared_samples(page) -> dict[int, object]:
@@ -388,18 +414,95 @@ def starts_session(block, fixture_in_use: str | None) -> bool:
 def page_sessions(page) -> list[tuple[int, str, object]]:
     """(session number, the session's fixture, block) for each block a page's run
     runs or saves, in page order. Output samples are compared, not run, so they
-    start no session and are left out."""
+    start no session and are left out.
+
+    A session runs in one lane, so a block whose lane is not its session's starts a new
+    one, with or without ``fresh``: the marker check asks for ``fresh`` there, and the
+    run does not depend on it.
+    """
     samples = compared_samples(page)
     sessions: list[tuple[int, str, object]] = []
-    number, fixture = 0, None
+    number, fixture, lane = 0, None, None
     for block in session_blocks(page):
         if id(block) in samples:
             continue
-        if starts_session(block, fixture):
+        if starts_session(block, fixture) or block_lane(block) != lane:
             number += 1
             fixture = block_fixture(block)
+            lane = block_lane(block)
         sessions.append((number, fixture, block))
     return sessions
+
+
+class LaneError(ValueError):
+    """A lane that is not registered, or a block that no single lane serves."""
+
+
+def lane_sessions(page, lane: str) -> list[int]:
+    """The numbers of the sessions of a page that run in ``lane``, in page order.
+
+    A block that no single lane serves is refused, not left out: a block that every lane
+    leaves out would be a block that runs nowhere, and the marker check that reports it
+    is not the only line of defense.
+    """
+    numbers: list[int] = []
+    for number, _fixture, block in page_sessions(page):
+        block_in = block_lane(block)
+        if block_in is None:
+            marker = block.marker
+            raise LaneError(
+                f"{page.rel}:{marker.line if marker else block.fence_line}: "
+                f"needs={marker.keys.get('needs', '') if marker else ''} is served by "
+                "no single lane, so the block would run in none"
+            )
+        if block_in == lane and number not in numbers:
+            numbers.append(number)
+    return numbers
+
+
+def selected_lane(option: str | None, env_value: str | None) -> str:
+    """The lane a run selects: the ``--docs-lane`` option, else ASH_DOCS_LANE, else the
+    base lane, so a run that names none runs what it ran before lanes.
+
+    A lane that is named and is not registered, an empty name included, is refused with
+    the registered lanes listed. A leg that misspells its lane would otherwise run the
+    base lane's examples under another lane's name.
+    """
+    checks = load_docs_checks()
+    chosen = option if option is not None else env_value
+    if chosen is None:
+        return checks.DOC_BASE_LANE
+    if chosen not in checks.DOC_LANES:
+        raise LaneError(
+            f"{chosen!r} is not a registered docs lane; registered: "
+            f"{', '.join(checks.DOC_LANES)}"
+        )
+    return chosen
+
+
+def lane_prerequisite_problem(lane: str, path: str | None = None) -> str | None:
+    """Why a session of ``lane`` cannot start here, or None.
+
+    The lane names the commands its sessions need (docs_checks.DOC_LANES), and each must
+    be on ``path``, the session's own PATH by default (session_path), since that is the
+    PATH a block runs with. A missing one is named, so a local run stops with it instead
+    of ending in exit 127 in the middle of a page.
+    """
+    checks = load_docs_checks()
+    if lane not in checks.DOC_LANES:
+        raise LaneError(
+            f"{lane!r} is not a registered docs lane; registered: "
+            f"{', '.join(checks.DOC_LANES)}"
+        )
+    look_in = session_path() if path is None else path
+    missing = [
+        command
+        for command in checks.DOC_LANES[lane].commands
+        if shutil.which(command, path=look_in) is None
+    ]
+    if not missing:
+        return None
+    return f"lane {lane}: not found on the session PATH: {', '.join(missing)}"
 
 
 def _refusing_port() -> tuple[socket.socket, int]:
@@ -428,6 +531,8 @@ class Session:
     blocked_port: socket.socket = field(repr=False)
     #: The fixture copy the page runs in; save-as paths are relative to it.
     project: Path | None = None
+    #: The lane the session runs in: every block of it needs what that lane provides.
+    lane: str | None = None
 
 
 _SHELL_PRELUDE = """\
@@ -473,7 +578,7 @@ class PageRunner:
             (home / sub).mkdir(parents=True, exist_ok=True)
         return session_environment(root, port, session_path())
 
-    def _start(self, fixture: str) -> Session:
+    def _start(self, fixture: str, lane: str | None = None) -> Session:
         if self.session is not None:
             self.session.blocked_port.close()
         root = Path(tempfile.mkdtemp(prefix="session-", dir=self.scratch))
@@ -504,6 +609,7 @@ class PageRunner:
             env=env,
             blocked_port=port,
             project=work,
+            lane=lane,
         )
         return self.session
 
@@ -571,8 +677,13 @@ class PageRunner:
 
     def run_block(self, block) -> BlockResult:
         session = self.session
-        if starts_session(block, None if session is None else session.fixture):
-            session = self._start(block_fixture(block))
+        lane = block_lane(block)
+        if (
+            session is None
+            or starts_session(block, session.fixture)
+            or session.lane != lane
+        ):
+            session = self._start(block_fixture(block), lane)
         saved: Path | None = None
         if block.save_as:
             saved, refused = self._save(block, session)
@@ -714,13 +825,26 @@ class PageRunner:
                 session.cwd = directory
             cwd_file.unlink()
 
-    def run(self) -> list[BlockResult]:
+    def run(self, session: int | None = None) -> list[BlockResult]:
+        """Run the page, or one of its sessions (numbered from 1 by page_sessions).
+
+        An output sample is run with the session of the block above it, whose output it
+        shows. A session the page does not have is refused.
+        """
+        owner = {
+            id(block): number for number, _fixture, block in page_sessions(self.page)
+        }
+        if session is not None and session not in owner.values():
+            raise ValueError(f"{self.page.rel} has no session {session}")
         samples = compared_samples(self.page)
         results: dict[int, BlockResult] = {}
         try:
             ordered = []
             for block in session_blocks(self.page):
                 shown = samples.get(id(block))
+                number = owner[id(block if shown is None else shown)]
+                if session is not None and number != session:
+                    continue
                 if shown is not None:
                     ordered.append(self.compare_sample(block, results[id(shown)]))
                     continue
