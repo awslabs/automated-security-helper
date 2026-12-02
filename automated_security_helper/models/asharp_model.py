@@ -2263,7 +2263,7 @@ class AshAggregatedResults(RecordModel):
             record_of_config,
         )
 
-        return record_of_config(value, handler(value))
+        return record_of_config(value, handler(value), for_results=True)
 
     @field_serializer("metadata", mode="wrap")
     def _record_metadata(self, value: Any, handler: Any) -> Any:
@@ -2352,6 +2352,7 @@ class AshAggregatedResults(RecordModel):
             conf = record_of_config(
                 self.ash_config,
                 self.ash_config.model_dump(by_alias=True, exclude_unset=True),
+                for_results=True,
             )
         # Results that record no configuration send None, as the results file
         # keeps them; a stored configuration that sets nothing sends {}. ASH's
@@ -2458,24 +2459,23 @@ class AshAggregatedResults(RecordModel):
         }
         # The metrics' share from the SARIF is one walk for every name, made the
         # first time a loop below needs a count and not before: a model whose
-        # loops read none walks nothing. A name's count is that share plus the
-        # dict results' (``dict_result_counts``, called with the spelling the
-        # per-name reader was called with, because its report lookup tries the
-        # exact key before a case fold).
+        # loops read none walks nothing. A name's count is the one the calculator
+        # gives it (``suppressed_count``: that share plus the dict results'). The
+        # name is passed as the row holds it, because the dict report lookup tries
+        # the exact key before a case fold; the share is matched in any case.
         sarif_counts = None
 
-        def metrics_suppressed(name: str, folded: str) -> int:
+        def metrics_suppressed(name: str) -> int:
             nonlocal sarif_counts
             if sarif_counts is None:
                 sarif_counts = ScannerStatisticsCalculator.sarif_counts_by_scanner(self)
-            return (
-                sarif_counts.for_name(folded).suppressed
-                + ScannerStatisticsCalculator.dict_result_counts(self, name).suppressed
+            return ScannerStatisticsCalculator.suppressed_count(
+                self, name, sarif_counts
             )
 
         for scanner_key, count in suppressed_by_scanner.items():
             if scanner_key in row_names:
-                count = max(count, metrics_suppressed(scanner_key, scanner_key))
+                count = max(count, metrics_suppressed(scanner_key))
             self._apply_suppression_side_effects(scanner_key, count)
         # A row of a scanner with no suppressed finding left (the SARIF was
         # narrowed since the row was written) would keep its old count while the
@@ -2498,7 +2498,7 @@ class AshAggregatedResults(RecordModel):
                 and row_name.lower() not in suppressed_by_scanner
                 and (row.suppressed_finding_count or row.severity_counts.suppressed)
             ):
-                counted = metrics_suppressed(row_name, row_name.lower())
+                counted = metrics_suppressed(row_name)
                 row.suppressed_finding_count = counted
                 row.severity_counts.suppressed = counted
 

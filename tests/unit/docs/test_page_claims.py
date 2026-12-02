@@ -10741,6 +10741,10 @@ _GET_CONFIG_SHOWS_NO_ENV_VALUE = (
     "the server's environment is not the client's. The resolved config shows such a "
     "value as `<from ${VAR}>`, and with `raw` the reference appears as the file wrote it."
 )
+#: mcp-server.md on the text a file wrote after a reference, which the marker keeps.
+_GET_CONFIG_SHOWS_THE_TEXT_AFTER_THE_REFERENCE = (
+    "Text the file wrote after the reference follows the marker: `<from ${VAR}>-api`."
+)
 _PROFILE_COPY_HOLDS_THE_REFERENCE = (
     "The copy of a profile the server writes into a session's workspace holds each "
     "value the profile read from the environment as the profile's file wrote it, not "
@@ -10754,19 +10758,31 @@ _ENV_PROBE_VALUE = "page-claims-environment-value-7d41"
 
 
 @pytest.mark.parametrize(
-    "written, resolved, raw",
+    "written, resolved, raw, control_value, also_pinned",
     [
         pytest.param(
             f"${{{_ENV_PROBE}:unset}}",
             f"<from ${{{_ENV_PROBE}:unset}}>",
             f"!ENV ${{{_ENV_PROBE}:unset}}",
+            _ENV_PROBE_VALUE,
+            (),
             id="a-reference-with-a-default",
         ),
         pytest.param(
             f"!ENV ${{{_ENV_PROBE}}}",
             f"<from ${{{_ENV_PROBE}}}>",
             f"!ENV ${{{_ENV_PROBE}}}",
+            _ENV_PROBE_VALUE,
+            (),
             id="an-env-tag",
+        ),
+        pytest.param(
+            f"${{{_ENV_PROBE}}}-tail",
+            f"<from ${{{_ENV_PROBE}}}>-tail",
+            f"!ENV ${{{_ENV_PROBE}}}-tail",
+            f"{_ENV_PROBE_VALUE}-tail",
+            (_GET_CONFIG_SHOWS_THE_TEXT_AFTER_THE_REFERENCE,),
+            id="a-reference-with-text-after-it",
         ),
     ],
 )
@@ -10777,17 +10793,22 @@ def test_get_config_shows_a_value_read_from_the_environment_as_its_reference(
     written: str,
     resolved: str,
     raw: str,
+    control_value: str,
+    also_pinned: Tuple[str, ...],
 ) -> None:
     """mcp-server.md (What a delivered config cannot set).
 
     A repository's config sets ``project_name`` from a variable that the server's
     environment holds. A stdio server's ``get_config`` of that file must show the
-    resolved ``project_name`` as ``<from ${VAR}>`` and, with ``raw``, as the reference
-    the file wrote, and neither answer may hold the value. The control is the same
-    file resolved as a scan resolves it, with the variable set: ``project_name`` is
-    the value, so the config does read it.
+    resolved ``project_name`` as ``<from ${VAR}>``, followed by any text the file wrote
+    after the reference, and, with ``raw``, as the reference the file wrote, and
+    neither answer may hold the value. The control is the same file resolved as a scan
+    resolves it, with the variable set: ``project_name`` is the value and that text,
+    so the config does read it.
     """
     assert_on_page(MCP_SERVER, _GET_CONFIG_SHOWS_NO_ENV_VALUE)
+    for sentence in also_pinned:
+        assert_on_page(MCP_SERVER, sentence)
     from automated_security_helper.config.resolve_config import resolve_config
 
     repo = tmp_path / "repo"
@@ -10797,7 +10818,7 @@ def test_get_config_shows_a_value_read_from_the_environment_as_its_reference(
     config.write_text(f"project_name: {written}\n", encoding="utf-8")
     monkeypatch.setenv(_ENV_PROBE, _ENV_PROBE_VALUE)
     control = resolve_config(config_path=config, source_dir=repo)
-    assert control.project_name == _ENV_PROBE_VALUE, control.project_name
+    assert control.project_name == control_value, control.project_name
 
     env = {**_mcp_child_env(tmp_path), _ENV_PROBE: _ENV_PROBE_VALUE}
     client = _McpStdioClient([*_ASH_MODULE, "mcp", "--quiet"], repo, env)
@@ -11839,6 +11860,13 @@ def _delivery_git_stand_in(
     return f"https://{_DELIVERY_GIT_HOST}/team/app.git", log
 
 
+#: A registry the image refs name, listed in ``ASH_MCP_IMAGE_ALLOWED_REGISTRIES``.
+#: ``.invalid`` never resolves, so no call can reach a network even if delivery
+#: resolved or inspected the reference.
+_DELIVERY_IMAGE_REGISTRY = "registry.example.invalid"
+_DELIVERY_IMAGE_REF = f"{_DELIVERY_IMAGE_REGISTRY}/team/app:1"
+
+
 @pytest.mark.allow_real_program(
     "git_stand_in.cmd" if os.name == "nt" else "git_stand_in",
     where="tmp",
@@ -11861,11 +11889,13 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
     tree and its subject as they were. The git host and the registry are both allowed
     before the lock is taken, so the lock alone refuses those two calls, and a ref
     into a registry the operator did not list is refused as busy too. git is a
-    stand-in that records its commands. The control is the same calls once the lock is
-    released, which deliver, clone through the stand-in, record the image ref and
+    stand-in that records its commands, and the allowed registry ends in ``.invalid``,
+    so no call to it can reach a network. The control is the same calls once the lock
+    is released, which deliver, clone through the stand-in, record the image ref and
     clear; the unlisted registry is then refused for the registry, and the
     image-archive finalize of an upload that was never made reaches the upload lookup
-    and is refused for that, not for the lock.
+    and is refused for that, not for the lock: its reply is an ``error`` that names
+    the upload id and carries no ``error_type``.
     """
     assert_on_page(
         MCP_SERVER,
@@ -11885,8 +11915,10 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
 
     url, git_calls = _delivery_git_stand_in(tmp_path, monkeypatch)
     # The registry is allowed before the lock is taken, as the git host is, so the
-    # lock is the only thing that can refuse the ref: the case a client's call is in.
-    monkeypatch.setenv("ASH_MCP_IMAGE_ALLOWED_REGISTRIES", "registry.example.com")
+    # lock is the only thing that can refuse the ref and the refusal arm and the
+    # control arm below make the same image calls.
+    monkeypatch.setenv("ASH_MCP_IMAGE_ALLOWED_REGISTRIES", _DELIVERY_IMAGE_REGISTRY)
+    never_uploaded = "never-uploaded"
     data = _delivery_zip({"app/main.py": b"during the scan\n"})
     first = _delivery_deliver({"app/main.py": b"before the scan\n"}, "before")
     assert first["success"] is True, first
@@ -11897,7 +11929,7 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
             "set_source_zip_finalize": _delivery_finalize(data, "during"),
             "set_source_git": _delivery_tool("set_source_git", url=url),
             "set_source_image": _delivery_tool(
-                "set_source_image", image_ref="registry.example.com/team/app:1"
+                "set_source_image", image_ref=_DELIVERY_IMAGE_REF
             ),
             # A registry the operator did not list: the busy guard answers before
             # the registry check, so the lock refuses this ref as well.
@@ -11908,7 +11940,7 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
             # id that was never uploaded still measures the refusal.
             "set_source_image_archive_finalize": _delivery_tool(
                 "set_source_image_archive_finalize",
-                upload_id="never-uploaded",
+                upload_id=never_uploaded,
                 expected_sha256="0" * 64,
             ),
             "clear_source": _delivery_tool("clear_source"),
@@ -11938,11 +11970,12 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
     # something other than busy, or a tool that always said busy would have passed
     # the refusal arm above. The ref is the very call the locked arm made, with its
     # registry allowed throughout, and it delivers; the unlisted registry is refused
-    # for the registry, not for the lock; the finalize of the never-uploaded id now
-    # reaches the upload lookup and is refused for THAT, not for the lock.
-    imaged = _delivery_tool(
-        "set_source_image", image_ref="registry.example.com/team/app:1"
-    )
+    # for the registry, not for the lock. The finalize of the never-uploaded id
+    # reaches the upload lookup and is refused for THAT, not for the lock. A missing
+    # upload is the client's own mistake (UploadNotFoundError), which the tool
+    # answers with an error and no error_type, so there is no type to pin: the reply
+    # carries none, and its text names the upload id.
+    imaged = _delivery_tool("set_source_image", image_ref=_DELIVERY_IMAGE_REF)
     assert imaged["success"] is True, imaged
     unlisted = _delivery_tool(
         "set_source_image", image_ref="unlisted.example.com/team/app:1"
@@ -11951,13 +11984,13 @@ def test_while_a_scan_of_the_session_runs_delivery_is_refused_and_chunks_accepte
     assert unlisted.get("error_type") == "image_registry_not_permitted", unlisted
     finalize_missing = _delivery_tool(
         "set_source_image_archive_finalize",
-        upload_id="never-uploaded",
+        upload_id=never_uploaded,
         expected_sha256="0" * 64,
     )
     assert finalize_missing["success"] is False, finalize_missing
-    assert finalize_missing.get("error_type") != "source_delivery_busy", (
-        finalize_missing
-    )
+    assert "error_type" not in finalize_missing, finalize_missing
+    not_found = f"no finalized upload for upload_id={never_uploaded!r}"
+    assert not_found in finalize_missing["error"], finalize_missing
     cleared = _delivery_tool("clear_source")
     assert cleared["success"] is True, cleared
 
@@ -14627,14 +14660,19 @@ def _no_container_runtime(parent: Path) -> Tuple[Dict[str, str], Path]:
         pytest.param("container-scan", ".ash", id="scan-dot-ash-link"),
         pytest.param("container-scan-no-run", ".ash", id="scan-no-run-dot-ash-link"),
         pytest.param("container-scan", "control-no-link", id="scan-control-no-link"),
-        pytest.param("container-build-no-run", ".ash", id="build-image-dot-ash-link"),
         pytest.param(
-            "container-build-no-run", "control-no-link", id="build-image-control"
+            "container-build-no-run", ".ash", id="container-build-dot-ash-link"
         ),
-        pytest.param("container-build", ".ash", id="build-image-run-dot-ash-link"),
         pytest.param(
-            "container-build", "control-no-link", id="build-image-run-control"
+            "container-build-no-run", "control-no-link", id="container-build-control"
         ),
+        pytest.param("container-build", ".ash", id="container-build-run-dot-ash-link"),
+        pytest.param(
+            "container-build", "control-no-link", id="container-build-run-control"
+        ),
+        # ``ash build-image``, the deprecated 3.8 spelling of ``ash container build``:
+        # the one case that runs it. Delete it when the command is removed (4.0).
+        pytest.param("build-image", ".ash", id="build-image-deprecated-dot-ash-link"),
     ],
 )
 @pytest.mark.integration
@@ -14647,25 +14685,32 @@ def test_container_mode_refuses_a_linked_output_directory_before_it_runs_anythin
     ``ash scan --mode container`` runs on a tree whose output directory is a symlink, or
     whose ``.ash`` is a symlink on the way to the default ``.ash/ash_output``, also
     with ``--no-run``, and ``ash container build`` runs on the second, with and without
-    ``--no-run``. The ids that begin build-image keep the name of the 3.8 spelling,
-    which #1133 deprecated; the command values say ``container-build``, which is the
-    command the page names and the probe runs. Each names a container runtime that
-    does not exist, also in ``OCI_RUNNER``, so looking it up would fail with exit 1,
-    and runs with logging stand-ins for the runtimes first on PATH, none of which
-    may be called. Each must exit 3 and refuse the output directory, which shows the
-    refusal came before the runtime was looked up, and write nothing through the
-    link. The control has no link: it gets past that check and stops at the runtime,
-    with another code and no refusal of the output directory.
+    ``--no-run``. The page names ``ash container build``, and the container-build ids
+    name that command. One more case, build-image-deprecated-dot-ash-link, runs
+    ``ash build-image`` on the second: the 3.8 spelling of the same command, which
+    #1133 deprecated and 4.0 removes. The two spellings run one function and the old
+    one adds only a deprecation notice on stderr, so it must refuse the same way; it
+    has no control of its own, and it goes when the command goes. Each names a
+    container runtime that does not exist, also in ``OCI_RUNNER``, so looking it up
+    would fail with exit 1, and runs with logging stand-ins for the runtimes first on
+    PATH, none of which may be called. Each must exit 3 and refuse the output
+    directory, which shows the refusal came before the runtime was looked up, and
+    write nothing through the link. The control has no link: it gets past that check
+    and stops at the runtime, with another code and no refusal of the output
+    directory.
     """
     assert_on_page(EXIT_CODES, _CONTAINER_LINKED_OUTPUT)
     if command != "container-build-no-run":
         assert_on_page(RUN_IN_A_CONTAINER, _CONTAINER_SCAN_REFUSES_A_LINKED_OUTPUT)
     tree = _config_scan_tree(tmp_path, {"app.py": "x = 1\n"})
     runner = str(tmp_path / "no-such-runtime" / "docker")
-    # container build builds from the working directory; scan is told it. A UID and
-    # GID that are not root keep the non-root image's own refusal of root out of the way.
+    # container build and build-image build from the working directory; scan is told
+    # it. A UID and GID that are not root keep the non-root image's own refusal of
+    # root out of the way.
     if command.startswith("container-scan"):
         args = ["scan", "--mode", "container", "--offline", "--source-dir", str(tree)]
+    elif command == "build-image":
+        args = ["build-image"]
     else:
         args = (
             ["container", "build", "--no-run"]

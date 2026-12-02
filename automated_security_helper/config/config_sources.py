@@ -288,8 +288,10 @@ from automated_security_helper.config.environment_record import (
     ENVIRONMENT_VALUE_SHOWN,
     UNKNOWN_INDEX,
     EnvironmentReference,
+    anchored_literals,
     environment_references,
     referenced_name,
+    with_anchored_forms,
     with_environment_values_shown,
     written_without_tag,
 )
@@ -2989,11 +2991,18 @@ class ResolvedConfigDocument:
     #: masks a value the chain read wherever it appears.
     environment_references: List[EnvironmentReference] = field(default_factory=list)
     #: The references of ``environment_references`` the merged ``data`` still
-    #: shows at their places (``_still_describes``): the ones a view of the
+    #: shows at their places (``_still_describes``), each under a plugin section
+    #: at the spelling ``data`` holds that section by: the ones a view of the
     #: merged configuration writes back as the file wrote them (`ash config
-    #: get`, the MCP get_config tool). A base's reference under an overlay's
-    #: literal describes a file of the chain, not the configuration, and is
-    #: left out here; every other consumer reads ``environment_references``.
+    #: get`, the MCP get_config tool). A base's reference under a later
+    #: document's value describes a file of the chain, not the configuration:
+    #: the merge marks it (``EnvironmentReference.written_over``,
+    #: ``_mark_written_over``), whatever that value holds, and it is left out
+    #: here; every other consumer reads ``environment_references``. The display-
+    #: only entries for the literal relative paths of a file whose own path the
+    #: environment chose (``EnvironmentReference.literal``) are only here: the
+    #: record and the redaction values take them from here
+    #: (``config_validator.literal_rewrites``), and no session copy reads one.
     displayed_environment_references: List[EnvironmentReference] = field(
         default_factory=list
     )
@@ -3002,20 +3011,27 @@ class ResolvedConfigDocument:
     environment_paths: FrozenSet[Path] = frozenset()
     #: Every string the files of ``chain`` read from the environment, those of
     #: ``extends`` and ``patch`` included: each reference's resolved string and
-    #: the part the variable gave. Only for a free-text message that names no
-    #: field (``config_validator.redact_values``); a message about a field
-    #: quotes it by its place (``environment_record.with_environment_values_shown``).
+    #: the part the variable gave, and the text the load made of each relative
+    #: path a file whose own path the environment chose wrote itself, whose
+    #: directory holds what the variable gave. Only for a free-text message that
+    #: names no field (``config_validator.redact_values``); a message about a
+    #: field quotes it by its place
+    #: (``environment_record.with_environment_values_shown``).
     environment_values: List[str] = field(default_factory=list)
     #: Where each reference a file of ``chain`` wrote ended up in ``data``, by
     #: ``EnvironmentReference.place_key`` (the file, the path it holds in the
     #: file's own document, value or key, its text): the places of
-    #: ``environment_references`` it is now at, none for one a ``patch`` wrote
-    #: over or that sets no value. For the record of the configuration
+    #: ``environment_references`` it is now at, each with the text the load made
+    #: of a relative path there and the directory it was anchored at
+    #: (``EnvironmentReference.anchored``, None for any other value), none for
+    #: one a ``patch`` wrote over or that sets no value, and none for one a later
+    #: document of the chain wrote over (``EnvironmentReference.written_over``).
+    #: For the record of the configuration
     #: (config_validator.environment_record_read), which reads each file's
     #: references in the file's own terms.
-    reference_places: Dict[Tuple[Any, ...], List[Tuple[Any, ...]]] = field(
-        default_factory=dict
-    )
+    reference_places: Dict[
+        Tuple[Any, ...], List[Tuple[Tuple[Any, ...], Optional[Tuple[str, str]]]]
+    ] = field(default_factory=dict)
     #: What a load that filled the files of ``documents`` from the operator's
     #: profile read in each (``load_config_file``'s ``fill``: the copy of a
     #: profile a client patched holds each value the profile read from the
@@ -3044,12 +3060,37 @@ def _shown_chain_path(path: Path, environment_paths: Collection[Path]) -> str:
 
 
 def _values_of(references: List[EnvironmentReference]) -> List[str]:
-    """``ResolvedConfigDocument.environment_values`` for ``references``."""
+    """``ResolvedConfigDocument.environment_values`` for ``references``.
+
+    The text the load made of a relative path (``EnvironmentReference.anchored``)
+    joins where it no longer contains the variable's part, a ``..`` or ``./``
+    folded out of it: the needles of the resolved string and the part miss it
+    there. A display-only entry (``EnvironmentReference.literal``) is a relative
+    path a file whose own path the environment chose wrote itself: nothing was
+    read at its place, so it has no value, and the text the anchoring made of it,
+    which holds that file's directory, is the one thing it gives."""
     values: List[str] = []
     for reference in references:
+        if reference.literal:
+            anchored_text = (
+                reference.anchored[0]
+                if reference.anchored is not None
+                else reference.resolved
+            )
+            if anchored_text and anchored_text not in values:
+                values.append(anchored_text)
+            continue
         for text in (reference.resolved, reference.value):
             if text and text not in values:
                 values.append(text)
+        anchored = reference.anchored
+        if (
+            anchored is not None
+            and reference.value
+            and reference.value not in anchored[0]
+            and anchored[0] not in values
+        ):
+            values.append(anchored[0])
     return values
 
 
@@ -3098,6 +3139,12 @@ class _ChainState:
     texts: Dict[Path, str] = field(default_factory=dict)
     #: ``ResolvedConfigDocument.environment_references``.
     references: List[EnvironmentReference] = field(default_factory=list)
+    #: The display-only entries for the literal relative paths of the files of
+    #: the chain whose own path the environment chose
+    #: (``EnvironmentReference.literal``). Followed through each file's ``patch``
+    #: as ``references`` are, and left out of every read: only
+    #: ``ResolvedConfigDocument.displayed_environment_references`` holds them.
+    literals: List[EnvironmentReference] = field(default_factory=list)
     #: Every reference a file of the chain read, ``extends`` and ``patch``
     #: included, where it was written: ``ResolvedConfigDocument.environment_values``.
     read: List[EnvironmentReference] = field(default_factory=list)
@@ -4454,8 +4501,44 @@ def _shown_fold_key(key: str, path: Path, data: Any, text: Optional[str]) -> str
 _OpReference = Tuple[int, Tuple[Any, ...], EnvironmentReference]
 
 
-def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
-    """Whether the merged ``document`` still holds ``reference`` at its place.
+def _merged_key(
+    node: Dict[Any, Any],
+    segment: Any,
+    plugin_settings: Optional[Dict[str, _Setting]],
+) -> Any:
+    """The key of ``node``, a mapping of a merged document, that holds a place a
+    file wrote under ``segment``, or None where ``node`` holds none of them.
+
+    ``segment`` itself, else its ``-``/``_`` twin, by the rule the merge
+    resolves a key with (``_resolve_dict_key``). Directly under a plugin segment,
+    whose declared fields ``plugin_settings`` holds (None anywhere else), also
+    the section the merge joined it into: the first key that is no declared
+    field and whose plugin names overlap ``segment``'s (deep_merge joins every
+    such spelling under the last file's, ``MyScanner`` over a base's
+    ``my-scanner``). The record finds a place the same way
+    (config_validator._record_key); a declared field is never joined, since each
+    file folds a known plugin's section to its declared spelling before the
+    merge (plugin_section_names.fold_known_plugin_sections)."""
+    key = _resolve_dict_key(node, segment)
+    if key in node:
+        return key
+    if plugin_settings is not None and isinstance(segment, str):
+        names = plugin_key_lookup_names(segment)
+        for other in node:
+            if (
+                isinstance(other, str)
+                and other not in plugin_settings
+                and plugin_key_lookup_names(other) & names
+            ):
+                return other
+    return None
+
+
+def _still_describes(
+    document: Any, reference: EnvironmentReference
+) -> Optional[EnvironmentReference]:
+    """``reference`` as the merged ``document`` still holds it at its place, or
+    None where the document no longer does.
 
     A later source of an ``extends`` chain can write a literal over a place an
     earlier one read from the environment; the earlier reference then
@@ -4465,40 +4548,246 @@ def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
     its value, is left out of the displayed view
     (``ResolvedConfigDocument.displayed_environment_references``); it stays an
     environment read (``environment_references``), so redaction still masks
-    its value. A value that still contains the environment's part is kept,
-    erring toward keeping.
+    its value. So is a reference a later document of the chain wrote over
+    (``EnvironmentReference.written_over``, marked at each merge by
+    ``_mark_written_over``), whatever that document's value holds: the place
+    shows that document's value, which no variable's value can change. Any
+    other reference is kept only where its place holds exactly the text it
+    resolved to or the text its anchoring recorded (a relative path the load
+    anchored, or where a patch operation's value landed:
+    ``EnvironmentReference.anchored``).
+
+    The place is found as the merge and the record find it (``_merged_key``):
+    a key as the reference's file wrote it, else its ``-``/``_`` twin, and,
+    directly under a plugin segment, the section the merge joined it into,
+    which ends under the last file's spelling (``MyScanner`` over a base's
+    ``my-scanner``). That section's key is put in the reference's path: a view
+    walks the configuration by its merged keys (environment_record._Index), and
+    nothing in that walk reads ``my-scanner`` as ``MyScanner``. Below a plugin's
+    section, and anywhere else, the merge joins no plugin names, so neither
+    does this.
     """
+    if reference.written_over:
+        return None
     node = document
-    for segment in reference.path:
+    path = tuple(reference.path)
+    model: Optional[type[BaseModel]] = AshConfig
+    for depth, segment in enumerate(reference.path):
         if not isinstance(node, (dict, list)):
             # The place is gone: a later file wrote a scalar where the
             # reference's mapping or list was. Indexing a string with the
             # reference's list index would read one character of it, and a
             # character equal to the value read would keep the reference.
-            return False
-        try:
-            node = typing.cast(Any, node)[segment]
-        except (TypeError, KeyError, IndexError):
-            # The merge folds a section spelled with "-" into one spelled
-            # with "_" and the other way around, so the reference's spelling
-            # can differ from the merged document's.
-            twins = (
-                (segment.replace("-", "_"), segment.replace("_", "-"))
-                if isinstance(segment, str) and isinstance(node, dict)
-                else ()
-            )
-            for twin in twins:
-                if twin != segment and twin in node:
-                    node = node[twin]
-                    break
-            else:
-                return False
-    if reference.key:
-        return isinstance(node, dict) and reference.resolved in node
-    text = node if isinstance(node, str) else str(node)
-    return text == reference.resolved or (
-        bool(reference.value) and reference.value in text
+            return None
+        if isinstance(node, list):
+            try:
+                node = typing.cast(Any, node)[segment]
+            except (TypeError, IndexError):
+                return None
+            model = None
+            continue
+        # The merge folds a section spelled with "-" into one spelled with "_"
+        # and the other way around, and joins every spelling of a plugin's
+        # section, so the reference's spelling can differ from the merged
+        # document's.
+        settings = _settings_of(model) if model is not None else {}
+        plugin_segment = model is not None and issubclass(model, _PluginConfigSegment)
+        key = _merged_key(node, segment, settings if plugin_segment else None)
+        if key is None:
+            return None
+        if plugin_segment and key != segment:
+            path = (*path[:depth], key, *path[depth + 1 :])
+        setting = settings.get(key)
+        model = setting.model if setting is not None else None
+        node = node[key]
+    described = (
+        reference if path == tuple(reference.path) else replace(reference, path=path)
     )
+    if reference.key:
+        held = isinstance(node, dict) and reference.resolved in node
+        return described if held else None
+    if not isinstance(node, str):
+        return None
+    if node == reference.resolved or (
+        reference.anchored is not None and node == reference.anchored[0]
+    ):
+        return described
+    return None
+
+
+def _writes_over(
+    overlay: Any,
+    path: Tuple[Any, ...],
+    model: Optional[type[BaseModel]] = AshConfig,
+    onto: Any = None,
+) -> bool:
+    """Whether merging ``overlay``, a mapping, over a document that holds a value
+    at ``path`` replaces that value (deep_merge): ``overlay`` holds something at
+    ``path``, or a list or a scalar at a place on the way, or a mapping where
+    ``path`` steps into a list.
+
+    At each segment every key of ``overlay`` that the merge applies over the
+    document's key there is followed (``_keys_merged_over``), and the value is
+    replaced when any of them writes it: the merge applies each in turn, so a
+    value one of them wrote is not the document's any more. ``model`` walks
+    beside the document, from the whole configuration down. ``onto``, when
+    given, is the document ``overlay`` is merged onto, walked beside it too: the
+    document's key for the place is the one ``onto`` holds (``_merged_key``),
+    and the merge resolves each of ``overlay``'s keys against ``onto``'s keys,
+    so a later ``rule_set`` beside a document's ``rule-set`` and ``rule_set``
+    reaches only its own. Without it, or below a place it does not hold, a key
+    is matched from ``path``'s own spelling. Directly under a plugin segment, a
+    section ``overlay`` joins is also merged under each later section of
+    ``onto`` that names the same plugin: the merge joins them first, in
+    ``onto``'s order. A place the merge kept must stay unmarked, or its
+    reference would lose its rewrite and the record would hold the value.
+    """
+    if not path:
+        return True
+    segment = path[0]
+    if not isinstance(overlay, dict) or not isinstance(segment, str):
+        return True
+    settings = _settings_of(model) if model is not None else {}
+    plugin_segment = model is not None and issubclass(model, _PluginConfigSegment)
+    held = (
+        _merged_key(onto, segment, settings if plugin_segment else None)
+        if isinstance(onto, dict)
+        else None
+    )
+    if held is None:
+        onto = None
+    else:
+        segment = held
+    setting = settings.get(segment)
+    # The merge reads every applied key's value as the document's field there.
+    below = setting.model if setting is not None else None
+    within = onto[segment] if onto is not None else None
+    keys = _keys_merged_over(overlay, segment, model, settings, onto)
+    if any(_writes_over(overlay[key], path[1:], below, within) for key in keys):
+        return True
+    if onto is None or not keys or not plugin_segment or setting is not None:
+        return False
+    # The sections of ``onto`` the first of those keys joins, in ``onto``'s
+    # order: the merge folds each over the one before it (with no model), and
+    # then the overlay's section over them all.
+    names = plugin_key_lookup_names(keys[0])
+    joined = [
+        other
+        for other in onto
+        if isinstance(other, str)
+        and other not in settings
+        and plugin_key_lookup_names(other) & names
+    ]
+    return any(
+        _writes_over(onto[other], path[1:], None, within)
+        for other in joined[joined.index(segment) + 1 :]
+    )
+
+
+def _keys_merged_over(
+    overlay: Dict[Any, Any],
+    segment: str,
+    model: Optional[type[BaseModel]],
+    settings: Dict[str, _Setting],
+    onto: Optional[Dict[Any, Any]] = None,
+) -> List[Any]:
+    """The keys of ``overlay`` whose values deep_merge merges over a document's
+    value at ``segment``, the key the document holds it under. ``onto``, when
+    given, is that document's mapping at this place:
+
+    * for a field ``model`` declares under ``segment``, each of its spellings
+      ``overlay`` holds, folded as the merge folds them (a field read whole
+      takes the last), whatever spellings the document holds;
+    * directly under a plugin segment, for a section it does not declare, each
+      undeclared key whose plugin names overlap ``segment``'s
+      (``plugin_key_lookup_names``: ``my-scanner``, ``MyScanner`` and
+      ``my_scanner`` are one section, which ends under the last of them); the
+      merge compares names, never one spelling;
+    * otherwise each undeclared key the merge resolves to ``segment``. With
+      ``onto``, that is resolved as the merge resolves it, against the
+      document's keys but the spellings of each field ``overlay`` sets, which
+      the fields' merge took (``_resolve_dict_key``): a later key the document
+      also holds under that very spelling goes to its own, so a later
+      ``rule_set`` does not reach a document's ``rule-set`` that has a
+      ``rule_set`` beside it. Without ``onto``, ``segment`` itself and each key
+      one of whose ``-``/``_`` replacements is ``segment``, read from the later
+      key as the merge reads it, so ``rule_set_v2`` does not reach
+      ``rule-set_v2``; that takes a later key the document holds under its own
+      spelling as merged over ``segment`` too.
+    """
+    setting = settings.get(segment)
+    if setting is not None:
+        spelled = [key for key in setting.spellings if key in overlay]
+        if spelled:
+            return spelled[-1:] if setting.whole else spelled
+    elif model is not None and issubclass(model, _PluginConfigSegment):
+        names = plugin_key_lookup_names(segment)
+        return [
+            other
+            for other in overlay
+            if isinstance(other, str)
+            and other not in settings
+            and plugin_key_lookup_names(other) & names
+        ]
+    if onto is not None:
+        # deep_merge's own keys for the rest: the document's, but the
+        # spellings of each field the overlay sets.
+        settled = {
+            spelling
+            for declared in settings.values()
+            if any(key in overlay for key in declared.spellings)
+            for spelling in declared.spellings
+        }
+        keys = dict.fromkeys(key for key in onto if key not in settled)
+        return [
+            key
+            for key in overlay
+            if key not in settings and _resolve_dict_key(keys, key) == segment
+        ]
+    return [
+        key
+        for key in overlay
+        if key == segment
+        or (
+            isinstance(key, str)
+            and key not in settings
+            and segment in (key.replace("-", "_"), key.replace("_", "-"))
+        )
+    ]
+
+
+def _mark_written_over(
+    references: List[EnvironmentReference],
+    literals: List[EnvironmentReference],
+    layers: Sequence[Tuple[int, int, int, int, Any, Any]],
+    own: Any,
+    own_onto: Any,
+) -> None:
+    """Mark, in place, each value reference of a file's bases that a document
+    merged after its base writes over, and each literal entry
+    (``EnvironmentReference.literal``) the same way. ``layers`` holds, for each
+    base in merge order, the slice of ``references`` and the slice of
+    ``literals`` its subtree read, the document it was merged as and the
+    document it was merged onto; ``own``, the file's own document, is merged
+    last, onto ``own_onto``. Each later document is judged against the one it
+    was merged onto (``_writes_over``): the merge resolves each of its keys
+    against that document's keys."""
+    for index, (start, end, literal_start, literal_end, *_) in enumerate(layers):
+        later = [(layer[4], layer[5]) for layer in layers[index + 1 :]]
+        later.append((own, own_onto))
+        for entries, first, last in (
+            (references, start, end),
+            (literals, literal_start, literal_end),
+        ):
+            for position in range(first, last):
+                reference = entries[position]
+                if reference.key or reference.written_over:
+                    continue
+                if any(
+                    _writes_over(document, tuple(reference.path), onto=onto)
+                    for document, onto in later
+                ):
+                    entries[position] = replace(reference, written_over=True)
 
 
 def _split_references(
@@ -4536,6 +4825,48 @@ def _split_references(
         ):
             from_ops.append((index, tuple(reference.path[3:]), reference))
     return own, from_ops
+
+
+def _literal_operations(
+    written_ops: Any, anchored_ops: Any, from_ops: List[_OpReference], shown_dir: str
+) -> List[_OpReference]:
+    """The display-only entries (``EnvironmentReference.literal``) for the literal
+    relative paths the values of a file's ``add`` and ``replace`` operations
+    write, in the shape of ``_split_references``'s ``from_ops`` so that
+    ``_placed_through_patch`` places them where the values land.
+
+    ``written_ops`` are the operations as the file wrote them and
+    ``anchored_ops`` the same after the anchoring; an entry is made where the
+    anchoring changed a string and the file did not read it from the
+    environment (its reference in ``from_ops`` records its own anchored text).
+    Only a file whose own path the environment chose has any
+    (``shown_dir`` is then ``<value>``).
+    """
+    if shown_dir != ENVIRONMENT_VALUE_SHOWN:
+        return []
+    read_places: Dict[int, Set[Tuple[Any, ...]]] = {}
+    for index, inside, reference in from_ops:
+        if not reference.key:
+            read_places.setdefault(index, set()).add(inside)
+    found: List[_OpReference] = []
+    for index, (written_op, anchored_op) in enumerate(zip(written_ops, anchored_ops)):
+        if not (
+            isinstance(written_op, dict)
+            and isinstance(anchored_op, dict)
+            and written_op.get("op") in VALUE_WRITING_OPS
+            and "value" in written_op
+            and "value" in anchored_op
+        ):
+            continue
+        for entry in anchored_literals(
+            written_op["value"],
+            anchored_op["value"],
+            skip=read_places.get(index, set()),
+            shown_dir=shown_dir,
+            resolved_as_written=True,
+        ):
+            found.append((index, tuple(entry.path), entry))
+    return found
 
 
 def _node_at(root: Any, path: Tuple[Any, ...]) -> Any:
@@ -4596,7 +4927,11 @@ def _plant(
     held = container[last]
     if isinstance(held, str) and held in planted:
         return held
-    if held != reference.resolved:
+    # A relative path the load anchored holds the text the anchoring made of it,
+    # which the reference recorded (``with_anchored_forms``): that text exactly.
+    if held != reference.resolved and not (
+        reference.anchored is not None and held == reference.anchored[0]
+    ):
         return None
     container[last] = token
     planted.add(token)
@@ -4610,6 +4945,7 @@ def _placed_through_patch(
     from_ops: List[_OpReference],
     where: str,
     rewritten: Optional[Dict[int, _Rewritten]] = None,
+    anchored_in: Optional[Tuple[Any, str]] = None,
 ) -> List[EnvironmentReference]:
     """The references of a file and of its bases, each at the place its value
     has once the file's ``patch`` (``ops``, which applied to ``document``) has.
@@ -4630,18 +4966,31 @@ def _placed_through_patch(
 
     A reference whose place does not hold what it read (a value the extending
     file wrote over) is kept as it was.
+
+    ``anchored_in`` is the document the file's operations made
+    (``_Patched.document``) and the directory they were anchored at, as a view
+    shows it (``<value>`` for a file whose own path the environment chose). With
+    ``anchored_in``, a reference from an operation's value records the text the
+    anchoring made of it where it lands (``with_anchored_forms``), as the file's
+    own references record theirs before the patch.
+
+    A display-only literal entry (``EnvironmentReference.literal``) is followed
+    like a reference, in ``tracked`` or, for an operation's value, in
+    ``from_ops``, and is returned among the others for the caller to split off.
     """
     shadow = copy.deepcopy(document)
     shadow_ops = copy.deepcopy(ops)
     tokens: Set[str] = set()
-    planted: List[Tuple[EnvironmentReference, Optional[str]]] = []
+    # Each reference, its token (None where its place does not hold it), and
+    # whether it came from an operation's value.
+    planted: List[Tuple[EnvironmentReference, Optional[str], bool]] = []
     for reference in tracked:
         token = _plant(shadow, tuple(reference.path), reference, tokens)
-        planted.append((reference, token))
+        planted.append((reference, token, False))
     for index, inside, reference in from_ops:
         token = _plant(shadow_ops[index], ("value", *inside), reference, tokens)
         if token is not None:
-            planted.append((reference, token))
+            planted.append((reference, token, True))
     if not tokens:
         return list(tracked)
     result: Any = shadow
@@ -4692,13 +5041,19 @@ def _placed_through_patch(
 
     walk(result, ())
     placed: List[EnvironmentReference] = []
-    for reference, token in planted:
+    for reference, token, from_operation in planted:
         if token is None:
             placed.append(reference)
         else:
-            placed.extend(
+            copies = [
                 reference.moved_to_unknown_list(path) for path in found.get(token, ())
-            )
+            ]
+            if from_operation and anchored_in is not None:
+                # The operation's value was anchored where the operations
+                # applied; a tracked reference already holds its own file's
+                # anchored form, which ``moved_to_unknown_list`` keeps.
+                copies = with_anchored_forms(copies, anchored_in[0], anchored_in[1])
+            placed.extend(copies)
     return placed
 
 
@@ -5042,6 +5397,9 @@ def _resolve(
     # its patch can move.
     first = len(state.references)
     state.references.extend(own_references)
+    # The same for the display-only entries of the literal relative paths
+    # (``state.literals``), which this file's own come after.
+    first_literal = len(state.literals)
 
     state.reached(real, named)
     # The file that names a base chose it, so a base is judged by the paths of
@@ -5049,6 +5407,18 @@ def _resolve(
     state.chosen_by(real, above)
     anchor = state.anchor_relative_paths is not None and (
         state.anchor_relative_paths(real) and state.anchor_relative_paths(named)
+    )
+    # The directory a view shows for a relative path this file's anchoring took
+    # from it: the file's own, or ``<value>`` where the path of the file itself
+    # came from the environment (a base an ``extends`` entry read from it chose,
+    # or any base below one), since the directory holds what the variable gave.
+    # The same membership the messages use (``state.shown``); ``ref`` is
+    # ``<value>`` too where the entry was read from the environment and ``real``
+    # is not the path it chose (a link loop that fails early).
+    shown_dir = (
+        ENVIRONMENT_VALUE_SHOWN
+        if real in state.environment_paths or ref == ENVIRONMENT_VALUE_SHOWN
+        else os.fspath(real.parent)
     )
     if anchor:
         # Each operator file's own relative paths are taken from its directory,
@@ -5058,7 +5428,24 @@ def _resolve(
             anchor_relative_paths,
         )
 
+        as_written = data
         data = anchor_relative_paths(data, real.parent)
+        # A relative path the anchoring normalized no longer holds what its
+        # reference resolved to: the reference records the anchored text, so
+        # the displayed view still finds and marks it (_still_describes,
+        # environment_record._Index._string).
+        own_references = with_anchored_forms(own_references, data, shown_dir)
+        state.references[first:] = own_references
+        if shown_dir == ENVIRONMENT_VALUE_SHOWN:
+            # The paths this file wrote itself are anchored too, and a view
+            # that printed the directory would print part of what the variable
+            # gave: each is shown after ``<value>``, as the file wrote it.
+            read_places = {tuple(r.path) for r in own_references if not r.key}
+            state.literals.extend(
+                anchored_literals(
+                    as_written, data, skip=read_places, shown_dir=shown_dir
+                )
+            )
 
     repository_file = state.repository_file
     operator_file = (
@@ -5105,6 +5492,11 @@ def _resolve(
 
             ops = anchor_patch_operations(ops, real.parent)
         merged: Any = {}
+        # For each base, in merge order: the slice of ``state.references`` and
+        # the slice of ``state.literals`` its subtree read, the document the
+        # merge layered, and the document it was layered onto, the merge of the
+        # bases before it (``_mark_written_over``).
+        layers: List[Tuple[int, int, int, int, Any, Any]] = []
         # Followed only where a confine hook can leave something out.
         unconfined: Any = None if state.confine is None else {}
         for base_ref in refs:
@@ -5126,6 +5518,8 @@ def _resolve(
             # The base as its entry spells it, before any symlink is followed:
             # relative to the resolved file that extends it, as base_path is.
             base_named = _base_named(base_ref, real)
+            start = len(state.references)
+            literal_start = len(state.literals)
             base_document, base_unconfined, base_owned = _resolve(
                 base_path,
                 stack + (real,),
@@ -5154,8 +5548,20 @@ def _resolve(
             # file's own sections are left for the model to fold, so its patch
             # still names them in the spelling it wrote. The unconfined view
             # mirrors a document that was folded and logged just above.
-            merged = deep_merge(
-                merged, fold_document_scanner_aliases(base_document), AshConfig
+            folded = fold_document_scanner_aliases(base_document)
+            # The document this base is merged onto. deep_merge copies, so it
+            # stays as it is for the marking below.
+            onto = merged
+            merged = deep_merge(merged, folded, AshConfig)
+            layers.append(
+                (
+                    start,
+                    len(state.references),
+                    literal_start,
+                    len(state.literals),
+                    folded,
+                    onto,
+                )
             )
             if unconfined is not None:
                 unconfined = deep_merge(
@@ -5166,9 +5572,18 @@ def _resolve(
             if owned is not None and base_owned:
                 for segment_key, keys in base_owned.items():
                     owned.setdefault(segment_key, set()).update(keys)
+        own_onto = merged
         merged = deep_merge(merged, own, AshConfig)
         if unconfined is not None:
             unconfined = deep_merge(unconfined, own, AshConfig)
+        # Each base reference a document merged after its base writes over is
+        # marked here, at the merge, against the documents the merge layers and
+        # the ones each was layered onto, whose keys decide where the merge puts
+        # each of its keys: a patch acts between merges, so a rule taken at the
+        # end of the chain from the files' own documents would misjudge a place
+        # a later file's patch moves a base's value over, or a base's own patch
+        # removes what a deeper base wrote.
+        _mark_written_over(state.references, state.literals, layers, own, own_onto)
         if owned is not None and operator_file:
             _owned_plugin_keys(own, owned)
         if ops is not None:
@@ -5205,15 +5620,28 @@ def _resolve(
             # Each reference at the place its value has once the patch has
             # applied, which only the patch says. Followed through the
             # operations as written: anchoring changes values only, so they
-            # move each value where the anchored ones moved it.
-            state.references[first:] = _placed_through_patch(
+            # move each value where the anchored ones moved it. The literal
+            # entries of the file and of its bases are followed beside them,
+            # and so are those of the operations' own values (a file whose own
+            # path the environment chose).
+            literal_ops = _literal_operations(written_ops, ops, from_ops, shown_dir)
+            placed = _placed_through_patch(
                 merged,
                 written_ops,
-                state.references[first:],
-                from_ops,
+                [*state.references[first:], *state.literals[first_literal:]],
+                [*from_ops, *literal_ops],
                 where=state.shown(real),
                 rewritten=patched.rewritten,
+                anchored_in=(patched.document, shown_dir) if anchor else None,
             )
+            state.references[first:] = [r for r in placed if not r.literal]
+            # Where an operation's value landed, its entry holds the anchored
+            # text there (``with_anchored_forms``): that is the text it describes.
+            state.literals[first_literal:] = [
+                replace(r, resolved=r.anchored[0])
+                for r in placed
+                if r.literal and r.anchored is not None
+            ]
             merged = patched.document
             unconfined = patched.unconfined
     except ASHConfigSourceError:
@@ -5412,11 +5840,17 @@ def resolve_config_document(
         # raise, so the error leaves with a frame that holds no value.
         del state, blind_for
         raise blind from None
-    places: Dict[Tuple[Any, ...], List[Tuple[Any, ...]]] = {
-        reference.place_key: [] for reference in state.read
-    }
+    places: Dict[
+        Tuple[Any, ...], List[Tuple[Tuple[Any, ...], Optional[Tuple[str, str]]]]
+    ] = {reference.place_key: [] for reference in state.read}
     for reference in state.references:
-        places.setdefault(reference.place_key, []).append(tuple(reference.path))
+        if reference.written_over:
+            # A later document of the chain wrote this place: the configuration
+            # holds that document's value, which the record keeps as it is.
+            continue
+        places.setdefault(reference.place_key, []).append(
+            (tuple(reference.path), reference.anchored)
+        )
     return ResolvedConfigDocument(
         data=data,
         chain=state.order,
@@ -5428,14 +5862,23 @@ def resolve_config_document(
         # The merge decided each place; a reference the merged document no
         # longer shows (a base's, under an overlay's literal or an overlay's
         # own reference) describes a file of the chain, not the configuration,
-        # and is left out of the displayed view (_still_describes).
+        # and is left out of the displayed view (_still_describes). One under a
+        # plugin section the merge joined under another spelling is given at
+        # that spelling. The literal entries of a file whose own path the
+        # environment chose join it: they are read by no other consumer.
         displayed_environment_references=[
-            reference
-            for reference in state.references
-            if _still_describes(data, reference)
+            described
+            for reference in [*state.references, *state.literals]
+            for described in (_still_describes(data, reference),)
+            if described is not None
         ],
         environment_paths=frozenset(state.environment_paths),
-        environment_values=_values_of(state.read),
+        # The references carry the anchored form; the reads do not. So do the
+        # literal entries, whose directory is part of the value that chose their
+        # file.
+        environment_values=_values_of(
+            [*state.read, *state.references, *state.literals]
+        ),
         reference_places=places,
     )
 
