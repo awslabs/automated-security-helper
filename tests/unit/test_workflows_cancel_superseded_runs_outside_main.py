@@ -54,6 +54,7 @@ CANCEL_OUTSIDE_MAIN_AND_TAGS = (
 SUPERSEDING = {
     "ash-actions-pinned.yml",
     "ash-agent-plugins-drift.yml",
+    "ash-alpha-extra-drift.yml",
     "ash-cdk-extra-drift.yml",
     "ash-docs-ci-runners.yml",
     "ash-iac-drift.yml",
@@ -61,6 +62,11 @@ SUPERSEDING = {
     "ash-install-methods.yml",
     "ash-offline-scanners.yml",
     "ash-package.yml",
+    # Pull request, merge queue entry, push to main, weekly schedule and dispatch: a
+    # run on a pull request or a queue entry is superseded by a newer one on the same
+    # ref, and a push to main and the weekly run are on main, so they are never
+    # cancelled.
+    "ash-platform-wheels.yml",
     "ash-pr-title-check.yml",
     "ash-repo-scan-pr-head.yml",
     "ash-repo-scan.yml",

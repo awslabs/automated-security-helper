@@ -252,6 +252,7 @@ class SemgrepScanner(GrepScannerBase[SemgrepScannerConfig]):
                 provisionable=(),
                 note="a PyPI package run through uv; platform support is the package's and was not read here",
             ),
+            image=opsf.ImageFacet(route=opsf.ImageRoute.DEPENDENCIES_INSTALL),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.NATIVE,
                 note="the SARIF level only: three grades",
@@ -638,26 +639,6 @@ class SemgrepScanner(GrepScannerBase[SemgrepScannerConfig]):
             return self.config.options.tool_version
         return ">=1.125.0,<2.0.0"
 
-    def unsupported_platform_reason(self) -> str | None:
-        """Windows, permanently: semgrep publishes no Windows build.
-
-        Stated here rather than only inside ``validate_plugin_dependencies`` so ScanPhase
-        can tell this apart from a dependency that is merely absent. It used to be only
-        the ``return False`` below, which ScanPhase read as MISSING -- so every Windows
-        leg recorded a scanner that cannot exist there as one that should have run.
-        SKIPPED is the honest classification and the completeness gate tolerates it.
-
-        The same fact also sets ``SemgrepScannerConfig.enabled`` to False on Windows by
-        default, and that is not this method's substitute: a config default is
-        overridable, and this repository's own ``.ash.yaml`` does override it with
-        ``semgrep: enabled: true``, which is how the MISSING classification was reached
-        at all. An operator asking for semgrep on Windows should get a clear SKIPPED with
-        a reason, not a silent config default and not a failed gate.
-        """
-        if platform.system().lower() == "windows":
-            return "semgrep publishes no Windows build"
-        return None
-
     def _validate_tool_dependencies(self) -> bool:
         """Semgrep's tool-reachability check.
 
@@ -665,6 +646,12 @@ class SemgrepScanner(GrepScannerBase[SemgrepScannerConfig]):
         ``validate_plugin_dependencies`` directly: the base method now consults the
         offline-cache verdict first, and an override here would skip it.
         """
+        # Windows is the register's row ``scanner.semgrep.windows``, which the base
+        # hook reads: semgrep publishes no Windows build, so the answer is SKIPPED
+        # with a reason and never MISSING. ``SemgrepScannerConfig.enabled`` also
+        # defaults to False there, which is no substitute: a config default is
+        # overridable, and an operator who enables semgrep on Windows should get the
+        # reason, not a silent default and not a failed completeness gate.
         unsupported = self.unsupported_platform_reason()
         if unsupported is not None:
             # Still False, because the answer to "can this run here" is still no. What
