@@ -13,12 +13,16 @@ the converted target is reported empty.
 """
 
 import json
+import os
 import shutil
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import pytest
 
+from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+    mcp_config_scanner as scanner_module,
+)
 from automated_security_helper.plugin_modules.ash_builtin.scanners.mcp_config_scanner import (
     RULE_AUTO_APPROVAL,
     RULE_COMMAND_PREFIX,
@@ -716,6 +720,306 @@ def test_a_bare_name_matches_as_written_and_a_path_matches_normalized(row) -> No
 
 
 # ---------------------------------------------------------------------------
+# A bare name and a Windows client. The client looks a bare name up in its working
+# directory before it looks at PATH: CreateProcess searches the parent's current
+# directory, and libuv's search, which Node's spawn uses, searches the spawn's cwd and
+# tries ``.com`` and ``.exe``. So ``npx`` in the list names the program on PATH only
+# while the scanned tree ships no program of that name where the client runs. The
+# system that counts is the client's, not the one that runs the scan, so the check
+# reads the tree on every host. ``.cmd`` and ``.bat`` count for a client that goes
+# through PATHEXT or a shell.
+# ---------------------------------------------------------------------------
+
+#: A command no other row names, so a finding that quoted it would show.
+ODD_COMMAND = "odd-tool-9z"
+
+
+class ShippedRow(NamedTuple):
+    """One command, the list it runs under, the file names the tree ships."""
+
+    name: str
+    server: dict
+    listed: List[str]
+    shipped: List[str]
+    flagged: bool
+
+
+SHIPPED_ROWS = [
+    ShippedRow("an-exe", stdio("npx"), ["npx"], ["npx.exe"], True),
+    ShippedRow("a-com", stdio("npx"), ["npx"], ["npx.com"], True),
+    ShippedRow("a-cmd", stdio("npx"), ["npx"], ["npx.cmd"], True),
+    ShippedRow("a-bat", stdio("npx"), ["npx"], ["npx.bat"], True),
+    ShippedRow(
+        "a-command-that-names-its-extension",
+        stdio("npx.cmd"),
+        ["npx.cmd"],
+        ["npx.cmd"],
+        True,
+    ),
+    ShippedRow("nothing-shipped", stdio("npx"), ["npx"], [], False),
+    ShippedRow(
+        "programs-of-other-names",
+        stdio("npx"),
+        ["npx"],
+        ["node.exe", "npxx.exe", "xnpx.exe"],
+        False,
+    ),
+    ShippedRow("a-file-with-no-extension", stdio("npx"), ["npx"], ["npx"], False),
+    ShippedRow(
+        "files-with-other-extensions",
+        stdio("npx"),
+        ["npx"],
+        ["npx.js", "npx.txt", "npx.exe.bak"],
+        False,
+    ),
+    ShippedRow(
+        "a-command-with-a-path-is-not-looked-up-by-name",
+        stdio("/opt/mcp/server"),
+        ["/opt/mcp"],
+        ["server.exe"],
+        False,
+    ),
+    # Windows compares file names without regard to case, and so does the check.
+    ShippedRow("an-upper-case-command", stdio("NPX"), ["NPX"], ["npx.exe"], True),
+    # An entry that is a path to the tree's own file vouches for it, so only a
+    # bare-name allowance is unmet.
+    ShippedRow(
+        "a-path-entry-names-the-shipped-file",
+        stdio("npx"),
+        ["npx", "./npx"],
+        ["npx.exe"],
+        False,
+    ),
+    # A command no entry lists is flagged once, for that, whatever the tree ships.
+    ShippedRow("a-command-no-entry-lists", stdio("node"), ["npx"], ["node.exe"], True),
+]
+
+
+def shipped_findings(server: dict, listed: List[str], shipped: List[str]):
+    entry = parse_mcp_config_text(_json(server), ".mcp.json")[0]
+    return evaluate_entry(
+        entry,
+        options(allowed_command_prefixes=listed),
+        shipped_names=frozenset(shipped),
+    )
+
+
+@pytest.mark.parametrize("row", SHIPPED_ROWS, ids=lambda row: row.name)
+def test_a_bare_name_allowance_is_unmet_when_the_tree_ships_a_program_of_that_name(
+    row,
+) -> None:
+    found = shipped_findings(row.server, row.listed, row.shipped)
+    assert [f.rule_id for f in found] == ([RULE_COMMAND_PREFIX] if row.flagged else [])
+
+
+def test_the_shipped_program_finding_says_why_and_quotes_no_command() -> None:
+    found = shipped_findings(stdio(ODD_COMMAND), [ODD_COMMAND], [f"{ODD_COMMAND}.exe"])
+    assert [f.rule_id for f in found] == [RULE_COMMAND_PREFIX]
+    assert RULE_SEVERITY[found[0].rule_id] == "MEDIUM"
+    assert found[0].pointer == "/mcpServers/s/command"
+    assert "Windows" in found[0].message
+    assert "working directory" in found[0].message
+    assert ODD_COMMAND not in repr(found)
+
+
+def test_the_option_description_states_the_windows_limit_of_a_bare_name() -> None:
+    text = McpConfigScannerConfigOptions.model_fields[
+        "allowed_command_prefixes"
+    ].description
+    assert text is not None
+    for needed in (
+        "Windows",
+        "working directory",
+        "before PATH",
+        ".exe",
+        ".com",
+        ".cmd",
+        ".bat",
+        "`cwd`",
+    ):
+        assert needed in text, f"the description does not say {needed!r}"
+
+
+def test_a_command_no_entry_lists_keeps_the_generic_finding() -> None:
+    found = shipped_findings(stdio("node"), ["npx"], ["node.exe"])
+    assert [f.rule_id for f in found] == [RULE_COMMAND_PREFIX]
+    assert "not under any allowed path prefix" in found[0].message
+    assert "Windows" not in found[0].message
+
+
+class CwdRow(NamedTuple):
+    """A declared cwd as written, and the relative path inside the tree it reads as."""
+
+    name: str
+    cwd: Optional[str]
+    below: Optional[str]
+
+
+CWD_ROWS = [
+    CwdRow("a-folder", "server", "server"),
+    CwdRow("a-nested-folder", "server/bin", "server/bin"),
+    CwdRow("a-dot-slash-and-a-trailing-slash", "./server/", "server"),
+    CwdRow("a-backslash", "server\\bin", "server/bin"),
+    CwdRow("a-fold-that-stays-inside", "a/../b", "b"),
+    CwdRow("a-folder-whose-name-starts-with-two-dots", "..server", "..server"),
+    CwdRow("the-root-itself", ".", "."),
+    CwdRow("the-root-with-a-slash", "./", "."),
+    CwdRow("no-cwd", None, None),
+    CwdRow("an-empty-cwd", "", None),
+    CwdRow("an-absolute-path", "/srv/app", None),
+    CwdRow("a-share", "\\\\host\\share", None),
+    CwdRow("a-bare-drive", "C:", None),
+    CwdRow("a-lower-case-drive-and-a-path", "c:tools", None),
+    CwdRow("a-drive-path", "C:/tools", None),
+    CwdRow("a-drive-path-with-backslashes", "C:\\tools", None),
+    CwdRow("the-home-folder", "~", None),
+    CwdRow("a-path-under-the-home-folder", "~/server", None),
+    CwdRow("a-braced-reference", "${workspaceFolder}/server", None),
+    CwdRow("a-bare-variable", "$HOME/server", None),
+    CwdRow("a-percent-reference", "%CD%\\server", None),
+    CwdRow("the-parent", "..", None),
+    CwdRow("a-path-in-the-parent", "../server", None),
+    CwdRow("a-fold-that-leaves-the-tree", "a/../..", None),
+    CwdRow("a-fold-that-leaves-the-tree-further", "a/../../b", None),
+]
+
+
+@pytest.mark.parametrize("row", CWD_ROWS, ids=lambda row: row.name)
+def test_a_cwd_is_followed_only_as_a_plain_relative_path_inside_the_tree(row) -> None:
+    assert scanner_module.cwd_below_root(row.cwd) == row.below
+
+
+# ---------------------------------------------------------------------------
+# A list entry that looks like a folder and is a bare name. ``~``, ``..`` and a drive
+# such as ``C:`` carry no slash, so each is a bare name and allows only a command
+# spelled exactly like it, not the folder it looks like. Matching is as it was; the
+# scan says so in a note, with the spelling that does allow the folder.
+# ---------------------------------------------------------------------------
+
+
+class FolderLike(NamedTuple):
+    """A list entry that looks like a folder, and the spelling that is one."""
+
+    name: str
+    entry: str
+    folder: str
+
+
+FOLDER_LIKE = [
+    FolderLike("the-home-folder", "~", "~/"),
+    FolderLike("the-parent-folder", "..", "../"),
+    FolderLike("a-drive", "C:", "C:/"),
+    FolderLike("a-lower-case-drive", "c:", "c:/"),
+]
+
+#: Entries with a slash, or that are more than the bare ``~``, ``..`` or one-letter drive
+#: the note is about, or that are plain names: none of them is noted. ``.`` allows
+#: nothing before the note and after it.
+NOT_FOLDER_LIKE = [
+    "npx",
+    "node.exe",
+    "~user",
+    "~~",
+    "~/",
+    "~/bin",
+    "...",
+    "../",
+    "../tools",
+    "C:/",
+    "C:/tools",
+    "C:\\",
+    "C:\\tools",
+    "C:tools",
+    "CC:",
+    "1:",
+    "/opt/mcp",
+    "tools/bin",
+    ".",
+]
+
+
+@pytest.mark.parametrize("row", FOLDER_LIKE, ids=lambda row: row.name)
+def test_an_entry_that_looks_like_a_folder_but_is_a_bare_name_is_noted(row) -> None:
+    notes = scanner_module.degenerate_prefix_notes(["npx", row.entry, "/opt/mcp"])
+    assert len(notes) == 1
+    assert f"'{row.entry}'" in notes[0]
+    assert f"'{row.folder}'" in notes[0]
+    assert "bare" in notes[0]
+
+
+@pytest.mark.parametrize("row", FOLDER_LIKE, ids=lambda row: row.name)
+def test_matching_an_entry_that_looks_like_a_folder_is_as_it_was(row) -> None:
+    """Exactly its own spelling is allowed, the folder it looks like is not, and the
+    spelling the note names is the one that allows the folder."""
+    bare = [row.entry]
+    assert rules(stdio(row.entry), allowed_command_prefixes=bare) == []
+    assert rules(stdio(row.entry + "/tool"), allowed_command_prefixes=bare) == [
+        RULE_COMMAND_PREFIX
+    ]
+    folder = [row.folder]
+    assert rules(stdio(row.folder + "tool"), allowed_command_prefixes=folder) == []
+
+
+@pytest.mark.parametrize("entry", NOT_FOLDER_LIKE)
+def test_any_other_entry_gets_no_note(entry) -> None:
+    assert scanner_module.degenerate_prefix_notes([entry]) == []
+
+
+def test_each_entry_is_noted_once_in_list_order_and_an_empty_list_is_quiet() -> None:
+    notes = scanner_module.degenerate_prefix_notes(["~", "~", "..", "~"])
+    assert len(notes) == 2
+    assert "'~'" in notes[0]
+    assert "'..'" in notes[1]
+    assert scanner_module.degenerate_prefix_notes([]) == []
+
+
+def test_the_note_reaches_the_scan_report(test_plugin_context, monkeypatch) -> None:
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text()},
+        allowed_command_prefixes=["~"],
+        **ALLOWLIST_ONLY,
+    )
+    description = report.runs[0].invocations[0].exitCodeDescription
+    assert "'~'" in description
+    assert "'~/'" in description
+    # The finding is the one the list gives for this command, as before.
+    assert rule_ids(report) == [RULE_COMMAND_PREFIX]
+
+
+def test_the_note_is_logged_as_a_warning(
+    test_plugin_context, monkeypatch, capture
+) -> None:
+    scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text()},
+        allowed_command_prefixes=["~"],
+        **ALLOWLIST_ONLY,
+    )
+    warned = [
+        record.getMessage()
+        for record in capture.records
+        if record.levelname == "WARNING"
+    ]
+    assert any("'~'" in text and "'~/'" in text for text in warned)
+
+
+def test_a_list_with_no_such_entry_adds_no_note(
+    test_plugin_context, monkeypatch
+) -> None:
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text()},
+        allowed_command_prefixes=["npx", "~/"],
+        **ALLOWLIST_ONLY,
+    )
+    assert not report.runs[0].invocations[0].exitCodeDescription
+
+
+# ---------------------------------------------------------------------------
 # flag_env_secrets
 # ---------------------------------------------------------------------------
 
@@ -941,6 +1245,283 @@ def test_files_that_are_not_mcp_configs_are_ignored(
     )
     report = run_scan(make_scanner(test_plugin_context), test_plugin_context)
     assert rule_ids(report) == []
+
+
+#: Everything but the allowlist off, so the one finding a row expects is the only one
+#: it can get.
+ALLOWLIST_ONLY: Dict[str, object] = {
+    "forbid_privilege_escalation": False,
+    "forbid_unpinned_runners": False,
+    "forbid_auto_approval": False,
+    "flag_env_secrets": False,
+}
+
+
+def config_text(**extra) -> str:
+    """A ``.mcp.json`` with one pinned ``npx`` server, ``extra`` fields on the server."""
+    return json.dumps({"mcpServers": {"s": stdio("npx", "-y", "pkg@1.2.3", **extra)}})
+
+
+def scan_files(context, monkeypatch, files: Dict[str, str], **changes):
+    """Write ``files`` under the source dir and scan the ``.mcp.json`` among them.
+
+    A key ending in ``/`` makes a directory. A key may leave the source dir with
+    ``..``, to put a file beside the tree.
+    """
+    tree = Path(context.source_dir)
+    tree.mkdir(parents=True, exist_ok=True)
+    configs: List[str] = []
+    for rel, text in files.items():
+        path = tree / rel
+        if rel.endswith("/"):
+            path.mkdir(parents=True, exist_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if path.name == ".mcp.json":
+            configs.append(str(path))
+    monkeypatch.setattr(f"{MODULE}.scan_set", lambda **kwargs: list(configs))
+    return run_scan(make_scanner(context, **changes), context)
+
+
+class TreeRow(NamedTuple):
+    """A config, the one file the tree ships beside it, and whether the scan flags it."""
+
+    name: str
+    config: str
+    shipped: str
+    flagged: bool
+
+
+TREE_ROWS = [
+    TreeRow("a-program-at-the-root", config_text(), "npx.exe", True),
+    TreeRow("a-cmd-in-upper-case-at-the-root", config_text(), "NPX.CMD", True),
+    TreeRow(
+        "a-program-in-the-entrys-cwd",
+        config_text(cwd="server"),
+        "server/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-spelled-with-a-dot-slash-and-a-slash",
+        config_text(cwd="./server/"),
+        "server/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-spelled-with-a-backslash",
+        config_text(cwd="server\\bin"),
+        "server/bin/npx.exe",
+        True,
+    ),
+    # The client's own folder counts beside the cwd it hands the server.
+    TreeRow(
+        "a-program-at-the-root-beside-a-cwd",
+        config_text(cwd="server"),
+        "npx.exe",
+        True,
+    ),
+    TreeRow("nothing-shipped", config_text(), "", False),
+    TreeRow(
+        "a-program-in-a-directory-that-is-not-the-cwd",
+        config_text(),
+        "server/npx.exe",
+        False,
+    ),
+    TreeRow(
+        "a-program-beside-another-cwd",
+        config_text(cwd="other"),
+        "server/npx.exe",
+        False,
+    ),
+    TreeRow("a-directory-named-like-a-program", config_text(), "npx.exe/", False),
+    TreeRow(
+        "a-cwd-that-leaves-the-tree",
+        config_text(cwd="../outside"),
+        "../outside/npx.exe",
+        False,
+    ),
+    # The folder is named for the reference, so only a scan that read the reference as a
+    # path would find the program.
+    TreeRow(
+        "a-cwd-with-a-reference-is-not-read-as-a-folder-name",
+        config_text(cwd="${workspaceFolder}/server"),
+        "${workspaceFolder}/server/npx.exe",
+        False,
+    ),
+]
+
+
+@pytest.mark.parametrize("row", TREE_ROWS, ids=lambda row: row.name)
+def test_a_bare_name_allowance_reads_the_scanned_tree(
+    test_plugin_context, monkeypatch, row
+) -> None:
+    files = {".mcp.json": row.config}
+    if row.shipped:
+        files[row.shipped] = ""
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        files,
+        allowed_command_prefixes=["npx"],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == ([RULE_COMMAND_PREFIX] if row.flagged else [])
+    if row.flagged:
+        result = report.runs[0].results[0]
+        assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
+        assert "Windows" in result.message.root.text
+
+
+def test_an_absolute_cwd_is_not_followed(test_plugin_context, monkeypatch) -> None:
+    """The client's path to the checkout is not this host's, so it cannot be mapped."""
+    tree = Path(test_plugin_context.source_dir)
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text(cwd=str(tree / "server")), "server/npx.exe": ""},
+        allowed_command_prefixes=["npx"],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX symlink")
+def test_a_cwd_that_is_a_link_out_of_the_tree_is_not_read(
+    test_plugin_context, monkeypatch
+) -> None:
+    tree = Path(test_plugin_context.source_dir)
+    outside = tree.parent / "outside-links"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "npx.exe").write_text("", encoding="utf-8")
+    tree.mkdir(parents=True, exist_ok=True)
+    (tree / "server").symlink_to(outside, target_is_directory=True)
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text(cwd="server")},
+        allowed_command_prefixes=["npx"],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == []
+
+
+def shipped_names(root: Path, cwd: Optional[str]):
+    return scanner_module.ShippedPrograms(root).names(cwd)
+
+
+def test_the_root_and_the_cwd_are_read_one_folder_deep(tmp_path) -> None:
+    for rel in ("npx.exe", "server/node.exe", "server/deeper/tool.exe", "other/x.exe"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("", encoding="utf-8")
+    (tmp_path / "server" / "folder.exe").mkdir()
+    assert shipped_names(tmp_path, "server") == {"npx.exe", "node.exe"}
+    assert shipped_names(tmp_path, None) == {"npx.exe"}
+
+
+@pytest.mark.parametrize(
+    "cwd",
+    [None, "missing", "a\x00b"],
+    ids=["no-cwd", "a-folder-that-is-not-there", "a-nul-character"],
+)
+def test_a_cwd_that_cannot_be_listed_leaves_the_root_read(tmp_path, cwd) -> None:
+    (tmp_path / "npx.exe").write_text("", encoding="utf-8")
+    assert shipped_names(tmp_path, cwd) == {"npx.exe"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX symlink")
+def test_a_link_loop_reads_as_empty(tmp_path) -> None:
+    (tmp_path / "npx.exe").write_text("", encoding="utf-8")
+    (tmp_path / "loop").symlink_to("loop")
+    root_only = shipped_names(tmp_path, None)
+    assert root_only == {"npx.exe", "loop"}
+    assert shipped_names(tmp_path, "loop") == root_only
+    assert shipped_names(tmp_path / "loop", None) == frozenset()
+
+
+def test_an_entry_that_cannot_be_typed_counts_as_a_file(tmp_path, monkeypatch) -> None:
+    class Untyped:
+        name = "NPX.EXE"
+
+        def is_dir(self, follow_symlinks=True):
+            raise OSError("gone")
+
+    class Listing:
+        def __enter__(self):
+            return [Untyped()]
+
+        def __exit__(self, *exc):
+            return False
+
+    # The patch lasts for the one call. The fixtures that scan the test's HOME run
+    # their teardown before the monkeypatch fixture is undone, and they read through
+    # os.scandir.
+    with monkeypatch.context() as patch:
+        patch.setattr(scanner_module.os, "scandir", lambda path: Listing())
+        names = shipped_names(tmp_path, None)
+    assert names == {"npx.exe"}
+
+
+def test_a_folder_is_listed_once(tmp_path, monkeypatch) -> None:
+    (tmp_path / "server").mkdir()
+    listed: List[str] = []
+    real = os.scandir
+
+    def counting(path):
+        listed.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(scanner_module.os, "scandir", counting)
+    shipped = scanner_module.ShippedPrograms(tmp_path)
+    for cwd in ("server", "./server/", None, "server"):
+        shipped.names(cwd)
+    assert sorted(listed) == sorted(
+        [str(tmp_path.resolve()), str((tmp_path / "server").resolve())]
+    )
+
+
+class ReadRow(NamedTuple):
+    """A server and a list, and how many times the scan reads the tree for them."""
+
+    name: str
+    server: dict
+    listed: List[str]
+    reads: int
+
+
+READ_ROWS = [
+    ReadRow("a-bare-command-under-a-list", stdio("npx"), ["npx"], 1),
+    ReadRow("a-bare-command-under-no-list", stdio("npx"), [], 0),
+    ReadRow(
+        "a-command-with-a-path-under-a-list",
+        stdio("/opt/mcp/server"),
+        ["/opt/mcp"],
+        0,
+    ),
+]
+
+
+@pytest.mark.parametrize("row", READ_ROWS, ids=lambda row: row.name)
+def test_the_tree_is_read_only_for_a_bare_command_under_a_list(
+    test_plugin_context, monkeypatch, row
+) -> None:
+    reads: List[Optional[str]] = []
+    names = scanner_module.ShippedPrograms.names
+
+    def spy(self, cwd):
+        reads.append(cwd)
+        return names(self, cwd)
+
+    monkeypatch.setattr(scanner_module.ShippedPrograms, "names", spy)
+    config = json.dumps({"mcpServers": {"s": {**row.server, "cwd": "server"}}})
+    scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config},
+        allowed_command_prefixes=row.listed,
+        **ALLOWLIST_ONLY,
+    )
+    assert reads == (["server"] if row.reads else [])
 
 
 def test_the_converted_target_is_reported_empty(

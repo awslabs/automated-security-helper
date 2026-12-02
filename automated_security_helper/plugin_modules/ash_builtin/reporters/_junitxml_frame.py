@@ -47,16 +47,21 @@ Text goes through ``frame_text.wire``: a scanner name or project can hold a lone
 surrogate, which a polars string cannot. Only the suite name enters a String
 column; the cases' own text stays in Python lists beside the frame and is read by
 ``i``, as the flat frame's consumers read the finding by ``i``.
+
+polars is imported inside the functions that use it, never at module scope. Plugin
+discovery imports the reporter, which imports this module, on every run, and a run
+that builds no frame has to start without loading polars.
 """
 
 from __future__ import annotations
 
 from enum import Enum
-from typing import List, Sequence, Tuple
-
-import polars as pl
+from typing import TYPE_CHECKING, List, Sequence, Tuple
 
 from automated_security_helper.utils.frame_text import unwire, wire
+
+if TYPE_CHECKING:
+    import polars as pl
 
 
 class CaseOutcome(str, Enum):
@@ -76,20 +81,6 @@ class CaseOutcome(str, Enum):
     PASS = "pass"
 
 
-_SCHEMA = {
-    "i": pl.Int64,
-    "suite": pl.String,
-    "in_effect": pl.Boolean,
-    "not_applicable": pl.Boolean,
-    "policy_skip": pl.Boolean,
-    "actionable": pl.Boolean,
-    "kind_asserts": pl.Boolean,
-    "kind_fail": pl.Boolean,
-    "level_reports": pl.Boolean,
-    "level_type": pl.String,
-}
-
-
 def cases_frame(
     suites: Sequence[str],
     in_effect: Sequence[bool],
@@ -102,6 +93,20 @@ def cases_frame(
     level_type: Sequence[str | None],
 ) -> pl.DataFrame:
     """One row per result, with its outcome and error type derived."""
+    import polars as pl
+
+    schema = {
+        "i": pl.Int64,
+        "suite": pl.String,
+        "in_effect": pl.Boolean,
+        "not_applicable": pl.Boolean,
+        "policy_skip": pl.Boolean,
+        "actionable": pl.Boolean,
+        "kind_asserts": pl.Boolean,
+        "kind_fail": pl.Boolean,
+        "level_reports": pl.Boolean,
+        "level_type": pl.String,
+    }
     frame = pl.DataFrame(
         {
             "i": list(range(len(suites))),
@@ -115,7 +120,7 @@ def cases_frame(
             "level_reports": list(level_reports),
             "level_type": list(level_type),
         },
-        schema=_SCHEMA,
+        schema=schema,
     )
     # A kind that asserts a finding is always an <error>: the level's own type,
     # else `error` for `fail` and `note` for the others. Any other kind is one
@@ -156,5 +161,7 @@ def cases_frame(
 def suite_members(frame: pl.DataFrame) -> List[Tuple[str, List[int]]]:
     """``(suite name, result positions)`` for each suite, suites in the order their
     first result appears, positions in the order the results came."""
+    import polars as pl
+
     grouped = frame.group_by("suite", maintain_order=True).agg(pl.col("i"))
     return [(unwire(suite), members) for suite, members in grouped.iter_rows()]
