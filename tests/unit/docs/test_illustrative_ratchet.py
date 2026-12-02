@@ -1104,11 +1104,12 @@ def test_the_unexecuted_command_seed_is_held_the_same_way(repo):
     path.write_text(
         "docs/a.md\tash scan --source-dir .\ndocs/b.md\tash scan --offline\n",
         encoding="utf-8",
+        newline="\n",
     )
     repo.commit("a command line added to the seed")
     assert repo.added() == [("docs/b.md", "ash scan --offline")]
 
-    path.write_text("", encoding="utf-8")
+    path.write_text("", encoding="utf-8", newline="\n")
     repo.commit("and then all of them converted")
     assert repo.added() == []
 

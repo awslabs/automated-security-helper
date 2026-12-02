@@ -1156,7 +1156,7 @@ def planted_tree(tmp_path):
     ):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
     return root
 
 
@@ -1335,6 +1335,7 @@ def test_a_hand_edit_inside_a_block_fails_the_check_and_prints_the_diff(
     guide.write_text(
         guide.read_text(encoding="utf-8").replace("| alpha |", "| edited |", 1),
         encoding="utf-8",
+        newline="\n",
     )
     failures = g.check_all(root, rendering)
     assert failures
@@ -1363,6 +1364,7 @@ def test_a_hand_edit_inside_either_file_of_a_template_pair_fails_the_check_namin
     path.write_text(
         path.read_text(encoding="utf-8").replace("| alpha |", "| edited |", 1),
         encoding="utf-8",
+        newline="\n",
     )
     named = f"{edited}: block `{README_BLOCK['block']}` differs"
     failures = g.check_all(root, rendering)
@@ -1380,7 +1382,9 @@ def test_a_hand_edit_to_the_page_fails_the_check(tmp_path, capsys):
     root = planted_tree(tmp_path)
     matrices, registry, rendering = render_and_write(g, root)
     page = root / SUPPORT_PAGE
-    page.write_text(page.read_text(encoding="utf-8") + "extra\n", encoding="utf-8")
+    page.write_text(
+        page.read_text(encoding="utf-8") + "extra\n", encoding="utf-8", newline="\n"
+    )
     assert g.run(root, matrices, registry, check=True) == 1
     assert SUPPORT_PAGE in capsys.readouterr().err
 
@@ -1392,7 +1396,7 @@ def test_a_registered_block_missing_from_its_file_is_refused_naming_both(tmp_pat
     root = planted_tree(tmp_path)
     matrices, registry, rendering = render_and_write(g, root)
     guide = root / "docs/content/guide.md"
-    guide.write_text("# Guide\n\nNo markers here.\n", encoding="utf-8")
+    guide.write_text("# Guide\n\nNo markers here.\n", encoding="utf-8", newline="\n")
     with pytest.raises(library.MarkerError) as excinfo:
         g.write_all(root, rendering)
     assert excinfo.value.file == "docs/content/guide.md"
@@ -1415,6 +1419,7 @@ def test_a_block_the_generator_owns_and_the_registry_lacks_is_an_orphan(tmp_path
         + f"\n<!-- BEGIN generated: support/other.docs ({GENERATOR}) -->\nx\n"
         "<!-- END generated: support/other.docs -->\n",
         encoding="utf-8",
+        newline="\n",
     )
     with pytest.raises(library.MarkerError, match="support/other.docs"):
         g.write_all(root, rendering)
@@ -1431,7 +1436,7 @@ def test_a_deleted_end_marker_is_refused_not_repaired(tmp_path):
     text = guide.read_text(encoding="utf-8").replace(
         "<!-- END generated: support/things.docs -->\n", ""
     )
-    guide.write_text(text, encoding="utf-8")
+    guide.write_text(text, encoding="utf-8", newline="\n")
     with pytest.raises(library.MarkerError, match="support/things.docs"):
         g.write_all(root, rendering)
     assert guide.read_text(encoding="utf-8") == text
@@ -1760,7 +1765,7 @@ def test_the_gate_function_names_a_row_the_committed_page_lost(tmp_path, monkeyp
     drifted, lost = _page_without_its_first_row(committed)
     page = tmp_path / SUPPORT_PAGE
     page.parent.mkdir(parents=True)
-    page.write_text(drifted, encoding="utf-8")
+    page.write_text(drifted, encoding="utf-8", newline="\n")
     monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
 
     failures = module.check_support_matrices()
