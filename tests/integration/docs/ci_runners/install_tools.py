@@ -13,7 +13,8 @@ on every Python version it runs on; its sha256 is checked against the pin before
 anything is unpacked or given its final name; and images are pulled only by digest.
 Nothing is looked up at run time: no plugin, dependency or core
 is resolved by name, so a pinned file that changed upstream fails the install instead
-of being used.
+of being used. The one exception is an npm package tool, the Nx leg's, described under
+NPM PACKAGE TOOLS below.
 
 Usage::
 
@@ -26,6 +27,9 @@ What it installs, for the leg's pins in RUNNER_PINS:
   file that is not an archive keeps its file name, and a ``.sh`` is executable); the
   manifest's ``executable`` must then be a regular file there, and it is made
   executable, since an archive can store its launcher without an execute bit;
+* each npm package tool under <bin-dir>/<name>/ too, installed there by npm (see NPM
+  PACKAGE TOOLS); the manifest's ``executable`` must then be a file inside that
+  directory, and it is made executable;
 * a Jenkins core as <jenkins-dir>/jenkins.war, and its plugin closure as
   <jenkins-dir>/plugins/<name>.hpi; the Jenkins legs need --jenkins-dir and the other
   legs refuse it;
@@ -41,6 +45,43 @@ directories and the pull log a regular file (or each can be created as one), and
 tool's directory, core file or pull log is the same path as another place the install
 writes, or holds one. A mistake in any of them leaves nothing behind, not even the
 pull log.
+
+NPM PACKAGE TOOLS
+-----------------
+A tool entry that holds any of ``integrity``, ``registry`` or ``before`` is an npm
+package entry, and is held to the rules of that kind and to none of the download
+kind's. It has no ``url`` and no ``sha256``, and an entry that holds either beside
+those keys is refused. Every other tool entry is a download, checked as before. The
+entry pins ``version`` (a plain MAJOR.MINOR.PATCH), ``integrity`` (``sha512-`` and the
+base64 of 64 bytes, the value npm writes into a lock file), ``registry`` (https,
+naming a host, with no credential, query or fragment) and ``before`` (a UTC instant,
+written YYYY-MM-DDTHH:MM:SS[.fraction]Z). Each is checked, with the executable, the
+directory and the presence of node and npm on the PATH, before anything is created.
+
+The install makes <bin-dir>/<name>/ and runs this in it, with an environment built
+from nothing::
+
+    npm install --prefix <real path of <bin-dir>/<name>> --ignore-scripts --save-exact
+        --no-audit --no-fund --before=<before> --registry=<registry> <name>@<version>
+
+That is a local install: never a global one, never through corepack, never with sudo.
+The prefix is a resolved path, because npm writes the lock file's keys relative to
+the path it is given and the check below reads them by name. The environment holds a
+PATH of the directories of the node and npm found on the PATH the install was given
+and nothing else; a HOME, an npm cache, an npm log directory and a global prefix that
+are new directories inside the tool's own; no npm user or global configuration file;
+and no update notice. Nothing of the caller's npm settings, registry tokens, proxies
+or node options reaches npm. The command goes through ``run``, which defaults to
+subprocess.run, so a test hands the install a function and runs no npm.
+
+Then the install reads what npm left. package-lock.json must give
+packages["node_modules/<name>"] the pinned version and the pinned integrity, and
+node_modules/<name>/package.json must name the package at the pinned version. Any
+other answer, a missing or unreadable file included, is an IntegrityError, and so is
+an ``executable`` that is not a file inside the tool's directory; the whole directory
+is then removed. What this does not check is the dependencies: ``before`` holds them
+to what the registry published before that instant, and only the package's own
+tarball is pinned by hash.
 
 It prints one line per installed item. Each refusal and failure message it prints,
 a retry notice included, is one line of printable text: a character that is not
@@ -58,17 +99,25 @@ Exit codes:
 
 * 0 when everything the leg needs is installed;
 * 1 when a download, an install or a pull failed (a download refused for leaving
-  https, and a pull that runs past PULL_TIMEOUT_SECONDS, included), or the manifest
+  https, a pull that runs past PULL_TIMEOUT_SECONDS, and an npm install that fails or
+  runs past NPM_INSTALL_TIMEOUT_SECONDS, included), or the manifest
   is wrong (a missing entry, a path with ``..``, a url that is not https, a pin that
-  is not 64 lowercase hex, a plugin listed twice, or an image not named by digest),
+  is not 64 lowercase hex, a plugin listed twice, an image not named by digest, or an
+  npm package entry that is not whole: a version that is not MAJOR.MINOR.PATCH, an
+  integrity that is not sha512 of 64 bytes, a registry that is not https, a before
+  that is not a UTC instant, or a url or sha256 beside them),
   or the keys are wrong (one of another kind, one listed twice, or a second Jenkins
   core), or an install directory is taken already, the bin or Jenkins directory or
-  the pull log is of another kind or cannot be created, or two places overlap;
+  the pull log is of another kind or cannot be created, or two places overlap, or an
+  npm package tool finds no node or npm on the PATH;
 * 2 for a usage error;
 * 3 when the host is not a GitHub-hosted runner;
 * 4 when a download does not match its pin, an archive member is not a regular file
-  or a directory, a member or plugin name would land outside its directory, or a
-  tool's archive does not hold its ``executable`` as a regular file.
+  or a directory, a member or plugin name would land outside its directory, a
+  tool's archive does not hold its ``executable`` as a regular file, or what npm
+  installed does not match its pin: a lock file or an installed package.json that does
+  not name the pinned version, a lock file without the pinned integrity, or an
+  ``executable`` that is not a file inside the tool's directory.
 
 A download is retried after a connection error, a server error (5xx), a request
 timeout (408) or a throttle (429); any other HTTP error is final, and so is a download
@@ -83,8 +132,10 @@ for that Python.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import http.client
+import json
 import os
 import re
 import shutil
@@ -99,6 +150,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from urllib.parse import quote, urljoin, urlsplit
@@ -136,6 +188,7 @@ RUNNER_PINS: dict[str, tuple[str, ...]] = {
         "images.cimg-python-3-12-node",
         "images.circleci-picard",
     ),
+    "nx": ("tools.nx",),
 }
 JENKINS_LEGS = frozenset(
     leg
@@ -164,6 +217,34 @@ DIGEST_REF = re.compile(
 #: A file, directory or plugin name that stays where it is put.
 PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TAR_SUFFIXES = (".tar.gz", ".tgz")
+
+#: The keys only an npm package tool entry has. An entry that holds any of them is an
+#: npm package entry, held to every rule of that kind and to none of the download
+#: kind's.
+NPM_ENTRY_KEYS = ("integrity", "registry", "before")
+#: An exact version as npm writes one: three numbers with no leading zero, and no
+#: range, tag, prerelease or build part, so nothing npm could read as a range or an
+#: option.
+PLAIN_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+#: An npm package name without a scope: lowercase, and not a word that starts an option.
+NPM_PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+#: The integrity of a tarball hashed with sha512, as the registry publishes it and npm
+#: writes it into a lock file: the algorithm, a dash, and the base64 of the 64-byte
+#: hash.
+SRI_SHA512 = re.compile(r"sha512-([A-Za-z0-9+/]{86}==)")
+#: A UTC instant: a date, a time, an optional fraction of a second, and Z.
+UTC_INSTANT = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T"
+    r"([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?Z"
+)
+#: The directories an npm install gets inside the tool's own: npm's HOME, its cache, its
+#: log directory and its global prefix, each new, so nothing of the caller's is read.
+NPM_STATE_DIRECTORIES = ("home", "cache", "logs", "prefix")
+#: An npm install that takes longer is a failure. The Nx package and its dependencies
+#: install in a few seconds, so this leaves a wide margin. In the Docs CI Runners
+#: workflow a stalled install is ended by whichever runs out first: the install step's
+#: timeout-minutes, counted from the step's start, or this limit.
+NPM_INSTALL_TIMEOUT_SECONDS = 5 * 60
 
 CHUNK = 1 << 20
 DOWNLOAD_TIMEOUT = 120
@@ -855,6 +936,296 @@ def _install_pinned_tool(
     return f"{key} {entry.get('version')} sha256:{entry.get('sha256')} {program}"
 
 
+# ---------------------------------------------------------------------------
+# npm package tools
+# ---------------------------------------------------------------------------
+
+
+def _is_npm_entry(entry: Mapping) -> bool:
+    """Whether a tool entry is an npm package entry: it holds any of NPM_ENTRY_KEYS."""
+    return any(key in entry for key in NPM_ENTRY_KEYS)
+
+
+def _require_version(key: str, version: object) -> str:
+    """The pinned version, or ValueError: it is written into the command line as
+    <name>@<version>, so it is an exact MAJOR.MINOR.PATCH and nothing else."""
+    if not (isinstance(version, str) and PLAIN_VERSION.fullmatch(version)):
+        raise ValueError(
+            f"{key}: version {version!r} is not a plain MAJOR.MINOR.PATCH version"
+        )
+    return version
+
+
+def _require_integrity(key: str, integrity: object) -> str:
+    """The pinned integrity, or ValueError: a malformed pin is a mistake in the
+    manifest, found before anything runs."""
+    if isinstance(integrity, str):
+        match = SRI_SHA512.fullmatch(integrity)
+        if match is not None:
+            try:
+                hashed = base64.b64decode(match.group(1), validate=True)
+            except ValueError:
+                hashed = b""
+            if len(hashed) == 64:
+                return integrity
+    raise ValueError(
+        f"{key}: the pinned integrity {integrity!r} is not sha512- and the base64 of"
+        " 64 bytes"
+    )
+
+
+def _require_registry(key: str, registry: object) -> str:
+    """The pinned registry, or a refusal: an https url that names a host and holds no
+    space, control character, credential, query or fragment. NotHttpsError for a url
+    that is not https, the same refusal as a download that is not."""
+    if not (isinstance(registry, str) and registry):
+        raise ValueError(f"{key}: registry {registry!r} is not an https url")
+    try:
+        parts = urlsplit(registry)
+    except ValueError as error:
+        raise ValueError(
+            f"{key}: registry {registry!r} is not a url ({error})"
+        ) from None
+    if parts.scheme != "https" or not parts.hostname:
+        raise NotHttpsError(
+            f"{key}: registry {registry!r} is not an https url that names a host; the"
+            " registry is https only"
+        )
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(
+            f"{key}: the registry url holds a credential, and it names no user or"
+            " password"
+        )
+    if (
+        not registry.isprintable()
+        or any(char.isspace() for char in registry)
+        or "?" in registry
+        or "#" in registry
+    ):
+        raise ValueError(
+            f"{key}: registry {registry!r} holds a space, a control character, a query"
+            " or a fragment"
+        )
+    return registry
+
+
+def _instant_exists(parts: Iterable[str]) -> bool:
+    """Whether the year, month, day, hour, minute and second, written as digits, name an
+    instant that exists: not month 13, not February 30, not hour 24."""
+    try:
+        datetime(*(int(part) for part in parts))
+    except ValueError:
+        return False
+    return True
+
+
+def _require_instant(key: str, before: object) -> str:
+    """The pinned instant, or ValueError: a UTC date and time that exist, such as
+    2026-12-01T16:00:00.000Z, which is what --before reads."""
+    if isinstance(before, str):
+        match = UTC_INSTANT.fullmatch(before)
+        if match is not None and _instant_exists(match.groups()):
+            return before
+    raise ValueError(
+        f"{key}: before {before!r} is not a UTC instant written"
+        " YYYY-MM-DDTHH:MM:SS.mmmZ"
+    )
+
+
+def _find_node_and_npm(key: str, search_path: str | None) -> tuple[Path, Path]:
+    """The absolute paths of the npm and the node found on search_path (the process's
+    own PATH when it is None), or ValueError naming the one that is missing."""
+    path = os.environ.get("PATH", "") if search_path is None else search_path
+    found: list[Path] = []
+    for program in ("npm", "node"):
+        location = shutil.which(program, path=path)
+        if location is None:
+            raise ValueError(
+                f"{key}: there is no {program} on the PATH, and the install runs the"
+                " host's node and npm"
+            )
+        found.append(Path(location).absolute())
+    return found[0], found[1]
+
+
+def _check_npm_tool(
+    key: str, entry: Mapping, bin_dir: Path, search_path: str | None
+) -> tuple[Path, Path, Path]:
+    """(<bin-dir>/<name>, npm, node) for npm package tool ``key``, once its entry passes
+    every check that needs no network: a package name and a plain relative executable,
+    no url and no sha256, a version, an integrity, a registry and a before that are
+    well formed, a bin directory that is one or can be created, nothing at that path
+    yet, and a node and an npm on search_path."""
+    name = key.split(".", 1)[1]
+    executable = entry.get("executable")
+    if not NPM_PACKAGE_NAME.fullmatch(name):
+        raise ValueError(f"{key}: {name!r} is not an npm package name")
+    if not _plain_relative(executable):
+        raise ValueError(
+            f"{key}: executable {executable!r} is not a relative POSIX path without .."
+        )
+    for beside in ("url", "sha256"):
+        if beside in entry:
+            raise ValueError(
+                f"{key}: an npm package entry has no {beside}; its version and"
+                " integrity are its pin"
+            )
+    _require_version(key, entry.get("version"))
+    _require_integrity(key, entry.get("integrity"))
+    _require_registry(key, entry.get("registry"))
+    _require_instant(key, entry.get("before"))
+    _require_usable(bin_dir, "bin directory", directory=True)
+    dest = bin_dir / name
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(
+            f"{dest} exists already; each tool goes into a new directory"
+        )
+    npm, node = _find_node_and_npm(key, search_path)
+    return dest, npm, node
+
+
+def npm_install_argv(npm: Path, prefix: Path, name: str, entry: Mapping) -> list[str]:
+    """The command that installs npm package ``name`` as ``entry`` pins it, into
+    ``prefix``, a real path. A local install, never a global one, never through
+    corepack and never with sudo. No lifecycle script runs (--ignore-scripts), the
+    version is saved exactly (--save-exact), and --before holds the package's
+    dependencies to what the registry published before the pinned instant."""
+    return [
+        str(npm),
+        "install",
+        "--prefix",
+        str(prefix),
+        "--ignore-scripts",
+        "--save-exact",
+        "--no-audit",
+        "--no-fund",
+        f"--before={entry['before']}",
+        f"--registry={entry['registry']}",
+        f"{name}@{entry['version']}",
+    ]
+
+
+def _npm_state(root: Path) -> dict[str, Path]:
+    """The directory of each NPM_STATE_DIRECTORIES name, inside the tool's directory."""
+    return {name: root / f".npm-{name}" for name in NPM_STATE_DIRECTORIES}
+
+
+def npm_install_env(root: Path, search_dirs: Iterable[Path]) -> dict[str, str]:
+    """The environment npm runs in, built from nothing: a PATH of search_dirs, the
+    directories of the node and npm, and nothing else; a HOME, an npm cache, an npm log
+    directory and a global prefix that are new directories inside ``root``, the tool's
+    own; and no npm user configuration file and no update notice. The global prefix is the
+    tool's own, so no global configuration file exists to read either (npm refuses to load
+    one file as both the user and the global configuration, so the null device is named
+    once). So no npm setting, registry token, proxy or node option of the caller's reaches
+    npm."""
+    state = _npm_state(root)
+    path = os.pathsep.join(dict.fromkeys(str(directory) for directory in search_dirs))
+    return {
+        "PATH": path,
+        "HOME": str(state["home"]),
+        "npm_config_prefix": str(state["prefix"]),
+        "npm_config_cache": str(state["cache"]),
+        "npm_config_logs_dir": str(state["logs"]),
+        "npm_config_userconfig": os.devnull,
+        "npm_config_update_notifier": "false",
+    }
+
+
+def _read_json_object(key: str, path: Path) -> dict:
+    """The JSON object in a file npm wrote, or IntegrityError: what it did not write
+    cannot be checked against the pin."""
+    try:
+        with path.open("rb") as handle:
+            document = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise IntegrityError(
+            f"{key}: {path} cannot be read as JSON ({error}); refusing the install"
+        ) from None
+    if not isinstance(document, dict):
+        raise IntegrityError(
+            f"{key}: {path} does not hold a JSON object; refusing the install"
+        )
+    return document
+
+
+def _verify_npm_install(key: str, entry: Mapping, root: Path) -> None:
+    """IntegrityError unless what npm left in ``root`` is the pinned package: the lock
+    file gives packages["node_modules/<name>"] the pinned version and the pinned
+    integrity, and node_modules/<name>/package.json names the package at that
+    version."""
+    name = key.split(".", 1)[1]
+    version, integrity = entry["version"], entry["integrity"]
+    lock = _read_json_object(key, root / "package-lock.json")
+    packages = lock.get("packages")
+    locked = None
+    if isinstance(packages, dict):
+        locked = packages.get(f"node_modules/{name}")
+    if not isinstance(locked, dict):
+        raise IntegrityError(
+            f'{key}: package-lock.json has no packages["node_modules/{name}"];'
+            " refusing the install"
+        )
+    if locked.get("version") != version:
+        raise IntegrityError(
+            f"{key}: package-lock.json has {name} at version"
+            f" {locked.get('version')!r}, not the pinned {version!r}; refusing it"
+        )
+    if locked.get("integrity") != integrity:
+        raise IntegrityError(
+            f"{key}: package-lock.json gives {name} {version} the integrity"
+            f" {locked.get('integrity')!r}, not the pinned {integrity!r}; refusing it"
+        )
+    installed = _read_json_object(key, root / "node_modules" / name / "package.json")
+    if installed.get("name") != name or installed.get("version") != version:
+        raise IntegrityError(
+            f"{key}: the installed package.json is {installed.get('name')!r} at"
+            f" version {installed.get('version')!r}, not the pinned {name} {version!r};"
+            " refusing it"
+        )
+
+
+def _install_npm_tool(
+    key: str,
+    entry: Mapping,
+    bin_dir: Path,
+    run: Callable[..., object],
+    search_path: str | None,
+) -> str:
+    dest, npm, node = _check_npm_tool(key, entry, bin_dir, search_path)
+    name, executable = key.split(".", 1)[1], entry["executable"]
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    dest.mkdir()
+    try:
+        # npm writes the lock file's keys relative to the path it is given, and a link
+        # in that path would put the link's target in them, so npm gets the real path.
+        root = dest.resolve(strict=True)
+        for directory in _npm_state(root).values():
+            directory.mkdir()
+        run(
+            npm_install_argv(npm, root, name, entry),
+            check=True,
+            cwd=root,
+            env=npm_install_env(root, [npm.parent, node.parent]),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=NPM_INSTALL_TIMEOUT_SECONDS,
+        )
+        _verify_npm_install(key, entry, root)
+        program = dest.joinpath(*executable.split("/"))
+        # npm links the program under node_modules/.bin, so it is a link, and it has to
+        # lead to a file inside the tool's directory.
+        if not (program.is_file() and _inside(program, dest)):
+            raise IntegrityError(
+                f"{key}: npm does not install {executable} as a file under {dest}"
+            )
+        program.chmod(program.stat().st_mode | 0o111)
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    return f"{key} {entry['version']} {entry['integrity']} {program}"
+
+
 def _check_core(
     key: str, core: Mapping, manifest_dir: Path, jenkins_dir: Path | None
 ) -> tuple[Path, list[Mapping]]:
@@ -950,6 +1321,7 @@ def install_pins(
     download: Callable[[str, Path], Path] | None = None,
     run: Callable[..., object] | None = None,
     report: Callable[[str], object] | None = None,
+    search_path: str | None = None,
 ) -> list[str]:
     """Install the manifest entries named by keys, in order, and return one line per
     installed item (also passed to report as it is installed).
@@ -962,7 +1334,9 @@ def install_pins(
     writes, or hold one). Then the pull log, when given, is created, so it exists
     even when nothing is pulled. Each install checks its entry again right before it
     uses it. ``download(url, dest)`` and ``run`` default to download_file and
-    subprocess.run.
+    subprocess.run; ``run`` also runs the npm install of an npm package tool.
+    ``search_path`` is the PATH that tool's node and npm are looked for on, by default
+    the process's own.
     """
     download = download_file if download is None else download
     run = subprocess.run if run is None else run
@@ -976,9 +1350,12 @@ def install_pins(
     needed: dict[str, Path] = {}
     for key in keys:
         if key.startswith("tools."):
-            owned[f"directory of {key}"] = _check_tool(
-                key, _entry(manifest, key), bin_dir
-            )
+            entry = _entry(manifest, key)
+            if _is_npm_entry(entry):
+                tool_dir = _check_npm_tool(key, entry, bin_dir, search_path)[0]
+            else:
+                tool_dir = _check_tool(key, entry, bin_dir)
+            owned[f"directory of {key}"] = tool_dir
             needed["bin directory"] = bin_dir
         elif key.startswith("images."):
             _check_image(key, _entry(manifest, key), pull_log)
@@ -1009,7 +1386,11 @@ def install_pins(
     for key in keys:
         entry = _entry(manifest, key)
         if key.startswith("tools."):
-            done([_install_pinned_tool(key, entry, bin_dir, download)])
+            if _is_npm_entry(entry):
+                line = _install_npm_tool(key, entry, bin_dir, run, search_path)
+            else:
+                line = _install_pinned_tool(key, entry, bin_dir, download)
+            done([line])
         elif key.startswith("images."):
             done([_install_pinned_image(key, entry, pull_log, run)])
         else:  # a jenkins.cores. key; the first loop refused any other
@@ -1080,10 +1461,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(
-    argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None
+    argv: Sequence[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    run: Callable[..., object] | None = None,
 ) -> int:
     args = parse_args(argv)
-    problem = runner_environment_problem(os.environ if environ is None else environ)
+    outer = os.environ if environ is None else environ
+    problem = runner_environment_problem(outer)
     if problem is not None:
         print(_one_line(problem), file=sys.stderr)
         return EXIT_HOST
@@ -1095,7 +1480,11 @@ def main(
             bin_dir=args.bin_dir,
             pull_log=args.pull_log,
             jenkins_dir=args.jenkins_dir,
+            run=run,
             report=lambda line: print(line, flush=True),
+            # The npm install looks for node and npm on the PATH of this environment,
+            # and finds none when it has no PATH, never on another one.
+            search_path=outer.get("PATH", ""),
         )
     except IntegrityError as error:
         print(_one_line(f"install_tools.py: {error}"), file=sys.stderr)
@@ -1103,7 +1492,9 @@ def main(
     except (
         OSError,
         ValueError,
-        subprocess.SubprocessError,  # a failed pull, or one past PULL_TIMEOUT_SECONDS
+        # a failed pull or npm install, or one past PULL_TIMEOUT_SECONDS or
+        # NPM_INSTALL_TIMEOUT_SECONDS
+        subprocess.SubprocessError,
         http.client.HTTPException,
         tarfile.TarError,
         zipfile.BadZipFile,

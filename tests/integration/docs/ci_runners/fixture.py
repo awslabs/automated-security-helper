@@ -33,6 +33,12 @@ reaches the commits.
 expected_findings says what a scan of the result finds: the fixture's three in
 ``app.py``, plus CHANGED_FILE's one when the branch exists; a changed-files scan finds
 only CHANGED_FILE's.
+
+The Nx leg runs in a workspace of its own, not in the docs fixture:
+make_workspace_fixture commits the files it is given (the page's configuration and
+what the leg adds) in one base commit on ``main`` with the same fixed identity and
+the same git environment, and links the Nx tool's ``node_modules`` into it.
+commit_on_new_branch makes the one later commit the leg needs, on a new branch.
 """
 
 from __future__ import annotations
@@ -374,3 +380,120 @@ def expected_findings(event: str | None, *, changed_files: bool) -> dict[str, in
     if changed_files:
         return dict(CHANGED_FINDINGS)
     return {**FIXTURE_FINDINGS, **(CHANGED_FINDINGS if change else {})}
+
+
+@dataclass(frozen=True)
+class WorkspaceFixture:
+    """The repository an Nx run starts in.
+
+    ``project`` is the workspace root and ``home`` a new, empty directory for the git
+    commands that touch it after the run starts. It has the fields of Fixture the
+    runner code reads, so a Prepared holds either.
+    """
+
+    project: Path
+    home: Path
+    base_sha: str
+    #: The commit HEAD is on: base_sha until commit_on_new_branch makes another.
+    head_sha: str
+    branch: str
+    event: str | None = None
+    pipeline_path: str = ""
+
+
+def make_workspace_fixture(
+    root: Path,
+    *,
+    files: Mapping[str, str | bytes],
+    links: Mapping[str, Path] | None = None,
+    message: str = "Add the workspace",
+) -> WorkspaceFixture:
+    """A new git repository ``root/project`` holding exactly ``files``, in one commit.
+
+    ``files`` maps each relative path to its content, written as it is given. ``links``
+    maps each relative path to the absolute directory a symbolic link there points to,
+    made after the files and before the commit, so the files' own ``.gitignore`` decides
+    whether the link is committed. The commit is on ``main`` with the fixed author,
+    committer and date of make_fixture, and git runs with the same environment built
+    from nothing, HOME ``root/home`` (new and empty), no templates, no hooks and no
+    signing. A relative root, and a root in /tmp outside a pytest directory, are
+    refused before anything is made (_check_root), as is a path that is not relative
+    and inside the project.
+    """
+    _check_root(Path(root))
+    if not files:
+        raise ValueError("a workspace needs at least one file")
+    for path in files:
+        _relative_file(path, "the file")
+    for name, target in (links or {}).items():
+        _relative_file(name, "the link")
+        if name in files:
+            raise ValueError(f"{name!r} is both a file and a link")
+        if not Path(target).is_absolute():
+            raise ValueError(
+                f"the link {name!r} points to {target}, not an absolute path"
+            )
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    project, home = root / "project", root / "home"
+    for directory in (project, home):
+        directory.mkdir()
+    env = _git_environment(home)
+    _git(env, root, "init", "-q", "--template=", "-b", MAIN, str(project))
+    for path, content in files.items():
+        _write(project, _relative_file(path, "the file"), content)
+    for name, target in (links or {}).items():
+        link = project.joinpath(*_relative_file(name, "the link").parts)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(Path(target), target_is_directory=True)
+    _git(env, project, "add", "-A")
+    _git(
+        env,
+        project,
+        "commit",
+        "-q",
+        "--no-verify",
+        "--no-gpg-sign",
+        "-m",
+        message,
+    )
+    base_sha = _git(env, project, "rev-parse", "HEAD")
+    return WorkspaceFixture(
+        project=project, home=home, base_sha=base_sha, head_sha=base_sha, branch=MAIN
+    )
+
+
+def commit_on_new_branch(
+    project: Path,
+    home: Path,
+    *,
+    branch: str,
+    files: Mapping[str, str | bytes],
+    message: str,
+) -> str:
+    """Make ``branch`` at the current commit, write ``files`` and commit them there;
+    return the new commit's id.
+
+    git runs as make_workspace_fixture runs it, with ``home`` as HOME, so the commit has
+    the same fixed identity and date.
+    """
+    if not files:
+        raise ValueError("a commit needs at least one file")
+    for path in files:
+        _relative_file(path, "the file")
+    env = _git_environment(Path(home))
+    _git(env, Path(project), "checkout", "-q", "-b", branch)
+    for path, content in files.items():
+        _write(Path(project), _relative_file(path, "the file"), content)
+    _git(env, Path(project), "add", "--", *files)
+    _git(
+        env,
+        Path(project),
+        "commit",
+        "-q",
+        "--no-verify",
+        "--no-gpg-sign",
+        "-m",
+        message,
+    )
+    return _git(env, Path(project), "rev-parse", "HEAD")

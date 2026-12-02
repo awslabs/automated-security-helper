@@ -1,5 +1,5 @@
 # Pinned tools, images and Jenkins cores for running the CI pages' examples with their CI
-# systems' local runners. Resolved 2026-10-12.
+# systems' local runners. Resolved 2026-10-12; the Nx package, 2026-12-01.
 #
 # Tools: every url is https, and every sha256 is the hash of a download of that url,
 # compared with the publisher's own checksum where one exists (the source note says which).
@@ -7,6 +7,21 @@
 # PATH. Each tool is installed in its own directory, and `executable` is the program to
 # run, relative to that directory; the install step makes it executable, because the
 # jenkinsfile-runner zip stores its launcher script without an execute bit.
+#
+# An npm package is the one tool that is not a download, and its entry has no url and no
+# sha256. The registry serves the package by name, so the entry pins `version` (a plain
+# MAJOR.MINOR.PATCH), `integrity` (the sha512 the registry publishes for that version's
+# tarball, the value npm writes into a lock file), `registry` (https) and `before` (a UTC
+# instant, written YYYY-MM-DDTHH:MM:SS.mmmZ). The install step runs `npm install` into the
+# tool's own directory with --before, which makes npm resolve the package's dependencies
+# to the newest versions published before that instant, so the closure does not drift
+# between runs and the repository holds no lock file. Only the package's own tarball is
+# pinned by hash; its dependencies are held by `before` alone. After the install, the step
+# refuses the tool, removes its directory and leaves nothing on PATH unless the lock file
+# npm wrote and the installed package.json name the pinned version and the lock holds the
+# pinned integrity. `executable` is the link npm makes under node_modules/.bin. An entry
+# that holds any of integrity, registry or before is an npm package entry and holds
+# neither a url nor a sha256; every other tool entry is a download.
 #
 # Images: every ref is name@sha256:<digest>, read from the registry's v2 API with an
 # anonymous pull token, and the registry served that digest when it was read. A digest
@@ -65,6 +80,16 @@ sha256 = "b9bd70c0fbd3f5738ae950e93a11d464f160cf39364b186cea6a94ed21ba682e"
 license = "MIT"
 source = "https://github.com/CircleCI-Public/circleci-cli/releases/tag/v1.5.0; for config validate and config process; equal to circleci-cli_1.5.0_checksums.txt and to the GitHub asset digest"
 executable = "circleci"
+
+[tools.nx]
+version = "24.1.0"
+# pragma: allowlist nextline secret
+integrity = "sha512-Ny7DJFI2yJhk86qcPoxqfRimD8FmBcrv6mCLTMPEV0yLfm2+bJazmldHaxKZWNMQmxsJG3bam0ByIHLpNM8OiA=="
+registry = "https://registry.npmjs.org/"
+before = "2026-12-01T16:00:00.000Z"
+license = "MIT"
+source = "https://registry.npmjs.org/nx/24.1.0, read 2026-12-01, when 24.1.0 was the latest dist-tag; its dist.integrity is equal to the integrity npm writes into package-lock.json for nx@24.1.0 installed with --ignore-scripts --save-exact (91 packages added, 101 package entries in the lock); the same document states the MIT license; the 24.1.0 tarball is the only file pinned by hash, and its dependencies resolve to what the registry published before the before instant"
+executable = "node_modules/.bin/nx"
 
 [images.codebuild-local-agent]
 ref = "public.ecr.aws/codebuild/local-builds@sha256:ccb19bdd7af94e4dc761e4c58c267e9455c28ec68d938086b4dc1cf8fe6b0940"

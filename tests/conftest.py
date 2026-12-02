@@ -1082,6 +1082,7 @@ _CI_RUNNER_LEGS = (
     "jenkinsfile-runner-bundled",
     "codebuild-agent",
     "circleci",
+    "nx",
 )
 
 

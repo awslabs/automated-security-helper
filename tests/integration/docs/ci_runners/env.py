@@ -12,7 +12,9 @@ line was broken, would find that ``ash`` and pass. Each runner is therefore star
 ``env -i`` with an environment built here from nothing: a new, empty HOME, a fixed
 system PATH after the directory that holds the runner itself, LANG, the pytest
 session's one ASH tool download cache, and only what that runner needs (JAVA_HOME for
-Jenkinsfile Runner, ImageOS and ImageVersion for the setup actions under act).
+Jenkinsfile Runner, ImageOS and ImageVersion for the setup actions under act). The Nx
+leg takes this base and adds its own settings and its own PATH (run_nx.py); it starts
+no container, so its launches ask for no container sweep.
 
 A second control sits outside: ``write_poisoned_ash`` puts an ``ash`` that touches a
 sentinel file first on the test process's own PATH. If any pipeline ever reached the
@@ -74,6 +76,7 @@ RUNNERS = (
     "jenkinsfile-runner-bundled",
     "codebuild-agent",
     "circleci",
+    "nx",
 )
 JENKINS_RUNNERS = ("jenkinsfile-runner-lts", "jenkinsfile-runner-bundled")
 
