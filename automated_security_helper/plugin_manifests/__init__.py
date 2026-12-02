@@ -322,3 +322,26 @@ def opt_in_scanner_modules() -> Dict[str, str]:
 def opt_in_module_for(scanner_name: str) -> Optional[str]:
     """The module that provides *scanner_name*, or None if no opt-in one does."""
     return opt_in_scanner_modules().get(str(scanner_name).lower().strip())
+
+
+def is_alpha(tier: PluginTier) -> bool:
+    """Whether *tier* is ``alpha``: shipped, not yet promoted.
+
+    ``.github/scripts/alpha-doctest-installs.py`` asks it of each manifest in the
+    registers it plans the docs job's installs from. Those registers can hold
+    manifests this registry does not (a planted one in the script's tests), so the
+    script asks about the tier of each manifest it is given and does not ask
+    :func:`scanner_manifests` for the alpha ones.
+    """
+    return tier is PluginTier.ALPHA
+
+
+def is_deprecated(tier: PluginTier) -> bool:
+    """Whether *tier* is ``deprecated``: retiring, with a ``superseded_by`` target.
+
+    ``scripts/_install_routes.py`` asks it of each availability row to mark a
+    retiring scanner in the names view of the reference page. The rows are built
+    from planted manifests in its tests as well as from the registry, so it asks
+    about the tier a row carries and not about a scanner name.
+    """
+    return tier is PluginTier.DEPRECATED

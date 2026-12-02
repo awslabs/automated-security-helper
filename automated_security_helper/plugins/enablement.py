@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from typing import Dict, Iterable, Mapping, Sequence, Tuple
 
+from automated_security_helper.base.plugin_manifest import ScannerManifest
 from automated_security_helper.plugin_manifests import (
     opt_in_module_for,
     scanner_manifests,
@@ -75,6 +76,27 @@ def loads_unnamed(module: str) -> bool:
         module == root or module.startswith(root + ".")
         for root in modules_loading_unnamed()
     )
+
+
+def manifest_loads_unnamed(manifest: ScannerManifest) -> bool:
+    """Whether *manifest*'s scanner loads without its module being named.
+
+    The same fact :func:`loads_unnamed` answers for a module, asked of the one
+    manifest a caller holds. The generators and checks under ``scripts/`` call it
+    where they hold a manifest: the install-route and availability rows
+    (``_install_routes.py``), the scanner matrix's input (``_matrix_scan.py``), the
+    check of a "Loads by default" cell (``docs_checks.py``) and the scanner
+    reference page (``generate_scanner_reference.py``). None of them reads
+    ``default_enabled`` itself.
+
+    :func:`loads_unnamed` does not serve them. It answers for a module path against
+    the manifests the registry holds, so it says nothing for a manifest the
+    registry does not hold (a planted one under ``planted_plugins`` in the route
+    tests, a stand-in with no ``plugin_module`` in the reference tests), and those
+    callers are given the manifest, not a module to look up. This returns the
+    manifest's own field.
+    """
+    return manifest.default_enabled
 
 
 def unloaded_opt_in_scanners(

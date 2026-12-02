@@ -14,7 +14,7 @@ from automated_security_helper.utils.uv_tool_runner import (
     reset_uv_tool_runner,
 )
 from automated_security_helper.utils.process_env import DISPLAY_VARIABLES
-from tests.utils.env_assertions import differing_names
+from tests.utils.env_assertions import differing_names, git_safety_block_names
 
 pytestmark = pytest.mark.unit
 
@@ -224,8 +224,11 @@ class TestRunTool:
             env = {"MY_VAR": "value"}
             runner.run_tool("bandit", args=[], env=env)
             call_kwargs = mock_run.call_args[1]
-            # By names: a failure would print a merged environment's values.
-            assert differing_names(call_kwargs.get("env") or {}, env) == []
+            # By names: a failure would print a merged environment's values. The
+            # caller's own entries are as they were; git's safety block, which every
+            # child's environment ends with, is all that was added.
+            changed = differing_names(call_kwargs.get("env") or {}, env)
+            assert changed == git_safety_block_names()
 
     def test_none_args_defaults_to_empty_list(self, runner):
         with patch(
@@ -467,10 +470,12 @@ class TestGetToolVersionOffline:
         # An explicit copy of the environment, never None: see utils/process_env.py.
         # Compared by names, so a failure prints no value. Its output is read, so
         # it runs without the caller's display variables and with NO_COLOR set
-        # (environ_for_parsed_output).
+        # (environ_for_parsed_output), and with git's safety block, as every child's
+        # environment does.
         env = call.kwargs["env"]
         assert env is not None
         changed = set(differing_names(env, os.environ))
-        assert changed <= {*DISPLAY_VARIABLES, "NO_COLOR"}, sorted(changed)
+        allowed = {*DISPLAY_VARIABLES, "NO_COLOR", *git_safety_block_names()}
+        assert changed <= allowed, sorted(changed)
         no_color = env.get("NO_COLOR")
         assert no_color == "1"
