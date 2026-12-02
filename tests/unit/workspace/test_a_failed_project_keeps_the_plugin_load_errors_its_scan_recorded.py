@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A project that did not finish still hands over the plugin load errors its scan recorded.
 
 Why this exists

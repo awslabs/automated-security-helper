@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The workspace pool sets an ignored SIGINT again before it is built and before it is fed.
 
 Why this exists
