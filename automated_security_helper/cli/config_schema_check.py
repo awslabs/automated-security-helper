@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The author command for plugin config schemas, and the walk over the shipped plugins.
 
 The rules are in ``schemas/config_schema_check.py``: one pure function each, over

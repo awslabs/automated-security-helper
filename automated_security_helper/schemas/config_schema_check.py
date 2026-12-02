@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Say which plugin config models break which of ten schema rules.
 
 A plugin is configured through a pydantic model: its config class (C), whose

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Plugin config models that each break one rule of the config schema checker.
 
 The classes here stand in for a plugin's config class (C), whose ``options`` field

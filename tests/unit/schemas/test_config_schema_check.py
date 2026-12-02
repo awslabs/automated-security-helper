@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The config schema checker finds each rule's breaches, and only those.
 
 ``fixtures/improper_scanner_models.py`` holds one config model per breach of one
