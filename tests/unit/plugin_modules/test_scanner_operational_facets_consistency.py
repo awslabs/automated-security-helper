@@ -730,15 +730,23 @@ _IMAGE_ROUTES = {
     "cfn-lint": "dependencies_install",
     "cfn-nag": "gem_bundle",
     "checkov": "dependencies_install",
+    "credsweeper": "not_in_image",
+    "dependency-check": "not_in_image",
     "detect-secrets": "ash_wheel",
     "ferret-scan": "not_in_image",
+    "ggshield": "dependencies_install",
     "gitleaks": "release_asset",
+    "gosec": "release_asset",
     "grype": "release_asset",
     "guarddog": "dependencies_install",
     "hadolint": "release_asset",
+    "kics": "not_in_image",
+    "kingfisher": "release_asset",
     "mcp-config": "ash_wheel",
     "npm-audit": "ash_wheel",
     "opengrep": "dependencies_install",
+    "polaris": "dependencies_install",
+    "secretlint": "not_in_image",
     "semgrep": "dependencies_install",
     "snyk-code": "not_in_image",
     "syft": "release_asset",
@@ -873,7 +881,7 @@ def test_every_scanner_declares_the_route_the_dockerfile_gives_it() -> None:
         _ops(cls).scanner_name: _ops(cls).image.route.value for cls in SCANNER_CLASSES
     }
 
-    assert len(_IMAGE_ROUTES) == 23
+    assert len(_IMAGE_ROUTES) == 31
     assert declared == _IMAGE_ROUTES
     assert "os_package" not in declared.values(), "no shipped scanner uses it yet"
 
@@ -1124,20 +1132,35 @@ def test_the_install_command_reader_has_a_positive_and_a_negative_control(
     assert not has_install_commands(guarddog, "windows", "amd64")
 
 
-def test_the_two_scanners_left_out_of_the_image_say_why() -> None:
+def test_the_six_scanners_left_out_of_the_image_say_why() -> None:
     reasons = {
         name: _ops(_class_named(name)).image.reason
-        for name in ("snyk-code", "ferret-scan")
+        for name in (
+            "credsweeper",
+            "dependency-check",
+            "ferret-scan",
+            "kics",
+            "secretlint",
+            "snyk-code",
+        )
     }
 
     assert [n for n, r in sorted(_IMAGE_ROUTES.items()) if r == "not_in_image"] == [
+        "credsweeper",
+        "dependency-check",
         "ferret-scan",
+        "kics",
+        "secretlint",
         "snyk-code",
     ]
     assert "installed by the user" in reasons["snyk-code"]
     assert "account" in reasons["snyk-code"]
     assert "ferret-scan" in reasons["ferret-scan"]
     assert "another way" in reasons["ferret-scan"]
+    assert "compiler" in reasons["credsweeper"]
+    assert "Java runtime" in reasons["dependency-check"]
+    assert "download rows" in reasons["kics"]
+    assert "ASH_ALPHA_PLUGIN_MODULES" in reasons["secretlint"]
 
 
 # --- what the image row says against the Dockerfile text -------------------------------
@@ -1273,8 +1296,10 @@ _RELEASE_ASSET_NOTES: dict[str, tuple[str, ...]] = {
     "gitleaks": (
         "# gitleaks backs the builtin gitleaks scanner, which runs beside detect-secrets.",
     ),
+    "gosec": (),
     "grype": (),
     "hadolint": (),
+    "kingfisher": (),
     "syft": (),
     "trivy": (),
 }

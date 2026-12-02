@@ -822,6 +822,10 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
                 provisionable=(),
                 note="a PyPI package run through uv; it is not installable offline and the scanner is skipped offline",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.DEPENDENCIES_INSTALL,
+                version_check=("ggshield", "--version"),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.CONSTANT,
                 note="every finding is CRITICAL; ggshield's SARIF writer gives every result level error",

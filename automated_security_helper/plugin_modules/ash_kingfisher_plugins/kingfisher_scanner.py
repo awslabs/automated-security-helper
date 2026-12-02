@@ -490,6 +490,11 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
                 "archives for both amd64 and arm64; derived from "
                 "tool_downloads.supported_platforms",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.RELEASE_ASSET,
+                tool="kingfisher",
+                version_check=("kingfisher", "--version"),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.DEGRADED,
                 note="every finding is CRITICAL, as for ASH's other secret scanners; "

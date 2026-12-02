@@ -386,6 +386,16 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
                 "(polaris_install.py: linux, darwin amd64/arm64 and windows/amd64), "
                 "not by the shared tool_downloads table, so the register lists none",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.DEPENDENCIES_INSTALL,
+                version_check=("polaris", "version"),
+                dockerfile_note=(
+                    "# Polaris (alpha scanner). Installed by `ash dependencies install` above through",
+                    "# its module-local pinned installer (polaris_install.py: version, per-platform",
+                    "# assets, archive and executable digests). `polaris --version` is an unknown",
+                    "# flag; `polaris version` is the version query.",
+                ),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.NATIVE,
                 note="danger is HIGH and warning is MEDIUM; an undocumented value "

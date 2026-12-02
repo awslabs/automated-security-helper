@@ -539,6 +539,14 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
                 provisionable=(),
                 note="a PyPI package run through uv; ASH provisions no binary for it",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.NOT_IN_IMAGE,
+                reason=(
+                    "its 1.19.7 wheel depends on pyjks, whose twofish 0.3.0 "
+                    "dependency is an sdist-only C extension, and the image carries no "
+                    "compiler, so the image does not install it"
+                ),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.DERIVED,
                 note="HIGH, MEDIUM or LOW from the finding's confidence "

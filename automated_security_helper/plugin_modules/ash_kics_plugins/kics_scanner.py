@@ -1213,6 +1213,15 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 "tree-unpack install step the download table cannot express "
                 'yet"',
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.NOT_IN_IMAGE,
+                reason=(
+                    "the user installs it: ASH has no download rows for kics yet, "
+                    "because its queries and libraries assets need a tree-unpack "
+                    "install step the download table cannot express, so the image "
+                    "does not carry it"
+                ),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.NATIVE,
                 note="the exact per-query severity is joined in from the JSON "

@@ -994,6 +994,11 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
                 "ASH does not install); derived from tool_downloads once the pin "
                 "is registered",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.RELEASE_ASSET,
+                tool="gosec",
+                version_check=("gosec", "--version"),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.NATIVE,
                 note="the rule's LOW, MEDIUM or HIGH tag, with the SARIF level "

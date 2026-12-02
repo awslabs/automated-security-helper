@@ -374,6 +374,15 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
                 "(pinned npm packages, not an ASH-downloaded binary); absent from "
                 "TOOL_VERSIONS, so no platform matrix applies",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.NOT_IN_IMAGE,
+                reason=(
+                    "its npm packages are installed by ash dependencies install only "
+                    "when its module is loaded, and the image build's "
+                    "ASH_ALPHA_PLUGIN_MODULES does not list ash_secretlint_plugins, so "
+                    "the image does not carry it"
+                ),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.NATIVE,
                 note="SARIF level error, warning, note maps to CRITICAL, MEDIUM, "

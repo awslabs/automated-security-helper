@@ -1016,6 +1016,13 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
                 "script on linux and darwin; not in tool_downloads, and Windows is "
                 "not installed",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.NOT_IN_IMAGE,
+                reason=(
+                    "it is a Java program and the image build installs no Java "
+                    "runtime, so the image does not carry it"
+                ),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.DERIVED,
                 note="rated from the rule's CVSS score; the native result level is "
