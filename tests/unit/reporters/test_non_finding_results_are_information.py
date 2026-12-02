@@ -142,7 +142,7 @@ def test_the_csv_column_follows_every_older_column(test_plugin_context):
 
     header = next(csv.reader(io.StringIO(text)))
 
-    assert header[-2:] == ["correlation_id", "result_kind"]
+    assert header[-3:] == ["correlation_id", "result_kind", "is_finding"]
 
 
 def test_the_csv_header_of_a_report_with_no_findings_ends_the_same_way(
@@ -152,7 +152,7 @@ def test_the_csv_header_of_a_report_with_no_findings_ends_the_same_way(
 
     header = next(csv.reader(io.StringIO(text)))
 
-    assert header[-2:] == ["correlation_id", "result_kind"]
+    assert header[-3:] == ["correlation_id", "result_kind", "is_finding"]
 
 
 def test_the_flat_json_report_keeps_both_findings_and_names_the_kind(
