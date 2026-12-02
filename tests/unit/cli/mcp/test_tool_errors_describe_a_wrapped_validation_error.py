@@ -101,7 +101,7 @@ def test_explain_finding(results_file: Path):
 
 
 def test_diff_scan_results(results_file: Path):
-    with patch.object(AshAggregatedResults, "from_json", side_effect=_wrapped()):
+    with patch.object(mcp_tools, "_read_results_file", side_effect=_wrapped()):
         answer = mcp_tools.mcp_diff_scan_results(
             before_path=str(results_file), after_path=str(results_file)
         )
@@ -109,7 +109,7 @@ def test_diff_scan_results(results_file: Path):
 
 
 def test_suggest_suppression(results_file: Path):
-    with patch.object(AshAggregatedResults, "from_json", side_effect=_wrapped()):
+    with patch.object(mcp_tools, "_read_results_file", side_effect=_wrapped()):
         answer = mcp_tools.mcp_suggest_suppression(
             finding_id="any", results_path=str(results_file)
         )
