@@ -1191,6 +1191,8 @@
 
 ### Fixes
 
+- **`.ash.lock` is written through the same atomic writer as other config
+  files.**
 - **Four failure paths no longer raise while they log an error whose message cannot
   be rendered.** Recording a scan in the history, removing the restore marker after a
   set aside failed, removing what a stopped discard left, and moving staged results
