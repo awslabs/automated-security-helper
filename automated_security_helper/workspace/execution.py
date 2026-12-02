@@ -3297,7 +3297,9 @@ def execute_workspace(
             continue
         if exposed and run.run is not None:
             mask_secret_values_in_tree(run.run, exposed, shapes)
-        aggregator.add(run.outcome, run.run, project)
+        aggregator.add(
+            run.outcome, run.run, project, support_notices=run.support_notices
+        )
         # Drop the run as soon as it is spooled: peak memory is what makes a
         # 20-project workspace viable.
         run.run = None
@@ -3318,14 +3320,6 @@ def execute_workspace(
             for project in plan.projects
             if project.key in collected
         ),
-        # Likewise in workspace-file order, one entry for each project added above: the
-        # aggregator names the projects of a notice they read differently by the place
-        # of their entry, and records that notice once, with what they all recorded.
-        support_notices=[
-            collected[project.key].support_notices
-            for project in plan.projects
-            if project.key in collected
-        ],
     )
     payload = aggregator.results_payload(
         exit_code,
