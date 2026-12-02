@@ -760,14 +760,14 @@ kept:
   path: automated_security_helper/utils/tool_downloads.py
   line_start: 489
   line_end: 669
-  remeasured_at: 9bcfe03e481
+  remeasured_at: 692685ee3a2
   kept_because: module-level code; the Python grammar addresses class and function definitions only
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: automated_security_helper/utils/tool_downloads.py
   line_start: 1204
   line_end: 1256
-  remeasured_at: 0ff3d7e9a7c
+  remeasured_at: 692685ee3a2
   kept_because: module-level code; the Python grammar addresses class and function definitions only
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: B311
