@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The pieces of the Terraform module source reader, one by one.
 
 ``test_checkov_module_sources_stay_in_the_checkout.py`` drives the whole check

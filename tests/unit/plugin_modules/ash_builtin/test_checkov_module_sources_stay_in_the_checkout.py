@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """checkov is not run on a Terraform module source that leaves the repository.
 
 checkov reads the ``.tf`` and ``.hcl`` files of the directory a top-level

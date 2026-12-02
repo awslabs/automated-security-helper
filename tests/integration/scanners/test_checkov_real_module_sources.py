@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Real checkov reads a module directory above the scanned directory.
 
 ASH refuses to run checkov on a target whose Terraform module source leaves the

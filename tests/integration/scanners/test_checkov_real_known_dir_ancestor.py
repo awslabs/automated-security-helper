@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Real checkov: a scanned directory below a ``venv`` or ``node_modules`` is read.
 
 checkov applies each ``--skip-path`` value with ``re.search`` and as a substring
