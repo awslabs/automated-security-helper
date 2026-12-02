@@ -22,8 +22,10 @@ fails its own tests and no others.
 from __future__ import annotations
 
 import ast
+import builtins
 import dataclasses
 import importlib.util
+import io
 import os as _os
 import re
 import subprocess
@@ -97,6 +99,84 @@ def commands():
     m = model()
     with m.isolated_commands():
         yield m
+
+
+def _translate_text_writes(patch: pytest.MonkeyPatch) -> None:
+    """Make a text-mode write that passes no newline argument end each line with a
+    carriage return and a line feed, the way Python writes text on Windows.
+
+    Reads, binary writes and writes that name a newline are left as they are, and the
+    patch ends with the monkeypatch that holds it.
+    """
+    real_open = io.open
+
+    def open_as_on_windows(
+        file,
+        mode="r",
+        buffering=-1,
+        encoding=None,
+        errors=None,
+        newline=None,
+        closefd=True,
+        opener=None,
+    ):
+        if newline is None and set(mode).isdisjoint("rb+"):
+            newline = "\r\n"
+        return real_open(
+            file, mode, buffering, encoding, errors, newline, closefd, opener
+        )
+
+    patch.setattr(io, "open", open_as_on_windows)
+    patch.setattr(builtins, "open", open_as_on_windows)
+
+
+@pytest.fixture(autouse=True)
+def _text_writes_as_on_windows(monkeypatch):
+    _translate_text_writes(monkeypatch)
+
+
+@pytest.mark.unit
+def test_a_text_write_with_no_newline_argument_ends_lines_as_on_windows(tmp_path):
+    """Every test of this file runs under the translation. A write that reads back with
+    a bare line feed means the translation is not engaged on this interpreter, and the
+    other tests of this file would not meet it."""
+    target = tmp_path / "page.md"
+    target.write_text("one\ntwo\n", encoding="utf-8")
+    assert target.read_bytes() == b"one\r\ntwo\r\n"
+    with target.open("w", encoding="utf-8") as handle:
+        handle.write("one\n")
+        handle.write("two\n")
+    assert target.read_bytes() == b"one\r\ntwo\r\n"
+    with open(target, "a", encoding="utf-8") as handle:
+        handle.write("three\n")
+        handle.write("four\n")
+    assert target.read_bytes() == b"one\r\ntwo\r\nthree\r\nfour\r\n"
+
+
+@pytest.mark.unit
+def test_the_translation_leaves_reads_binary_writes_and_named_newlines_alone(tmp_path):
+    target = tmp_path / "page.md"
+    target.write_text("one\ntwo\n", encoding="utf-8", newline="\n")
+    assert target.read_bytes() == b"one\ntwo\n"
+    target.write_text("one\ntwo\n", encoding="utf-8", newline="")
+    assert target.read_bytes() == b"one\ntwo\n"
+    target.write_bytes(b"one\ntwo\r\n")
+    assert target.read_bytes() == b"one\ntwo\r\n"
+    assert target.read_text(encoding="utf-8") == "one\ntwo\n"
+    with open(target, "wb") as handle:
+        handle.write(b"one\n")
+        handle.write(b"two\n")
+    assert target.read_bytes() == b"one\ntwo\n"
+
+
+@pytest.mark.unit
+def test_the_translation_ends_with_the_patch_that_applied_it():
+    translated = (io.open, builtins.open)
+    with pytest.MonkeyPatch.context() as patch:
+        _translate_text_writes(patch)
+        assert io.open is not translated[0]
+        assert builtins.open is not translated[1]
+    assert (io.open, builtins.open) == translated
 
 
 # ---------------------------------------------------------------------------
@@ -1076,7 +1156,7 @@ def planted_tree(tmp_path):
     ):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
     return root
 
 
@@ -1255,6 +1335,7 @@ def test_a_hand_edit_inside_a_block_fails_the_check_and_prints_the_diff(
     guide.write_text(
         guide.read_text(encoding="utf-8").replace("| alpha |", "| edited |", 1),
         encoding="utf-8",
+        newline="\n",
     )
     failures = g.check_all(root, rendering)
     assert failures
@@ -1283,6 +1364,7 @@ def test_a_hand_edit_inside_either_file_of_a_template_pair_fails_the_check_namin
     path.write_text(
         path.read_text(encoding="utf-8").replace("| alpha |", "| edited |", 1),
         encoding="utf-8",
+        newline="\n",
     )
     named = f"{edited}: block `{README_BLOCK['block']}` differs"
     failures = g.check_all(root, rendering)
@@ -1300,7 +1382,9 @@ def test_a_hand_edit_to_the_page_fails_the_check(tmp_path, capsys):
     root = planted_tree(tmp_path)
     matrices, registry, rendering = render_and_write(g, root)
     page = root / SUPPORT_PAGE
-    page.write_text(page.read_text(encoding="utf-8") + "extra\n", encoding="utf-8")
+    page.write_text(
+        page.read_text(encoding="utf-8") + "extra\n", encoding="utf-8", newline="\n"
+    )
     assert g.run(root, matrices, registry, check=True) == 1
     assert SUPPORT_PAGE in capsys.readouterr().err
 
@@ -1312,7 +1396,7 @@ def test_a_registered_block_missing_from_its_file_is_refused_naming_both(tmp_pat
     root = planted_tree(tmp_path)
     matrices, registry, rendering = render_and_write(g, root)
     guide = root / "docs/content/guide.md"
-    guide.write_text("# Guide\n\nNo markers here.\n", encoding="utf-8")
+    guide.write_text("# Guide\n\nNo markers here.\n", encoding="utf-8", newline="\n")
     with pytest.raises(library.MarkerError) as excinfo:
         g.write_all(root, rendering)
     assert excinfo.value.file == "docs/content/guide.md"
@@ -1335,6 +1419,7 @@ def test_a_block_the_generator_owns_and_the_registry_lacks_is_an_orphan(tmp_path
         + f"\n<!-- BEGIN generated: support/other.docs ({GENERATOR}) -->\nx\n"
         "<!-- END generated: support/other.docs -->\n",
         encoding="utf-8",
+        newline="\n",
     )
     with pytest.raises(library.MarkerError, match="support/other.docs"):
         g.write_all(root, rendering)
@@ -1351,7 +1436,7 @@ def test_a_deleted_end_marker_is_refused_not_repaired(tmp_path):
     text = guide.read_text(encoding="utf-8").replace(
         "<!-- END generated: support/things.docs -->\n", ""
     )
-    guide.write_text(text, encoding="utf-8")
+    guide.write_text(text, encoding="utf-8", newline="\n")
     with pytest.raises(library.MarkerError, match="support/things.docs"):
         g.write_all(root, rendering)
     assert guide.read_text(encoding="utf-8") == text
@@ -1680,7 +1765,7 @@ def test_the_gate_function_names_a_row_the_committed_page_lost(tmp_path, monkeyp
     drifted, lost = _page_without_its_first_row(committed)
     page = tmp_path / SUPPORT_PAGE
     page.parent.mkdir(parents=True)
-    page.write_text(drifted, encoding="utf-8")
+    page.write_text(drifted, encoding="utf-8", newline="\n")
     monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
 
     failures = module.check_support_matrices()
