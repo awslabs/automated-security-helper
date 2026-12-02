@@ -896,7 +896,11 @@ def usable_bin_path(value: "str | os.PathLike[str] | None") -> Optional[Path]:
     building a rules directory beside it would write into that repository, so it is
     not used: one warning names the value, once per value per process, and the bin
     directory is ``~/.ash/bin`` (``core.constants.home_bin_path``) instead. That is
-    None when there is no usable home. A *value* of None gives None.
+    None when there is no usable home, and the warning then says that no bin
+    directory is used in its place. A *value* of None gives None.
+
+    A path-like *value* is read as the path it holds (``os.fspath``), not as the
+    text its ``__str__`` gives.
 
     A leading ``~`` is expanded before a value gets here, by
     ``core.constants.ash_bin_path_from_environment`` and by the install's own tilde
@@ -910,9 +914,13 @@ def usable_bin_path(value: "str | os.PathLike[str] | None") -> Optional[Path]:
     """
     if value is None:
         return None
-    if not _is_anchored(str(value)):
-        _warn_relative_bin_path(str(value))
-        return home_bin_path()
+    text = os.fspath(value)
+    if not _is_anchored(text):
+        # The directory is looked up first, so the warning names the one that is
+        # returned: with no usable home that is none.
+        fallback = home_bin_path()
+        _warn_relative_bin_path(text, fallback)
+        return fallback
     return Path(value)
 
 
@@ -934,16 +942,26 @@ def ignored_relative_bin_path() -> Optional[str]:
 _warned_relative_bin_paths: set = set()
 
 
-def _warn_relative_bin_path(value: str) -> None:
-    """Say, once per value, that a relative ASH_BIN_PATH is not used."""
+def _warn_relative_bin_path(value: str, instead: Optional[Path]) -> None:
+    """Say, once per value, that a relative ASH_BIN_PATH is not used.
+
+    *instead* is the directory used in its place, None when there is none. The
+    warning names ``~/.ash/bin`` only for a directory that is used: with no usable
+    home the warning that follows (``core.constants.warn_if_home_unusable``) says
+    that nothing under ``~`` is used, and the two read as one account.
+    """
     if value in _warned_relative_bin_paths:
         return
     _warned_relative_bin_paths.add(value)
+    in_its_place = (
+        "uses ~/.ash/bin instead"
+        if instead is not None
+        else "has no bin directory in its place"
+    )
     ASH_LOGGER.warning(
         f"ASH_BIN_PATH is the relative path {value!r}, which would be read relative "
         "to the working directory (usually the repository being scanned), so ASH "
-        "does not use it and uses ~/.ash/bin instead. Set ASH_BIN_PATH to an "
-        "absolute path.",
+        f"does not use it and {in_its_place}. Set ASH_BIN_PATH to an absolute path.",
         extra=NO_MARKUP,
     )
 
