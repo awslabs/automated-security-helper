@@ -23,6 +23,7 @@ from typing import List, Set, Tuple
 import pytest
 
 from automated_security_helper.core.enums import BuildEngine
+from automated_security_helper.interactions import container_leftovers
 from automated_security_helper.interactions import run_ash_container as rac
 from tests.unit.characterization._harness import Exit, LaunchRecord
 from tests.unit.characterization._run_ash_container_double import (
@@ -60,12 +61,17 @@ BUILD_DATE_EPOCH = int(FROZEN_NOW.timestamp()) // 86400 * 86400
 #: Every program of this module's cells that builds an image or runs a container.
 CONTAINER_TOOLS = ("buildah", "podman", "docker", "nerdctl", "finch")
 
+#: The host every container record of these cells names, in the form ``host_key``
+#: answers on Linux. The cells state it, so no platform reads it from the machine.
+HOST_KEY = "linux:0f1e2d3c-4b5a-4968-8776-655443322110:pid:[4026531836]"
+
 
 @pytest.fixture(autouse=True)
 def _machine_inputs(monkeypatch):
     monkeypatch.setattr(rac, "datetime", _FrozenDatetime)
     monkeypatch.setattr(rac, "sys", _Sys(tty=False))
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(container_leftovers, "host_key", lambda: HOST_KEY)
 
 
 # ---------------------------------------------------------------------------
