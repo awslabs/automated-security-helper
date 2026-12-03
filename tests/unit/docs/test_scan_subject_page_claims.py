@@ -194,6 +194,10 @@ def _invoke(args: list[str]):
     return CliRunner().invoke(app, args, prog_name="ash")
 
 
+#: The color codes the console writes around a styled message.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def _one_line(text: str) -> str:
     return " ".join(text.split())
 
@@ -394,15 +398,19 @@ def test_the_page_says_what_a_sharded_workspace_scan_exits(tmp_path, no_scan):
     beside it (``_validate_shard_options`` in cli/scan.py, in 3.8.0 as in this tree).
     So a page that names the deprecated form cannot say that it takes neither. The
     workspace holds a project that a scan would read, so an exit of 5 is the refusal and
-    not a scan.
+    not a scan. A clause that the reader cannot hold to the command line fails the test
+    instead of being skipped.
     """
     claims = _page_claims(SCALE_LARGE_REPOS, _SHARDS)
     workspace = _workspace(tmp_path)
 
-    problems = _held_to_the_cli(claims, _SHARDS, workspace)
+    problems = [
+        *_page_unread(SCALE_LARGE_REPOS, _SHARDS),
+        *_held_to_the_cli(claims, _SHARDS, workspace),
+    ]
 
     assert not problems, "\n".join(problems)
-    assert any(claim.exits for claim in claims), claims
+    assert claims and all(claim.exits or claim.takes_none for claim in claims), claims
     assert no_scan == [], no_scan
 
 
@@ -415,14 +423,19 @@ def test_the_page_says_what_a_workspace_scan_given_a_directory_exits(tmp_path, n
     (``_handle_workspace_mode`` in cli/scan.py, in 3.8.0 as in this tree), and the page
     has to say that and give the command line no other exit. The subject has no
     ``--source-dir`` and refuses it with 5, and a page that names the subject is held to
-    that instead.
+    that instead. A clause that the reader cannot hold to the command line fails the
+    test instead of being skipped.
     """
     claims = _page_claims(SCALE_LARGE_REPOS, _DIRECTORY)
     workspace = _workspace(tmp_path)
 
-    problems = _held_to_the_cli(claims, _DIRECTORY, workspace)
+    problems = [
+        *_page_unread(SCALE_LARGE_REPOS, _DIRECTORY),
+        *_held_to_the_cli(claims, _DIRECTORY, workspace),
+    ]
 
     assert not problems, "\n".join(problems)
+    assert claims and all(claim.exits or claim.takes_none for claim in claims), claims
     deprecated = {
         code
         for claim in claims
@@ -467,6 +480,255 @@ def test_the_page_reader_reads_one_claim_from_each_clause():
     assert _prose_paragraphs(f"```text\n{second}\n```\n\n{first}.\n") == [f"{first}."]
 
 
+@pytest.mark.parametrize(
+    ("clause", "command", "exits"),
+    [
+        pytest.param(
+            "`ash scan workspace` with `--shard-index` is refused with 5.",
+            ("scan", "workspace"),
+            {5},
+            id="is-refused-with",
+        ),
+        pytest.param(
+            "`ash scan workspace` with `--shard-index` exits with 5.",
+            ("scan", "workspace"),
+            {5},
+            id="exits-with",
+        ),
+        pytest.param(
+            "`ash scan workspace` refuses each of `--shard-index` and `--shard-count` "
+            "with 5.",
+            ("scan", "workspace"),
+            {5},
+            id="refuses-each-of-two-options-with",
+        ),
+        pytest.param(
+            "`ash scan workspace dev.code-workspace --shard-index 0` exits 5.",
+            ("scan", "workspace"),
+            {5},
+            id="a-file-and-an-option-in-one-span",
+        ),
+        pytest.param(
+            "`ash scan workspace` with `--shard-index=0` exits 5.",
+            ("scan", "workspace"),
+            {5},
+            id="an-option-given-its-value-with-an-equals-sign",
+        ),
+        pytest.param(
+            "`ash --workspace` with `--shard-index` exits 5.",
+            ("--workspace",),
+            {5},
+            id="the-deprecated-option-given-to-ash",
+        ),
+        pytest.param(
+            "`ash scan --workspace=dev.code-workspace` with `--shard-index` exits 5.",
+            ("scan", "--workspace"),
+            {5},
+            id="the-deprecated-option-given-its-file-with-an-equals-sign",
+        ),
+        pytest.param(
+            "`ash scan workspace` with a shard option (e.g. `--shard-index`) exits 5.",
+            ("scan", "workspace"),
+            {5},
+            id="a-code-span-after-e-g",
+        ),
+        pytest.param(
+            "`ash scan --workspace FILE` with `--shard-index` exits 1.",
+            ("scan", "--workspace"),
+            {1},
+            id="the-deprecated-option-given-a-file",
+        ),
+    ],
+)
+def test_the_page_reader_reads_each_way_a_page_states_an_exit(clause, command, exits):
+    """The reader reads one claim, with its command line and its exit, from each of
+    these clauses.
+
+    The exit is stated as ``exits 5``, ``exits with 5``, ``is refused with 5`` or
+    ``refuses each of ... with 5``. A code span names a workspace scan when its words
+    start with one of the spellings in ``_WORKSPACE_COMMANDS``, whatever follows them (a
+    file, an option and its value), and an option when one of its words is it, with
+    ``=value`` or without. The full stop of ``e.g.`` ends no clause. A clause whose
+    deprecated option is given a file is read too, so the exit it states is held to the
+    command line like any other.
+    """
+    (claim,) = _paragraph_claims(clause, {**_DIRECTORY, **_SHARDS})
+
+    assert (claim.command, claim.exits) == (command, exits), claim
+
+
+@pytest.mark.parametrize(
+    ("paragraph", "reason", "claims"),
+    [
+        pytest.param(
+            "Unlike `ash scan --workspace`, `ash scan workspace` does not take "
+            "`--source-dir`.",
+            "names more than one workspace scan",
+            0,
+            id="two-workspace-scans-and-takes-none",
+        ),
+        pytest.param(
+            "`ash scan workspace` with `--source-dir` gives 5.",
+            "gives a code it does not state as an exit",
+            1,
+            id="a-code-that-no-exit-states",
+        ),
+        pytest.param(
+            "`ash scan --workspace` with `--source-dir` exits 4 or 5.",
+            "gives a code it does not state as an exit",
+            1,
+            id="a-second-code-after-the-exit",
+        ),
+        pytest.param(
+            "`ash scan --workspace` with `--source-dir` exits 4, and "
+            "`ash scan workspace` with it exits 5.",
+            "names more than one workspace scan",
+            0,
+            id="two-workspace-scans-with-an-exit-each",
+        ),
+        pytest.param(
+            "`ash scan workspace` with `--shard-index` is a usage error, 5.",
+            "gives a code it does not state as an exit",
+            1,
+            id="a-usage-error-with-its-code",
+        ),
+        pytest.param(
+            "`ash scan workspace` with `--shard-index` has exit status 5.",
+            "gives a code it does not state as an exit",
+            1,
+            id="an-exit-status",
+        ),
+        pytest.param(
+            "`ash scan workspace` doesn't take `--shard-index`.",
+            "states no exit and no option the command does not take",
+            1,
+            id="a-contraction-of-takes-none",
+        ),
+    ],
+)
+def test_the_page_reader_reports_a_clause_it_cannot_hold_to_the_cli(
+    paragraph, reason, claims
+):
+    """A clause that names a workspace scan and an option, and that the reader cannot
+    hold to the command line, is reported and not skipped.
+
+    That is a clause that names two workspace scans, whose exit cannot be told from the
+    scan it is about, so that no claim is read from it; a clause whose prose gives a
+    code that it does not state as an exit (``gives 5``, ``exits 4 or 5``,
+    ``a usage error, 5``, ``has exit status 5``); and a clause that states no exit and
+    does not say that the command takes none of the options (``doesn't take``). Each is
+    reported once, with its reason, and ``claims`` is how many claims the reader reads
+    from it.
+    """
+    options = {**_DIRECTORY, **_SHARDS}
+
+    unread = _unread_clauses(paragraph, options)
+
+    assert len(unread) == 1, unread
+    assert reason in unread[0], unread
+    assert len(_paragraph_claims(paragraph, options)) == claims, paragraph
+
+
+@pytest.mark.parametrize(
+    ("paragraph", "read"),
+    [
+        pytest.param(
+            "`ash scan --workspace` with `--source-dir` exits 4.",
+            True,
+            id="a-clause-with-an-exit",
+        ),
+        pytest.param(
+            "It does not combine with workspace scans: `ash scan --workspace` with "
+            "`--shard-index` or `--shard-count` exits 5.",
+            True,
+            id="a-sentence-after-a-colon",
+        ),
+        pytest.param(
+            "The `--workspace` option and `--source-dir` together also exit 4.",
+            True,
+            id="the-deprecated-option-by-its-own-name",
+        ),
+        pytest.param(
+            "`ash scan --workspace` takes no `--source-dir`, so it exits 5 instead.",
+            True,
+            id="takes-no-and-an-exit",
+        ),
+        pytest.param(
+            "`--workspace-config` with `--source-dir` exits 5.",
+            False,
+            id="an-option-that-names-no-workspace-scan",
+        ),
+    ],
+)
+def test_the_page_reader_reports_nothing_for_a_clause_it_holds(paragraph, read):
+    """Control for the test above: a clause that the reader holds to the command line
+    is reported as nothing.
+
+    A clause is held when it names one workspace scan and one of the options, and
+    states one exit or says that the command takes none of the options. The second and
+    third are clauses of scale-large-repos.md, and the third names the deprecated scan
+    by ``--workspace`` alone. ``--workspace-config`` is no workspace scan, so a clause
+    about it is not read at all.
+    """
+    options = {**_DIRECTORY, **_SHARDS}
+
+    assert _unread_clauses(paragraph, options) == []
+    assert bool(_paragraph_claims(paragraph, options)) is read
+
+
+def test_the_page_reader_reads_each_row_and_each_item_on_its_own():
+    """A table row and each item of a list is a paragraph of its own, so two rows or
+    two items are never read as one clause, and the code that a row starts with is the
+    exit it states."""
+    text = (
+        "| 4 | `ash scan --workspace` with `--source-dir` |\n"
+        "| 5 | `ash scan workspace` with `--source-dir` |\n"
+        "\n"
+        "- `ash scan --workspace` with `--shard-index` exits 5\n"
+        "- `ash scan workspace` with `--shard-index` exits 5\n"
+    )
+    options = {**_DIRECTORY, **_SHARDS}
+
+    paragraphs = _prose_paragraphs(text)
+
+    assert len(paragraphs) == 4, paragraphs
+    read = [
+        (claim.command, claim.exits)
+        for paragraph in paragraphs
+        for claim in _paragraph_claims(paragraph, options)
+    ]
+    assert read == [
+        (("scan", "--workspace"), {4}),
+        (("scan", "workspace"), {5}),
+        (("scan", "--workspace"), {5}),
+        (("scan", "workspace"), {5}),
+    ], read
+
+
+def test_the_cli_check_reports_a_false_claim_and_a_line_given_two_exits(
+    tmp_path, no_scan
+):
+    """The check that holds the claims of a page to the command line.
+
+    The deprecated form takes ``--source-dir`` and refuses the pair as the workspace
+    error, 4. A page that says so and then says that ``ash scan --workspace`` takes no
+    ``--source-dir`` and exits 5 makes two claims about one command line. The check
+    reports the second as false, since the command takes the option, and the command
+    line as given two exits. Neither claim reaches a scan.
+    """
+    first = "The `--workspace` option and `--source-dir` together also exit 4"
+    second = "`ash scan --workspace` takes no `--source-dir`, so it exits 5 instead."
+    claims = _paragraph_claims(f"{first}; {second}", _DIRECTORY)
+
+    problems = _held_to_the_cli(claims, _DIRECTORY, _workspace(tmp_path))
+
+    assert any(
+        "`ash scan --workspace` takes --source-dir" in problem for problem in problems
+    ), problems
+    assert any("two exits, [4, 5]" in problem for problem in problems), problems
+    assert no_scan == [], no_scan
+
+
 def test_an_option_before_a_subcommand_goes_to_the_command_it_names(tmp_path):
     """exit-codes.md (the usage-error paragraph).
 
@@ -504,16 +766,21 @@ def test_an_option_before_a_subcommand_goes_to_the_command_it_names(tmp_path):
         pytest.param(["--workspace-config", "policy.yaml"], id="workspace-config"),
     ],
 )
-def test_the_options_of_a_workspace_scan_need_a_workspace(given, no_scan):
+@pytest.mark.parametrize(
+    "prefix",
+    [pytest.param(["scan"], id="scan"), pytest.param([], id="bare-ash")],
+)
+def test_the_options_of_a_workspace_scan_need_a_workspace(given, prefix, no_scan):
     """exit-codes.md (`ash scan`, code 4).
 
-    Given to the deprecated form with no subject, which has no workspace, each option
-    is the workspace error, 4. ``ash scan fs`` has none of the three, so it refuses
-    each as a usage error, 5, and runs nothing.
+    Given to the deprecated form with no subject, ``ash scan`` or ``ash`` with no
+    subcommand, which has no workspace, each option is the workspace error, 4.
+    ``ash scan fs`` has none of the three, so it refuses each as a usage error, 5, and
+    runs nothing.
     """
     assert_on_page(EXIT_CODES, _THE_WORKSPACE_OPTIONS_WITHOUT_A_WORKSPACE)
 
-    deprecated = _invoke(["scan", *given])
+    deprecated = _invoke([*prefix, *given])
     on_fs = _invoke(["scan", "fs", ".", *given])
 
     assert deprecated.exit_code == WorkspaceExitCode.WORKSPACE_ERROR, deprecated.output
@@ -525,17 +792,21 @@ def test_the_options_of_a_workspace_scan_need_a_workspace(given, no_scan):
     assert no_scan == [], no_scan
 
 
-def test_a_workspace_file_that_does_not_exist_is_the_workspace_error():
-    """exit-codes.md (`ash scan`, examples): the command the page runs."""
+def test_a_workspace_file_that_does_not_exist_is_the_workspace_error(no_scan):
+    """exit-codes.md (`ash scan`, examples): the command the page runs.
+
+    The file is refused as the workspace error before any scan starts.
+    """
     assert_on_page(EXIT_CODES, _A_MISSING_WORKSPACE_FILE)
     assert_on_page(EXIT_CODES, _THE_EXAMPLE_COMMAND)
 
     result = _invoke(["scan", "workspace", "no-such.code-workspace"])
 
     assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR, result.output
+    assert no_scan == [], no_scan
 
 
-def test_the_workspace_subject_takes_no_directory(tmp_path, monkeypatch):
+def test_the_workspace_subject_takes_no_directory(tmp_path, monkeypatch, no_scan):
     """exit-codes.md (`ash scan`, code 0; Workspace mode, codes 4 and 5).
 
     ``ash scan workspace`` refuses ``--source-dir``, a shard option and a missing file
@@ -543,6 +814,7 @@ def test_the_workspace_subject_takes_no_directory(tmp_path, monkeypatch):
     migration page says it still does, and prints the deprecation line for the
     variable. It does not read ``ASH_SOURCE_DIR``, so a dry run with that variable set
     still exits 0, while the deprecated ``--workspace`` refuses the same variable with 4.
+    The refusals and the dry runs end before a scan starts.
     """
     assert_on_page(EXIT_CODES, _A_WORKSPACE_DRY_RUN_EXITS_0)
     assert_on_page(EXIT_CODES, _THE_DIRECTORY_AND_THE_WORKSPACE)
@@ -574,13 +846,16 @@ def test_the_workspace_subject_takes_no_directory(tmp_path, monkeypatch):
     assert any(
         "ASH_WORKSPACE" in line for line in _deprecation_lines(from_the_variable.stderr)
     ), from_the_variable.stderr
+    assert no_scan == [], no_scan
 
 
 @pytest.mark.parametrize(
     "prefix",
     [pytest.param(["scan"], id="scan"), pytest.param([], id="bare-ash")],
 )
-def test_a_workspace_scan_without_its_subject_names_the_subject(tmp_path, prefix):
+def test_a_workspace_scan_without_its_subject_names_the_subject(
+    tmp_path, prefix, no_scan
+):
     """migrate-to-scan-subjects.md (Old and new spellings).
 
     ``ash scan --workspace FILE`` and ``ash --workspace FILE`` still run, each printing
@@ -599,6 +874,7 @@ def test_a_workspace_scan_without_its_subject_names_the_subject(tmp_path, prefix
     (line,) = _deprecation_lines(deprecated.stderr)
     assert "ash scan workspace <file>" in line, line
     assert _deprecation_lines(subject.stderr) == [], subject.stderr
+    assert no_scan == [], no_scan
 
 
 def test_the_variables_that_name_what_to_scan_are_told_once_each(engine, monkeypatch):
@@ -651,13 +927,22 @@ def test_the_variables_that_name_what_to_scan_are_told_once_each(engine, monkeyp
         assert _deprecation_lines(result.stderr) == [], result.stderr
 
 
+@pytest.mark.parametrize(
+    ("given", "environment"),
+    [
+        pytest.param(["--scanners", "bandit"], {}, id="the-option"),
+        pytest.param([], {"ASH_SCANNERS": "bandit"}, id="the-variable"),
+    ],
+)
 def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, given, environment
 ):
     """migrate-to-scan-subjects.md (the introduction and the ``--scanners`` row).
 
-    ``--scanners`` still selects what it did and prints one ``DeprecationWarning:``
-    line that names ``--only-scanners`` and ``--add-scanners`` and no release.
+    ``--scanners`` and ``ASH_SCANNERS`` still select what they did and print one
+    ``DeprecationWarning:`` line that names ``--only-scanners`` and ``--add-scanners``
+    and no release. The line is the same for the option and for the variable, and it
+    names the variable as well as the option.
     """
     from automated_security_helper.cli import scan as scan_module
     from automated_security_helper.models.asharp_model import AshAggregatedResults
@@ -666,6 +951,8 @@ def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
     assert_on_page(MIGRATE, _THE_SCANNERS_LINE_NAMES_NO_RELEASE)
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.setenv("NO_COLOR", "1")
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
     forwarded: dict = {}
 
     def fake_run_ash_scan(**kwargs):
@@ -684,8 +971,7 @@ def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
             "--output-dir",
             str(tmp_path / "out"),
             "--no-progress",
-            "--scanners",
-            "bandit",
+            *given,
         ]
     )
 
@@ -696,7 +982,9 @@ def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
     ]
     assert len(lines) == 1, result.output
     assert "--only-scanners" in lines[0] and "--add-scanners" in lines[0], lines[0]
-    assert "4.0" not in lines[0], lines[0]
+    assert "ASH_SCANNERS" in lines[0], lines[0]
+    assert not re.search(r"\bv?\d+\.\d+", lines[0]), lines[0]
+    assert "remov" not in lines[0].lower(), lines[0]
     assert forwarded["scanners"] == ["bandit"], forwarded
 
 
@@ -864,7 +1152,8 @@ def test_a_container_scan_gives_the_image_the_3_9_command_whatever_is_typed(
     Every spelling of a container scan gives the container ``ash scan fs /src``, a
     command an ASH before 3.9 does not have, so a ``--ash-revision-to-install``
     release tag before 3.9 is refused with exit 3 and no runner command is started:
-    neither the build nor the run.
+    neither the build nor the run. The refusal names the pin, and a release tag from
+    3.9 on is built with it: the build is given ``INSTALL_ASH_REVISION=<tag>``.
     """
     from automated_security_helper.interactions import run_ash_container as rac
     from automated_security_helper.utils import subprocess_utils
@@ -925,3 +1214,19 @@ def test_a_container_scan_gives_the_image_the_3_9_command_whatever_is_typed(
 
     assert pinned.exit_code == 3, pinned.output
     assert started == [], started
+    # The refusal is the pin's, not some other exit-3 refusal before the build.
+    assert "--ash-revision-to-install v3.8.0 installs an ASH older than 3.9" in (
+        _one_line(_ANSI.sub("", pinned.output))
+    ), pinned.output
+    # A release from 3.9 on is built with its pin, so the refusal judges the tag, not
+    # every pin, and v3.10.0 reads as a later minor than 3.9. The stand-in run writes no
+    # results file, so the exit of these runs says nothing about the pin.
+    for revision in ("v3.9.0", "v3.10.0"):
+        started.clear()
+        built = _invoke([*spelling, *options, "--ash-revision-to-install", revision])
+        text = _one_line(_ANSI.sub("", built.output))
+        assert "installs an ASH older than" not in text, built.output
+        assert any(f"INSTALL_ASH_REVISION={revision}" in run for run in started), (
+            started,
+            built.output,
+        )
