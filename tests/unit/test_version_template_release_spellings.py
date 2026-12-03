@@ -179,6 +179,16 @@ def _words(text: str) -> str:
     return " ".join(text.split())
 
 
+def _directory_span(release: str) -> str:
+    """The code span in which the GitHub Actions page says how the scan reads the
+    directory it is given, for a page that pins ``release``: ``ash scan fs
+    <directory>`` from 3.9 on, and ``ash scan --source-dir <directory>`` before, where
+    ``scan`` has no subject and takes the directory as an option."""
+    if release_tuple(release) < SUBJECTS_RELEASE:
+        return "ash scan --source-dir <directory>"
+    return "ash scan fs <directory>"
+
+
 # (text of commands, what 3.8.0 reads it as). Each row is a shape the templates or the
 # site's snippets use. The rewrite of commands is spellings_for_release, which the site
 # gives its snippets as they are; a page goes through render, which applies it to the
@@ -296,6 +306,66 @@ ROWS = [
     (
         "ash scan fs --only-scanners bandit && ash scan fs --mode precommit",
         "ash scan --scanners bandit && ash scan --mode precommit",
+    ),
+    (
+        "ash scan fs --mode=precommit --add-scanners grype",
+        "ash scan --mode=precommit --scanners grype",
+    ),
+    # The CLI reads the mode from ASH_MODE when the command line names none, so an
+    # assignment in front of the command, on its line or on a line a backslash joins to
+    # it, is the mode of the scan. A mode the command names is the one that counts.
+    (
+        "ASH_MODE=precommit ash scan fs --only-scanners bandit",
+        "ASH_MODE=precommit ash scan --only-scanners bandit",
+    ),
+    (
+        "ASH_MODE=precommit uv run ash scan fs --only-scanners bandit",
+        "ASH_MODE=precommit uv run ash scan --only-scanners bandit",
+    ),
+    (
+        "export ASH_MODE=precommit && ash scan fs --only-scanners bandit",
+        "export ASH_MODE=precommit && ash scan --only-scanners bandit",
+    ),
+    (
+        "ASH_MODE=precommit \\\n  ash scan fs --only-scanners bandit",
+        "ASH_MODE=precommit \\\n  ash scan --only-scanners bandit",
+    ),
+    (
+        "ASH_MODE=precommit ash scan fs --add-scanners bandit",
+        "ASH_MODE=precommit ash scan --scanners bandit",
+    ),
+    (
+        "ASH_MODE=precommit ash scan fs --mode local --only-scanners bandit",
+        "ASH_MODE=precommit ash scan --mode local --scanners bandit",
+    ),
+    (
+        "ASH_MODE=local ash scan fs --only-scanners bandit",
+        "ASH_MODE=local ash scan --scanners bandit",
+    ),
+    # 3.8 adds the five scanners of the mode to a scan of one directory only. A workspace
+    # scan takes `--scanners` as its whole selection in every mode, so `--only-scanners`
+    # has a spelling there.
+    (
+        "ash scan workspace w.code-workspace --mode precommit --only-scanners bandit",
+        "ash scan --workspace w.code-workspace --mode precommit --scanners bandit",
+    ),
+    (
+        "ash scan workspace w.code-workspace --mode=precommit --add-scanners grype",
+        "ash scan --workspace w.code-workspace --mode=precommit --scanners grype",
+    ),
+    (
+        "ASH_MODE=precommit ash scan workspace w.code-workspace --only-scanners bandit",
+        "ASH_MODE=precommit ash scan --workspace w.code-workspace --scanners bandit",
+    ),
+    (
+        (
+            '["ash", "scan", "workspace", "w.code-workspace", "--mode", "precommit", '
+            '"--only-scanners", "bandit"]'
+        ),
+        (
+            '["ash", "scan", "--workspace", "w.code-workspace", "--mode", "precommit", '
+            '"--scanners", "bandit"]'
+        ),
     ),
     ("ash results inspect findings", "ash inspect findings"),
     ("ash results report --format markdown", "ash report --format markdown"),
@@ -477,6 +547,33 @@ ROWS = [
     (
         '[\n    "ash",\n    "scan",\n    "fs",\n    ".",\n]',
         '[\n    "ash",\n    "scan",\n    "--source-dir",\n    ".",\n]',
+    ),
+    # The command goes on from one item to the next, so a flag on a line of its own is
+    # read as part of it: it is respelled, and a mode named on another line decides
+    # whether it stays.
+    (
+        '[\n    "ash",\n    "scan",\n    "fs",\n    "--only-scanners",\n    "bandit",\n]',
+        '[\n    "ash",\n    "scan",\n    "--scanners",\n    "bandit",\n]',
+    ),
+    (
+        (
+            '[\n    "ash",\n    "scan",\n    "fs",\n    "--mode",\n    "local",\n'
+            '    "--only-scanners",\n    "bandit",\n]'
+        ),
+        (
+            '[\n    "ash",\n    "scan",\n    "--mode",\n    "local",\n'
+            '    "--scanners",\n    "bandit",\n]'
+        ),
+    ),
+    (
+        (
+            '[\n    "ash",\n    "scan",\n    "fs",\n    "--mode",\n    "precommit",\n'
+            '    "--only-scanners",\n    "bandit",\n]'
+        ),
+        (
+            '[\n    "ash",\n    "scan",\n    "--mode",\n    "precommit",\n'
+            '    "--only-scanners",\n    "bandit",\n]'
+        ),
     ),
     ('["dash", "scan", "fs"]', '["dash", "scan", "fs"]'),
     ('["ash", "scan", "fsck"]', '["ash", "scan", "fsck"]'),
@@ -691,11 +788,14 @@ def test_the_github_actions_page_names_the_checkout_the_way_the_template_writes_
 ):
     """Every release gets the sentence as the template writes it, in the words written
     out above: it names the directory to scan and not how the workflow spells it, once,
-    with no second sentence about an older ASH on a page that pins one."""
+    with no second sentence about an older ASH on a page that pins one. The sentence
+    after it names the scan as a code span, which a render respells for a release
+    before 3.9."""
     page = _words(
         MANAGER.render(GITHUB_ACTIONS_TEMPLATE.read_text(encoding="utf-8"), version)
     )
     assert GITHUB_ACTIONS_RUN_SENTENCE in page
+    assert f"It scans that directory as `{_directory_span(version)}`" in page
     assert "which has no `fs` subject" not in page
 
 
@@ -705,6 +805,10 @@ def test_the_committed_github_actions_page_says_the_same_sentence():
     assert GITHUB_ACTIONS_RUN_SENTENCE in page, (
         f"{GITHUB_ACTIONS_PAGE.name} pins ASH {release} and should say: "
         f"{GITHUB_ACTIONS_RUN_SENTENCE}"
+    )
+    span = f"It scans that directory as `{_directory_span(release)}`"
+    assert span in page, (
+        f"{GITHUB_ACTIONS_PAGE.name} pins ASH {release} and should say: {span}"
     )
 
 
@@ -839,6 +943,11 @@ def test_the_detectors_and_the_render_read_the_same_command_words(word):
         '["ash", "scan", "workspace"]',
         "ash scan fs [OPTIONS] [PATH]",
         "ash scan --mode precommit --only-scanners bandit",
+        "ASH_MODE=precommit ash scan --only-scanners bandit",
+        (
+            '[\n    "ash",\n    "scan",\n    "--mode",\n    "precommit",\n'
+            '    "--only-scanners",\n    "bandit",\n]'
+        ),
     ],
 )
 def test_a_command_with_no_respelling_is_left_for_the_checks_to_refuse(command):
@@ -846,10 +955,11 @@ def test_a_command_with_no_respelling_is_left_for_the_checks_to_refuse(command):
     ``--workspace`` takes the next word as its value; a workspace scan with nothing
     after it that can be its file leaves the option no value; ``ash scan fs [OPTIONS]
     [PATH]`` names a path argument that 3.8's ``scan`` does not take; and in precommit
-    mode 3.8's ``--scanners`` adds to the scanners of the mode where ``--only-scanners``
-    replaces them. No respelling keeps the words of any of them where they are. The
-    render leaves the command, and the check of a render for 3.8 names it, instead of
-    the render writing one that 3.8 refuses or reads another way."""
+    mode, named on the command line or in ``ASH_MODE``, 3.8's ``--scanners`` adds to
+    the scanners of the mode where ``--only-scanners`` replaces them. No respelling
+    keeps the words of any of them where they are. The render leaves the command, and
+    the check of a render for 3.8 names it, instead of the render writing one that 3.8
+    refuses or reads another way."""
     rendered = MANAGER.render(_fenced(command), "3.8.0")
     assert rendered == _fenced(command)
     assert len(_newer_spellings(rendered)) == 1, command
@@ -913,8 +1023,11 @@ def test_every_template_rendered_for_3_8_holds_no_newer_spelling(target):
     assert not found, (
         f"{target}.template, rendered for 3.8.0, still names a command 3.8 does not "
         "read; add its older spelling to scripts/version_template_manager.py "
-        "spellings_for_release, or keep the command off a page that pins a release:\n  "
-        + "\n  ".join(found)
+        "spellings_for_release, or keep the command off a page that pins a release. "
+        "A command with no older spelling (`ash results diff`, `ash results trend`, or "
+        "an `ash scan workspace` that names no file) goes to 3.9 and later inside a "
+        "`<!-- release: since 3.9.0 -->` ... `<!-- release: end -->` section of the "
+        "template:\n  " + "\n  ".join(found)
     )
 
 
@@ -979,7 +1092,11 @@ def test_a_committed_page_names_only_the_spellings_of_the_release_it_pins(target
     found = _newer_spellings((REPO_ROOT / target).read_text(encoding="utf-8"))
     assert not found, (
         f"{target} pins ASH {release}, which does not read these commands; render "
-        "it with scripts/version_template_manager.py generate:\n  " + "\n  ".join(found)
+        "it with scripts/version_template_manager.py generate. A command with no "
+        "older spelling (`ash results diff`, `ash results trend`, or an `ash scan "
+        "workspace` that names no file) goes to 3.9 and later inside a "
+        "`<!-- release: since 3.9.0 -->` ... `<!-- release: end -->` section of the "
+        "template, and the page is rendered again:\n  " + "\n  ".join(found)
     )
 
 

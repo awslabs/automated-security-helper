@@ -310,6 +310,36 @@ def test_the_page_says_convert_keeps_a_template_whose_render_writes_older_spelli
     assert f"not replacing {template}" in capsys.readouterr().out
 
 
+def test_the_page_says_convert_keeps_a_template_whose_placeholder_the_page_holds_as_a_number(
+    tmp_path, monkeypatch, capsys
+):
+    assert_on_page(
+        RELEASES,
+        "Nor does it replace a template that holds a `{{RELEASE}}` or a `{{VERSION}}` "
+        "that the template it writes would lack. A page holds the release as a plain "
+        "number, and the version too wherever no install pin names it, so the template "
+        "written from the page would hold the number where the placeholder stood. It "
+        "names the placeholder and the template line that holds it, and the run fails.",
+    )
+    # The pin's {{VERSION}} is written back by convert, so each refusal names line 3,
+    # the one that holds a placeholder the page holds as a plain number.
+    pin = f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n"
+    probes = (
+        ("release", f"{pin}\n| release | {{{{RELEASE}}}} |\n", "{{RELEASE}}"),
+        ("version", f"{pin}\nASH v{{{{VERSION}}}} is current.\n", "{{VERSION}}"),
+    )
+    for name, text, placeholder in probes:
+        root = tmp_path / name
+        page, template = _project_of_one_page(root, text)
+        page.write_text(MANAGER.render(text, "3.8.0"), encoding="utf-8")
+
+        assert _run(monkeypatch, root, "convert", "--overwrite") == 1, name
+
+        assert template.read_text(encoding="utf-8") == text, name
+        refusal = f"not replacing {template}: line 3 of it holds {placeholder}"
+        assert refusal in capsys.readouterr().out, name
+
+
 def test_the_page_names_every_results_command_a_render_respells():
     """A template writes each ``ash results`` command the page lists, and a render for
     3.8 respells it to the top-level command that release has."""

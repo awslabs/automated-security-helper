@@ -38,6 +38,15 @@ template written from it renders back to the page and has lost the newer spellin
 predecessor holds, which the render-back check cannot see. A template that already
 renders to the page is kept, with a note; one that does not is refused, and the refusal
 fails the run.
+
+``--overwrite`` never replaces a template that holds a placeholder the template written
+from the doc would lack. The doc holds ``{{RELEASE}}`` as a plain number, and
+``{{VERSION}}`` as one wherever no install pin names it (a version in a sentence), and
+only a pin is written back as a placeholder, so the template written from the doc
+renders back to it and has lost them, which the render-back check cannot see. Each
+placeholder is counted: a template that holds two where the written one holds one is
+refused too. The refusal names the placeholder and the first line of the template that
+holds one the written template lacks, and it fails the run.
 """
 
 from __future__ import annotations
@@ -74,6 +83,14 @@ HAND_EDITED_TEMPLATE = (
     f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n\n"
     "| release | {{RELEASE}} |\n"
 )
+RELEASE_PLACEHOLDER = "{{RELEASE}}"
+VERSION_PLACEHOLDER = "{{VERSION}}"
+#: A template whose one placeholder is the install pin, which convert writes again from
+#: the doc: a replacement loses the paragraph the doc lacks and nothing else.
+PIN_ONLY_TEMPLATE = (
+    f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n\n"
+    "A paragraph the page lacks.\n"
+)
 
 
 @pytest.fixture
@@ -85,6 +102,15 @@ def doc_and_template(tmp_path):
     return doc, template
 
 
+@pytest.fixture
+def doc_and_pin_only_template(tmp_path):
+    doc = tmp_path / "README.md"
+    doc.write_text(DOC, encoding="utf-8")
+    template = tmp_path / "README.md.template"
+    template.write_text(PIN_ONLY_TEMPLATE, encoding="utf-8")
+    return doc, template
+
+
 def test_an_existing_template_is_kept(doc_and_template, tmp_path, capsys):
     doc, template = doc_and_template
     assert VersionTemplateManager(tmp_path).convert_to_template(doc) is False
@@ -92,12 +118,91 @@ def test_an_existing_template_is_kept(doc_and_template, tmp_path, capsys):
     assert "keeping it" in capsys.readouterr().out
 
 
-def test_overwrite_replaces_it(doc_and_template, tmp_path):
+def test_overwrite_refuses_a_template_whose_placeholder_the_page_holds_as_a_number(
+    doc_and_template, tmp_path, capsys
+):
+    """The doc holds the release as a plain number where the template holds
+    ``{{RELEASE}}``, and no pattern turns it back into one: the template written from
+    the doc renders back to it and has lost the placeholder, so the next generate would
+    write the number where it stood."""
     doc, template = doc_and_template
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.FAILED
+    assert template.read_text(encoding="utf-8") == HAND_EDITED_TEMPLATE
+    out = capsys.readouterr().out
+    assert f"not replacing {template}: line 3 of it holds {RELEASE_PLACEHOLDER}" in out
+    assert f"would hold 0 of the 1 {RELEASE_PLACEHOLDER}" in out
+    assert "Created template" not in out
+
+
+def test_overwrite_replaces_a_template_whose_placeholders_the_page_gives_back(
+    doc_and_pin_only_template, tmp_path
+):
+    """The control for the refusal: the template's one placeholder is the install pin,
+    which convert writes again, so the replacement keeps it and drops what the doc
+    lacks."""
+    doc, template = doc_and_pin_only_template
+
     assert VersionTemplateManager(tmp_path).convert_to_template(doc, overwrite=True)
+
     text = template.read_text(encoding="utf-8")
-    assert "{{VERSION}}" in text
-    assert "{{RELEASE}}" not in text
+    assert "@v{{VERSION}}" in text
+    assert "| release | 3.4.0 |" in text
+    assert "A paragraph the page lacks." not in text
+
+
+def test_overwrite_counts_each_placeholder_and_names_the_line_that_cannot_come_back(
+    tmp_path, capsys
+):
+    """``{{VERSION}}`` is written again where a pin pattern reads the doc, and only
+    there, so a template that holds it in a sentence as well holds more of them than the
+    template written from the doc. The line named is the sentence's, not the pin's."""
+    pin = f"pip install git+https://github.com/awslabs/{REPO}.git@v"
+    doc = tmp_path / "README.md"
+    doc.write_text(_page("3.4.0", "\nASH v3.4.0 is current.\n"), encoding="utf-8")
+    kept = f"{pin}{VERSION_PLACEHOLDER}\n\nASH v{VERSION_PLACEHOLDER} is current.\n"
+    template = tmp_path / "README.md.template"
+    template.write_text(kept, encoding="utf-8")
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.FAILED
+    assert template.read_text(encoding="utf-8") == kept
+    out = capsys.readouterr().out
+    assert f"not replacing {template}: line 3 of it holds {VERSION_PLACEHOLDER}" in out
+    assert f"would hold 1 of the 2 {VERSION_PLACEHOLDER}" in out
+    assert "Created template" not in out
+
+
+def test_overwrite_names_the_earlier_line_when_both_placeholders_are_lost(
+    tmp_path, capsys
+):
+    """The template loses ``{{VERSION}}`` on line 3 and ``{{RELEASE}}`` on line 5: the
+    refusal names the line that comes first, whichever placeholder it holds."""
+    pin = f"pip install git+https://github.com/awslabs/{REPO}.git@v"
+    doc = tmp_path / "README.md"
+    doc.write_text(
+        _page("3.4.0", "\nASH v3.4.0 is current.\n\n| release | 3.4.0 |\n"),
+        encoding="utf-8",
+    )
+    kept = (
+        f"{pin}{VERSION_PLACEHOLDER}\n"
+        "\n"
+        f"ASH v{VERSION_PLACEHOLDER} is current.\n"
+        "\n"
+        f"| release | {RELEASE_PLACEHOLDER} |\n"
+    )
+    template = tmp_path / "README.md.template"
+    template.write_text(kept, encoding="utf-8")
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.FAILED
+    assert template.read_text(encoding="utf-8") == kept
+    out = capsys.readouterr().out
+    assert f"not replacing {template}: line 3 of it holds {VERSION_PLACEHOLDER}" in out
 
 
 def test_convert_and_the_target_list_follow_one_template_rule(tmp_path, monkeypatch):
@@ -131,18 +236,37 @@ def test_a_doc_with_no_template_is_converted(tmp_path):
     )
 
 
-def test_convert_all_passes_overwrite_through(doc_and_template, tmp_path):
-    doc, template = doc_and_template
+def test_convert_all_passes_overwrite_through(doc_and_pin_only_template, tmp_path):
+    # The template here loses nothing on the way back, so the effect of the flag is a
+    # replacement, which the run counts.
+    doc, template = doc_and_pin_only_template
     manager = VersionTemplateManager(tmp_path)
     manager.target_files = ["README.md"]
     assert manager.convert_all_to_templates() == 0
-    assert template.read_text(encoding="utf-8") == HAND_EDITED_TEMPLATE
+    assert template.read_text(encoding="utf-8") == PIN_ONLY_TEMPLATE
     assert manager.convert_all_to_templates(overwrite=True) == 1
-    assert "{{RELEASE}}" not in template.read_text(encoding="utf-8")
+    assert "A paragraph the page lacks." not in template.read_text(encoding="utf-8")
 
 
-def test_the_cli_has_an_overwrite_flag(doc_and_template, tmp_path, monkeypatch):
+def test_a_refused_overwrite_of_a_template_with_a_placeholder_fails_the_convert_run(
+    doc_and_template, tmp_path
+):
     doc, template = doc_and_template
+    manager = VersionTemplateManager(tmp_path)
+    manager.target_files = ["README.md"]
+
+    assert manager.convert_all_to_templates(overwrite=True) == 0
+
+    assert manager.failures == [doc]
+    assert template.read_text(encoding="utf-8") == HAND_EDITED_TEMPLATE
+
+
+def test_the_cli_has_an_overwrite_flag(
+    doc_and_pin_only_template, tmp_path, monkeypatch
+):
+    # The template loses nothing on the way back, so the effect of the flag is a
+    # replacement.
+    doc, template = doc_and_pin_only_template
     monkeypatch.setattr(
         sys,
         "argv",
@@ -156,7 +280,7 @@ def test_the_cli_has_an_overwrite_flag(doc_and_template, tmp_path, monkeypatch):
 
     monkeypatch.setattr(VersionTemplateManager, "__init__", init)
     module.main()
-    assert template.read_text(encoding="utf-8") == HAND_EDITED_TEMPLATE
+    assert template.read_text(encoding="utf-8") == PIN_ONLY_TEMPLATE
     monkeypatch.setattr(
         sys,
         "argv",
@@ -169,7 +293,7 @@ def test_the_cli_has_an_overwrite_flag(doc_and_template, tmp_path, monkeypatch):
         ],
     )
     module.main()
-    assert "{{RELEASE}}" not in template.read_text(encoding="utf-8")
+    assert "A paragraph the page lacks." not in template.read_text(encoding="utf-8")
 
 
 def _page(release: str, rest: str = "") -> str:
@@ -247,7 +371,7 @@ def test_a_page_that_holds_its_own_releases_spellings_replaces_the_template(tmp_
         _page("3.8.0", "\n```bash\nash scan --source-dir .\n```\n"), encoding="utf-8"
     )
     template = tmp_path / "README.md.template"
-    template.write_text(HAND_EDITED_TEMPLATE, encoding="utf-8")
+    template.write_text(PIN_ONLY_TEMPLATE, encoding="utf-8")
 
     result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
 
@@ -461,7 +585,7 @@ def test_overwrite_replaces_a_template_without_a_marker_from_the_same_page(tmp_p
     """The control for the refusal: the same page, beside a template that holds no
     release marker, is converted as it was before."""
     doc, template = _sectioned_page_and_template(tmp_path, "3.8.0")
-    template.write_text(HAND_EDITED_TEMPLATE, encoding="utf-8")
+    template.write_text(PIN_ONLY_TEMPLATE, encoding="utf-8")
 
     result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
 

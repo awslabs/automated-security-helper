@@ -44,6 +44,7 @@ import json
 import os
 import re
 import tarfile
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -978,6 +979,32 @@ def _assert_it_runs_without_a_warning(result) -> None:
     assert _deprecation_lines(result.stdout) == [], result.stdout
 
 
+#: The options with which the CLI ends before the scan entry, by design, and exits 0.
+_ENDS_BEFORE_THE_SCAN = (
+    # Prints the version and exits.
+    "version",
+    # Prints a workspace scan's plan and exits (``_exit_with_workspace_dry_run``).
+    "dry_run",
+)
+
+
+def _assert_it_reached_the_scan_entry(
+    param, argv: List[str], calls: List[dict], tmp_path: Path
+) -> None:
+    """The stand-in recorded the scan *argv* runs, at least one call, unless *param*
+    is an option with which the CLI ends before the scan entry, which leaves none. A
+    scan given the PATH argument (``ash scan fs src``) was handed that directory. Only
+    the ``source_dir`` keyword is read, so one the call gains does not fail the test."""
+    if param.name in _ENDS_BEFORE_THE_SCAN:
+        assert calls == [], calls
+        return
+    assert calls, f"no scan reached its entry: {argv}"
+    if argv[:3] == ["scan", "fs", _PLACEHOLDERS["<path>"]]:
+        directory = (tmp_path / _PLACEHOLDERS["<path>"]).resolve()
+        scanned = calls[0]["source_dir"]
+        assert Path(scanned).resolve() == directory, scanned
+
+
 @pytest.mark.parametrize(
     "param",
     _REFUSED_BEFORE_REPORT,
@@ -994,7 +1021,9 @@ def test_the_scan_a_refused_root_option_is_sent_to_takes_it_without_a_warning(
     workspace``, and an option the scan refuses without another (``--staged``, the
     clone options of ``--source-git``, either shard option) with that other one. The
     scan is judged by its exit status: one that refuses the option, or what the refusal
-    gave beside it, fails the row."""
+    gave beside it, fails the row. The stand-in judges it too: the scan reaches its
+    entry, except for the options in ``_ENDS_BEFORE_THE_SCAN``, which the CLI answers
+    before it scans."""
     from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 
     given = _given(param, elsewhere)
@@ -1005,14 +1034,17 @@ def test_the_scan_a_refused_root_option_is_sent_to_takes_it_without_a_warning(
     assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
     assert f"'ash results report' does not take {given[0]}" in text, text
 
-    _assert_it_runs_without_a_warning(
-        _invoke(_run_instead(text, given, tmp_path, elsewhere))
-    )
+    argv = _run_instead(text, given, tmp_path, elsewhere)
+
+    result = _invoke(argv)
+
+    _assert_it_runs_without_a_warning(result)
+    _assert_it_reached_the_scan_entry(param, argv, scan_stops_at_its_entry, tmp_path)
 
 
-#: Every option of the root a scan subject does not take, with the subject, read from
-#: the CLI: the workspace options before ``fs``, the directory options before
-#: ``workspace``.
+#: Every option of the root a scan subject does not take and the reader can see, with
+#: the subject, read from the CLI: the workspace options before ``fs``, the directory
+#: options before ``workspace``. The hidden options have a test of their own below.
 _REFUSED_BEFORE_A_SUBJECT = [
     pytest.param(subject, param, id=f"{subject}-{param.name}")
     for subject, command in sorted(_ROOT.commands["scan"].commands.items())
@@ -1020,6 +1052,7 @@ _REFUSED_BEFORE_A_SUBJECT = [
     if param.param_type_name == "option"
     and param.expose_value
     and not param.is_eager
+    and not param.hidden
     and not _takes(command, param)
 ]
 
@@ -1032,7 +1065,8 @@ def test_a_root_option_a_subject_refuses_is_sent_where_it_runs_without_a_warning
     refusal never names that subject, and the scan it names runs with the option, and
     with what the refusal gave beside it, without a deprecation line. Only
     ``--workspace`` before ``ash scan workspace`` is sent to no scan: the subject that
-    takes its place is the one that refused it."""
+    takes its place is the one that refused it. As above, the scan reaches its entry,
+    except for the options in ``_ENDS_BEFORE_THE_SCAN``."""
     from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 
     given = _given(param, elsewhere)
@@ -1049,9 +1083,69 @@ def test_a_root_option_a_subject_refuses_is_sent_where_it_runs_without_a_warning
         assert "drop it or give it after a subcommand that takes it." in text, text
         return
 
-    _assert_it_runs_without_a_warning(
-        _invoke(_run_instead(text, given, tmp_path, elsewhere))
+    argv = _run_instead(text, given, tmp_path, elsewhere)
+
+    result = _invoke(argv)
+
+    _assert_it_runs_without_a_warning(result)
+    _assert_it_reached_the_scan_entry(param, argv, scan_stops_at_its_entry, tmp_path)
+
+
+#: The hidden options of the root a scan subject does not take, with the subject.
+#: Container mode passes each to the scan inside the container, so a refusal names no
+#: scan to run with one (``ScanTyperGroup.command_taking``). The list is empty while
+#: both subjects take every hidden option; the test below holds the rule for the day
+#: one does not.
+_HIDDEN_REFUSED_BEFORE_A_SUBJECT = [
+    (subject, param)
+    for subject, scan_command in sorted(_ROOT.commands["scan"].commands.items())
+    for param in _ROOT.params
+    if param.param_type_name == "option"
+    and param.hidden
+    and not _takes(scan_command, param)
+]
+
+
+def test_a_hidden_root_option_a_subject_refuses_is_sent_to_no_scan(
+    tmp_path, isolated, elsewhere, scan_stops_at_its_entry
+):
+    """``ScanTyperGroup.command_taking`` names no scan to run with a hidden option,
+    also when a subject takes it, and a subject's refusal of one says to drop it. The
+    test is not parametrized: the list it loops over is empty while both subjects take
+    every hidden option, and an empty parameter list would be skipped."""
+    from typer._click.core import Context
+
+    from automated_security_helper.cli.scan_group import ScanTyperGroup
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    scan = _ROOT.commands["scan"]
+    assert isinstance(scan, ScanTyperGroup), type(scan)
+    hidden = next(
+        param
+        for param in _ROOT.params
+        if param.param_type_name == "option"
+        and param.hidden
+        and _takes(scan.commands["fs"], param)
     )
+    ctx = Context(scan, info_name="scan")
+
+    named = scan.command_taking(
+        ctx, [hidden], [hidden.opts[0]], refused_by=scan.commands["workspace"]
+    )
+
+    assert named is None, named
+    for subject, param in _HIDDEN_REFUSED_BEFORE_A_SUBJECT:
+        given = _given(param, elsewhere)
+        target = "src" if subject == "fs" else _missing_workspace_file(tmp_path)
+
+        result = _invoke([*given, "scan", subject, target])
+
+        text = _one_line(result.output)
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        assert f"'ash scan {subject}' does not take {given[0]}" in text, text
+        assert "drop it or give it after a subcommand that takes it." in text, text
+        assert "or run 'ash scan" not in text, text
+    assert scan_stops_at_its_entry == [], scan_stops_at_its_entry
 
 
 @pytest.mark.parametrize(
@@ -1087,7 +1181,7 @@ def test_the_scan_group_hands_back_the_subject_it_resolved_with_the_command(
 
 
 def test_the_refusal_names_the_subject_even_when_the_group_has_no_legacy_command(
-    monkeypatch, tmp_path, isolated
+    monkeypatch, tmp_path, isolated, scan_stops_at_its_entry
 ):
     """``legacy_command`` falls back to ``fs`` when the scan group registers no legacy
     command, so the command an explicit ``fs`` resolves to is the command the
@@ -1122,6 +1216,7 @@ def test_the_refusal_names_the_subject_even_when_the_group_has_no_legacy_command
     text = _one_line(refused.output)
     assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
     assert "'ash scan fs' does not take --workspace-config" in text, text
+    assert scan_stops_at_its_entry == [], scan_stops_at_its_entry
 
 
 #: The hidden options of the root that ``ash results report`` does not take. Container
@@ -1192,7 +1287,7 @@ def test_a_hidden_root_option_refused_before_a_command_is_sent_to_no_scan(
     ],
 )
 def test_a_refused_root_option_is_sent_to_the_subject_that_takes_it(
-    args, named, hint, tmp_path, isolated
+    args, named, hint, tmp_path, isolated, scan_stops_at_its_entry
 ):
     """The scan the refusal names is the subject that takes the options, never the
     command that refused them, and the refusal names the subject a scan option was
@@ -1205,6 +1300,7 @@ def test_a_refused_root_option_is_sent_to_the_subject_that_takes_it(
     assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
     assert named in text, text
     assert hint in text, text
+    assert scan_stops_at_its_entry == [], scan_stops_at_its_entry
 
 
 @pytest.mark.parametrize(
@@ -1231,7 +1327,7 @@ def test_a_refused_root_option_is_sent_to_the_subject_that_takes_it(
     ],
 )
 def test_a_refusal_names_no_scan_when_no_other_subject_takes_the_options(
-    args, named, them, tmp_path, isolated
+    args, named, them, tmp_path, isolated, scan_stops_at_its_entry
 ):
     """No subject takes ``--dry-run`` and ``--baseline`` together, and the subject that
     takes the place of ``--workspace`` is the one that refused it: the refusal names no
@@ -1245,6 +1341,7 @@ def test_a_refusal_names_no_scan_when_no_other_subject_takes_the_options(
     assert named in text, text
     assert f"drop {them} or give {them} after a subcommand that takes {them}." in text
     assert "or run 'ash scan" not in text, text
+    assert scan_stops_at_its_entry == [], scan_stops_at_its_entry
 
 
 @pytest.mark.parametrize(
@@ -1299,7 +1396,7 @@ def test_a_refusal_names_no_scan_when_no_other_subject_takes_the_options(
     ],
 )
 def test_a_refusal_sends_an_option_the_scan_needs_another_for_with_that_one(
-    args, hint, tmp_path, isolated
+    args, hint, tmp_path, isolated, scan_stops_at_its_entry
 ):
     """An option the scan refuses without another is sent to that scan with the other
     one: ``--staged`` with ``--mode precommit``, ``--git-ref`` and ``--git-depth`` with
@@ -1314,6 +1411,7 @@ def test_a_refusal_sends_an_option_the_scan_needs_another_for_with_that_one(
     assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
     assert "does not take" in text, text
     assert hint in text, text
+    assert scan_stops_at_its_entry == [], scan_stops_at_its_entry
 
 
 @pytest.mark.parametrize(
@@ -1346,6 +1444,22 @@ def test_a_refusal_adds_no_option_the_reader_gave_beside_the_one_that_needs_it(
     assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
     assert "'ash results report' does not take" in text, text
     assert "or run 'ash scan fs' with them." in text, text
+
+
+def test_a_refusal_names_no_scan_when_the_mode_given_is_not_the_one_needed(
+    tmp_path, isolated
+):
+    """``--staged`` needs ``--mode precommit``. With another mode given, no scan the
+    refusal could name would run, so the refusal names none."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(["--mode", "local", "--staged", "results", "report"])
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert "'ash results report' does not take" in text, text
+    assert "drop them or give them after a subcommand that takes them." in text, text
+    assert "or run 'ash scan" not in text, text
 
 
 @pytest.mark.parametrize(
@@ -1393,6 +1507,14 @@ def test_the_merge_warning_about_ignore_paths_names_scan_fs(monkeypatch):
 #: change adds is accepted as soon as the group has it, and a subject a page names
 #: before then is a command that does not exist.
 _SCAN_SUBJECTS = tuple(typer.main.get_command(app).commands["scan"].commands)
+
+#: The checkout's ``pyproject.toml``.
+_PYPROJECT = Path(__file__).resolve().parents[3] / "pyproject.toml"
+#: The programs it installs (``[project.scripts]``). Each runs the CLI, so a page may
+#: name any of them where it names ``ash``.
+_PROGRAMS = frozenset(
+    tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"]["scripts"]
+)
 
 
 def _no_subject_command(subjects) -> re.Pattern[str]:
@@ -1607,6 +1729,38 @@ def test_the_markdown_the_package_ships_shows_no_legacy_spelling_in_a_command():
         ("ash results diff --help", False),
         ("bash diff before after", False),
         ("ash difference", False),
+        # Every program the package installs runs the CLI: each is read as ``ash`` is.
+        ("automated-security-helper scan --source-dir .", True),
+        ("automated-security-helper report", True),
+        ("agentic-security-harness diff a.json b.json", True),
+        ("agentic-security-harness scan --mode container", True),
+        # A program given by its path is the program.
+        ("/usr/local/bin/ash report", True),
+        ("/usr/local/bin/ash diff a.json b.json", True),
+        # The name of the package to install, of its repository in a clone url and of
+        # the directory a project is run from is no command.
+        ("pip install automated-security-helper", False),
+        ("git clone https://github.com/awslabs/automated-security-helper.git", False),
+        ("uv run --project ~/src/automated-security-helper ash scan fs .", False),
+        # The root's options and their values come before the command, and a scan's
+        # before its subject. Options with no command, or no subject, are the scan with
+        # no subject.
+        ("ash --output-dir out scan fs .", False),
+        ("ash scan --mode local fs src", False),
+        ("ash --output-dir out report", True),
+        ("ash --mode container", True),
+        ("ash scan --mode local", True),
+        # Each command of a line is judged on its own: the ``--source-dir`` of
+        # ``config validate`` is not the scan's, whichever comes first, and a help
+        # request excuses only the command it is given to.
+        ("ash scan fs . && ash config validate --source-dir .", False),
+        ("ash config validate --source-dir . && ash scan fs .", False),
+        ("ash scan fs . --scanners bandit && ash scan fs --help", True),
+        ("ash scan fs . && ash config get --source-dir src", False),
+        # A quote or a parenthesis at either end of a word is not part of the word.
+        ('alias s="ash scan"', True),
+        ("echo $(ash --version)", False),
+        ('echo "ash scan fs ."', False),
         # Every subject the scan group has is one a page may name.
         *[(f"ash scan {subject} src", False) for subject in _SCAN_SUBJECTS],
     ],
@@ -1614,8 +1768,24 @@ def test_the_markdown_the_package_ships_shows_no_legacy_spelling_in_a_command():
 def test_the_markdown_check_tells_a_legacy_command_from_a_noun_one(command, legacy):
     """The check's own controls: it flags each kind of old spelling, and passes the
     noun forms and the commands whose ``--source-dir`` or ``--scanners`` is their own
-    option."""
+    option. It reads a command as the CLI does: under every name the package installs,
+    given by its path, with the root's options before the command and a scan's
+    before its subject, and one command of a line at a time."""
     assert _is_legacy(command) is legacy
+
+
+def test_the_markdown_check_reads_each_console_script_as_it_reads_ash():
+    """``pyproject.toml`` installs the CLI under several names and a page may type
+    any of them, so each is flagged for the spellings ``ash`` is flagged for and passed
+    for the commands that do not warn. The names are read from its
+    ``[project.scripts]``, and the first assertion fails an empty read."""
+    assert "ash" in _PROGRAMS, sorted(_PROGRAMS)
+
+    for name in sorted(_PROGRAMS):
+        for command in (f"{name} report", f"{name} scan --source-dir ."):
+            assert _is_legacy(command), command
+        for command in (f"{name} results report", f"{name} scan fs ."):
+            assert not _is_legacy(command), command
 
 
 _FENCE = "`" * 3
@@ -1723,11 +1893,28 @@ def _fenced(*lines: str) -> str:
         pytest.param(_fenced("which ash"), [], id="the-program-as-an-argument"),
         pytest.param("Run `ash` to scan.", [], id="the-program-named-in-prose"),
         pytest.param(_fenced("# ash scan"), [], id="a-comment"),
+        pytest.param(
+            "~~~console\nash report\n~~~",
+            [(2, "ash report")],
+            id="a-tilde-fence",
+        ),
+        pytest.param(
+            "Run `ash scan\n--source-dir .` to scan it.",
+            [(1, "ash scan --source-dir .")],
+            id="a-span-wrapped-across-two-lines",
+        ),
+        pytest.param(
+            "Run `ash scan\nfs .` and then `ash report`.",
+            [(2, "ash report")],
+            id="the-span-after-a-wrapped-one",
+        ),
     ],
 )
 def test_the_markdown_check_reads_a_command_as_its_reader_does(markdown, flagged):
     """A command that goes on after a backslash is one command, and the program on
-    a line by itself is the bare scan in a fenced block only."""
+    a line by itself is the bare scan in a fenced block only. A fence of tildes opens a
+    block as one of backticks does, and a span that wraps onto the next line is one
+    span, numbered by the line its opening backtick is on."""
     assert _legacy_commands(markdown) == flagged
 
 

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -44,6 +45,14 @@ import pytest
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: The programs the package installs: the names under ``[project.scripts]`` in
+#: ``pyproject.toml``.
+PROGRAMS = frozenset(
+    tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["scripts"]
+)
 
 #: ``ash`` or ``ashv3`` as a word of its own, with an optional ``./``, then ``diff`` or
 #: ``trend`` as a word of its own. Not ``ash results diff``, ``bash diff``, ``ash
@@ -137,18 +146,35 @@ def test_the_read_finds_a_page_for_each_reference_generator() -> None:
         ("Compare two files with `ash diff`.", True),
         ("Run ashv3 trend over the saved runs.", True),
         ("./ash diff before.json after.json", True),
+        ("automated-security-helper diff before.json after.json", True),
+        ("Run agentic-security-harness trend over the saved runs.", True),
+        ("/usr/local/bin/ash diff before.json after.json", True),
         ("A record of each scan, for ``ash results trend``.", False),
         ("Compare two files with `ash results diff`.", False),
         ("bash diff before.txt after.txt", False),
         ("The ash difference between two runs.", False),
         ("An ash trendy name.", False),
         ("Read ./ash.yaml trend settings.", False),
+        ("automated-security-helper.git trend", False),
     ],
 )
 def test_the_pattern_tells_a_top_level_spelling_from_the_results_one(
     text: str, flagged: bool
 ) -> None:
     assert bool(TOP_LEVEL.search(text)) is flagged
+
+
+def test_the_pattern_reads_every_program_the_package_installs() -> None:
+    """Each program the package installs is read, bare or given by its path."""
+    assert "ash" in PROGRAMS
+    for name in sorted(PROGRAMS):
+        for text in (
+            f"{name} diff before.json after.json",
+            f"/usr/local/bin/{name} trend",
+        ):
+            assert TOP_LEVEL.search(text), text
+        under_results = f"{name} results diff before.json after.json"
+        assert not TOP_LEVEL.search(under_results), under_results
 
 
 def test_a_schema_string_that_names_ash_trend_is_reported(tmp_path: Path) -> None:

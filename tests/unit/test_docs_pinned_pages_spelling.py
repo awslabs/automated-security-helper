@@ -194,12 +194,17 @@ PINNED = {rel: text for rel, text in PAGES.items() if _pins_before_the_subjects(
 def test_a_page_pinned_before_the_subjects_names_no_spelling_that_release_refuses(rel):
     problems = pairing_problems(PINNED[rel], by_block=rel in BY_BLOCK)
     assert not problems, (
-        f"{rel} pins an ASH release before 3.9 and names a command only 3.9 reads, so "
-        "a reader who copies the install command and then the next one runs the second "
-        "on a release that refuses it. Spell it the way that release reads it (`ash "
-        "scan`, with `--source-dir` for a path and `--scanners` for the scanner "
-        "selection; `ash <verb>` for the results commands; `ash build-image`), or move "
-        "the page to a template so its render does:\n  " + "\n  ".join(problems)
+        f"{rel} pins an ASH release before 3.9 and names a command or option that "
+        "release does not read, so a reader who copies the install command and then "
+        "the next one runs the second on a release that refuses it. Spell it the way "
+        "that release reads it (`ash scan`, with `--source-dir` for a path and "
+        "`--scanners` for the scanner selection; `ash <verb>` for the results "
+        "commands `report`, `merge` and `inspect`; `ash build-image`), or move the "
+        "page to a template so its render does. `ash results diff` and "
+        "`ash results trend` have no spelling before 3.9, and no release has them "
+        "at the top level, so a page pinned before 3.9 cannot name them. A template "
+        "gives that text to 3.9 and later inside a `<!-- release: since 3.9.0 -->` "
+        "... `<!-- release: end -->` section:\n  " + "\n  ".join(problems)
     )
 
 
