@@ -6,7 +6,7 @@
 
   Anchors (stable; link to them from prose):
     command:  #<command path joined by '-'>        e.g. #scan, #config-init; root is #ash
-    option:   #<command anchor>--<first long name>  e.g. #scan--output-dir
+    option:   #<command anchor>--<first long name>  e.g. #scan-fs--output-dir
     argument: #<command anchor>--arg-<name>         e.g. #config-get--arg-config-path
 -->
 
@@ -72,8 +72,6 @@ Automated Security Helper, the agentic security harness · one workflow for your
 ```text
 ash [OPTIONS] COMMAND [ARGS]...
 ```
-
-Options that only `ash` itself accepts:
 
 <!-- doctest: options of=cli -->
 | Option | Type | Default | Environment variable | Description |

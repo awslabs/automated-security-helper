@@ -38,8 +38,8 @@ it without depending on heading slugs, which change when a heading is reworded:
 * a command: its path without ``ash``, joined with ``-``: ``#scan``,
   ``#config-init``, ``#dependencies-install``. The root command is ``#ash``.
 * an option: the command anchor, two hyphens, and the option's first long name
-  without its leading dashes: ``#scan--output-dir``, ``#config-init--force``. An
-  option with no long name uses its first short name (``#mcp--p``).
+  without its leading dashes: ``#scan-fs--output-dir``, ``#config-init--force``.
+  An option with no long name uses its first short name.
 * an argument: the command anchor, two hyphens, ``arg-``, and the argument's
   name: ``#config-get--arg-config-path``.
 
@@ -287,22 +287,17 @@ def render_help_block(text: str) -> list[str]:
     return out
 
 
-def _param_signature(param: Any) -> tuple:
-    return (
-        param.param_type_name,
-        tuple(param.opts),
-        tuple(getattr(param, "secondary_opts", None) or ()),
-        format_type(param),
-        format_default(param),
-        format_envvar(param),
-        " ".join((getattr(param, "help", None) or "").split()),
-    )
-
-
-def render_param_table(path: list[str], params: list[Any], seen: set[str]) -> list[str]:
+def render_param_table(
+    path: list[str],
+    params: list[Any],
+    seen: set[str],
+    discovered: tuple[list[str], list[str]] | None = None,
+) -> list[str]:
     """One table for the command's arguments, then one for its options.
 
-    Each is marked for the docs checks with ``of=cli.<command words>``.
+    Each is marked for the docs checks with ``of=cli.<command words>``. *discovered*
+    is the pair ``_reporters`` returns, which the notes of some options list; with
+    none, each of those notes reads it itself.
     """
     arguments = [p for p in params if p.param_type_name == "argument"]
     options = [p for p in params if p.param_type_name != "argument"]
@@ -313,7 +308,7 @@ def render_param_table(path: list[str], params: list[Any], seen: set[str]) -> li
             marker,
             "| Argument | Type | Default | Environment variable | Description |",
             "|----------|------|---------|----------------------|-------------|",
-            *(_param_row(path, p, seen) for p in arguments),
+            *(_param_row(path, p, seen, discovered) for p in arguments),
             "",
         ]
     if options:
@@ -321,31 +316,33 @@ def render_param_table(path: list[str], params: list[Any], seen: set[str]) -> li
             marker,
             "| Option | Type | Default | Environment variable | Description |",
             "|--------|------|---------|----------------------|-------------|",
-            *(_param_row(path, p, seen) for p in options),
+            *(_param_row(path, p, seen, discovered) for p in options),
             "",
         ]
     return out[:-1]
 
 
-def _builtin_reporters() -> list[str]:
-    """The built-in reporters' config names, which is what selects a reporter."""
-    from _plugin_reference import discover
+def _reporters() -> tuple[list[str], list[str]]:
+    """The reporters' config names: ``(built in, in plugin modules)``, each sorted.
 
-    return sorted(p.name for p in discover("reporter") if p.builtin)
-
-
-def _plugin_module_reporters() -> list[str]:
-    """The config names of the reporters in plugin modules.
-
-    The report phase selects any loaded reporter by its name, so a value that one of
-    these is named by writes a report once ``ash_plugin_modules`` loads its module.
+    A built-in reporter's config name is what selects it. The report phase selects any
+    loaded reporter by its name, so a value that a reporter in a plugin module is named
+    by writes a report once ``ash_plugin_modules`` loads its module. Discovery imports
+    every plugin package, so ``generate`` calls this once for the page and hands the
+    pair to each note that lists reporters.
     """
     from _plugin_reference import discover
 
-    return sorted(p.name for p in discover("reporter") if not p.builtin)
+    found = discover("reporter")
+    return (
+        sorted(p.name for p in found if p.builtin),
+        sorted(p.name for p in found if not p.builtin),
+    )
 
 
-def _output_formats_note(_param: Any) -> str:
+def _output_formats_note(
+    _param: Any, discovered: tuple[list[str], list[str]] | None = None
+) -> str:
     """``--output-formats``: accepted values, and which of them write a report.
 
     Five commands take the option: ``ash`` with no command, ``ash scan fs`` and
@@ -361,17 +358,22 @@ def _output_formats_note(_param: Any) -> str:
     loaded reporter by its name, so a value that one of them is named by is not one
     that names no reporter. The AWS module's values are these. They write a report
     only when ``ash_plugin_modules`` loads the module and the reporter is enabled,
-    which is why the note gives them a sentence of their own.
+    which is why the note gives them a sentence of their own. A reporter in a plugin
+    module whose name is not an ExportFormat value is refused as a built-in one is,
+    and the note names it in a sentence of its own, apart from the built-in ones.
+
+    *discovered* is the pair ``_reporters`` returns, which ``generate`` reads once for
+    the page; with none, the note reads it itself.
     """
     from automated_security_helper.core.enums import ExportFormat
 
     accepted = [f.value for f in ExportFormat]
-    reporters = _builtin_reporters()
-    in_modules = _plugin_module_reporters()
+    reporters, in_modules = discovered if discovered is not None else _reporters()
     writes = [v for v in accepted if v in reporters]
     when_loaded = [v for v in accepted if v in in_modules and v not in reporters]
     nothing = [v for v in accepted if v not in reporters and v not in in_modules]
     refused = [r for r in reporters if r not in accepted]
+    refused_in_modules = [r for r in in_modules if r not in accepted]
     sentences = [
         "Values that write a report: " + ", ".join(code(v) for v in writes) + ".",
         "Values that name no reporter and write no report: "
@@ -390,24 +392,36 @@ def _output_formats_note(_param: Any) -> str:
         sentences.append(
             "Built-in reporters that are refused: "
             + ", ".join(code(r) for r in refused)
-            + "; so are the reporters in plugin modules."
+            + "."
+        )
+    if refused_in_modules:
+        sentences.append(
+            "Reporters in plugin modules that are refused: "
+            + ", ".join(code(r) for r in refused_in_modules)
+            + "."
         )
     return " ".join(sentences)
 
 
-def _report_format_note(_param: Any) -> str:
+def _report_format_note(
+    _param: Any, discovered: tuple[list[str], list[str]] | None = None
+) -> str:
     """``ash report --format`` and ``ash results report --format``.
 
     cli/report.py looks the value up among the loaded reporters. A value none of them
     answers to is a mistyped argument, which it refuses with ``ASH_EXIT_USAGE_ERROR``,
     not with 1, the code of a failed run. The code is read from that constant, so the
     sentence cannot name a code the command does not exit with.
+
+    *discovered* is the pair ``_reporters`` returns, of which the sentence lists the
+    built-in names; with none, the note reads it itself.
     """
     from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 
+    reporters, _in_modules = discovered if discovered is not None else _reporters()
     return (
         "Accepted values: the name of a reporter that is loaded: "
-        + ", ".join(code(r) for r in _builtin_reporters())
+        + ", ".join(code(r) for r in reporters)
         + ", and the reporters of any plugin module the configuration loads. "
         f"Any other value exits with code {ASH_EXIT_USAGE_ERROR}."
     )
@@ -430,13 +444,20 @@ VALUE_NOTES = {
 }
 
 
-def _value_note(path: list[str], param: Any) -> str:
+def _value_note(
+    path: list[str], param: Any, discovered: tuple[list[str], list[str]] | None = None
+) -> str:
     longs = [o for o in getattr(param, "opts", []) if o.startswith("--")]
     note = VALUE_NOTES.get((tuple(path), longs[0] if longs else ""))
-    return note(param) if note else ""
+    return note(param, discovered) if note else ""
 
 
-def _param_row(path: list[str], param: Any, seen: set[str]) -> str:
+def _param_row(
+    path: list[str],
+    param: Any,
+    seen: set[str],
+    discovered: tuple[list[str], list[str]] | None = None,
+) -> str:
     anchor = param_anchor(path, param)
     if anchor in seen:
         raise SystemExit(
@@ -447,7 +468,7 @@ def _param_row(path: list[str], param: Any, seen: set[str]) -> str:
     seen.add(anchor)
     help_text = getattr(param, "help", None) or ""
     description = md_prose(normalize_paths(help_text)) if help_text else NO_DESCRIPTION
-    note = _value_note(path, param)
+    note = _value_note(path, param, discovered)
     if note:
         description = f"{description} {note}"
     if getattr(param, "hidden", False):
@@ -489,11 +510,9 @@ def generate(root: Any) -> tuple[str, dict]:
     seen_anchors: set[str] = set()
     heading_slugs: set[str] = {"cli-reference", "commands"}
 
-    by_path = {tuple(path): cmd for path, cmd, _ in commands}
-    scan = by_path.get(("scan",))
-    scan_signatures = (
-        {_param_signature(p) for p in scan.params} if scan is not None else set()
-    )
+    # Plugin discovery imports every plugin package: read the reporters once and hand
+    # them to every note that lists them.
+    discovered = _reporters()
 
     lines = banner(
         GENERATOR,
@@ -502,7 +521,7 @@ def generate(root: Any) -> tuple[str, dict]:
             "",
             "Anchors (stable; link to them from prose):",
             "  command:  #<command path joined by '-'>        e.g. #scan, #config-init; root is #ash",
-            "  option:   #<command anchor>--<first long name>  e.g. #scan--output-dir",
+            "  option:   #<command anchor>--<first long name>  e.g. #scan-fs--output-dir",
             "  argument: #<command anchor>--arg-<name>         e.g. #config-get--arg-config-path",
         ],
     )
@@ -573,27 +592,6 @@ def generate(root: Any) -> tuple[str, dict]:
             lines += ["This command is deprecated.", ""]
 
         params = list(cmd.params)
-        if not path and scan is not None:
-            # The root runs a scan when no subcommand is given (its callback is the
-            # scan command), so most of its options are scan's. Listing them twice
-            # would double the page; the shared set is computed, not assumed.
-            shared = [p for p in params if _param_signature(p) in scan_signatures]
-            own = [p for p in params if _param_signature(p) not in scan_signatures]
-            if shared:
-                lines += [
-                    "Run with no command, `ash` runs a scan. It accepts these options "
-                    "of [`ash scan`](#scan), with the same types, defaults and "
-                    "environment variables: "
-                    + ", ".join(
-                        f"[{code(p.opts[0])}](#{param_anchor(['scan'], p)})"
-                        for p in shared
-                    )
-                    + ".",
-                    "",
-                ]
-            params = own
-            if own:
-                lines += ["Options that only `ash` itself accepts:", ""]
 
         if params:
             for param in params:
@@ -602,7 +600,7 @@ def generate(root: Any) -> tuple[str, dict]:
                     param.param_type_name != "argument"
                 ):
                     stats["missing_help"].append(f"{label} {param.opts[0]}")
-            lines += render_param_table(path, params, seen_anchors)
+            lines += render_param_table(path, params, seen_anchors, discovered)
             lines.append("")
         elif path:
             lines += ["This command takes no options.", ""]
