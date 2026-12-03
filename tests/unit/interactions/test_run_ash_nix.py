@@ -546,14 +546,16 @@ class TestRunAshNix:
         assert "not found on PATH" in message
         assert "will not fall back" in message
 
-    def test_a_missing_nix_is_reported_when_the_machine_reads_as_windows(
+    def test_the_missing_nix_check_plants_its_own_host_over_a_windows_reading(
         self, monkeypatch
     ):
-        """On a machine that reads as Windows the support register refuses Nix mode
-        with its own text (test_nix_mode_refusal_on_windows.py). The check above is
-        about a missing Nix on a host that supports Nix mode, so it reaches that
-        error wherever the suite runs: this runs it with the process reading
-        Windows."""
+        """The check above plants a Linux reading of the host, which replaces one
+        planted before it (``plant_reader`` sets ``host_facts.read_host_facts``, so
+        the later call answers). This plants a Windows reading first and runs the
+        check, so ``run_ash_nix`` reads Linux and reports the missing Nix, not the
+        refusal that the support register gives a Windows reading
+        (test_nix_mode_refusal_on_windows.py). It guards that plant: without it the
+        check would read Windows."""
         plant_reader(monkeypatch, "windows")
 
         self.test_missing_nix_raises_and_does_not_fall_back(monkeypatch)
