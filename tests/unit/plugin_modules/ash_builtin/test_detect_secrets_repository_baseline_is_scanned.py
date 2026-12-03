@@ -1034,6 +1034,65 @@ def test_the_reader_of_the_advice_leaves_out_the_entry_a_list_of_filters_excepts
     ) == [{"path": SEQUENTIAL_FILTER}, {"path": VERIFICATION_FILTER, "min_level": 2}]
 
 
+#: The start of a sentence for an operator whose plugin list took precedence, as the
+#: scan words it up to the filters to list: it names filters and tells no copy. Each
+#: cell below adds one clause that holds a form of "copy".
+ADVICE_THAT_NAMES_THE_FILTERS_TO_LIST = (
+    f"{VERIFICATION_NOT_LOADED_EITHER}. To verify candidates with the configured "
+    "plugins, name the verification filter in scan_settings.filters_used of your "
+    "own settings; once any filter is listed there, detect-secrets' default "
+    f"filters no longer apply unless you list them too: {SEQUENTIAL_FILTER}."
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "clause",
+    [
+        pytest.param(
+            "Copy the rest of its filters_used.",
+            id="a-sentence-that-starts-with-a-capital-copy",
+        ),
+        pytest.param(
+            "An operator who copies the baseline's filters_used keeps the rest.",
+            id="copies",
+        ),
+        pytest.param(
+            "An operator who copied the baseline's filters_used keeps the rest.",
+            id="copied",
+        ),
+        pytest.param(
+            "You can copy the rest into scan_settings.filters_used.",
+            id="a-copy-into-the-dotted-option-name",
+        ),
+        pytest.param(
+            "You can copy its exclusions into your settings.",
+            id="a-copy-that-never-names-filters-used",
+        ),
+    ],
+)
+def test_the_reader_of_the_advice_reads_any_form_of_copy_as_a_copy(clause):
+    """A clause that holds a form of "copy" (copy, copies, copied or copying, in any
+    case) tells the operator to copy the baseline's ``filters_used``, whether or not it
+    names the list, and leaves the operator with every entry of it, the name filter
+    among them. The reader took five spellings for no copy: a sentence that starts with
+    a capital ``Copy``, ``copies``, ``copied``, a copy into the dotted option name
+    ``scan_settings.filters_used`` (the dot ended the clause before the reader reached
+    ``filters_used``), and a copy that never names ``filters_used``. Fail closed: on
+    doubt the reader assumes a copy, so advice that leads to the name filter turns the
+    exact-set check of the verification advice red and not green.
+
+    Red at 8f612882: the reader returns the sequential filter and the verification
+    filter, which the sentence names, where a copy returns the name filter as well."""
+    advice = (
+        f"{ADVICE_THAT_NAMES_THE_FILTERS_TO_LIST} {clause} "
+        "Verification runs only online."
+    )
+    baseline = THE_BASELINE_THE_ADVICE_IS_READ_AGAINST
+
+    assert _filters_the_operator_lists(advice, baseline) == baseline
+
+
 #: The advice for keeping a baseline's exclusions: the instruction to copy the
 #: entries of the baseline's ``filters_used``, and an entry the sentence leaves out
 #: of that copy, by its path (``except its <path> entry``).
