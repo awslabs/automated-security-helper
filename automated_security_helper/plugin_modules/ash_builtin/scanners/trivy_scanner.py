@@ -35,11 +35,12 @@ Any of the four can be turned on with ``scanners.trivy.options.scanners``, by th
 operator: ``--config-overrides`` or a config file outside every git checkout and the
 scanned directory (``utils/config_trust.set_by_operator``). Set from a config inside
 a git checkout or the scanned directory, any set but the default is ignored with a
-warning, and trivy runs ``vuln``, or the operator's own set where that set leaves
-``vuln`` out (``config/restrictions_kept.keep_operator_floors`` gives such a config
-the operator's set): a repository could otherwise turn ``vuln`` off
-(``scanners: [license]``) and its vulnerability findings, and the database check,
-would vanish with nothing in the report saying so.
+warning, and trivy runs ``vuln``, or the operator's own set wherever the operator
+sets one (``config/restrictions_kept.keep_operator_floors`` gives such a config the
+operator's set, which the check accepts because it is the trusted value): a
+repository could otherwise turn ``vuln`` off (``scanners: [license]``) and its
+vulnerability findings, and the database check, would vanish with nothing in the
+report saying so, and the scanners the operator added would vanish the same way.
 
 An operator's own config file that extends a file in the scanned tree counts as the
 tree's as a whole (``utils/config_trust``), so there trivy treats any set but the

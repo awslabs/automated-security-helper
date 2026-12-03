@@ -155,8 +155,9 @@
   `offline: true` stays offline; guarddog's `verify` runs only when the operator's
   config turns it on; trivy-repo's `misconfig` scanner, whose Terraform checks
   fetch the module sources a `.tf` file names, runs only when the operator's
-  `scanners` list holds it; trivy's own `scanners` list is the operator's where it
-  leaves `vuln` out, so the vulnerability database is not downloaded (under an
+  `scanners` list holds it; trivy's own `scanners` list is the operator's wherever
+  the operator sets one, so the vulnerability database is not downloaded where that
+  list leaves `vuln` out, and the scanners the operator added still run (under an
   operator's own config that extends a file in the scanned tree, trivy treats any
   list but its default as not the operator's and runs its default set, as before;
   the operator sets it there with `--config-overrides`); and

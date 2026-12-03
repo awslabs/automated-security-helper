@@ -104,8 +104,8 @@ above the operator's) are on only where the operator's config has them on.
 trivy-repo runs ``misconfig``, whose Terraform checks fetch the module sources a
 ``.tf`` file names, and ``vuln``, which opens the vulnerability database, only when
 the operator's ``scanners`` list holds them; a list left with nothing takes the
-operator's. trivy's own ``scanners`` list is the operator's where it leaves ``vuln``
-out: trivy takes no other set from such a config, and its default holds ``vuln``.
+operator's. trivy's own ``scanners`` list is the operator's wherever the operator
+sets one: trivy takes no other set from such a config, and its default holds ``vuln``.
 checkov, grype and syft and the sdist-lock-harvester converter fetch when they run
 online (policies, a database, update checks, the sdists a lockfile pins), so a
 switch the operator turns off for one of them stays off, as it does for the eight
@@ -400,7 +400,7 @@ def keep_operator_floors(
     operator's value, or past the plugin's default where the operator sets none;
     turning network fetching on is one such loosening. A path or program the
     operator sets (``OPERATOR_SET``) may not be changed at all, nor may trivy's
-    ``scanners`` list where the operator's leaves ``vuln`` out (``OPERATOR_LIST``).
+    ``scanners`` list where the operator sets one (``OPERATOR_LIST``).
     The config replaces the operator's config rather than adding to it, so a
     section or option it leaves out reads as the plugin's default and is held to the
     floor like a value it writes: it takes the operator's value where the default
@@ -621,9 +621,9 @@ def _turn_off(
 #: value is left to the scanner. ``KEPT_OUT``: the values the floor names stay out
 #: of a list when the operator's list lacks them, and a list left with nothing takes
 #: the operator's. ``LOWEST``: the lower of the two numbers. ``OPERATOR_LIST``: where
-#: the operator's list leaves out one of the values the floor names, the operator's
-#: list replaces any other list the config holds; where it holds them all, or the
-#: operator sets none, the config's list is left to the scanner. With ``narrow_only``
+#: the operator sets a list, it replaces any other list the config holds, whatever
+#: either holds; where the operator sets none, the config's list is left to the
+#: scanner. With ``narrow_only``
 #: (the keeper in ``keep_restrictions``, where the operator's place holds a file that
 #: may only narrow), the prefix rules keep the entries both lists admit, take the
 #: file's over an empty config list and keep the config's own where nothing is left;
@@ -678,10 +678,10 @@ OPERATOR_FLOORS: Dict[Tuple[str, str], Floor] = {
         frozenset({"misconfig", "vuln"}),
     ),
     # trivy takes no scanners set from a config that is not the operator's but its
-    # default, which holds vuln, and vuln opens the vulnerability database.
-    ("trivy", "scanners"): Floor(
-        OPERATOR_LIST, ["vuln"], List[str], frozenset({"vuln"})
-    ),
+    # default, which holds vuln, and vuln opens the vulnerability database. Where the
+    # operator sets a list, the config gets that list whatever it holds, and trivy's
+    # check accepts it because it is the trusted value.
+    ("trivy", "scanners"): Floor(OPERATOR_LIST, ["vuln"], List[str]),
     ("syft", "sdist_harvest.enabled"): Floor(FALSE_NARROWS, True, bool),
     ("syft", "sdist_harvest.max_sdist_mb"): Floor(LOWEST, 100, int),
 }
@@ -913,11 +913,10 @@ def _floored(
     elif floor.rule == LOWEST:
         new = min(operator, current)
     elif floor.rule == OPERATOR_LIST:
-        new = (
-            copy.deepcopy(operator)
-            if any(member not in operator for member in floor.members)
-            else current
-        )
+        # An operator that sets no list reads as the plugin's default, so a list equal
+        # to the default is the operator's setting none: the config's is left to the
+        # scanner's own check.
+        new = current if operator == floor.default else copy.deepcopy(operator)
     else:
         raise ValueError(f"unknown floor rule {floor.rule!r}")
     return _UNCHANGED if _same_option_value(new, current) else new
