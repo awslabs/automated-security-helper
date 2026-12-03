@@ -81,7 +81,7 @@ scanners:
 Available scanner types:
 - `vuln`: Vulnerability detection
 - `secret`: Secret detection  
-- `misconfig`: Misconfiguration detection
+- `misconfig`: Misconfiguration detection (the Terraform checks only when the operator turns `fetch_terraform_modules` on)
 - `license`: License scanning
 
 ### Advanced Options
@@ -96,6 +96,7 @@ scanners:
       license_full: true          # Deep license scanning (default: true)
       ignore_unfixed: true        # Only show fixed vulnerabilities (default: true)
       disable_telemetry: true     # Disable usage analytics (default: true)
+      fetch_terraform_modules: false  # Run trivy's Terraform checks online; operator only (default: false)
       ignore_file: /etc/ash/trivyignore  # Passed as trivy --ignorefile; must be outside the scanned tree
       secret_config_file: /etc/ash/trivy-secret.yaml  # Passed as trivy --secret-config; same rule
 ```
@@ -106,6 +107,22 @@ through `--config-overrides` or a config file outside every git checkout and the
 scanned directory, for paths outside the scanned tree. Without `config_file`,
 `TRIVY_CONFIG` names the config when it is a file outside the scanned tree; a
 relative path in it is taken from the working directory ASH runs in.
+
+`fetch_terraform_modules` (default `false`) turns trivy's Terraform checks on in an
+online scan. They download the source of every `module` block a `.tf` file names, from
+the address the scanned repository chose, so the option is used only when set through
+`--config-overrides` or a config file outside every git checkout and the scanned
+directory. With it on, trivy starts with a minimal environment (`PATH`, the locale,
+temporary directories, CA bundles, proxy settings and the operator's `TRIVY_` settings)
+and a new, empty home directory. A setting whose name marks a credential, or whose value
+is a URL with a user name or password in it, is left out. The git it starts for a
+`git::` source reads no system or global configuration, runs no credential helper or
+askpass program, does not prompt, and starts ssh with no agent, key or configuration,
+and the AWS SDK does not ask the instance metadata service for credentials. A module
+that needs credentials is not fetched: trivy logs that it failed to load and goes on
+without it. Misconfigurations found inside downloaded modules are not reported: ASH
+passes `trivy --tf-exclude-downloaded-modules`. While the option is off, trivy's other
+misconfiguration checks still run; offline the Terraform checks never run.
 
 trivy-repo always passes `trivy --ignorefile` and `trivy --secret-config`, so a `.trivyignore` or
 `trivy-secret.yaml` committed to the scanned repository is not read. Without the
@@ -148,6 +165,9 @@ scanners:
       scanners: ["misconfig"]
       severity_threshold: "MEDIUM"
 ```
+
+trivy's Terraform checks are not among these unless the operator also passes
+`--config-overrides 'scanners.trivy-repo.options.fetch_terraform_modules=true'`.
 
 ### Combined with Other Scanners
 

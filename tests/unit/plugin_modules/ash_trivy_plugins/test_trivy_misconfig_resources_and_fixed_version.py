@@ -26,6 +26,8 @@ from unittest.mock import patch
 import pytest
 
 from automated_security_helper.base.plugin_base import PluginBase
+from automated_security_helper.base.plugin_context import PluginContext
+from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.core.cancellation import ScanCancelled
 from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.plugin_modules.ash_builtin.scanners._trivy_scanner_base import (
@@ -34,6 +36,9 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners._trivy_scanne
     attach_trivy_resources,
     trivy_misconfig_resources,
 )
+from automated_security_helper.plugin_modules.ash_trivy_plugins import (
+    trivy_repo_scanner,
+)
 from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
     TrivyRepoScanner,
 )
@@ -41,6 +46,8 @@ from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.subprocess_utils import TIMEOUT_RETURNCODE
 
 pytestmark = pytest.mark.unit
+
+PluginContext.model_rebuild()
 
 CAPTURED = (
     Path(__file__).resolve().parents[3]
@@ -315,6 +322,39 @@ def test_a_command_with_nothing_to_turn_runs_nothing(command, tmp_path) -> None:
     assert _misconfig_report_command(command, tmp_path / "x.json") is None
 
 
+def test_the_second_run_keeps_the_first_runs_misconfig_scanners(tmp_path) -> None:
+    """The second run changes the format, the output and the scanners and nothing else.
+
+    So a command from which ASH took trivy's Terraform checks out, with
+    ``--misconfig-scanners``, gives a second command that does not have them back.
+    """
+    out = tmp_path / "x.json"
+    command = [
+        "/bin/trivy",
+        "repository",
+        "--misconfig-scanners=dockerfile",
+        "--format",
+        "sarif",
+        "--output",
+        "/r/results_sarif.sarif",
+        "--scanners",
+        "vuln,misconfig",
+        "/src",
+    ]
+    assert _misconfig_report_command(command, out) == [
+        "/bin/trivy",
+        "repository",
+        "--misconfig-scanners=dockerfile",
+        "--format",
+        "json",
+        "--output",
+        out.as_posix(),
+        "--scanners",
+        "misconfig",
+        "/src",
+    ]
+
+
 # --------------------------------------------------------------------------
 # The second run, end to end, and what it leaves on the scan's record.
 # --------------------------------------------------------------------------
@@ -485,6 +525,76 @@ def test_no_second_run_offline(scanner) -> None:
     ):
         scanner._attach_misconfig_resources(_captured_sarif(), FINAL_ARGS)
     double.assert_not_called()
+
+
+def test_the_second_run_never_brings_the_terraform_checks_back(
+    tmp_path, monkeypatch
+) -> None:
+    """A default online trivy-repo scan leaves the Terraform checks out of both runs.
+
+    The first run's report names a Terraform misconfiguration, so the second run
+    starts. Each command names the misconfiguration scanners trivy would run without
+    ``terraform``: the second takes that list from the first, not from trivy's own.
+    """
+    trivy_defaults = [
+        "azure-arm",
+        "cloudformation",
+        "dockerfile",
+        "helm",
+        "kubernetes",
+        "terraform",
+        "terraformplan-json",
+        "terraformplan-snapshot",
+        "ansible",
+    ]
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    monkeypatch.delenv("TRIVY_CONFIG", raising=False)
+    monkeypatch.delenv("TRIVY_MISCONFIG_SCANNERS", raising=False)
+    monkeypatch.setattr(
+        trivy_repo_scanner,
+        "trivy_default_misconfig_scanners",
+        lambda *args, **kwargs: list(trivy_defaults),
+        raising=False,
+    )
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+    output = tmp_path / "out"
+    output.mkdir()
+    scanner = TrivyRepoScanner(
+        context=PluginContext(source_dir=source, output_dir=output, config=AshConfig())
+    )
+    scanner.dependencies_satisfied = True
+    commands: list[list[str]] = []
+
+    def first_run(*, command, results_dir, **kwargs):
+        commands.append([str(part) for part in command])
+        Path(results_dir, "results_sarif.sarif").write_text(
+            (CAPTURED / f"{STEM}.sarif").read_text(encoding="utf-8")
+        )
+        return {"stdout": "", "stderr": "", "returncode": 0}
+
+    def second_run(self, command, **kwargs):
+        commands.append([str(part) for part in command])
+        Path(command[command.index("--output") + 1]).write_text(
+            (CAPTURED / f"{STEM}.json").read_text(encoding="utf-8")
+        )
+        return {"returncode": 0}
+
+    with (
+        patch.object(scanner, "_pre_scan", return_value=True),
+        patch.object(scanner, "_run_subprocess", side_effect=first_run),
+        patch.object(PluginBase, "_run_subprocess", autospec=True) as second,
+    ):
+        second.side_effect = second_run
+        scanner.scan(target=source, target_type="source")
+
+    assert len(commands) == 2, f"the second run did not start: {commands}"
+    without_terraform = [name for name in trivy_defaults if name != "terraform"]
+    token = f"--misconfig-scanners={','.join(without_terraform)}"
+    for command in commands:
+        chosen = [part for part in command if part.startswith("--misconfig-scanners")]
+        assert chosen == [token], command
 
 
 def test_the_scanner_set_is_read_from_the_command_as_it_ran(scanner) -> None:

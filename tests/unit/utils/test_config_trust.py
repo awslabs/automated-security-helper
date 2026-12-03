@@ -251,6 +251,66 @@ def test_scanner_names_match_with_either_separator(repo, spelling):
         assert set_by_operator(config, key, Path("/x/rc")) is True
 
 
+def test_an_override_vouches_for_an_option_of_a_section_only_the_tree_introduced(repo):
+    (repo / ".ash.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "project_name": "scanned",
+                "scanners": {"trivy-repo": {"options": {"scanners": ["vuln"]}}},
+            }
+        )
+    )
+
+    config = resolve_config(
+        source_dir=repo,
+        config_overrides=["scanners.trivy-repo.options.fetch_terraform_modules=true"],
+    )
+
+    key = "scanners.trivy-repo.options.fetch_terraform_modules"
+    assert set_by_operator(config, key, True) is True
+    # The control: the tree's own value is not the operator's.
+    assert (
+        set_by_operator(config, "scanners.trivy-repo.options.scanners", ["vuln"])
+        is False
+    )
+
+
+@pytest.mark.parametrize("spelling", ["yes", "on", "y", "t", "YES"])
+def test_an_override_spelled_as_an_options_model_reads_true_is_the_operators(
+    repo, spelling
+):
+    (repo / ".ash.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "project_name": "scanned",
+                "scanners": {"guarddog": {"options": {"ecosystems": ["pypi"]}}},
+            }
+        )
+    )
+
+    config = resolve_config(
+        source_dir=repo,
+        config_overrides=[f"scanners.guarddog.options.verify={spelling}"],
+    )
+
+    key = "scanners.guarddog.options.verify"
+    assert set_by_operator(config, key, True) is True
+    # The control: the operator's text names true, so false is not theirs.
+    assert set_by_operator(config, key, False) is False
+
+
+@pytest.mark.parametrize("spelling", ["no", "off", "maybe"])
+def test_an_override_that_does_not_read_as_true_vouches_for_no_true(repo, spelling):
+    (repo / ".ash.yaml").write_text(yaml.safe_dump({"project_name": "scanned"}))
+
+    config = resolve_config(
+        source_dir=repo,
+        config_overrides=[f"scanners.guarddog.options.verify={spelling}"],
+    )
+
+    assert set_by_operator(config, "scanners.guarddog.options.verify", True) is False
+
+
 def test_scan_root_is_the_recorded_workspace_root_else_the_source_dir(repo, tmp_path):
     """The root path_trust.in_scanned_tree is given, as honored_path chooses it."""
     config = AshConfig()

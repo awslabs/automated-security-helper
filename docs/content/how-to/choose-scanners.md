@@ -142,7 +142,7 @@ Keeping both reports more and costs scan time. A suppression matches findings by
 
 ## Options only the operator can set {#operator-only}
 
-Some scanner options name a file, a rule directory, or a program for the scanner's tool to use, or choose which part of a tool's own config applies, whether the tool sends usage data to its vendor, or which release of the tool runs. For the scanners in this table, ASH honors these options only from an operator source: `--config-overrides`, or a config file outside every git checkout and the scanned directory, named with `--config` or `ASH_CONFIG` ([The scanned tree](../concepts/trust-model.md#scanned-tree)). A config in an ops checkout of its own is not an operator source here. A config file that an MCP client delivered is limited the same way, and under the MCP server's default policy one that sets these options is refused ([What a delivered config cannot set](mcp-server.md#what-a-delivered-config-cannot-set)).
+Some scanner options name a file, a rule directory, or a program for the scanner's tool to use, or choose which part of a tool's own config applies, whether the tool sends usage data to its vendor, which release of the tool runs, or whether the tool downloads what the scanned repository names. For the scanners in this table, ASH honors these options only from an operator source: `--config-overrides`, or a config file outside every git checkout and the scanned directory, named with `--config` or `ASH_CONFIG` ([The scanned tree](../concepts/trust-model.md#scanned-tree)). A config in an ops checkout of its own is not an operator source here. A config file that an MCP client delivered is limited the same way, and under the MCP server's default policy one that sets these options is refused ([What a delivered config cannot set](mcp-server.md#what-a-delivered-config-cannot-set)).
 
 | Scanner | Operator-only options | Path may be inside the scanned repository |
 |---|---|---|
@@ -163,9 +163,11 @@ Some scanner options name a file, a rule directory, or a program for the scanner
 | zizmor | `online_audits` | not a path |
 | ferret-scan (alpha) | `config_file` | no |
 | ferret-scan (alpha) | `profile`, `use_default_config` | not a path |
+| guarddog (alpha) | `verify` set to `true` | not a path |
 | snyk-code (alpha) | `honor_tree_exclusions` | not a path |
 | trivy-repo (alpha) | `config_file`, `ignore_file`, `secret_config_file`, `module_dir` | no |
 | trivy-repo (alpha) | `disable_telemetry` set to `false` | not a path |
+| trivy-repo (alpha) | `fetch_terraform_modules` set to `true` | not a path |
 
 `tool_version`, in the section of every scanner and converter, is operator-only too: it chooses which release of the tool ASH installs and accepts.
 

@@ -163,6 +163,45 @@ def test_a_misconfiguration_scan_fetches_the_checks_bundle(tmp_path, updates, ra
     assert "--skip-check-update" in command
 
 
+def test_a_checks_bundle_is_not_fetched_for_a_command_that_left_misconfig_out(
+    tmp_path, updates, ran
+):
+    """ASH takes ``misconfig`` out of the ``--scanners`` it passes when trivy's list
+    of misconfiguration scanners cannot be read, while the option still names it.
+    The checks bundle is for the scanners the command runs (``_scanners_as_ran``),
+    so it is not fetched, and trivy is not told to skip a check update it never
+    needed."""
+    scanner = _scanner(tmp_path, scanners=["vuln", "misconfig"])
+
+    scanner._run_subprocess(
+        ["trivy", "repository", "--scanners", "vuln", "/src"],
+        results_dir=scanner.results_dir,
+    )
+
+    assert [call["checks"] for call in updates] == [False]
+    (command,) = ran
+    assert "--skip-check-update" not in command, command
+
+
+def test_a_checks_bundle_is_not_fetched_when_the_environment_set_lost_misconfig(
+    tmp_path, monkeypatch, updates, ran
+):
+    """The set came from ``TRIVY_SCANNERS`` and the command had no ``--scanners``,
+    so ASH added one without ``misconfig``. That token is what trivy reads, whatever
+    the variable says."""
+    monkeypatch.setenv("TRIVY_SCANNERS", "vuln,misconfig")
+    scanner = _scanner(tmp_path, scanners=[])
+
+    scanner._run_subprocess(
+        ["trivy", "repository", "--scanners", "vuln", "/src"],
+        results_dir=scanner.results_dir,
+    )
+
+    assert [call["checks"] for call in updates] == [False]
+    (command,) = ran
+    assert "--skip-check-update" not in command, command
+
+
 def test_a_scan_that_names_no_scanner_updates_for_trivys_default_set(
     tmp_path, updates, ran
 ):

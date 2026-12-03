@@ -28,11 +28,13 @@ from tests.unit.characterization._harness import (
     ToolCall,
     ToolDouble,
 )
+from tests.utils.trivy_help import DEFAULT_MISCONFIG_SCANNERS, help_text
 
 SOURCE = {"requirements.txt": "requests==2.0.0\n"}
 
 SCANNERS = frozenset({"vuln", "misconfig", "secret", "license"})
 SEVERITIES = frozenset({"LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"})
+MISCONFIG_SCANNERS = frozenset(DEFAULT_MISCONFIG_SCANNERS)
 
 
 class TrivyDouble(ToolDouble):
@@ -43,6 +45,13 @@ class TrivyDouble(ToolDouble):
     ``FIXED_INSTANT``, or at ``updated``, or none with ``database=False``. ``image
     --download-db-only`` and ``config`` of an empty directory (the database and
     checks-bundle refreshes) return ``update`` and ``checks``.
+
+    ``repository --help`` prints trivy 0.75.0's help, whose ``--misconfig-scanners``
+    line carries the default list ASH reads, or ``repository_help``: a help with no
+    list ASH can read, or a failed run, for a test of a trivy whose help cannot be
+    read. ``repository --misconfig-scanners=<names>`` takes the names of that list
+    and no other, as a trivy that is given a name it does not know runs every
+    misconfiguration scanner.
     """
 
     REPOSITORY = ArgvGrammar(
@@ -58,7 +67,14 @@ class TrivyDouble(ToolDouble):
                 "--offline-scan",
             }
         ),
-        glued_flags=frozenset({"--ignorefile", "--secret-config", "--cache-backend"}),
+        glued_flags=frozenset(
+            {
+                "--ignorefile",
+                "--secret-config",
+                "--cache-backend",
+                "--misconfig-scanners",
+            }
+        ),
         min_positionals=1,
         max_positionals=1,
     )
@@ -83,6 +99,7 @@ class TrivyDouble(ToolDouble):
         updated: Optional[datetime] = None,
         update: Outcome = Exit(0, stderr="Downloading vulnerability DB...\n"),
         checks: Outcome = Exit(0, stderr="Loaded the checks bundle\n"),
+        repository_help: Optional[Outcome] = None,
     ) -> None:
         self.scan = scan
         self.writes_output = writes_output
@@ -90,6 +107,11 @@ class TrivyDouble(ToolDouble):
         self.updated = updated
         self.update = update
         self.checks = checks
+        self.repository_help = (
+            repository_help
+            if repository_help is not None
+            else Exit(0, stdout=help_text())
+        )
 
     def run(self, call: ToolCall) -> Outcome:
         subcommand, args = (call.args[0], call.args[1:]) if call.args else ("", [])
@@ -121,7 +143,16 @@ class TrivyDouble(ToolDouble):
         if parsed.last("--cache-dir") is None:
             raise call.reject("a refresh without --cache-dir")
 
+    def _repository_help(self, call: ToolCall, args: List[str]) -> Outcome:
+        """What ``trivy repository --help`` prints, which ASH reads the default
+        ``--misconfig-scanners`` list from."""
+        if args != ["--help"]:
+            raise call.reject(f"repository --help with {args}")
+        return self.repository_help
+
     def _repository(self, call: ToolCall, args: List[str]) -> Outcome:
+        if "--help" in args:
+            return self._repository_help(call, args)
         parsed = self.REPOSITORY.parse(call, args)
         if parsed.last("--format") != "sarif":
             raise call.reject(f"--format {parsed.last('--format')}")
@@ -129,6 +160,9 @@ class TrivyDouble(ToolDouble):
             value = parsed.last(flag)
             if value is not None and not set(value.split(",")) <= allowed:
                 raise call.reject(f"{flag} {value}")
+        chosen = parsed.last("--misconfig-scanners")
+        if chosen is not None and not set(chosen.split(",")) <= MISCONFIG_SCANNERS:
+            raise call.reject(f"--misconfig-scanners {chosen}")
         for flag in ("--ignorefile", "--secret-config"):
             value = parsed.last(flag)
             if value is not None and not call.confined(value).is_file():

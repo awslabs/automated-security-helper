@@ -1884,6 +1884,7 @@ def build_scanner_policy(
     scanned_trees: Sequence[Path] = (),
     read_grants: Sequence[Path] = (),
     environment: Optional[Sequence[str]] = None,
+    spawn_environment: Optional[Mapping[str, str]] = None,
 ) -> SandboxPolicy:
     """The policy one scanner gets for one spawn.
 
@@ -1923,6 +1924,11 @@ def build_scanner_policy(
             docker-compose ``environment`` list replaces the image's. An entry the
             sandbox refuses (a credential-shaped name), or a list that is a bare
             string, raises SandboxUnavailable naming the variable or the shape.
+        spawn_environment: Settings ASH's own code chose for this spawn
+            (``scope.sets_environment``). They are written into the child's
+            environment after the allowlist has run, with ``extra_env``, so nothing in
+            the caller's environment replaces them. Never read from a scanner's
+            options.
     """
     try:
         listed_environment = (
@@ -2106,6 +2112,8 @@ def build_scanner_policy(
         extra_env["UV_OFFLINE"] = "1"
     # Where uv looks for its tools, interpreters and cache inside the sandbox.
     extra_env.update(_uv_environment([*read_only, *cache], uv_cache, uv_data))
+    # The settings ASH's own code chose for this spawn (scope.sets_environment).
+    extra_env.update(spawn_environment or {})
     # uv opens its cache for writing on every run, to lock it, so it cannot use one
     # it may only read: where the host cache is read-only, uv gets a private one.
     cache_env = tuple(dict.fromkeys(("UV_CACHE_DIR", *requirements.cache_env)))

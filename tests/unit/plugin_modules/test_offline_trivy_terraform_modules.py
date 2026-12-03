@@ -14,6 +14,7 @@ from ``trivy <subcommand> --help`` so the list matches the installed trivy. When
 list cannot be read, the misconfiguration scanner is not run offline at all.
 """
 
+import logging
 import os
 from pathlib import Path
 from typing import List
@@ -21,6 +22,7 @@ from typing import List
 import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
+from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     _trivy_scanner_base as trivy_base,
@@ -257,12 +259,127 @@ def test_an_operator_input_that_is_not_a_file_refuses_the_scan(
     assert variable in str(error) and "not a file" in str(error), error
 
 
+# ---------------------------------------------------------------------------
+# Online, trivy-repo leaves its Terraform checks out unless the operator turns
+# the module fetch on
+# ---------------------------------------------------------------------------
+
+_FETCH_KEY = "scanners.trivy-repo.options.fetch_terraform_modules"
+
+
+def _full_defaults(monkeypatch) -> None:
+    monkeypatch.setattr(
+        trivy_repo_scanner,
+        "trivy_default_misconfig_scanners",
+        lambda *args, **kwargs: list(FULL_DEFAULTS),
+        raising=False,
+    )
+
+
+def _trivy_fetching(ctx) -> TrivyRepoScanner:
+    return TrivyRepoScanner(
+        context=ctx,
+        config=TrivyRepoScannerConfig(
+            options=TrivyRepoScannerConfigOptions(fetch_terraform_modules=True)
+        ),
+    )
+
+
+def _from_the_tree(ctx) -> None:
+    """The scan's config as if read from a file inside the scanned tree."""
+    record_provenance(
+        ctx.config, in_tree=[ctx.source_dir / ".ash.yaml"], trusted=AshConfig()
+    )
+
+
+@pytest.mark.parametrize("target_type", ["source", "converted"])
 @pytest.mark.unit
-def test_control_online_trivy_keeps_its_terraform_checks(online, context):
-    command = _scan_command(_trivy(context), context, online)
+def test_online_trivy_repo_leaves_out_its_terraform_checks_by_default(
+    online, context, target_type, caplog
+):
+    _full_defaults(online)
+
+    with caplog.at_level(logging.INFO, logger="ash"):
+        command = _scan_command(_trivy(context), context, online, target_type)
+
+    chosen = _values(command, "--misconfig-scanners")
+    assert chosen, f"online trivy-repo runs its Terraform checks: {command}"
+    assert chosen[-1].split(",") == WITHOUT_TERRAFORM
+    assert "trivy's Terraform checks are left out" in caplog.text
+
+
+@pytest.mark.unit
+def test_the_operator_turns_trivy_repos_terraform_checks_on(online, context, caplog):
+    _full_defaults(online)
+    record_provenance(context.config, in_tree=[])
+
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        command = _scan_command(_trivy_fetching(context), context, online)
 
     assert _values(command, "--misconfig-scanners") == []
     assert "misconfig" in ",".join(_values(command, "--scanners")).split(",")
+    assert _FETCH_KEY not in caplog.text
+
+
+@pytest.mark.unit
+def test_a_tree_config_cannot_turn_trivy_repos_terraform_checks_on(
+    online, context, caplog
+):
+    _full_defaults(online)
+    _from_the_tree(context)
+
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        command = _scan_command(_trivy_fetching(context), context, online)
+
+    assert _values(command, "--misconfig-scanners")[-1].split(",") == WITHOUT_TERRAFORM
+    assert f"{_FETCH_KEY} is true in a config inside a git checkout" in caplog.text
+
+
+@pytest.mark.unit
+def test_an_mcp_clients_terraform_fetch_is_refused(online, context, caplog):
+    _full_defaults(online)
+    record_provenance(
+        context.config,
+        in_tree=[],
+        trusted=AshConfig(),
+        client_overrides=[f"{_FETCH_KEY}=true"],
+    )
+
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        command = _scan_command(_trivy_fetching(context), context, online)
+
+    assert _values(command, "--misconfig-scanners")[-1].split(",") == WITHOUT_TERRAFORM
+    assert f"{_FETCH_KEY} is true" in caplog.text
+
+
+@pytest.mark.unit
+def test_a_refused_terraform_fetch_is_warned_about_once_per_scan(
+    online, context, caplog
+):
+    _full_defaults(online)
+    _from_the_tree(context)
+    scanner = _trivy_fetching(context)
+
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        _scan_command(scanner, context, online, "source")
+        _scan_command(scanner, context, online, "converted")
+
+    assert caplog.text.count(f"{_FETCH_KEY} is true") == 1
+
+
+@pytest.mark.unit
+def test_a_tree_set_terraform_fetch_is_refused_for_its_own_reason_offline(
+    offline, context, caplog
+):
+    _full_defaults(offline)
+    _from_the_tree(context)
+
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        command = _scan_command(_trivy_fetching(context), context, offline)
+
+    assert _values(command, "--misconfig-scanners")[-1].split(",") == WITHOUT_TERRAFORM
+    assert f"{_FETCH_KEY} is true" in caplog.text
+    assert "trivy's Terraform checks are skipped offline" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -400,3 +517,68 @@ def test_a_real_offline_trivy_fetches_no_terraform_module(offline, context, tmp_
         f"offline trivy fetched a Terraform module source: {proxy.requests}"
     )
     assert os.path.isdir(Path(scanner.results_dir) / "source")
+
+
+#: A host no resolver answers for, which a .tf file's module source names below: a
+#: request for it is trivy fetching that module and nothing else.
+_MODULE_HOST = "modules.test.invalid"
+
+
+def _requests_for_the_module_host(monkeypatch, ctx, tmp_path, **options) -> List[str]:
+    """What trivy-repo asks the proxy for the host a .tf file's module names."""
+    proxy = RecordingProxy()
+    route_through(monkeypatch, proxy)
+    monkeypatch.setenv("TRIVY_CACHE_DIR", str(tmp_path / "trivy-cache"))
+    subprocess_utils.clear_find_executable_cache()
+    _reset_list_cache()
+    try:
+        scanner = TrivyRepoScanner(
+            context=ctx,
+            config=TrivyRepoScannerConfig(
+                options=TrivyRepoScannerConfigOptions(scanners=["misconfig"], **options)
+            ),
+        )
+        assert scanner.validate_plugin_dependencies() is True
+        try:
+            scanner.scan(target=ctx.source_dir, target_type="source")
+        except Exception:
+            pass  # the requests are what is measured here, not the scan's verdict
+    finally:
+        proxy.close()
+        _reset_list_cache()
+        subprocess_utils.clear_find_executable_cache()
+    return [line for line in proxy.external_requests() if _MODULE_HOST in line]
+
+
+@pytest.mark.runs_real_tools(
+    reason="what trivy fetches online, and the list its --help prints, are trivy's own"
+)
+@pytest.mark.integration
+def test_a_real_online_trivy_repo_fetches_no_terraform_module_by_default(
+    online, context, tmp_path
+):
+    """trivy itself, online, over a .tf file whose module source is an archive URL.
+
+    By default trivy-repo leaves the Terraform checks out of the scan, so the host
+    in that URL is never asked for. With the operator's ``fetch_terraform_modules``
+    it is: the control, which shows the first result is not a trivy that stopped
+    before it reached the module. The proxy refuses every request, and ``online``
+    stands in for the database and checks updates, so nothing else is fetched.
+    """
+    require_scanner_binary("trivy")
+    scrub_cloud_credentials(online)
+    # Built from no config file in the tree: the option is the operator's.
+    record_provenance(context.config, in_tree=[])
+    (context.source_dir / "tf" / "remote.tf").write_text(
+        f'module "remote" {{\n  source = "https://{_MODULE_HOST}/vpc.zip"\n}}\n'
+    )
+
+    by_default = _requests_for_the_module_host(online, context, tmp_path)
+    assert by_default == [], (
+        f"trivy-repo fetched a module source by default: {by_default}"
+    )
+
+    turned_on = _requests_for_the_module_host(
+        online, context, tmp_path, fetch_terraform_modules=True
+    )
+    assert turned_on, "the control: trivy never asked for the module with the fetch on"

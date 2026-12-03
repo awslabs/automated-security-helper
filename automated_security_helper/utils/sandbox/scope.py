@@ -1267,6 +1267,50 @@ def reads_directory(directory: "str | Path") -> Iterator[None]:
         _READ_GRANTS.reset(token)
 
 
+_EnvironmentPairs = Tuple[Tuple[str, str], ...]
+
+#: What spawns in a ``sets_environment`` block get over the policy's environment, as
+#: ``(name, value)`` pairs in the order they were set.
+_SPAWN_ENVIRONMENT: contextvars.ContextVar[_EnvironmentPairs] = contextvars.ContextVar(
+    "ash_sandbox_spawn_environment", default=()
+)
+
+#: The places the sandbox decides for a scanner: its home and its temporary directory.
+_PLACES_THE_SANDBOX_CHOOSES = frozenset(
+    {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"}
+)
+
+
+@contextmanager
+def sets_environment(settings: Mapping[str, str]) -> Iterator[None]:
+    """A sandboxed spawn in the block starts with ``settings`` in its environment.
+
+    For ASH's own code that starts a tool for a task whose settings the policy's
+    allowlist would drop: the allowlist keeps no ``GIT_`` or ``AWS_`` variable, and
+    a tool that downloads a source needs git's and the cloud SDKs' settings for the
+    download. The settings are written after the allowlist has run
+    (``SandboxPolicy.extra_env``), so nothing in the caller's environment replaces
+    them, and they apply to the spawns of this block alone. Only ASH's own code names
+    them; nothing a scanner's options say reaches this.
+
+    A setting may not name a place the sandbox chooses (``HOME``, ``USERPROFILE``,
+    the temporary directories): ``ValueError``. Nested blocks add to each other, and
+    the later one wins for a name both set.
+    """
+    chosen = sorted(
+        name for name in settings if name.upper() in _PLACES_THE_SANDBOX_CHOOSES
+    )
+    if chosen:
+        raise ValueError(
+            f"a spawn setting names a place the sandbox chooses: {', '.join(chosen)}"
+        )
+    token = _SPAWN_ENVIRONMENT.set(_SPAWN_ENVIRONMENT.get() + tuple(settings.items()))
+    try:
+        yield
+    finally:
+        _SPAWN_ENVIRONMENT.reset(token)
+
+
 def prepare_spawn(
     argv: Sequence[str],
     env: Optional[Mapping[str, str]],
@@ -1334,6 +1378,7 @@ def _plan_spawn(
         also_runs=_ALSO_RUNS.get(),
         scanned_trees=scope.scanned_trees,
         read_grants=_READ_GRANTS.get(),
+        spawn_environment=dict(_SPAWN_ENVIRONMENT.get()),
     )
     plan = scope.backend.plan(list(argv), base_env, policy)
     # Everything after the plan runs under its cleanup: a registration that
