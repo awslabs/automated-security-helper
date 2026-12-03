@@ -13,10 +13,12 @@ branches, so only a Windows run would measure what they assert.
 
 Each test here calls one of those page-claim tests with the page-claims module's
 ``os`` naming ``nt``, so the test takes its Windows branch, and with a child ASH that
-reads a Windows host from a planted host reader and finds no ``nix``, on its PATH or in
-the other directories it searches. The assertions of the page-claim test are then the
-ones a Windows run makes. A machine that holds a ``nix`` in one of those directories
-skips these tests.
+reads a Windows host from a planted host reader and finds no ``nix``: not on its PATH,
+not in its own ASH bin directory (``ASH_BIN_PATH`` is unset, so that is a fresh one
+under its home), and not in the directories it shares with this process, those of the
+interpreter's environment and, off Windows, ``/usr/local/bin``. The assertions of the
+page-claim test are then the ones a Windows run makes. A machine that holds a ``nix``
+in one of those shared directories skips these tests.
 
 Each test then shows that the page-claim test took its Windows branch. The page-claims
 module's check of the refusal, ``_assert_nix_is_refused_on_windows``, is replaced by a
@@ -61,12 +63,23 @@ _NIX_CTRL_C_CASES = [
 
 def _path_without_nix() -> str:
     """The test's PATH without the entries that hold ``nix``. The child ASH also
-    searches directories whatever PATH says, and ``a_windows_host`` skips when one of
-    them holds a ``nix``."""
+    searches the directories of ``_directories_the_child_shares`` whatever PATH says,
+    and ``a_windows_host`` skips when one of them holds a ``nix``."""
     entries = os.environ.get("PATH", "").split(os.pathsep)
     return os.pathsep.join(
         entry for entry in entries if entry and shutil.which("nix", path=entry) is None
     )
+
+
+def _directories_the_child_shares() -> list[Path]:
+    """The directories that the child ASH searches for a ``nix`` whatever its PATH
+    says, and that this process searches too: those of the interpreter's environment
+    and, off Windows, ``/usr/local/bin``. The ASH bin directory is not one of them, as
+    each process reads it from its own environment and home."""
+    directories = subprocess_utils.own_environment_dirs()
+    if os.name != "nt":
+        directories = [*directories, Path("/usr/local/bin")]
+    return directories
 
 
 @pytest.fixture
@@ -78,16 +91,18 @@ def a_windows_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ASH has a host reader that answers Windows on its ``PYTHONPATH``, and the PATH it
     inherits holds no ``nix``.
 
-    ``ASH_BIN_PATH`` is unset, as the page-claims module's own fixture leaves it. The
-    child also searches the directories ``path_independent_dirs()`` names whatever
+    ``ASH_BIN_PATH`` is unset, as the page-claims module's own fixture leaves it, so
+    the child's ASH bin directory is a fresh one under its own home. This process's
+    ASH bin directory is not one the child searches, so it is not checked. The
+    directories of ``_directories_the_child_shares`` are searched by both whatever
     PATH says, so the test is skipped when one of them holds a ``nix``.
     """
     monkeypatch.delenv("ASH_BIN_PATH", raising=False)
-    for directory in subprocess_utils.path_independent_dirs():
+    for directory in _directories_the_child_shares():
         if shutil.which("nix", path=str(directory)) is not None:
             pytest.skip(
-                f"{directory} holds a nix, which the child ASH finds there whatever "
-                "its PATH says"
+                f"{directory} holds a nix, and the child ASH searches that directory "
+                "whatever its PATH says"
             )
     plant = write_plant(tmp_path / "plant", windows_reading())
     path = os.pathsep.join(filter(None, [str(plant), os.environ.get("PYTHONPATH")]))
@@ -206,8 +221,9 @@ def ash_bin_nix_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The file that a ``nix`` in the directory ``ASH_BIN_PATH`` names adds a line to
     when it runs. It is empty until then.
 
-    A test asks for it before ``a_windows_host``: fixtures run in the order of the
-    test's arguments, so the host is planted with the variable already set.
+    A test that asks for it asks for ``a_windows_host`` afterwards, inside the test
+    with ``request.getfixturevalue``, so the host is planted with the variable already
+    set.
     """
     record = tmp_path / "ash-bin-nix-calls.txt"
     record.write_text("", encoding="utf-8")
@@ -219,8 +235,15 @@ def ash_bin_nix_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @_STAND_IN_NIX_IS_A_SCRIPT
 def test_a_nix_in_the_ash_bin_directory_is_not_run_on_a_windows_host(
-    ash_bin_nix_calls: Path, a_windows_host: Path, refusal_checks: _RefusalChecks
+    request: pytest.FixtureRequest,
+    ash_bin_nix_calls: Path,
+    refusal_checks: _RefusalChecks,
 ) -> None:
+    """``ASH_BIN_PATH`` names a directory with a ``nix`` in it before the host is
+    planted. ``ash_bin_nix_calls`` sets the variable before the test starts, and the
+    test asks for the host afterwards, so planting the host is what unsets it. The
+    child ASH then does not run that ``nix``, and its record file stays empty."""
+    a_windows_host = request.getfixturevalue("a_windows_host")
     try:
         test_a_nix_scan_beside_a_config_that_loads_is_refused_on_a_windows_host(
             a_windows_host, refusal_checks
@@ -235,7 +258,7 @@ def test_a_nix_beyond_path_that_the_child_would_find_skips_the_windows_host(
 ) -> None:
     searched = tmp_path / "searched"
     _a_nix_that_records_its_calls(searched, tmp_path / "searched-nix-calls.txt")
-    monkeypatch.setattr(subprocess_utils, "path_independent_dirs", lambda: [searched])
+    monkeypatch.setattr(subprocess_utils, "own_environment_dirs", lambda: [searched])
 
     with pytest.raises(pytest.skip.Exception) as skipped:
         request.getfixturevalue("a_windows_host")
