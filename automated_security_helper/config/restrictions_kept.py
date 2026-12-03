@@ -155,12 +155,12 @@ Limits
   operations under ``/scanners`` and ``/converters``, and one at the whole document,
   to what that file and its own bases wrote, as the chain load applies them, and the
   file that extends it then merges that result over its earlier bases'. A ``remove``
-  of a place only a repository file wrote is left out, except where a key the
-  operator's own files wrote is a respelling of the pointer's step (the step as
-  written, or with every ``-`` as ``_`` or every ``_`` as ``-``): the view then
-  takes that key, the operator's own list, although the chain load resolves the
-  step as written first and takes the repository's key, so the operator's own list
-  can be emptied there. An index operation is left out where the last write of the
+  of a place only a repository file wrote is left out, and so is one whose last step
+  the view holds only under a respelling of it (the step with every ``-`` as ``_``
+  or every ``_`` as ``-``) where a repository file wrote that step spelled as the
+  pointer spells it: the chain load resolves the step as written first and takes
+  that key, so the operator's own list under the respelling stays in the view. An
+  index operation is left out where the last write of the
   list's place before it, in the chain load, is a repository file's, wherever it
   sits under that file, a key a repository file wrote counting wherever it reads
   as the list's with every ``-`` as ``_``, and an owned file's key only where it is

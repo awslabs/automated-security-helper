@@ -8,6 +8,7 @@ import re
 import stat
 import threading
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from types import UnionType
 from typing import (
@@ -3968,6 +3969,7 @@ def _operator_patch_reporters(
     settle: Callable[[str], str],
     fold_value: Callable[[Dict[str, Any]], Dict[str, Any]],
     section: str = "reporters",
+    repository_wrote: Optional[Callable[[Tuple[str, ...]], bool]] = None,
 ) -> Dict[str, Any]:
     """*merged*, the owned chain files' ``reporters`` view, with one owned
     file's ``patch`` operations that target ``/reporters`` applied. The
@@ -3988,7 +3990,12 @@ def _operator_patch_reporters(
     on the way made a mapping, since the place can exist only on the full
     merged document, which holds the repository's values this view must not;
     a ``remove`` of a place the view holds removes it, one of a place it
-    does not is dropped, and a ``test`` sets nothing. An op with an array
+    does not is dropped, and a ``test`` sets nothing. A ``remove`` whose last step
+    the view holds only under a respelling (the step with every ``-`` as ``_`` or
+    every ``_`` as ``-``) is dropped as well where *repository_wrote*, given the
+    pointer's steps after the section, says a repository file wrote the step spelled
+    as the pointer spells it: the chain load resolves a step as written first, so it
+    takes that key and leaves the one the view holds. An op with an array
     pointer anywhere past the section (a ``-``, or an ASCII-digit index,
     which also covers a step through a list) is applied to the view with
     jsonpatch where the view holds the place: the list there is the
@@ -4109,7 +4116,14 @@ def _operator_patch_reporters(
                     else None
                 )
             if isinstance(holder, dict):
-                holder.pop(_resolve_dict_key(holder, inside[-1]), None)
+                key = _resolve_dict_key(holder, inside[-1])
+                if (
+                    key != inside[-1]
+                    and repository_wrote is not None
+                    and repository_wrote(tuple(inside))
+                ):
+                    continue
+                holder.pop(key, None)
     return merged
 
 
@@ -4593,6 +4607,7 @@ def _operator_chain_sections(
         node: _ExtendsNode,
         place: Tuple[str, ...],
         operations: Optional[List[Any]] = None,
+        exact: bool = False,
     ) -> Optional[bool]:
         # Whose value the chain load holds at *place* once it has resolved the
         # file at *node*: True for a repository file's, False for an owned file's,
@@ -4611,11 +4626,13 @@ def _operator_chain_sections(
         # repository file's write, or a repository key so spelled is kept beside
         # the list after an owned write, the answer is therefore the repository's,
         # and the view holds the owned list as it stood before the operation
-        # (``_sections_hold``).
+        # (``_sections_hold``). With *exact*, a key counts only where it is spelled
+        # as the place's step is, whichever file wrote it: the key a pointer's
+        # step names first, before the load respells the step.
         index, bases = node
         writer: Optional[bool] = None
         for base in bases:
-            below = last_writer(base, place)
+            below = last_writer(base, place, None, exact)
             if below is not None:
                 writer = below
         document = document_of(index)
@@ -4624,13 +4641,15 @@ def _operator_chain_sections(
         by_repository = index not in owned
         sections = document.get(segment)
         if isinstance(sections, dict) and _sections_hold(
-            fold(sections), place, by_repository
+            fold(sections), place, by_repository, exact
         ):
             writer = by_repository
         if operations is None:
             operations = document.get(PATCH_KEY)
         for operation in operations if isinstance(operations, list) else ():
-            left = _place_after(operation, place, segment, settle, fold, by_repository)
+            left = _place_after(
+                operation, place, segment, settle, fold, by_repository, exact
+            )
             if left is not None:
                 writer = by_repository if left else None
         return writer
@@ -4664,6 +4683,13 @@ def _operator_chain_sections(
             # another list at that place.
             return last_writer(node, place, earlier) is True
 
+        def repository_wrote(earlier: List[Any], steps: Tuple[str, ...]) -> bool:
+            # A ``remove`` resolves its pointer's last step as written before it
+            # respells it, so it takes the key a repository file wrote spelled as
+            # the pointer spells it, where the last write of that exact place before
+            # the operation (*earlier*) is a repository file's.
+            return last_writer(node, steps, earlier, True) is True
+
         return _sections_after_owned_patch(
             merged,
             segment,
@@ -4671,6 +4697,7 @@ def _operator_chain_sections(
             settle,
             fold,
             replaced,
+            repository_wrote,
         )
 
     for tree in forest:
@@ -4680,7 +4707,10 @@ def _operator_chain_sections(
 
 
 def _sections_hold(
-    sections: Any, steps: Sequence[str], by_repository: bool = False
+    sections: Any,
+    steps: Sequence[str],
+    by_repository: bool = False,
+    exact: bool = False,
 ) -> bool:
     """Whether *sections* hold a value at *steps*. A key matches a step as a patch
     pointer's step resolves to it (``config_sources._resolve_dict_key``: the step as
@@ -4692,7 +4722,8 @@ def _sections_hold(
     with every ``-`` as ``_``, or with every ``_`` as ``-``, so a key spelled with
     both separators reaches a prefix list's own key only where that key is already
     merged. The match with *by_repository* takes in every key the load can join to
-    the place."""
+    the place. With *exact*, a key matches a step only when it is spelled the same:
+    the key a pointer's step names before the chain load respells the step."""
     from automated_security_helper.config.config_sources import _resolve_dict_key
 
     if not steps:
@@ -4700,8 +4731,8 @@ def _sections_hold(
     if not isinstance(sections, dict):
         return False
     step, rest = steps[0], steps[1:]
-    keys = [_resolve_dict_key(sections, step)]
-    if by_repository:
+    keys = [step] if exact else [_resolve_dict_key(sections, step)]
+    if by_repository and not exact:
         wanted = step.replace("-", "_")
         keys += [
             key
@@ -4709,7 +4740,7 @@ def _sections_hold(
             if isinstance(key, str) and key.replace("-", "_") == wanted
         ]
     return any(
-        key in sections and _sections_hold(sections[key], rest, by_repository)
+        key in sections and _sections_hold(sections[key], rest, by_repository, exact)
         for key in keys
     )
 
@@ -4742,6 +4773,12 @@ def _indexed_list(steps: Sequence[str]) -> Optional[Tuple[str, ...]]:
     return None
 
 
+def _step_key(step: str, exact: bool) -> str:
+    """*step* as a pointer's step is compared with a place's: as written with
+    *exact*, otherwise with every ``-`` read as ``_``."""
+    return step if exact else step.replace("-", "_")
+
+
 def _place_after(
     operation: Any,
     place: Sequence[str],
@@ -4749,6 +4786,7 @@ def _place_after(
     settle: Callable[[str], str],
     fold: Callable[[Dict[str, Any]], Dict[str, Any]],
     by_repository: bool = False,
+    exact: bool = False,
 ) -> Optional[bool]:
     """What one ``patch`` *operation* leaves at *place* under ``/<segment>``: True
     where it writes a value there (an ``add`` or ``replace`` at *place*, at a place
@@ -4765,7 +4803,8 @@ def _place_after(
     not the list. It is read as leaving the earlier write as it was (None), the
     reading that holds the floor. A key of an operation's value matches as
     ``_sections_hold`` matches it, with *by_repository* where the operation is a
-    repository file's."""
+    repository file's. With *exact*, the pointer's steps and a key of the value
+    match *place* only when they are spelled the same."""
     if not isinstance(operation, dict):
         return None
     name = operation.get("op")
@@ -4775,14 +4814,14 @@ def _place_after(
             return None
         sections = value.get(segment) if isinstance(value, dict) else None
         return isinstance(sections, dict) and _sections_hold(
-            fold(sections), place, by_repository
+            fold(sections), place, by_repository, exact
         )
     steps = _pointer_steps(operation, segment, settle)
     if (
         steps is None
         or len(steps) > len(place)
         or any(
-            step.replace("-", "_") != other.replace("-", "_")
+            _step_key(step, exact) != _step_key(other, exact)
             for step, other in zip(steps, place)
         )
     ):
@@ -4795,9 +4834,9 @@ def _place_after(
         return None
     if not steps:
         return isinstance(value, dict) and _sections_hold(
-            fold(value), place, by_repository
+            fold(value), place, by_repository, exact
         )
-    return _sections_hold(value, place[len(steps) :], by_repository)
+    return _sections_hold(value, place[len(steps) :], by_repository, exact)
 
 
 def _sections_after_owned_patch(
@@ -4807,6 +4846,7 @@ def _sections_after_owned_patch(
     settle: Callable[[str], str],
     fold: Callable[[Dict[str, Any]], Dict[str, Any]],
     replaced: Optional[Callable[[Tuple[str, ...], List[Any]], bool]] = None,
+    repository_wrote: Optional[Callable[[List[Any], Tuple[str, ...]], bool]] = None,
 ) -> Dict[str, Any]:
     """*merged*, the *segment* sections one owned file and its owned bases wrote,
     with that file's own ``patch`` *operations* applied in order.
@@ -4836,8 +4876,13 @@ def _sections_after_owned_patch(
     its section, which sets an ``add`` or ``replace`` at its place, making the
     missing mappings on the way, removes a place *merged* holds, and leaves out a
     ``remove`` of a place it does not hold and an index operation or an append
-    into a list it does not hold, where the trusted base's value then stands. The
-    operations are the file's own, their values
+    into a list it does not hold, where the trusted base's value then stands. It
+    also leaves out a ``remove`` whose last step *merged* holds only under a
+    respelling of it, where *repository_wrote*, given the operations before it and
+    the pointer's steps, says the last write of that place spelled as the pointer
+    spells it, in the chain load, is a repository file's: the load resolves a step
+    as written first, so it takes that key, and the key *merged* holds is left in
+    place. The operations are the file's own, their values
     anchored from its directory; the load applied them before, so none refuses
     here.
     """
@@ -4860,8 +4905,11 @@ def _sections_after_owned_patch(
             listed = _indexed_list(steps) if steps is not None else None
             if listed is not None and replaced(listed, written[:position]):
                 continue
+        kept: Optional[Callable[[Tuple[str, ...]], bool]] = None
+        if repository_wrote is not None:
+            kept = partial(repository_wrote, written[:position])
         merged = _operator_patch_reporters(
-            merged, [operation], settle, fold, section=segment
+            merged, [operation], settle, fold, section=segment, repository_wrote=kept
         )
     return merged
 
@@ -5005,10 +5053,11 @@ def _with_operator_chain_plugins(
     values are, so where the trusted base is the operator's resolved chain (a
     workspace overlay, or an MCP client's overrides over the operator's own chain)
     the view holds the patched value the base holds. A ``remove`` of a place only a
-    repository file wrote is left out, except where a key the owned files wrote is a
-    respelling of the pointer's step (``_resolve_dict_key``): the view then takes
-    that key, the owned list, although the chain load resolves the step as written
-    first and takes the repository's key, so the owned list can be emptied there. An
+    repository file wrote is left out, and so is one whose last step the view holds
+    only under a respelling of it (``_resolve_dict_key``: the step with every ``-``
+    as ``_``, or every ``_`` as ``-``) where a repository file wrote that step
+    spelled as the pointer spells it: the chain load resolves the step as written
+    first and takes that key, so the owned list under the respelling stays. An
     index operation is left out where, in the chain load, the last write of the
     list's place before it is a repository file's, in any base's subtree, a key a
     repository file wrote counting wherever it reads as the list's with every ``-``
