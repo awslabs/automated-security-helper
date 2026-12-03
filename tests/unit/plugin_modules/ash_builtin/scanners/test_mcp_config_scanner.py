@@ -44,6 +44,7 @@ from automated_security_helper.utils.mcp_config import (
     FORMATS,
     parse_mcp_config_text,
 )
+from automated_security_helper.utils.mcp_config.model import command_prefix_matches
 
 pytestmark = pytest.mark.unit
 
@@ -781,32 +782,15 @@ SHIPPED_ROWS = [
     ),
     # Windows compares file names without regard to case, and so does the check.
     ShippedRow("an-upper-case-command", stdio("NPX"), ["NPX"], ["npx.exe"], True),
-    # A path entry that spells the bare name allows the bare command too, and it does
-    # not change what a Windows client starts for it: the program the tree ships. So
-    # the allowance is unmet whichever entry grants it.
+    # A path entry allows no bare command, so beside the bare name it changes nothing:
+    # the bare name alone allows the command, and the program the tree ships leaves
+    # that allowance unmet.
     ShippedRow(
         "a-path-entry-beside-the-bare-name",
         stdio("npx"),
         ["npx", "./npx"],
         ["npx.exe"],
         True,
-    ),
-    ShippedRow("a-trailing-slash-entry", stdio("npx"), ["npx/"], ["npx.cmd"], True),
-    ShippedRow("a-dot-slash-entry", stdio("npx"), ["./npx"], ["npx.cmd"], True),
-    ShippedRow("a-dot-dot-entry", stdio("npx"), ["x/../npx"], ["npx.cmd"], True),
-    ShippedRow("a-backslash-entry", stdio("npx"), [".\\npx"], ["npx.cmd"], True),
-    # The same entries with no program shipped allow the bare command quietly.
-    ShippedRow(
-        "a-trailing-slash-entry-and-nothing-shipped", stdio("npx"), ["npx/"], [], False
-    ),
-    ShippedRow(
-        "a-dot-slash-entry-and-nothing-shipped", stdio("npx"), ["./npx"], [], False
-    ),
-    ShippedRow(
-        "a-dot-dot-entry-and-nothing-shipped", stdio("npx"), ["x/../npx"], [], False
-    ),
-    ShippedRow(
-        "a-backslash-entry-and-nothing-shipped", stdio("npx"), [".\\npx"], [], False
     ),
     # A command that carries a path is judged as it was: not looked up by name.
     ShippedRow(
@@ -1399,9 +1383,58 @@ def test_a_bare_name_allowance_reads_the_scanned_tree(
         assert "Windows" in result.message.root.text
 
 
-#: Entries spelled as a path that normalizes to the bare name npx: a trailing slash, a
-#: dot and a slash, a folder and two dots before the name, and a dot and a backslash.
-PATH_SPELLINGS_OF_NPX = ["npx/", "./npx", "x/../npx", ".\\npx"]
+# A path entry names a file, and a bare command is the program a client finds on PATH
+# (on Windows, in its working directory first), so no path entry allows a bare command,
+# however it is spelled. A command that carries a path is normalized, and must then
+# equal the entry or lie under it on a path boundary.
+
+#: Entries that are a path and normalize to the bare name npx: a trailing slash, a dot
+#: and a slash, a folder and two dots before the name, a dot and a backslash, and a
+#: trailing backslash.
+PATH_SPELLINGS_OF_NPX = [
+    pytest.param("npx/", id="a-trailing-slash"),
+    pytest.param("./npx", id="a-dot-slash"),
+    pytest.param("x/../npx", id="a-dot-dot-segment"),
+    pytest.param(".\\npx", id="a-dot-backslash"),
+    pytest.param("npx\\", id="a-trailing-backslash"),
+]
+
+
+@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
+def test_a_path_entry_allows_no_bare_command(entry) -> None:
+    assert command_prefix_matches("npx", entry) is False
+
+
+@pytest.mark.parametrize(
+    ("command", "prefix"),
+    [
+        pytest.param("npx", "npx", id="a-bare-name-allows-itself"),
+        pytest.param("./npx", "./npx", id="a-path-allows-itself"),
+        pytest.param("x/../npx", "./npx", id="a-path-allows-its-own-spelling"),
+        pytest.param("./npx/server", "./npx", id="a-path-allows-a-file-below-it"),
+        pytest.param("/opt/mcp/serve", "/opt/mcp", id="a-directory-allows-its-files"),
+    ],
+)
+def test_control_a_prefix_still_allows_the_commands_it_names(command, prefix) -> None:
+    assert command_prefix_matches(command, prefix) is True
+
+
+@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
+@pytest.mark.parametrize(
+    "shipped",
+    [
+        pytest.param(["npx.cmd"], id="a-program-ships"),
+        pytest.param([], id="nothing-ships"),
+    ],
+)
+def test_a_path_entry_leaves_a_bare_command_not_allowed_whatever_the_tree_ships(
+    entry, shipped
+) -> None:
+    found = shipped_findings(stdio("npx"), [entry], shipped)
+
+    assert [f.rule_id for f in found] == [RULE_COMMAND_PREFIX]
+    assert "not under any allowed path prefix" in found[0].message
+    assert "Windows" not in found[0].message
 
 
 @pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
@@ -1412,15 +1445,19 @@ PATH_SPELLINGS_OF_NPX = ["npx/", "./npx", "x/../npx", ".\\npx"]
         pytest.param(
             config_text(cwd="server"), "server/npx.cmd", id="a-program-in-the-cwd"
         ),
+        pytest.param(config_text(), "", id="nothing-shipped"),
     ],
 )
-def test_a_path_entry_that_allows_a_bare_command_still_reads_the_scanned_tree(
+def test_a_bare_command_is_not_allowed_by_a_path_entry_whatever_the_tree_ships(
     test_plugin_context, monkeypatch, entry, config, shipped
 ) -> None:
+    files = {".mcp.json": config}
+    if shipped:
+        files[shipped] = ""
     report = scan_files(
         test_plugin_context,
         monkeypatch,
-        {".mcp.json": config, shipped: ""},
+        files,
         allowed_command_prefixes=[entry],
         **ALLOWLIST_ONLY,
     )
@@ -1428,22 +1465,36 @@ def test_a_path_entry_that_allows_a_bare_command_still_reads_the_scanned_tree(
     assert rule_ids(report) == [RULE_COMMAND_PREFIX]
     result = report.runs[0].results[0]
     assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
-    assert "Windows" in result.message.root.text
+    assert "not under any allowed path prefix" in result.message.root.text
+    assert "Windows" not in result.message.root.text
 
 
-@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
-def test_a_path_entry_that_allows_a_bare_command_is_quiet_where_no_program_ships(
-    test_plugin_context, monkeypatch, entry
+@pytest.mark.parametrize(
+    ("shipped", "flagged"),
+    [
+        pytest.param("npx.cmd", True, id="a-program-ships-at-the-root"),
+        pytest.param("", False, id="nothing-ships"),
+    ],
+)
+def test_control_a_bare_name_entry_still_reads_the_scanned_tree(
+    test_plugin_context, monkeypatch, shipped, flagged
 ) -> None:
+    files = {".mcp.json": config_text()}
+    if shipped:
+        files[shipped] = ""
     report = scan_files(
         test_plugin_context,
         monkeypatch,
-        {".mcp.json": config_text()},
-        allowed_command_prefixes=[entry],
+        files,
+        allowed_command_prefixes=["npx"],
         **ALLOWLIST_ONLY,
     )
 
-    assert rule_ids(report) == []
+    assert rule_ids(report) == ([RULE_COMMAND_PREFIX] if flagged else [])
+    if flagged:
+        text = report.runs[0].results[0].message.root.text
+        assert "Windows" in text
+        assert "not under any allowed path prefix" not in text
 
 
 def test_an_absolute_cwd_is_not_followed(test_plugin_context, monkeypatch) -> None:

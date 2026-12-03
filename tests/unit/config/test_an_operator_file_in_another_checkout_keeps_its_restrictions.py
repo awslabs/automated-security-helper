@@ -405,9 +405,10 @@ LISTS = {
 BARE = "npx"
 #: Four ways to write a command path that normalizes to BARE: a leading dot and
 #: slash, a one-letter directory with two dots before the name, a dot and one
-#: backslash, and a trailing slash. As a path prefix each admits BARE, the dot-slash,
+#: backslash, and a trailing slash. As a path prefix each admits the dot-slash,
 #: dot-dot and backslash spellings of it and every file below a directory of that
-#: name; the bare name admits none of them but itself.
+#: name, and never BARE, which is the program on PATH; the bare name admits none of
+#: them but itself.
 PATH_SPELLINGS_OF_BARE = [
     pytest.param("./" + BARE, id="a-dot-slash"),
     pytest.param("x/../" + BARE, id="a-dot-dot-segment"),
@@ -614,6 +615,24 @@ def test_a_command_path_that_normalizes_to_the_operator_s_bare_name_is_dropped(
 
 
 @pytest.mark.parametrize("spelling", PATH_SPELLINGS_OF_BARE)
+def test_a_bare_name_is_not_under_an_operator_entry_that_spells_it_as_a_path(
+    spelling: str,
+) -> None:
+    """The operator's entry names a file, and the bare name is the program on PATH.
+
+    The scanner allows the bare command under no path, so the bare name is not under
+    the entry. The config's other entry is under the operator's directory and is
+    kept, so the kept list is not the operator's, and falling back to that cannot pass.
+    """
+    trusted = _mcp_document({"allowed_command_prefixes": [spelling, R]})
+    config = _mcp_document({"allowed_command_prefixes": [BARE, R + "/server"]})
+
+    _floors(config, trusted)
+
+    assert _mcp(config).allowed_command_prefixes == [R + "/server"]
+
+
+@pytest.mark.parametrize("spelling", PATH_SPELLINGS_OF_BARE)
 def test_a_narrowed_command_list_admits_no_command_the_operator_s_list_refuses(
     spelling: str,
 ) -> None:
@@ -632,7 +651,7 @@ def test_a_narrowed_command_list_admits_no_command_the_operator_s_list_refuses(
         ]
 
     # The scanner's own matcher: the bare name admits that command alone, and the
-    # spelling admits more, so the floor has something to take out.
+    # spelling admits commands it does not, so the floor has something to take out.
     assert admitted([BARE]) == [BARE]
     assert set(admitted([spelling])) - set(admitted([BARE]))
 
@@ -661,9 +680,6 @@ def test_a_narrowed_command_list_admits_no_command_the_operator_s_list_refuses(
             ["/usr/local/bin/" + BARE, R + "/server"],
             [R + "/server"],
             id="a-command-path-under-a-bare-name",
-        ),
-        pytest.param(
-            ["./" + BARE], [BARE], [BARE], id="a-bare-name-under-a-path-that-spells-it"
         ),
     ],
 )
@@ -2688,6 +2704,26 @@ def test_keep_restrictions_gives_the_base_a_dot_entry_that_allows_no_command() -
     held = _mcp(base).allowed_command_prefixes
     assert held == ["."]
     assert not [c for c in COMMANDS if command_prefix_matches(c, held[0])]
+
+
+@pytest.mark.parametrize("spelling", PATH_SPELLINGS_OF_BARE)
+def test_keep_restrictions_keeps_the_base_s_path_entry_over_a_source_bare_name(
+    spelling: str,
+) -> None:
+    """The base's entry names a file, and the source's bare name is the program on PATH.
+
+    The bare name is under none of the base's entries, so the two lists share nothing
+    and the base's list stands. Narrowing it to the bare name would admit a command
+    the base's list does not allow.
+    """
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _mcp_document({"allowed_command_prefixes": [spelling]})
+    source = _mcp_document({"allowed_command_prefixes": [BARE]})
+
+    keep_restrictions(base, source)
+
+    assert _mcp(base).allowed_command_prefixes == [spelling]
 
 
 @pytest.mark.parametrize("option", LISTS)
