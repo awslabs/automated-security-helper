@@ -72,10 +72,11 @@ compared. A list entry with a slash allows only a command that carries a path.
 
 A list entry with no slash is a bare name and allows exactly that bare command, which a
 client finds on PATH. A Windows client looks a bare name up in its working directory
-before PATH, so the scanner also reads the scanned tree's root and the entry's ``cwd``
-(on any host) and does not let the entry allow a command when a program of that name is
-there: the name plus one of ``.com .exe .bat .cmd .vbs .vbe .js .jse .wsf .wsh .msc``
-(the default PATHEXT). A finding says so without naming the command or the file.
+before PATH, so the scanner reads the tree's root and the entry's ``cwd`` and does not
+let the entry allow a command when a program of that name is there (the name plus one
+of ``.com .exe .bat .cmd .vbs .vbe .js .jse .wsf .wsh .msc``, the default PATHEXT) or
+the ``cwd`` cannot be mapped, unless a path entry that names the command keeps the
+bare-name entry standing. A finding names neither the command nor the file.
 
 An entry that is only ``~``, ``..`` or a drive (``C:``) has no slash, so it is a bare
 name too, and it allows only a command spelled exactly like it. The scan says so in a
@@ -95,8 +96,7 @@ Limits
   is matched without regard to case or trailing dots and spaces, and every match is
   read. An absolute path, a drive, ``~`` and a path or link that leaves the tree are
   not read: the root alone is. Any other reference cannot be mapped, so a bare name
-  that only a listed name allows is flagged. Only the root and that folder are read,
-  as on disk, so a program that an ignore file keeps out of the scan still counts.
+  that only a listed name allows is flagged, unless vouched for as above.
 """
 
 import logging
@@ -349,10 +349,11 @@ class McpConfigScannerConfigOptions(ScannerOptionsBase):
                 "case, and trailing dots and spaces on its name are ignored. A "
                 "relative `cwd` that holds another reference, such as `$HOME` or "
                 "`%CD%`, cannot be mapped onto the tree, so the bare-name entry "
-                "does not allow its command there either. A path entry that names "
-                "the command, such as `./npx` beside `npx`, says the file in the "
-                "tree is the one meant, so the bare-name entry then allows the "
-                "command whatever the tree ships. Empty turns the check off."
+                "does not allow its command there either. A path entry that "
+                "names the command's own file, such as `./npx` beside `npx`, "
+                "keeps the bare-name entry standing, whether the tree ships a "
+                "program of that name or the `cwd` cannot be mapped. Empty "
+                "turns the check off."
             ),
         ),
     ] = []
