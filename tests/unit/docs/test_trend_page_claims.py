@@ -458,7 +458,14 @@ def test_the_text_output_lists_up_to_ten_carried_findings_and_the_json_lists_all
         _results(*findings, second=1),
         _results(*findings, second=2),
     )
-    assert "Longest carried findings (top 10 of 12):" in _trend(*files).stdout
+    text = _trend(*files).stdout
+    header = "Longest carried findings (top 10 of 12):"
+    assert header in text
+    # The header and the rows are computed apart, so the rows are counted too: the
+    # table under the header shows ten of the twelve rules.
+    table = text.split(header, 1)[1]
+    shown = [n for n in range(101, 113) if re.search(rf"\bB{n}\b", table)]
+    assert len(shown) == 10, shown
     payload = _json(_trend(*files, "--format", "json"))
     assert len(payload["streaks"]) == 12
 
@@ -580,7 +587,7 @@ def test_each_refusal_of_a_history_says_why_and_prints_nothing_on_stdout(
 
 
 def test_a_record_from_another_project_cuts_the_series(tmp_path):
-    """Older records of another project are left out and named, and the rest read."""
+    """A record of another project, and every record before it, are cut and named."""
     assert_on_page(
         PAGE,
         "A record from another project cuts the series: `ash results trend` keeps the "
@@ -597,6 +604,20 @@ def test_a_record_from_another_project_cuts_the_series(tmp_path):
     payload = _json(_trend("--history", out, "--format", "json"))
     assert payload["history_cut"] == [_rid(1)]
     assert len(payload["runs"]) == 2
+
+    # The cut is where the foreign record sits, not a filter on the project: a record
+    # of this project older than the foreign one is left out with it.
+    older = tmp_path / "older"
+    _record(
+        older,
+        _results(second=1),
+        _results(second=2, project="elsewhere"),
+        _results(second=3),
+        _results(_finding("B101"), second=4),
+    )
+    payload = _json(_trend("--history", older, "--format", "json"))
+    assert payload["history_cut"] == [_rid(1), _rid(2)]
+    assert [run["report_id"] for run in payload["runs"]] == [_rid(3), _rid(4)]
 
 
 def test_records_are_named_for_their_report_id_and_hold_only_what_the_page_lists(
@@ -618,6 +639,20 @@ def test_records_are_named_for_their_report_id_and_hold_only_what_the_page_lists
         "A newer record also holds `result_kind_recorded`, which says that its "
         "rows name their kind, so the warning is there when the newer record has "
         "no rows.",
+    )
+    # The page's two lists of what a record holds, which the key sets below spell out.
+    assert_on_page(
+        PAGE,
+        "It holds its format version, the run's metadata (report ID, `generated_at`, "
+        "project, and ASH version), the coverage markers a comparison checks, and one "
+        "row per finding: its ID, scanner, rule, severity, suppression state, and "
+        "location, plus the fields ASH pairs it by with the same finding in the next "
+        "run, which can include the finding's message.",
+    )
+    assert_on_page(
+        PAGE,
+        "Each row also holds `result_kind`, the SARIF kind of its result, and "
+        "`is_finding`, whether that result states a finding.",
     )
     # The results hold each part the page says a record leaves out, where the results
     # model keeps it, under text found nowhere else in them. The message stays plain:
@@ -853,6 +888,7 @@ def test_a_scan_that_exits_1_for_incomplete_coverage_keeps_its_record(
         "exits 1 because `fail_on_incomplete_scanners` is on, and its record notes the "
         "gap, so the boundaries on either side of it are marked as not like for like",
     )
+    from automated_security_helper.core.orchestrator import ASHScanOrchestrator
     from automated_security_helper.interactions import run_ash_scan as ras
     from tests.unit.cli.mcp.test_a_cancelled_mcp_scan_leaves_no_history_record import (
         RECORD_ID,
@@ -860,14 +896,24 @@ def test_a_scan_that_exits_1_for_incomplete_coverage_keeps_its_record(
         _scan_with_a_recorded_run,
     )
 
-    # The CLI ending: run_ash_scan itself, with the orchestrator's recording standing in.
+    # The CLI ending: run_ash_scan itself. The stand-in for the scan records the run
+    # through the orchestrator's own recording step, with the history on, which is the
+    # step a scan records through.
     model = _model(_results(second=1, bandit="MISSING"))
     source = tmp_path / "repo"
     output = source / ".ash" / "ash_output"
     output.mkdir(parents=True)
+    orchestrator = SimpleNamespace(
+        config=SimpleNamespace(
+            global_settings=SimpleNamespace(history=AshHistoryConfig(enabled=True))
+        ),
+        _output_path=output,
+        output_dir=str(output),
+        _recorded_history_id=None,
+    )
 
     def fake_local_mode(opts, logger):
-        scan_history.write_run_record(model, output)
+        ASHScanOrchestrator._record_history(orchestrator, model)
         return model, None
 
     with monkeypatch.context() as patched:
@@ -879,6 +925,7 @@ def test_a_scan_that_exits_1_for_incomplete_coverage_keeps_its_record(
             ras.run_ash_scan(source_dir=source, output_dir=output, progress=False)
     assert excinfo.value.code == 1
     assert _names(output) == [_name(1)]
+    assert orchestrator._recorded_history_id == _rid(1)
 
     # The MCP ending: the runner settles a scan that ended in the same exit.
     from automated_security_helper.interactions import run_ash_scan as run_module
@@ -1016,6 +1063,47 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
     assert (mcp_out / "history" / f"{RECORD_ID}.json").exists()
     _run(registry, scan_id, project, mcp_out)
     assert not (mcp_out / "history" / f"{RECORD_ID}.json").exists()
+
+
+def test_a_taken_back_run_keeps_its_record_when_git_cannot_list_the_index(
+    tmp_path, monkeypatch
+):
+    """A taken-back run's record stays when git cannot list the index around history/.
+
+    With ``git_index_below`` standing in for git, the CLI's helper removes the
+    record of such a run in no repository, and keeps it in a repository whose index git
+    could not list: nothing then tells a record git tracks from one ASH wrote.
+    """
+    assert_on_page(
+        PAGE,
+        "A record already written for it is removed, unless git tracks it or "
+        "`history/` is in a git repository whose index git cannot list;",
+    )
+    from automated_security_helper.interactions import run_ash_scan
+    from automated_security_helper.utils import scan_output_dirs
+
+    out = tmp_path / "out"
+    first = _results(_finding("B101"), second=1)
+    second = _results(_finding("B101"), second=2)
+    _record(out, first, second)
+
+    def no_repository(directory, *, values=()):
+        return scan_output_dirs.GitIndexAnswer(Path(directory))
+
+    def unlisted(directory, *, values=()):
+        return scan_output_dirs.GitIndexAnswer(
+            Path(directory), repository=tmp_path, error="index is corrupt"
+        )
+
+    # In no repository, the record of a taken-back run goes.
+    monkeypatch.setattr(scan_output_dirs, "git_index_below", no_repository)
+    run_ash_scan.discard_history_record(_parsed(second), out)
+    assert _names(out) == [_name(1)]
+
+    # In a repository whose index git could not list, it stays.
+    monkeypatch.setattr(scan_output_dirs, "git_index_below", unlisted)
+    run_ash_scan.discard_history_record(_parsed(first), out)
+    assert _names(out) == [_name(1)]
 
 
 def test_a_merge_records_the_merged_run_in_its_own_output_directory(tmp_path):

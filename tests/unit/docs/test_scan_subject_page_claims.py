@@ -13,8 +13,10 @@ sentence of the page can be about another command than the same sentence in its
 template. Those tests read every clause of the committed page that names a workspace
 scan and an option. Each such clause is run as the command line it names, spelled as
 the page spells it, or it is reported, and a reported clause fails the tests: one that
-names two workspace scans, one that gives a code its prose does not state as an exit,
-and one that states neither an exit nor that the command takes none of the options.
+names two workspace scans, or one in a spelling the reader does not know; one that
+gives a code its prose does not state as an exit; one that states neither an exit nor
+that the command takes none of the options; and one that states an exit but says, in
+words the reader does not read, that the command does not take an option.
 
 What is pinned:
 
@@ -67,6 +69,9 @@ _WORKSPACE_COMMANDS = {
     "ash scan --workspace": ("scan", "--workspace"),
     "ash scan workspace": ("scan", "workspace"),
 }
+#: A code span with one of these among its words names a workspace scan, in whatever
+#: spelling: one whose words start with none of the spellings above is reported.
+_WORKSPACE_WORDS = {"--workspace", "workspace"}
 #: The options whose claims scale-large-repos.md is read for, each with the value a
 #: command line gives it.
 _DIRECTORY = {"--source-dir": "."}
@@ -94,7 +99,16 @@ _STATED_EXIT = re.compile(
 #: A code in a clause's prose: a digit on its own, not part of a word, version or
 #: number.
 _A_CODE = re.compile(r"(?<![\w.])\d(?!\w|\.\d)")
-_TAKES_NONE = re.compile(r"\b(?:takes no|does not take|has no)\b")
+#: That a clause says the command takes none of the options it names: "takes no",
+#: "does not take", "has no", "takes none of", "has none of", "takes neither" or
+#: "has neither".
+_TAKES_NONE = re.compile(
+    r"\b(?:takes no|does not take|has no|(?:takes|has) (?:none|neither))\b"
+)
+#: Words that say a command does not take an option in a form ``_TAKES_NONE`` does not
+#: read ("doesn't take", "accepts neither"). A clause that has them and states an exit
+#: is reported: only its exit would be held to the command line.
+_UNREAD_NONE = re.compile(r"\b(?:\w+n't|neither|nor|none)\b", re.IGNORECASE)
 
 #: exit-codes.md (the usage-error paragraph): where an option typed before a subcommand
 #: goes, and an example of one that is refused.
@@ -333,45 +347,55 @@ def _clauses(paragraph: str) -> list[str]:
 
 
 def _named(clause: str, options: dict[str, str]):
-    """The options, and the workspace scans, that the code spans of ``clause`` name.
+    """The options, the workspace scans, and the spans that name a workspace scan in a
+    spelling the reader does not know, that the code spans of ``clause`` name.
 
     A span names a workspace scan when its words start with one of the spellings in
     ``_WORKSPACE_COMMANDS``, so a file or an option after them does not hide it
     (`ash scan workspace dev.code-workspace --shard-index 0`), and a value after ``=``
-    is set aside (`ash scan --workspace=dev.code-workspace`). It names an option when
-    one of its words is one, with ``=value`` or without (`--shard-index=0`).
+    is set aside (`ash scan --workspace=dev.code-workspace`). A span that has one of
+    ``_WORKSPACE_WORDS`` among its words, and does not start with such a spelling, is
+    one the reader does not know (`ash --shard-index 0 scan workspace FILE`). A span
+    names an option when one of its words is one, with ``=value`` or without
+    (`--shard-index=0`).
     """
     named: dict[str, None] = {}
     commands: set[tuple[str, ...]] = set()
+    unknown: list[str] = []
     for span in _SPAN.findall(clause):
         words = [word.partition("=")[0] for word in span.split()]
         for spelling in sorted(_WORKSPACE_COMMANDS, key=len, reverse=True):
             if words[: len(spelling.split())] == spelling.split():
                 commands.add(_WORKSPACE_COMMANDS[spelling])
                 break
+        else:
+            if _WORKSPACE_WORDS.intersection(words):
+                unknown.append(span)
         for word in words:
             if word in options:
                 named.setdefault(word)
-    return tuple(named), commands
+    return tuple(named), commands, unknown
 
 
 def _read_clauses(paragraph: str, options: dict[str, str]):
     """Each clause of ``paragraph`` that names a workspace scan and one of ``options``,
-    as the clause, the options it names, the workspace scans it names, the exits it
-    states, its prose and the exits its prose states.
+    as the clause, the options it names, the workspace scans it names, the spans that
+    name one in a spelling the reader does not know, the exits it states, its prose and
+    the exits its prose states.
 
-    The prose is the clause without its code spans. The exits it states are the
-    prose's and, in a table row, the code that the row starts with.
+    The prose is the clause without its code spans, except a span that holds only a
+    code, which stays as that code: "exits `5`" states 5 as "exits 5" does. The exits
+    it states are the prose's and, in a table row, the code that the row starts with.
     """
     row = _ROW_EXIT.match(paragraph)
     row_exits = [int(row[1])] if row else []
     for clause in _clauses(paragraph[row.end() :] if row else paragraph):
-        named, commands = _named(clause, options)
-        if named and commands:
-            prose = _SPAN.sub("", clause)
+        named, commands, unknown = _named(clause, options)
+        if named and (commands or unknown):
+            prose = _SPAN.sub(lambda span: span[1] if span[1].isdigit() else "", clause)
             stated = [int(code) for code in _STATED_EXIT.findall(prose)]
             exits = frozenset([*row_exits, *stated])
-            yield clause, named, commands, exits, prose, stated
+            yield clause, named, commands, unknown, exits, prose, stated
 
 
 def _paragraph_claims(paragraph: str, options: dict[str, str]) -> list[_Claim]:
@@ -381,16 +405,18 @@ def _paragraph_claims(paragraph: str, options: dict[str, str]) -> list[_Claim]:
     spans. Its exits are the codes its prose states (``exit 4``, ``exits with 5``,
     ``is refused with 5``) and, in a table row, the code that the row starts with, and
     it says that the command takes none of the options it names when its prose says
-    ``takes no``, ``does not take`` or ``has no``.
+    ``takes no``, ``does not take``, ``has no``, ``takes none of``, ``has none of``,
+    ``takes neither`` or ``has neither``.
 
     A clause that names two workspace scans makes no claim: its verdict cannot be
-    split between them (``_unread_clauses`` reports it).
+    split between them. Nor does one that names a workspace scan in a spelling the
+    reader does not know (``_unread_clauses`` reports both).
     """
     claims: list[_Claim] = []
-    for clause, named, commands, exits, prose, _stated in _read_clauses(
+    for clause, named, commands, unknown, exits, prose, _stated in _read_clauses(
         paragraph, options
     ):
-        if len(commands) == 1:
+        if len(commands) == 1 and not unknown:
             takes_none = _TAKES_NONE.search(prose) is not None
             claims.append(
                 _Claim(next(iter(commands)), named, exits, takes_none, clause)
@@ -403,22 +429,34 @@ def _unread_clauses(paragraph: str, options: dict[str, str]) -> list[str]:
     with the reason.
 
     A clause that names a workspace scan and one of ``options`` is reported when it
-    names more than one workspace scan, when its prose gives a code that it does not
-    state as an exit, and when it states no exit and does not say that the command
-    takes none of the options. Such a clause would otherwise be skipped, or be run and
-    check nothing.
+    names one in a spelling the reader does not know, when it names more than one, when
+    its prose gives a code that it does not state as an exit, when it states no exit
+    and does not say that the command takes none of the options, and when it states an
+    exit but says in other words (``doesn't take``, ``accepts neither``) that the
+    command does not take an option. Such a clause would otherwise be skipped, or be
+    run and check nothing, or check its exit alone.
     """
     unread: list[str] = []
-    for clause, _options, commands, exits, prose, stated in _read_clauses(
+    for clause, _options, commands, unknown, exits, prose, stated in _read_clauses(
         paragraph, options
     ):
-        if len(commands) > 1:
+        if unknown:
+            unread.append(
+                f"{clause!r} names a workspace scan the reader does not know: "
+                f"{', '.join(unknown)}"
+            )
+        elif len(commands) > 1:
             unread.append(f"{clause!r} names more than one workspace scan")
         elif len(_A_CODE.findall(prose)) > len(stated):
             unread.append(f"{clause!r} gives a code it does not state as an exit")
         elif not exits and _TAKES_NONE.search(prose) is None:
             unread.append(
                 f"{clause!r} states no exit and no option the command does not take"
+            )
+        elif _TAKES_NONE.search(prose) is None and _UNREAD_NONE.search(prose):
+            unread.append(
+                f"{clause!r} says the command does not take an option in words the "
+                "reader does not read"
             )
     return unread
 
@@ -653,6 +691,12 @@ def test_the_page_reader_reads_one_claim_from_each_clause():
             {1},
             id="the-deprecated-option-given-a-file",
         ),
+        pytest.param(
+            "`ash scan workspace` with `--shard-index` exits `5`.",
+            ("scan", "workspace"),
+            {5},
+            id="an-exit-in-a-code-span-of-its-own",
+        ),
     ],
 )
 def test_the_page_reader_reads_each_way_a_page_states_an_exit(clause, command, exits):
@@ -660,16 +704,50 @@ def test_the_page_reader_reads_each_way_a_page_states_an_exit(clause, command, e
     these clauses.
 
     The exit is stated as ``exits 5``, ``exits with 5``, ``is refused with 5`` or
-    ``refuses each of ... with 5``. A code span names a workspace scan when its words
-    start with one of the spellings in ``_WORKSPACE_COMMANDS``, whatever follows them (a
-    file, an option and its value), and an option when one of its words is it, with
-    ``=value`` or without. The full stop of ``e.g.`` ends no clause. A clause whose
-    deprecated option is given a file is read too, so the exit it states is held to the
-    command line like any other.
+    ``refuses each of ... with 5``, and a code that a code span holds alone is read as
+    that code. A code span names a workspace scan when its words start with one of the
+    spellings in ``_WORKSPACE_COMMANDS``, whatever follows them (a file, an option and
+    its value), and an option when one of its words is it, with ``=value`` or without.
+    The full stop of ``e.g.`` ends no clause. A clause whose deprecated option is given
+    a file is read too, so the exit it states is held to the command line like any
+    other.
     """
     (claim,) = _paragraph_claims(clause, {**_DIRECTORY, **_SHARDS})
 
     assert (claim.command, claim.exits) == (command, exits), claim
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        pytest.param(
+            "`ash scan workspace` has none of `--shard-index` and `--shard-count`.",
+            id="has-none-of",
+        ),
+        pytest.param(
+            "`ash scan workspace` takes none of `--shard-index` and `--shard-count`.",
+            id="takes-none-of",
+        ),
+        pytest.param(
+            "`ash scan workspace` takes neither `--shard-index` nor `--shard-count`.",
+            id="takes-neither",
+        ),
+        pytest.param(
+            "`ash scan workspace` has neither `--shard-index` nor `--shard-count`.",
+            id="has-neither",
+        ),
+    ],
+)
+def test_the_page_reader_reads_each_way_a_page_says_the_command_takes_none(clause):
+    """The reader reads, from each of these clauses, that the command takes none of the
+    options it names, so the claim is held to the command line's refusal of each one
+    as an option it does not define, and the clause is not reported."""
+    (claim,) = _paragraph_claims(clause, _SHARDS)
+
+    assert claim.command == ("scan", "workspace"), claim
+    assert claim.options == ("--shard-index", "--shard-count"), claim
+    assert claim.takes_none, claim
+    assert _unread_clauses(clause, _SHARDS) == []
 
 
 @pytest.mark.parametrize(
@@ -719,6 +797,25 @@ def test_the_page_reader_reads_each_way_a_page_states_an_exit(clause, command, e
             1,
             id="a-contraction-of-takes-none",
         ),
+        pytest.param(
+            "`ash --shard-index 0 scan workspace dev.code-workspace` exits 5.",
+            "names a workspace scan the reader does not know",
+            0,
+            id="a-workspace-scan-in-a-spelling-the-reader-does-not-know",
+        ),
+        pytest.param(
+            "`ash scan --workspace` doesn't take `--shard-index`, and exits 5.",
+            "says the command does not take an option in words the reader",
+            1,
+            id="a-contraction-of-takes-none-beside-an-exit",
+        ),
+        pytest.param(
+            "`ash scan --workspace` accepts neither `--shard-index` nor "
+            "`--shard-count`, and exits 5.",
+            "says the command does not take an option in words the reader",
+            1,
+            id="another-verb-for-takes-none-beside-an-exit",
+        ),
     ],
 )
 def test_the_page_reader_reports_a_clause_it_cannot_hold_to_the_cli(
@@ -728,12 +825,15 @@ def test_the_page_reader_reports_a_clause_it_cannot_hold_to_the_cli(
     hold to the command line, is reported and not skipped.
 
     That is a clause that names two workspace scans, whose exit cannot be told from the
-    scan it is about, so that no claim is read from it; a clause whose prose gives a
+    scan it is about, or one in a spelling the reader does not know (an option before
+    the subcommand), so that no claim is read from it; a clause whose prose gives a
     code that it does not state as an exit (``gives 5``, ``exits 4 or 5``,
-    ``a usage error, 5``, ``has exit status 5``); and a clause that states no exit and
-    does not say that the command takes none of the options (``doesn't take``). Each is
-    reported once, with its reason, and ``claims`` is how many claims the reader reads
-    from it.
+    ``a usage error, 5``, ``has exit status 5``); a clause that states no exit and does
+    not say that the command takes none of the options (``doesn't take``); and a clause
+    that states an exit but says in words the reader does not read (``doesn't take``,
+    ``accepts neither``) that the command does not take an option, which would hold its
+    exit alone. Each is reported once, with its reason, and ``claims`` is how many
+    claims the reader reads from it.
     """
     options = {**_DIRECTORY, **_SHARDS}
 
@@ -773,6 +873,12 @@ def test_the_page_reader_reports_a_clause_it_cannot_hold_to_the_cli(
             False,
             id="an-option-that-names-no-workspace-scan",
         ),
+        pytest.param(
+            "`ash scan workspace` has none of `--shard-index` and `--shard-count`, "
+            "and refuses each with 5.",
+            True,
+            id="has-none-of-and-an-exit",
+        ),
     ],
 )
 def test_the_page_reader_reports_nothing_for_a_clause_it_holds(paragraph, read):
@@ -783,7 +889,8 @@ def test_the_page_reader_reports_nothing_for_a_clause_it_holds(paragraph, read):
     states one exit or says that the command takes none of the options. The second and
     third are clauses of scale-large-repos.md, and the third names the deprecated scan
     by ``--workspace`` alone. ``--workspace-config`` is no workspace scan, so a clause
-    about it is not read at all.
+    about it is not read at all. The last says, in words the reader reads
+    (``has none of``), that the command takes none of the options, beside its exit.
     """
     options = {**_DIRECTORY, **_SHARDS}
 
