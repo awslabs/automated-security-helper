@@ -14,7 +14,10 @@ function Invoke-ASH {
     workspace scan (the `workspace` subject of `scan`, or --workspace or
     --workspace-config among ASH's arguments: Invoke-ASH scans one directory), a
     --archive among the arguments of `scan` (Invoke-ASH has no Python to extract an
-    archive), no OCI runner, an OCI runner or an OCI_RUNNER_WRAPPER command that cannot be
+    archive), a path given to --image-archive or --image-layout of a scan, or to
+    --cli-json-input, that lies outside -SourceDir or that Invoke-ASH cannot place (it
+    mounts only -SourceDir), no OCI runner, an OCI runner or an OCI_RUNNER_WRAPPER
+    command that cannot be
     found or looked up, an OCI_RUNNER environment variable, or the first word of
     OCI_RUNNER_WRAPPER, that is a relative path (the same path given as -OCIRunner is used
     as written), on Windows an ASH_CONFIG that is relative to a drive (`C:cfg.yaml`), a
@@ -126,13 +129,17 @@ function Invoke-ASH {
 
     Three arguments are handled here, as `./ash` handles them: `--force` rebuilds the
     image without the build cache, `-q` or `--quiet` quiets the build and passes
-    `--quiet`, and `-c` or `--no-color` passes `--no-color`. Every other argument is
-    passed through unchanged. ASH's source and output directories reach the
-    container as `ASH_SOURCE_DIR` and `ASH_OUTPUT_DIR`, so a subcommand such as
-    `report` can come first; `scan fs` is given the source directory as its PATH
-    argument, `/src`, instead, unless it names a clone (`--source-git`), an image
-    (`--image`, `--image-archive`, `--image-layout`) or a `--cli-json-input` document,
-    which keep the variable. A workspace scan is refused with exit 3, before anything
+    `--quiet`, and `-c` or `--no-color` passes `--no-color`. A path given to
+    `--image-archive` or `--image-layout` of a scan, or to `--cli-json-input`, is read
+    from the working directory and handed to the container as its path under `/src`,
+    and is refused with exit 3 when it lies outside -SourceDir, since Invoke-ASH
+    mounts only that directory. Every other argument is passed through unchanged.
+    ASH's source and output directories reach the container as `ASH_SOURCE_DIR` and
+    `ASH_OUTPUT_DIR`, so a subcommand such as `report` can come first; `scan fs` is
+    given the source directory as its PATH argument, `/src`, instead, unless it names
+    a clone (`--source-git`), an image (`--image`, `--image-archive`, `--image-layout`)
+    or a `--cli-json-input` document, which get neither the argument nor the variable.
+    A workspace scan is refused with exit 3, before anything
     is built, whether it is asked for with `scan workspace` or with `--workspace` or
     `--workspace-config`: Invoke-ASH mounts the one directory it scans. Run `ash scan
     workspace <file> --mode container` for a workspace scan. A `--archive` among the
@@ -398,6 +405,20 @@ function Invoke-ASH {
                 return [System.IO.Path]::IsPathFullyQualified($Path)
             }
             return [regex]::IsMatch($Path, '\A(?:[A-Za-z]:[\\/]|[\\/]{2})')
+        }
+        # Whether $Word is one of $Words, character for character, as ./ash compares a
+        # command word, a scan subject or an option word. -eq, -in and -contains, and
+        # their -c forms, compare strings with the culture, which ignores control and
+        # format characters, so 'results' followed by U+200B equals results to them,
+        # while ./ash reads it as another word. Every word that came from -AshArgs is
+        # compared with this function.
+        function Test-AshWordIn([string]$Word, [string[]]$Words) {
+            foreach ($known in @($Words)) {
+                if ([string]::Equals($Word, $known, [System.StringComparison]::Ordinal)) {
+                    return $true
+                }
+            }
+            return $false
         }
         # The characters a path cannot hold, for the same refusals: the runtime's list,
         # and on Windows " < and > too. Windows PowerShell 5.1's list holds those three
@@ -843,7 +864,7 @@ function Invoke-ASH {
         $sandboxRefusalExitCode = 5
         $sandboxModes = @('auto', 'bwrap', 'firejail', 'landlock', 'sandbox-exec')
         for ($i = 0; $i -lt $ashArgWords.Count; $i++) {
-            if ($ashArgWords[$i] -ceq '--sandbox') {
+            if (Test-AshWordIn ($ashArgWords[$i]) @('--sandbox')) {
                 $sandboxMode = if ($i + 1 -lt $ashArgWords.Count) { $ashArgWords[$i + 1] } else { '' }
             }
             elseif ($ashArgWords[$i] -clike '--sandbox=*') {
@@ -886,7 +907,7 @@ function Invoke-ASH {
         # scans the extracted directory in the container.
         $archiveRefusal = "Invoke-ASH runs without Python, so it cannot check or extract a source archive. Run ash scan fs --archive <file> instead, with --mode container to scan the extracted directory in the container."
         foreach ($argWord in $ashArgWords) {
-            if ($argWord -cin @('--workspace', '--workspace-config') -or $argWord -clike '--workspace=*' -or $argWord -clike '--workspace-config=*') {
+            if ((Test-AshWordIn $argWord @('--workspace', '--workspace-config')) -or $argWord -clike '--workspace=*' -or $argWord -clike '--workspace-config=*') {
                 $global:LASTEXITCODE = $refusalExitCode
                 throw $workspaceRefusal
             }
@@ -917,12 +938,12 @@ function Invoke-ASH {
         # or -q. They are consumed rather than forwarded, as ./ash does: ash has no -q and
         # reads -c as --config.
         $wrapperWords = @('--force', '--quiet', '-q', '--no-color', '-c')
-        $noColor = ($ashArgWords -ccontains '--no-color') -or ($ashArgWords -ccontains '-c')
-        $forwardedAshArgs = @($ashArgWords | Where-Object { $_ -cnotin $wrapperWords })
-        if ($ashArgWords -ccontains '--force') {
+        $noColor = (Test-AshWordIn '--no-color' $ashArgWords) -or (Test-AshWordIn '-c' $ashArgWords)
+        $forwardedAshArgs = @($ashArgWords | Where-Object { -not (Test-AshWordIn $_ $wrapperWords) })
+        if (Test-AshWordIn '--force' $ashArgWords) {
             $buildArgs.Add('--no-cache')
         }
-        if (($ashArgWords -ccontains '--quiet') -or ($ashArgWords -ccontains '-q')) {
+        if ((Test-AshWordIn '--quiet' $ashArgWords) -or (Test-AshWordIn '-q' $ashArgWords)) {
             $buildArgs.Add('-q')
             $ashCmdArgs.Add(@('--quiet'))
         }
@@ -1058,15 +1079,15 @@ function Invoke-ASH {
                 $skipValue = $false
                 continue
             }
-            if (($word -creplace '=.*$', '') -cin $ashScanNoMountedPathOptions) {
+            if (Test-AshWordIn ($word -creplace '=.*$', '') $ashScanNoMountedPathOptions) {
                 $scanNamesOtherSource = $true
             }
-            if ($word -cin $ashSubcommands) {
+            if (Test-AshWordIn $word $ashSubcommands) {
                 $subcommandAt = $i
                 $subcommand = $word
                 break
             }
-            if ($word -cin $ashRootValueOptions) {
+            if (Test-AshWordIn $word $ashRootValueOptions) {
                 # `--phases report` or `-f sarif`. `--phases=report` and `-fsarif`
                 # carry their value in the same word.
                 $skipValue = $true
@@ -1076,9 +1097,37 @@ function Invoke-ASH {
                 # takes a value takes the rest of the word, or the next word when it
                 # is last.
                 for ($at = 1; $at -lt $word.Length; $at++) {
-                    if (('-' + $word[$at]) -cin $ashRootValueOptions) {
+                    if (Test-AshWordIn ('-' + $word[$at]) $ashRootValueOptions) {
                         $skipValue = ($at + 1 -eq $word.Length)
                         break
+                    }
+                }
+            }
+        }
+        # `container build` and `results report` are a group and the command under
+        # it, which is the word right after the group, as the CLI reads it. The
+        # group takes no options (`ash container --offline build` is a usage
+        # error), so what Invoke-ASH adds goes after the command word, and the
+        # command decides which options apply through $ashGroupLeafTakers
+        # (`results merge` takes what `merge` takes). A command the table does not
+        # name takes nothing.
+        $insertAfter = $subcommandAt
+        $takerName = $subcommand
+        # The warning below names the command in the words typed: the subcommand,
+        # or the group and the command word after it when the table names that word
+        # (`ash results diff`, `ash container build`), never the taker the table maps
+        # it to (`ash diff`, `ash container`), which is not a command. A command word
+        # the table does not name is not shown.
+        $shownCommand = $subcommand
+        if ($subcommand -cin $ashOptionGroups) {
+            $takerName = ''
+            if ($subcommandAt + 1 -lt $forwardedAshArgs.Count) {
+                $insertAfter = $subcommandAt + 1
+                $pairKey = $subcommand + ':' + $forwardedAshArgs[$insertAfter] + '='
+                foreach ($pair in $ashGroupLeafTakers) {
+                    if ($pair.StartsWith($pairKey, [System.StringComparison]::Ordinal)) {
+                        $takerName = $pair.Substring($pairKey.Length)
+                        $shownCommand = $subcommand + ' ' + $forwardedAshArgs[$insertAfter]
                     }
                 }
             }
@@ -1098,14 +1147,14 @@ function Invoke-ASH {
                     $skipValue = $false
                     continue
                 }
-                if (($word -creplace '=.*$', '') -cin $ashScanNoMountedPathOptions) {
+                if (Test-AshWordIn ($word -creplace '=.*$', '') $ashScanNoMountedPathOptions) {
                     $scanNamesOtherSource = $true
                 }
-                if ($word -ceq '--archive' -or $word -clike '--archive=*') {
+                if ((Test-AshWordIn $word @('--archive')) -or $word -clike '--archive=*') {
                     $global:LASTEXITCODE = $refusalExitCode
                     throw $archiveRefusal
                 }
-                if ($word -cin $ashRootValueOptions -or $word -cin $ashScanValueOptions) {
+                if ((Test-AshWordIn $word $ashRootValueOptions) -or (Test-AshWordIn $word $ashScanValueOptions)) {
                     $skipValue = $true
                     continue
                 }
@@ -1116,7 +1165,7 @@ function Invoke-ASH {
                         # next word when it is last (`-df sarif`).
                         for ($at = 1; $at -lt $word.Length; $at++) {
                             $letter = '-' + $word[$at]
-                            if ($letter -cin $ashRootValueOptions -or $letter -cin $ashScanValueOptions) {
+                            if ((Test-AshWordIn $letter $ashRootValueOptions) -or (Test-AshWordIn $letter $ashScanValueOptions)) {
                                 $skipValue = ($at + 1 -eq $word.Length)
                                 break
                             }
@@ -1125,7 +1174,7 @@ function Invoke-ASH {
                     continue
                 }
                 if ($scanSubject -eq '') {
-                    if ($word -cin $ashScanSubjects) {
+                    if (Test-AshWordIn $word $ashScanSubjects) {
                         $scanSubject = $word
                         $scanSubjectAt = $i
                         # The workspace subject names a file, not the directory mounted
@@ -1140,7 +1189,7 @@ function Invoke-ASH {
                     break
                 }
                 $global:LASTEXITCODE = $refusalExitCode
-                throw "Invoke-ASH mounts the directory it scans from -SourceDir, so 'scan $scanSubject $(Format-AshShownValue $word)' would hand the scan inside the container a host path it cannot read. Give the directory as -SourceDir: Invoke-ASH -SourceDir $(Format-AshShownValue $word) -AshArgs 'scan $scanSubject'."
+                throw "Invoke-ASH mounts the directory it scans from -SourceDir, so 'scan $(Format-AshShownValue $scanSubject) $(Format-AshShownValue $word)' would hand the scan inside the container a host path it cannot read. Give the directory as -SourceDir: Invoke-ASH -SourceDir $(Format-AshShownValue $word) -AshArgs 'scan $(Format-AshShownValue $scanSubject)'."
             }
         }
         # Helpers for the ASH_CONFIG carry below, ports of ./ash's resolve_file and
@@ -1746,7 +1795,7 @@ function Invoke-ASH {
         # -NoRun nothing is resolved, mounted or warned about, and any other
         # subcommand is warned about, with or without -Config, and not given the file.
         if ($envConfigPending -and -not $NoRun -and $subcommand -cne '' -and $subcommand -cne 'scan') {
-            Write-Warning "ASH_CONFIG is set ($(Format-AshShownValue $env:ASH_CONFIG)), but Invoke-ASH mounts the file and passes it only for a scan, so ash $subcommand there does not read it."
+            Write-Warning "ASH_CONFIG is set ($(Format-AshShownValue $env:ASH_CONFIG)), but Invoke-ASH mounts the file and passes it only for a scan, so ash $(Format-AshShownValue $shownCommand) there does not read it."
         }
         elseif ($envConfigPending -and -not $NoRun) {
             $envConfigGiven = $env:ASH_CONFIG
@@ -1945,34 +1994,6 @@ function Invoke-ASH {
             }
         }
         else {
-            # `container build` and `results report` are a group and the command under
-            # it, which is the word right after the group, as the CLI reads it. The
-            # group takes no options (`ash container --offline build` is a usage
-            # error), so what Invoke-ASH adds goes after the command word, and the
-            # command decides which options apply through $ashGroupLeafTakers
-            # (`results merge` takes what `merge` takes). A command the table does not
-            # name takes nothing.
-            $insertAfter = $subcommandAt
-            $takerName = $subcommand
-            # The warning below names the command in the words typed: the subcommand,
-            # or the group and the command word after it when the table names that word
-            # (`ash results diff`, `ash container build`), never the taker the table maps
-            # it to (`ash diff`, `ash container`), which is not a command. A command word
-            # the table does not name is not shown.
-            $shownCommand = $subcommand
-            if ($subcommand -cin $ashOptionGroups) {
-                $takerName = ''
-                if ($subcommandAt + 1 -lt $forwardedAshArgs.Count) {
-                    $insertAfter = $subcommandAt + 1
-                    $pairKey = $subcommand + ':' + $forwardedAshArgs[$insertAfter] + '='
-                    foreach ($pair in $ashGroupLeafTakers) {
-                        if ($pair.StartsWith($pairKey, [System.StringComparison]::Ordinal)) {
-                            $takerName = $pair.Substring($pairKey.Length)
-                            $shownCommand = $subcommand + ' ' + $forwardedAshArgs[$insertAfter]
-                        }
-                    }
-                }
-            }
             for ($i = 0; $i -le $insertAfter; $i++) {
                 $ashArguments.Add($forwardedAshArgs[$i])
             }
@@ -1988,7 +2009,7 @@ function Invoke-ASH {
                 elseif ($option -cnotin @('--quiet', '--no-color')) {
                     # --quiet and --no-color have quieted the build and chosen the
                     # terminal already, so only the others are worth a warning.
-                    Write-Warning "ash $shownCommand does not take $option, so it is not passed."
+                    Write-Warning "ash $(Format-AshShownValue $shownCommand) does not take $option, so it is not passed."
                 }
             }
             for ($i = $insertAfter + 1; $i -lt $forwardedAshArgs.Count; $i++) {
@@ -2009,9 +2030,11 @@ function Invoke-ASH {
         # variable, in the form with a subject, with none and with no command at all: the
         # scan inside refuses a PATH beside a clone or a --source-dir and refuses the
         # variable beside an image, in the variable's own words. What such a scan reads of
-        # the mount, it reads from the container's working directory, which is /src. The
-        # subject is at $scanSubjectAt in $forwardedAshArgs, and what Invoke-ASH added
-        # after the command word moved it by the difference in length.
+        # the mount, it reads from the container's working directory, which is /src. A
+        # path given to --image-archive, --image-layout or --cli-json-input is handed
+        # over as its path under /src, by the check that follows the output directory's
+        # checks below. The subject is at $scanSubjectAt in $forwardedAshArgs, and what
+        # Invoke-ASH added after the command word moved it by the difference in length.
         $sourceDirEnv = @('-e', 'ASH_SOURCE_DIR=/src')
         $sourcePathAdded = $false
         if ($subcommand -ceq 'scan' -and $scanSubject -ceq 'fs' -and -not $scanNamesOtherSource) {
@@ -2228,6 +2251,204 @@ function Invoke-ASH {
             }
         }
         $outputDirFull = Get-Item -LiteralPath $outputDirAbsolute | Select-Object -ExpandProperty FullName
+
+        # A path given to --image-archive, --image-layout or --cli-json-input is opened
+        # by the command inside the container, which sees the host only through the
+        # mounts: -SourceDir at /src, where its working directory is, and the output
+        # directory at /out. Left as typed, a relative path is read against /src and not
+        # against the caller's location, and a path outside -SourceDir names nothing
+        # there. So the path is read here, from the working directory, as the caller
+        # wrote it: a path inside -SourceDir is handed over as its path under /src, and
+        # one outside it, or one that cannot be placed, is refused with the refusal code
+        # before anything is built or started. --image-archive and --image-layout are
+        # options of `scan` and of the form with no command, which scans;
+        # --cli-json-input is read by every command. An option that is the last word, an
+        # empty value, the value - of --cli-json-input (the document on standard input)
+        # and every word after -- stay as typed. The elements of $ashArguments are
+        # replaced in place, so the indexes kept above stay right. -NoRun mounts nothing,
+        # so it checks nothing.
+        if (-not $NoRun) {
+            $pathOptions = @('--cli-json-input')
+            if (Test-AshWordIn $subcommand @('scan', '')) {
+                $pathOptions += @('--image-archive', '--image-layout')
+            }
+            # The words that name one of those options, found as the loops above find an
+            # option's value: the word after an option that takes one is its value,
+            # whatever it spells, and a cluster of short options is read letter by
+            # letter, the first letter that takes a value taking the rest of the word or,
+            # when it is last, the next word. The three options are tested first: they
+            # take a value themselves, so the general rule would pass over their values.
+            $pathUses = [System.Collections.Generic.List[object]]::new()
+            $pathAt = 0
+            while ($pathAt -lt $ashArguments.Count) {
+                $pathWord = $ashArguments[$pathAt]
+                if (Test-AshWordIn $pathWord @('--')) {
+                    break
+                }
+                $pathOption = ''
+                $pathNamed = $false
+                $pathInWord = $false
+                foreach ($pathCandidate in $pathOptions) {
+                    if (Test-AshWordIn $pathWord @($pathCandidate)) {
+                        $pathOption = $pathCandidate
+                        $pathNamed = $true
+                    }
+                    elseif ($pathWord.StartsWith($pathCandidate + '=', [System.StringComparison]::Ordinal)) {
+                        $pathOption = $pathCandidate
+                        $pathNamed = $true
+                        $pathInWord = $true
+                    }
+                }
+                if ($pathNamed) {
+                    $pathGiven = ''
+                    $pathValueAt = -1
+                    if ($pathInWord) {
+                        $pathValueAt = $pathAt
+                        $pathGiven = $pathWord.Substring($pathOption.Length + 1)
+                    }
+                    elseif ($pathAt + 1 -lt $ashArguments.Count) {
+                        $pathAt++
+                        $pathValueAt = $pathAt
+                        $pathGiven = $ashArguments[$pathAt]
+                    }
+                    $pathIsStdin = (Test-AshWordIn $pathOption @('--cli-json-input')) -and (Test-AshWordIn $pathGiven @('-'))
+                    if ($pathValueAt -ge 0 -and -not [string]::IsNullOrEmpty($pathGiven) -and -not $pathIsStdin) {
+                        $pathUses.Add([pscustomobject]@{ Option = $pathOption; Given = $pathGiven; At = $pathValueAt; InWord = $pathInWord })
+                    }
+                }
+                elseif ((Test-AshWordIn $pathWord $ashRootValueOptions) -or (Test-AshWordIn $pathWord $ashScanValueOptions)) {
+                    $pathAt++
+                }
+                elseif ($pathWord -cmatch '^-[^-].') {
+                    for ($pathLetterAt = 1; $pathLetterAt -lt $pathWord.Length; $pathLetterAt++) {
+                        $pathLetter = '-' + $pathWord[$pathLetterAt]
+                        if ((Test-AshWordIn $pathLetter $ashRootValueOptions) -or (Test-AshWordIn $pathLetter $ashScanValueOptions)) {
+                            if ($pathLetterAt + 1 -ge $pathWord.Length) {
+                                $pathAt++
+                            }
+                            break
+                        }
+                    }
+                }
+                $pathAt++
+            }
+            if ($pathUses.Count -gt 0) {
+                # The source directory as it really is, every link on the way followed, as
+                # the ASH_CONFIG carry reads it, and the prefix a path inside it starts with.
+                $pathSourceReal = Resolve-AshRealPath $sourceDirFull
+                if ($null -eq $pathSourceReal) {
+                    $global:LASTEXITCODE = $usageErrorExitCode
+                    throw "Source directory cannot be entered: $(Format-AshShownValue $SourceDir). A link on its path cannot be followed."
+                }
+                $pathSourceRoot = $pathSourceReal.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+                foreach ($pathUse in $pathUses) {
+                    $pathOption = $pathUse.Option
+                    $pathGiven = $pathUse.Given
+                    # The path the command inside would open: the value as written or, for
+                    # a --cli-json-input document given as file://, what the CLI makes of
+                    # it. A host name of localhost is dropped in any ASCII case, text that
+                    # then starts with / is a URI path, which the CLI percent-decodes, and
+                    # any other text is a path exactly as written, relative or absolute.
+                    $pathValue = $pathGiven
+                    if ((Test-AshWordIn $pathOption @('--cli-json-input')) -and $pathGiven.StartsWith('file://', [System.StringComparison]::Ordinal)) {
+                        $pathValue = $pathGiven.Substring('file://'.Length)
+                        # -cmatch with the letters spelled out: a match that ignores case
+                        # would also read U+017F as s.
+                        if ($pathValue -cmatch '\A[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]/') {
+                            $pathValue = $pathValue.Substring('localhost'.Length)
+                        }
+                        if ($pathValue.StartsWith('/', [System.StringComparison]::Ordinal)) {
+                            if ($pathValue.Contains('%')) {
+                                $global:LASTEXITCODE = $refusalExitCode
+                                throw "--cli-json-input '$(Format-AshShownValue $pathGiven)' is a file:// URI with a percent escape, which Invoke-ASH does not decode, so it cannot tell which file the command inside the container would read. Give the document's path instead."
+                            }
+                            # On Windows the URI path /C:/dir/x.json names C:/dir/x.json.
+                            if ($onWindows -and $pathValue -cmatch '\A/[A-Za-z]:') {
+                                $pathValue = $pathValue.Substring(1)
+                            }
+                        }
+                    }
+                    if ([string]::IsNullOrEmpty($pathValue)) {
+                        continue
+                    }
+                    # A name relative to a drive (C:x) is read against a current directory
+                    # that PowerShell and this process each keep for the drive, so which
+                    # file it names cannot be told. The test is a pattern, which no value
+                    # makes throw on Windows PowerShell 5.1.
+                    if ($onWindows -and $pathValue -cmatch '\A[A-Za-z]:(?![\\/])') {
+                        $global:LASTEXITCODE = $refusalExitCode
+                        throw "$(Format-AshShownValue $pathOption) '$(Format-AshShownValue $pathGiven)' is a drive-relative path, which names a file in the current directory of its drive, so Invoke-ASH cannot tell which file it names. Give an absolute path, or one relative to the working directory."
+                    }
+                    # Made absolute as the ASH_CONFIG carry makes its value absolute, and
+                    # resolved with every link followed. The file need not exist, as the
+                    # scan inside says so in its own words, but the directory it would be
+                    # in has to exist and be searchable, or whether it lies inside
+                    # -SourceDir cannot be judged. A path function that throws (Windows
+                    # PowerShell 5.1 does on a quote or a control character) is the same.
+                    $pathAbsolute = $null
+                    $pathReal = $null
+                    try {
+                        if ($onWindows -and $pathValue -match '^[\\/](?![\\/])') {
+                            $pathAbsolute = [System.IO.Path]::GetPathRoot((Get-Location).ProviderPath).TrimEnd('\', '/') + $pathValue
+                        }
+                        elseif (Test-AshRootedPath $pathValue) {
+                            $pathAbsolute = $pathValue
+                        }
+                        else {
+                            $pathWorking = Resolve-AshRealPath (Get-Location).ProviderPath
+                            if ($null -ne $pathWorking) {
+                                $pathAbsolute = [System.IO.Path]::Combine($pathWorking, $pathValue)
+                            }
+                        }
+                        if ($null -ne $pathAbsolute) {
+                            $pathReal = Resolve-AshRealPath $pathAbsolute
+                        }
+                        if ($null -ne $pathReal) {
+                            $pathParent = [System.IO.Path]::GetDirectoryName($pathReal)
+                            if ($pathParent -and -not ((Test-Path -LiteralPath $pathParent -PathType Container) -and (Test-AshSearchable $pathParent))) {
+                                $pathReal = $null
+                            }
+                        }
+                    }
+                    catch {
+                        $pathReal = $null
+                    }
+                    if ($null -eq $pathReal) {
+                        $global:LASTEXITCODE = $refusalExitCode
+                        throw "$(Format-AshShownValue $pathOption) '$(Format-AshShownValue $pathGiven)' names a path in a directory that does not exist or cannot be entered, so Invoke-ASH cannot tell whether the command inside the container could read it: Invoke-ASH mounts only -SourceDir, at /src."
+                    }
+                    # Inside is the source directory itself or a path below it, compared as
+                    # the carry compares: the root is the real source path with one
+                    # separator at its end.
+                    $pathInner = $null
+                    if ([string]::Equals($pathReal, $pathSourceReal, $pathComparison)) {
+                        $pathInner = '/src'
+                    }
+                    elseif ($pathReal.StartsWith($pathSourceRoot, $pathComparison)) {
+                        $pathRelative = $pathReal.Substring($pathSourceRoot.Length)
+                        if ($onWindows) {
+                            $pathRelative = $pathRelative.Replace('\', '/')
+                        }
+                        $pathInner = "/src/$pathRelative"
+                    }
+                    if ($null -eq $pathInner) {
+                        $global:LASTEXITCODE = $refusalExitCode
+                        if (Test-AshWordIn $pathOption @('--cli-json-input')) {
+                            throw "--cli-json-input '$(Format-AshShownValue $pathGiven)' names a file outside -SourceDir, so the command inside the container cannot read it: Invoke-ASH mounts only that directory, at /src. Move the document into -SourceDir. Paths written inside the document are read inside the container as written."
+                        }
+                        throw "$(Format-AshShownValue $pathOption) '$(Format-AshShownValue $pathGiven)' names a path outside -SourceDir, so the scan inside the container cannot read it: Invoke-ASH mounts only that directory, at /src. Move it into -SourceDir, or run ash scan fs $(Format-AshShownValue $pathOption) <path> with ASH installed on the host, where an image scan runs in local mode."
+                    }
+                    # Handed over as the plain path under /src: a file:// value would be
+                    # percent-decoded again by the CLI.
+                    if ($pathUse.InWord) {
+                        $ashArguments[$pathUse.At] = $pathOption + '=' + $pathInner
+                    }
+                    else {
+                        $ashArguments[$pathUse.At] = $pathInner
+                    }
+                }
+            }
+        }
 
         # Set image name with target stage
         if ($AshImageName -notmatch ":") {
@@ -2587,7 +2808,7 @@ function Invoke-ASH {
                         # After the subject when scan is followed by one (`scan fs`), and
                         # after the PATH argument given to it above, so the scan inside
                         # reads `scan fs /src --sandbox off ...`.
-                        if ($subcommand -ceq 'scan' -and $sandboxOffAt -lt @($ashArguments).Count -and @($ashArguments)[$sandboxOffAt] -cin $ashScanSubjects) {
+                        if ($subcommand -ceq 'scan' -and $sandboxOffAt -lt @($ashArguments).Count -and (Test-AshWordIn (@($ashArguments)[$sandboxOffAt]) $ashScanSubjects)) {
                             $sandboxOffAt++
                             if ($sourcePathAdded) {
                                 $sandboxOffAt++

@@ -82,6 +82,9 @@
   refuse `scan workspace FILE`, `--workspace` and `--workspace-config` with exit 3 and
   name `ash scan workspace FILE --mode container`. They refuse `scan fs --archive FILE`
   with exit 3 as well and name the Python CLI, which reads the archive.
+  `./ash` also refuses, with exit 3, a scan that gets a `--source-dir` inside one
+  quoted argument, a directory it never mounts: give the directory as the path after
+  `scan fs`, or `--source-dir` as its own argument.
 
   `ASH_SOURCE_DIR`, `ASH_WORKSPACE` and `ASH_WORKSPACE_CONFIG` are deprecated as the
   way to name what a scan subject scans. A scan that reads one of them because no
@@ -98,6 +101,13 @@
   names a `--cli-json-input` document, with the variable set by its caller and no
   directory in the document, prints the line like any other scan that has only the
   variable.
+  `./ash` and `Invoke-ASH` hand the path given to `--image-archive`, `--image-layout`
+  or `--cli-json-input` to the scan inside the container as `/src/<path>` when it lies
+  in the directory they mount, and read a relative path from the directory they are
+  run in, as `ash scan` does. When they run the scan, they refuse with exit 3, before
+  the image is built, a path outside that directory, a path in a directory that does
+  not exist, and a `file://` URI with a percent escape. `--cli-json-input -` is passed
+  as typed, and the paths a document names are read inside the container as written.
 - **A 3.8 `ash` cannot drive a 3.9 image, or the reverse.** The command ASH runs inside
   its container (container mode) and inside a Nix shell (nix mode) is now `ash scan fs`
   (`ash scan workspace` for a workspace scan), which a 3.8 `ash` does not parse, so
@@ -1754,9 +1764,6 @@
   same note to `ash results report`, and it lists which `--output-formats` values write
   a report on `ash`, `ash scan fs`, `ash scan workspace`, `ash merge` and
   `ash results merge`.
-- **`./ash results report`, `results merge`, `results diff` and `results trend` no
-  longer keep the container's stdin open**, so they leave the input of a `while read`
-  loop alone, as `./ash report` did. `results inspect findings` still keeps it.
 - **The `./ash` and `Invoke-ASH` refusals of `--sandbox` inside a container, and of a
   config outside the source that extends another, name the 3.9 commands**:
   `ash scan fs --mode local --sandbox <mode>` and `ash scan fs --mode container`.
@@ -1837,14 +1844,16 @@
   fails leaves a debug-level line saying why the stale record stayed, instead of
   nothing.
 - **`./ash` keeps the container's stdin open for the commands that read it, not for
-  whole command groups.** `./ash results inspect findings` now gets its keyboard
-  input, as `./ash inspect findings` does. `config wizard`, `inspect findings`,
+  whole command groups.** `config wizard`, `inspect findings`,
   `results inspect findings` and `mcp` keep stdin open, and so does `config lint` when
   it is given `--fix` or `--fix-unused` and none of `-y`, `--yes` and
   `--non-interactive`, the runs of it that ask a question. The other commands of
   `config` and `inspect`, such as `config get` and `inspect sarif-fields`, and a
-  `config lint` that asks nothing, read nothing and no longer take the caller's stdin,
-  so a `while read` loop that runs one of them keeps its remaining lines.
+  `config lint` that asks nothing, read nothing and no longer take the caller's stdin.
+  `results report`, `results merge`, `results diff` and `results trend` do not take it
+  either, as `./ash report` and `./ash merge` do not. A `while read` loop that runs
+  one of these commands keeps its remaining lines, and a run given
+  `--cli-json-input -` keeps stdin open, as before.
 - **`ash --express` no longer hands `ash container build` and a bare `ash results` to
   the express daemon, and no longer takes an option's value for a command name.** The
   client did not know the `container` and `results` groups, so it took both for scans
@@ -1906,8 +1915,17 @@
   `--source-git` names a workspace rather than `--workspace`, which `ash scan fs` does not
   have. The `--workspace-config` help says that `ASH_WORKSPACE_CONFIG` is deprecated and
   will be removed in ASH v4.0.
-- Invoke-ASH's warning about an option a command does not take now names the command as
-  typed, such as `ash results diff` or `ash container build`.
+- Invoke-ASH's warning about an option a command does not take, and the ASH_CONFIG
+  warning of `./ash` and Invoke-ASH, name the command as typed, such as
+  `ash results diff` or `ash container build`.
+- Invoke-ASH matches the words of `-AshArgs` that name a command, a scan subject or an
+  option character for character, as `./ash` does. A word such as `results` or `fs`
+  followed by a zero-width space is no longer read as that command or subject, so both
+  wrappers run the same command, and the warnings that named such a word now name the
+  command that runs.
+- `./ash --config PATH` no longer hands the container another command when a blank in
+  PATH splits off a word that names one (a config file named `my report`): the value is
+  read as one word, and the config is mounted for the scan.
 - `Get-Help Invoke-ASH` says to give `-AshArgs` a command without the leading `ash`, and
   that the directory to scan is `-SourceDir`, so `scan fs` takes no path there, with an
   example that runs `scan fs`.

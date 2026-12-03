@@ -90,6 +90,15 @@ refuse_scan_archive() {
   refuse "./ash runs without Python, so it cannot check or extract a source archive. Run ash scan fs --archive <file> instead, with --mode container to scan the extracted directory in the container."
 }
 
+# The refusal for a --source-dir inside one quoted argument ("--source-dir sub
+# --scanners bandit"). The argument loop reads this script's --source-dir only as an
+# argument of its own: it mounts the directory the option names and does not forward
+# the option. Inside a quoted argument the word is forwarded with the rest, and the
+# directory it names is not the one mounted at /src.
+refuse_quoted_source_dir() {
+  refuse "./ash reads --source-dir only as an argument of its own, so a --source-dir inside one quoted argument names a directory ./ash never mounts. Give the directory as the path, ./ash scan fs <path>, or give --source-dir <path> as its own argument."
+}
+
 # Whether $1 is a path with a directory part that names no place by itself: it is read
 # against the working directory, usually the repository being scanned. A bare command
 # name (docker) is looked up on PATH, and a path that starts with / names its place.
@@ -491,6 +500,20 @@ note_other_source_option() {
   fi
 }
 
+# Sets SOURCE_DIR_AT to the index $2 when the word $1 is --source-dir or
+# --source-dir=<value>, and nothing has set it yet. detect_subcommand calls it for
+# every word that is not an option's value. The argument loop reads this script's
+# --source-dir only as an argument of its own and does not forward it, so one among
+# the words stood inside a quoted argument, where nothing read it as the option.
+note_source_dir_option() {
+  if ((SOURCE_DIR_AT >= 0)); then
+    return 0
+  fi
+  if [[ "$1" = "--source-dir" || "$1" == --source-dir=* ]]; then
+    SOURCE_DIR_AT=$2
+  fi
+}
+
 # The first word of ASH_ARG_WORDS that names an ash subcommand, in SUBCOMMAND,
 # with its index in SUBCOMMAND_AT (-1 and "" when none is named), not counting
 # the value of a root option, which can be a command's name (`--phases
@@ -500,10 +523,13 @@ note_other_source_option() {
 # the word after it that names a path is at SUBJECT_PATH_AT, the first --archive
 # option is at ARCHIVE_AT, and the first option that names a source other than the
 # directory (ASH_SCAN_OTHER_SOURCE_OPTIONS, before the subject or after it) is at
-# OTHER_SOURCE_AT (each "" or -1 when there is none). These are read from
-# ASH_ARG_WORDS, as the argument loop's words were split, so a scan named inside one
-# quoted argument (`./ash "scan workspace f"`) is read as it is when its words are
-# given one by one. SCAN_SUBJECT is the subject the argument loop read as it went.
+# OTHER_SOURCE_AT (each "" or -1 when there is none). The first --source-dir word,
+# before the subcommand or after scan, is at SOURCE_DIR_AT (-1 when there is none).
+# These are read from ASH_ARG_WORDS, as the argument loop's words were split (the
+# value of the last --config given as an argument of its own is put back as one word
+# first, put_back_config_value), so a scan named inside one quoted argument
+# (`./ash "scan workspace f"`) is read as it is when its words are given one by one.
+# SCAN_SUBJECT is the subject the argument loop read as it went.
 detect_subcommand() {
   SUBCOMMAND=""
   SUBCOMMAND_AT=-1
@@ -512,6 +538,7 @@ detect_subcommand() {
   SUBJECT_PATH_AT=-1
   ARCHIVE_AT=-1
   OTHER_SOURCE_AT=-1
+  SOURCE_DIR_AT=-1
   SUBJECT_WORD_SEEN="NO"
   SKIP_VALUE="NO"
   for ((ASH_WORD_AT = 0; ASH_WORD_AT < ${#ASH_ARG_WORDS[@]}; ASH_WORD_AT++)); do
@@ -521,6 +548,7 @@ detect_subcommand() {
       continue
     fi
     note_other_source_option "${ASH_WORD}" "${ASH_WORD_AT}"
+    note_source_dir_option "${ASH_WORD}" "${ASH_WORD_AT}"
     if [[ " ${ASH_SUBCOMMANDS} " == *" ${ASH_WORD} "* ]]; then
       SUBCOMMAND="${ASH_WORD}"
       SUBCOMMAND_AT=${ASH_WORD_AT}
@@ -559,6 +587,7 @@ detect_subcommand() {
       continue
     fi
     note_other_source_option "${ASH_WORD}" "${ASH_WORD_AT}"
+    note_source_dir_option "${ASH_WORD}" "${ASH_WORD_AT}"
     if [[ "${ASH_WORD}" = "--archive" || "${ASH_WORD}" == --archive=* ]]; then
       if ((ARCHIVE_AT < 0)); then
         ARCHIVE_AT=${ASH_WORD_AT}
@@ -589,6 +618,100 @@ detect_subcommand() {
       fi
     fi
   done
+}
+
+# The index in ASH_ARG_WORDS of the last --config or --config=<value> word, in
+# CONFIG_AT (-1 for none): a later --config still wins, as click reads a repeated
+# option. The walk skips the values of value-taking options, as detect_subcommand does,
+# so --config as another option's value is not the option. The config handling walks
+# the words the same way where it replaces the host path, and the two must find the
+# same position.
+find_last_config() {
+  local at word letter skip="NO"
+  CONFIG_AT=-1
+  for ((at = 0; at < ${#ASH_ARG_WORDS[@]}; at++)); do
+    word="${ASH_ARG_WORDS[at]}"
+    if [[ "${skip}" = "YES" ]]; then
+      skip="NO"
+      continue
+    fi
+    case "${word}" in
+      --config)
+        CONFIG_AT=${at}
+        skip="YES"
+        ;;
+      --config=*)
+        CONFIG_AT=${at}
+        ;;
+      -[!-]?*)
+        for ((letter = 1; letter < ${#word}; letter++)); do
+          if [[ " ${ASH_ROOT_VALUE_OPTIONS} " == *" -${word:letter:1} "* ]]; then
+            if ((letter + 1 == ${#word})); then
+              skip="YES"
+            fi
+            break
+          fi
+        done
+        ;;
+      *)
+        if [[ " ${ASH_ROOT_VALUE_OPTIONS} " == *" ${word} "* ]]; then
+          skip="YES"
+        fi
+        ;;
+    esac
+  done
+}
+
+# Puts the value of the last --config given as an argument of its own back as one word
+# in ASH_ARG_WORDS: `--config=<value>` when it was attached, `--config` and then
+# <value> when it was spaced. The argument loop read the value whole (CONFIG_PATH,
+# CONFIG_INLINE), and the scan inside is given it as one word, but ASH_ARGS was split at
+# every blank, so a value such as "my workspace" is the words my and workspace there, and
+# a word of it can read as a subject, an option or a subcommand. The position is found
+# as the config handling finds it (find_last_config), and the words are joined only when
+# the words that stand there are exactly the value's own: a last --config that the
+# argument loop did not read, one inside a quoted argument, leaves the words as they
+# are. Only the last one is joined; an earlier --config keeps its value split. Nothing
+# changes when no --config was given as an argument of its own, or when the value is
+# empty or has no blank. The words are the ones detect_subcommand and the config
+# handling read, so every index they find (SUBCOMMAND_AT, SUBJECT_AT, SUBJECT_PATH_AT,
+# OTHER_SOURCE_AT, SOURCE_DIR_AT, CONFIG_AT) is computed on the array as it stands
+# after this.
+put_back_config_value() {
+  local first_at text word_at end_at
+  local value_words=()
+  if [[ "${CONFIG_GIVEN}" != "YES" ]]; then
+    return 0
+  fi
+  find_last_config
+  if ((CONFIG_AT < 0)); then
+    return 0
+  fi
+  if [[ "${CONFIG_INLINE}" = "YES" ]]; then
+    first_at=${CONFIG_AT}
+    text="--config=${CONFIG_PATH}"
+  else
+    if [[ "${ASH_ARG_WORDS[CONFIG_AT]}" != "--config" ]]; then
+      return 0
+    fi
+    first_at=$((CONFIG_AT + 1))
+    text="${CONFIG_PATH}"
+  fi
+  read -r -d '' -a value_words <<< "${text}"
+  if ((${#value_words[@]} == 0)) || [[ "${#value_words[@]}" -eq 1 && "${value_words[0]}" = "${text}" ]]; then
+    return 0
+  fi
+  for ((word_at = 0; word_at < ${#value_words[@]}; word_at++)); do
+    if [[ "${ASH_ARG_WORDS[first_at + word_at]-}" != "${value_words[word_at]}" ]]; then
+      return 0
+    fi
+  done
+  end_at=$((first_at + ${#value_words[@]}))
+  ASH_ARG_WORDS=(
+    "${ASH_ARG_WORDS[@]:0:first_at}"
+    "${text}"
+    "${ASH_ARG_WORDS[@]:end_at}"
+  )
 }
 
 # Whether a run of the command that reads stdin named $1 reads it. $1 is the command's
@@ -702,6 +825,157 @@ resolve_file() {
   resolve_dir "${OUTPUT_KEPT}" -P || return 1
   kept_output basename -- "${path}" || return 1
   RESOLVED_FILE="${RESOLVED_DIR}/${OUTPUT_KEPT}"
+}
+
+# The path the scan inside the container reads for the host path $2, the value of
+# option $1 (--image-archive, --image-layout or --cli-json-input), in INPUT_PATH_INNER:
+# /src and the rest of the path below the scanned directory. Empty when the value stays
+# as typed: an empty one, and the - of --cli-json-input, which names stdin. The
+# container sees the host only through its mounts, the scanned directory at /src and the
+# output directory at /out, so a host path can be read there only as its path under /src.
+# The path is resolved as `ash scan` resolves it, from this script's working directory
+# with every link followed (resolve_file), and not from /src, where the scan inside would
+# read a relative one. A path inside the scanned directory becomes its path under /src
+# (the directory itself is /src). One outside it is refused with exit 3, since nothing
+# here can make it readable, and so is one in a directory that does not exist or cannot
+# be entered, since whether it is readable cannot be told. The file itself need not
+# exist: the scan inside says so in its own words.
+#
+# A --cli-json-input value that starts with file:// is read as the CLI reads it
+# (_document_path in automated_security_helper/cli/json_input.py). After the prefix,
+# localhost/ in any case is /. A path that then starts with / is a URI path, which the
+# CLI percent-decodes: one holding a % is refused, since this script does not decode it,
+# and one without is the path as written. Anything else is a path exactly as written,
+# relative or absolute. The scan inside is given the plain path, because a file:// URI
+# would be decoded again there.
+inner_input_path() {
+  local option="$1" given="$2" path="$2" base rest
+  INPUT_PATH_INNER=""
+  if [[ -z "${given}" ]]; then
+    return 0
+  fi
+  if [[ "${option}" = "--cli-json-input" ]]; then
+    if [[ "${given}" = "-" ]]; then
+      return 0
+    fi
+    if [[ "${given}" == file://* ]]; then
+      path="${given#file://}"
+      # "localhost" is nine characters, and the "/" after it stays.
+      if [[ "${path}" == [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]/* ]]; then
+        path="${path:9}"
+      fi
+      if [[ "${path}" == /* && "${path}" == *%* ]]; then
+        refuse "--cli-json-input $(shown "${given}") is a file:// URI with a percent escape, which ./ash does not decode, so it cannot tell which file the command inside the container would read. Give the document's path instead."
+      fi
+      # Nothing follows the prefix, so no file is named.
+      if [[ -z "${path}" ]]; then
+        return 0
+      fi
+    fi
+  fi
+  # A trailing slash makes [ -L ] read a link to a directory as the directory, so the
+  # slashes are dropped (the root's own stays) for resolve_file to follow the link.
+  while [[ "${path}" == */ && "${path}" != / ]]; do
+    path="${path%/}"
+  done
+  if ! resolve_file "${path}"; then
+    refuse "${option} $(shown "${given}") names a path in a directory that does not exist or cannot be entered, so ./ash cannot tell whether the command inside the container could read it: ./ash mounts only the scanned directory, at /src."
+  fi
+  rest="${RESOLVED_FILE}"
+  # A last name of "." or ".." comes back from resolve_file as "<directory>/." or
+  # "<directory>/..", and a file directly under the root as "//name".
+  case "${rest##*/}" in
+    .) rest="${rest%/.}" ;;
+    ..) rest="${rest%/..}"; rest="${rest%/*}" ;;
+  esac
+  while [[ "${rest}" == //* ]]; do
+    rest="${rest#/}"
+  done
+  rest="${rest:-/}"
+  # An empty base is the root. The prefix is quoted in each comparison, so a glob
+  # character in a directory's name stands for itself.
+  base="${SOURCE_PHYSICAL%/}"
+  if [[ "${rest}" = "${base}" || "${rest}" == "${base}/"* ]]; then
+    INPUT_PATH_INNER="/src${rest#"${base}"}"
+    return 0
+  fi
+  if [[ "${option}" = "--cli-json-input" ]]; then
+    refuse "--cli-json-input $(shown "${given}") names a file outside the directory ./ash mounts, so the command inside the container cannot read it: ./ash mounts only that directory, at /src. Move the document into the scanned directory, or give it on stdin with --cli-json-input -. Paths written inside the document are read inside the container as written."
+  fi
+  refuse "${option} $(shown "${given}") names a path outside the directory ./ash mounts, so the scan inside the container cannot read it: ./ash mounts only that directory, at /src. Move it into the scanned directory, or run ash scan fs ${option} <path> with ASH installed on the host, where an image scan runs in local mode."
+}
+
+# Replaces, in ASH_ARG_WORDS, each host path given to --image-archive, --image-layout or
+# --cli-json-input with the path it has inside the container, or refuses it
+# (inner_input_path). The words are walked once, up to a `--`. The word after an option
+# that takes a value is that option's value, not an option, as detect_subcommand reads
+# the words: a word in ASH_ROOT_VALUE_OPTIONS or ASH_SCAN_VALUE_OPTIONS, or a cluster of
+# short options whose first letter that takes a value is its last letter, so
+# `--output-formats --image-archive` names no archive. The three options are tested
+# before that rule, since all three take a value. --cli-json-input is handled in every
+# run; --image-archive and --image-layout only with no command or with scan, since
+# another command does not take them and the CLI refuses them there. Each is given as two
+# words (`--image-archive app.tar`) or as one (`--image-archive=app.tar`), any number of
+# times, and its value is replaced in place, so every index detect_subcommand found stays
+# right. An option that is the last word is left as typed.
+#
+# The words are what the arguments were split into at whitespace (ASH_ARG_WORDS), so a
+# path holding a space reaches this check as its first word, as it reaches the scan. The
+# paths written inside a --cli-json-input document are read inside the container as
+# written, not here.
+hand_over_input_paths() {
+  local at word option letter value_at skip="NO"
+  for ((at = 0; at < ${#ASH_ARG_WORDS[@]}; at++)); do
+    word="${ASH_ARG_WORDS[at]}"
+    if [[ "${skip}" = "YES" ]]; then
+      skip="NO"
+      continue
+    fi
+    if [[ "${word}" = "--" ]]; then
+      break
+    fi
+    option=""
+    case "${word%%=*}" in
+      --cli-json-input)
+        option="--cli-json-input"
+        ;;
+      --image-archive | --image-layout)
+        if [[ -z "${SUBCOMMAND}" || "${SUBCOMMAND}" = "scan" ]]; then
+          option="${word%%=*}"
+        fi
+        ;;
+    esac
+    if [[ -n "${option}" ]]; then
+      if [[ "${word}" == *=* ]]; then
+        inner_input_path "${option}" "${word#*=}"
+        if [[ -n "${INPUT_PATH_INNER}" ]]; then
+          ASH_ARG_WORDS[at]="${option}=${INPUT_PATH_INNER}"
+        fi
+      else
+        value_at=$((at + 1))
+        if ((value_at < ${#ASH_ARG_WORDS[@]})); then
+          inner_input_path "${option}" "${ASH_ARG_WORDS[value_at]}"
+          if [[ -n "${INPUT_PATH_INNER}" ]]; then
+            ASH_ARG_WORDS[value_at]="${INPUT_PATH_INNER}"
+          fi
+          at=${value_at}
+        fi
+      fi
+      continue
+    fi
+    if [[ " ${ASH_ROOT_VALUE_OPTIONS} ${ASH_SCAN_VALUE_OPTIONS} " == *" ${word} "* ]]; then
+      skip="YES"
+    elif [[ "${word}" == -[!-]?* ]]; then
+      for ((letter = 1; letter < ${#word}; letter++)); do
+        if [[ " ${ASH_ROOT_VALUE_OPTIONS} " == *" -${word:letter:1} "* ]]; then
+          if ((letter + 1 == ${#word})); then
+            skip="YES"
+          fi
+          break
+        fi
+      done
+    fi
+  done
 }
 
 # The ASH repo root: the directory holding this script, every symlink followed
@@ -1205,12 +1479,12 @@ carry_config_file() {
 }
 
 # Parse arguments. --config is recorded here, where its value is still one
-# argument (ASH_ARGS splits into words below), and forwarded as before; for a
-# scan, the config handling after the directory resolution replaces the value's
-# words with the file's container path. The word after a value-taking inner
-# option is that option's value, so it is not read as --config there
-# (--config-overrides --config forwards both words); one that spells an option
-# of this script's own is still read as that option, as before. The config
+# argument (ASH_ARGS splits into words below, and put_back_config_value joins the
+# last one's words again), and forwarded as before; for a scan, the config handling
+# after the directory resolution replaces the value with the file's container path.
+# The word after a value-taking inner option is that option's value, so it is not
+# read as --config there (--config-overrides --config forwards both words); one that
+# spells an option of this script's own is still read as that option, as before. The config
 # handling covers the long forms only (--config PATH, --config=PATH): this
 # script's -c is its no-color option, so pass a config with --config (the
 # containerized CLI's own -c short form is available only when calling ash
@@ -1247,8 +1521,12 @@ forward_word() {
     # `scan <subject> [PATH]`: the first word after scan that is not an option or an
     # option's value names the subject (ASH_SCAN_SUBJECTS), and the next one is the
     # directory to scan. The directory is this script's SOURCE_DIR, as --source-dir
-    # is, and is not forwarded: the scan inside is given the mount as /src, as the PATH
-    # argument of the subject.
+    # is, and is not forwarded. What the scan inside is given in its place is decided
+    # where the run command is built: `scan fs` with no path among the words and no
+    # other source is given the mount as /src, as the PATH argument of the subject; a
+    # scan that names another source (ASH_SCAN_OTHER_SOURCE_OPTIONS) is given neither
+    # the path nor ASH_SOURCE_DIR; any other subject, and `scan fs` with a path among
+    # its words already, is given ASH_SOURCE_DIR=/src.
     if [[ "${SCAN_SUBJECT}" = "" ]]; then
       if [[ " ${ASH_SCAN_SUBJECTS} " == *" $1 "* ]]; then
         SCAN_SUBJECT="$1"
@@ -1530,6 +1808,15 @@ done
 # 3 and one after it 5. A separate --sandbox is refused while the options are read,
 # before either pass, and Invoke-ASH runs its passes in the same order.
 #
+# The value of a --config given as an argument of its own is one word to the scan
+# inside, but it is split here like every other word: `--config "my workspace"` makes
+# the words my and workspace, and the passes below would read workspace as a subject.
+# The last such value is put back as one word (put_back_config_value) after the
+# --workspace words pass, which still reads every word as it was split, and before the
+# subcommand is looked for, so the subject, archive and --source-dir passes below read
+# the words as the scan inside is given them. The config handling later replaces that
+# one word with the file's container path.
+#
 # --source-dir is deprecated on `scan <subject>` only. Without a subject the scan inside
 # prints its own one line for the subject-less form, which names the same replacement,
 # so printing this one too would give two lines for one command. A workspace scan is
@@ -1548,10 +1835,6 @@ for ((ASH_WORD_AT = 0; ASH_WORD_AT < ${#ASH_ARG_WORDS[@]}; ASH_WORD_AT++)); do
       ;;
   esac
 done
-detect_subcommand
-if [[ "${SCAN_SUBJECT}" = "workspace" || "${SUBJECT}" = "workspace" ]]; then
-  refuse_workspace_scan
-fi
 for ASH_WORD in "${ASH_ARG_WORDS[@]}"; do
   case "${ASH_WORD}" in
     --workspace | --workspace=* | --workspace-config | --workspace-config=*)
@@ -1559,10 +1842,24 @@ for ASH_WORD in "${ASH_ARG_WORDS[@]}"; do
       ;;
   esac
 done
+put_back_config_value
+detect_subcommand
+if [[ "${SCAN_SUBJECT}" = "workspace" || "${SUBJECT}" = "workspace" ]]; then
+  refuse_workspace_scan
+fi
 # `scan fs --archive <file>` is refused after the workspace passes, so an input that is
 # both is refused as the workspace scan it also is.
 if ((ARCHIVE_AT >= 0)); then
   refuse_scan_archive
+fi
+# The argument loop reads this script's --source-dir only as an argument of its own and
+# does not forward it, so one among the words (SOURCE_DIR_AT, before the command or
+# after scan) stood inside a quoted argument: nothing mounted the directory it names,
+# and the scan inside would be given the mount as /src as well. It is refused for a
+# scan and for no command at all, the forms that scan. Another command takes a
+# --source-dir of its own (`config lint` does) and is given the word as it was typed.
+if ((SOURCE_DIR_AT >= 0)) && [[ -z "${SUBCOMMAND}" || "${SUBCOMMAND}" = "scan" ]]; then
+  refuse_quoted_source_dir
 fi
 
 # An image name that starts with '-' reaches the runner as an option of its own, however
@@ -1859,7 +2156,9 @@ if [[ "${NO_RUN}" = "NO" && ( -z "${SUBCOMMAND}" || "${SUBCOMMAND}" = "scan" ) ]
   # (-1 for none): the position the operator chose is kept when the host path is
   # replaced below, and a later --config still wins as click reads a repeated option.
   # The walk skips the values of value-taking options, as the subcommand detector
-  # does, so --config as another option's value is not the option.
+  # does, so --config as another option's value is not the option. put_back_config_value
+  # walks the words the same way, and must find the same position: it joins the words
+  # of the value the argument loop read whole, so the value is one word here.
   CONFIG_AT=-1
   CFG_SKIP="NO"
   for ((CFG_I = 0; CFG_I < ${#ASH_ARG_WORDS[@]}; CFG_I++)); do
@@ -1940,26 +2239,25 @@ if [[ "${NO_RUN}" = "NO" && ( -z "${SUBCOMMAND}" || "${SUBCOMMAND}" = "scan" ) ]
     if [[ "${CARRIED_ELSEWHERE}" = "YES" ]]; then
       CONFIG_PROVENANCE_ARGS+=(--config-file-from-another-checkout "${CARRIED_INNER}")
     fi
-    # Replace the host path's words with the container path, in place, at the
-    # position CONFIG_AT found above. The argument loop recorded the value
-    # whole, while ASH_ARG_WORDS holds it split, so the replaced span is the
-    # value's own word count -- and the container path goes in as ONE word, so
-    # a mounted file whose name holds spaces reaches the scan inside whole.
+    # Replace the host path with the container path, in place, at the position
+    # CONFIG_AT found above. The value is one word of ASH_ARG_WORDS: the argument
+    # loop recorded it whole and put_back_config_value joined its words, and a
+    # --config found among the words (inside a quoted argument) has the single word
+    # it was split into. So the replaced span is that word, with --config ahead of
+    # it when the value was spaced, and the container path goes in as ONE word, so a
+    # mounted file whose name holds spaces reaches the scan inside whole. The words
+    # after the span keep their places, so every index found above still stands.
     if [[ "${CONFIG_INLINE}" = "YES" ]]; then
-      # The inline word was split like any other, so a value with spaces
-      # occupies several words; all of them are replaced.
-      read -r -d '' -a CONFIG_VALUE_WORDS <<< "--config=${CONFIG_PATH}"
       ASH_ARG_WORDS=(
         "${ASH_ARG_WORDS[@]:0:CONFIG_AT}"
         "--config=${CARRIED_INNER}"
-        "${ASH_ARG_WORDS[@]:CONFIG_AT+${#CONFIG_VALUE_WORDS[@]}}"
+        "${ASH_ARG_WORDS[@]:CONFIG_AT+1}"
       )
     else
-      read -r -d '' -a CONFIG_VALUE_WORDS <<< "${CONFIG_PATH}"
       ASH_ARG_WORDS=(
         "${ASH_ARG_WORDS[@]:0:CONFIG_AT}"
         --config "${CARRIED_INNER}"
-        "${ASH_ARG_WORDS[@]:CONFIG_AT+1+${#CONFIG_VALUE_WORDS[@]}}"
+        "${ASH_ARG_WORDS[@]:CONFIG_AT+2}"
       )
     fi
   fi
@@ -1989,8 +2287,27 @@ if [[ "${NO_RUN}" = "NO" && ( -z "${SUBCOMMAND}" || "${SUBCOMMAND}" = "scan" ) ]
 elif [ -n "${ASH_CONFIG:-}" ] && [ "${NO_RUN}" = "NO" ]; then
   # ASH_CONFIG names the operator's config for a local scan. For a subcommand
   # this handling does not cover, ./ash does not pass it into the container;
-  # say so rather than drop it silently.
-  echo "WARNING: ASH_CONFIG is set ($(shown "${ASH_CONFIG}")), but ./ash passes it into the container only for a scan, so ash ${SUBCOMMAND} there does not read it." >&2
+  # say so rather than drop it silently. A command under a group is named by the
+  # group and the command word after it (`results report`, `container build`) when
+  # ASH_GROUP_LEAF_TAKERS names that word.
+  SHOWN_COMMAND="${SUBCOMMAND}"
+  if [[ " ${ASH_OPTION_GROUPS} " == *" ${SUBCOMMAND} "* ]]; then
+    for GROUP_PAIR in ${ASH_GROUP_LEAF_TAKERS}; do
+      if [[ "${GROUP_PAIR%%=*}" = "${SUBCOMMAND}:${ASH_ARG_WORDS[SUBCOMMAND_AT + 1]:-}" ]]; then
+        SHOWN_COMMAND="${SUBCOMMAND} ${ASH_ARG_WORDS[SUBCOMMAND_AT + 1]}"
+      fi
+    done
+  fi
+  echo "WARNING: ASH_CONFIG is set ($(shown "${ASH_CONFIG}")), but ./ash passes it into the container only for a scan, so ash ${SHOWN_COMMAND} there does not read it." >&2
+fi
+
+# The host paths given to --image-archive, --image-layout and --cli-json-input are
+# handed to the scan inside as their paths under /src, or refused
+# (hand_over_input_paths, above). This is before anything is built. A --no-run builds
+# the image and exits, and SOURCE_PHYSICAL, which the paths are judged against, is set
+# only for a run.
+if [[ "${NO_RUN}" = "NO" ]]; then
+  hand_over_input_paths
 fi
 
 #
@@ -2297,9 +2614,9 @@ else
       ASH_READS_STDIN="config:lint config:wizard inspect:findings mcp results:inspect:findings"
       ASH_STDIN_CONDITIONS="config:lint=--fix,--fix-unused/--non-interactive,--yes,-y/--config,--output-dir,--source-dir,-c,-o"
       # END generated: sh-reads-stdin
-      # Run again rather than reused: the config handling above may have replaced the
-      # words of a --config value, which moves a subcommand that stood after them, and
-      # this check and the splices below need SUBCOMMAND_AT to index the words as they
+      # Run again rather than reused: the config handling above and
+      # hand_over_input_paths replaced words in place, and this check and the splices
+      # below need SUBCOMMAND_AT and the other indexes to describe the words as they
       # stand now.
       detect_subcommand
       KEEP_STDIN="NO"
@@ -2406,7 +2723,10 @@ else
       # in the form with a subject, with none and with no command at all: the scan
       # inside refuses a PATH beside a clone and refuses the variable beside an image,
       # in the variable's own words. What such a scan reads of the mount, it reads
-      # from the container's working directory, which is /src.
+      # from the container's working directory, which is /src. A path given to
+      # --image-archive, --image-layout or --cli-json-input is handed over as its
+      # path under /src (hand_over_input_paths, above), so it is read from there
+      # whatever the working directory is.
       SOURCE_DIR_RUN_ARGS=(-e "ASH_SOURCE_DIR=/src")
       SOURCE_PATH_ADDED="NO"
       if [[ "${SUBCOMMAND}" = "scan" && "${SUBJECT}" = "fs" ]] && ((SUBJECT_PATH_AT < 0 && OTHER_SOURCE_AT < 0)); then
