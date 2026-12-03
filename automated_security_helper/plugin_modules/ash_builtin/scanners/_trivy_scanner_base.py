@@ -1112,8 +1112,9 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         extra runs it can make after it (the image scan's layer pass and the
         misconfiguration resource pass) share it, so an extra run gets the timeout
         less the time since the scan started, on the monotonic clock. It never gets
-        less than one second: a nearly spent timeout must not become 0, which turns
-        trivy's own timeout off.
+        less than one second: a timeout the main run has spent leaves the extra run a
+        one-second bound, not zero or a negative number, which the runner would read
+        as a deadline already passed and end the run at once.
 
         None when the scan has no timeout, which leaves the extra run unbounded as
         well. The whole timeout when the scan's clock was never started, since there
