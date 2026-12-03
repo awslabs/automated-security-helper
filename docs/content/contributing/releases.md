@@ -406,7 +406,11 @@ template either when rendering it for the release the page pins writes older spe
 of its commands: a page for a release before 3.9 holds the older spellings, so the
 template written from it would lose the newer ones. It leaves such a template as it is
 when the template already renders to the page, and when it does not, it names the
-template and the run fails.
+template and the run fails. Nor does it replace a template that holds a `{{RELEASE}}` or a
+`{{VERSION}}` that the template it writes would lack. A page holds the release as a plain
+number, and the version too wherever no install pin names it, so the template written from
+the page would hold the number where the placeholder stood. It names the placeholder and
+the template line that holds it, and the run fails.
 
 `scripts/version_bump.py` and `scripts/build_integration.py` are not part of the release
 process. `version_bump.py set` writes the same version into both `version =` lines of

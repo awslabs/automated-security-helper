@@ -455,7 +455,8 @@
   around them is the template's. The respelling reads a command continued after a
   backslash or written as a list of arguments, and no longer takes a redirection
   (`2>&1`), a usage placeholder (`[OPTIONS]`) or an ellipsis after `ash scan fs` for a
-  path. It leaves a command as the template wrote it, for the unit tests to refuse, where
+  path. It also reads such a list when each item stands on a line of its own.
+  It leaves a command as the template wrote it, for the unit tests to refuse, where
   that release has no spelling that keeps its words in place: the usage lines
   `ash scan fs [OPTIONS] [PATH]` and `ash scan fs [PATH]`, since that release's
   `ash scan` takes no path; `ash scan workspace` with no file after it, as in
@@ -463,6 +464,10 @@
   code span; and `--only-scanners` in a `--mode precommit` command, since that release's
   `--scanners` adds to the mode's scanners instead of replacing them, while
   `--add-scanners` there still becomes `--scanners`.
+  The mode is the one the command names or, when it names none, an `ASH_MODE=precommit`
+  assignment in front of the command on its line or on a line a backslash joins to it.
+  In a workspace scan `--only-scanners` becomes `--scanners` in every mode, since that
+  release's workspace scan applies none of the mode's scanners.
   `scripts/version_template_manager.py convert --overwrite` replaces a template
   only with one that renders back to the page it was written from; otherwise it names
   the first differing line or the releases the page pins, fails the run and leaves the
@@ -471,12 +476,24 @@
   spellings of its commands, since a template written from that page would lose the newer
   ones: it keeps the template with a note when that render equals the page, and otherwise
   names the template and fails the run.
+  It also refuses to replace a template that holds a `{{RELEASE}}` or `{{VERSION}}` the
+  template written from the page would lack, since the page holds the release, and a
+  version outside an install pin, as a plain number: it names the placeholder and the
+  template's line, fails the run and leaves the template.
 - The help text of `ash container build` lives in `cli/help_text.py`, so
   `cli/container.py` no longer imports the root CLI module (`cli/main.py`). The text is
   unchanged.
 - The check of the markdown the package ships flags `--scanners` on `ash scan`, as it
   flags the other deprecated spellings, and a top-level `ash diff` or `ash trend`, which
   no release has: the two commands are `ash results diff` and `ash results trend`.
+  It reads a command under every program `pyproject.toml` installs (`ash`, `ashv3`,
+  `automated-security-helper` and `agentic-security-harness`), also after a directory
+  path, and in `~~~` blocks and in inline code that wraps across lines. It reads the
+  root's options before the command and the scan's before the subject as the CLI does,
+  so `ash --output-dir out scan fs .` does not warn, and it judges each command of a
+  line on its own: a `--source-dir` or `--help` belongs to the command it is given to.
+  The check of the schemas and the generated reference pages for a top-level `ash diff`
+  or `ash trend` reads the same programs.
 - On Windows, the docs check that validates a page's ASH config block naming modules from
   outside ASH gives the child process it starts for that block its private home as
   `USERPROFILE` as well as `HOME`. Python reads the home directory from `USERPROFILE`

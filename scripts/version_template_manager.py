@@ -9,8 +9,9 @@ are replaced with placeholders and then dynamically generated.
 import enum
 import re
 import sys
+from collections import Counter
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Iterator, List, NamedTuple, Optional, Tuple
 import argparse
 
 # Add the project root to the path so we can import our version management
@@ -270,21 +271,43 @@ _RESULTS_VERB = re.compile(
 _CONTAINER_BUILD = re.compile(
     rf"{_ASH_COMMAND}(?P<blank>{_WORD_GAP})container{_WORD_GAP}build(?![\w-])"
 )
+# The gap between two items of a list of arguments, which may put each item on a line of
+# its own: the quote that ends one, a comma, and the quote that starts the next. It is
+# the list alternative of _WORD_GAP, on its own.
+_LIST_ITEM_GAP = r"""["'][ \t]*,\s*["']"""
 # One `ash scan` command: up to a newline that is not escaped, or a separator that starts
-# another command, as _SAME_COMMAND reads a command. The flags below are rewritten only
-# inside it: a page that names a flag in a sentence says the flag, whatever release the
-# page pins.
-_SCAN_COMMAND = re.compile(rf"{_ASH_COMMAND}{_WORD_GAP}scan(?![\w-]){_SAME_COMMAND}")
+# another command, as _SAME_COMMAND reads a command, and across the gap between two items
+# of a list of arguments, newline included, so `["ash", "scan", "fs", "--only-scanners",
+# "bandit"]` is one command whether its items share a line or stand one to a line. The
+# flags below are rewritten only inside it: a page that names a flag in a sentence says
+# the flag, whatever release the page pins. _SAME_COMMAND stays as it is, since the pin
+# patterns of ASH_PIN_PATTERNS share it.
+_SCAN_COMMAND = re.compile(
+    rf"{_ASH_COMMAND}{_WORD_GAP}scan(?![\w-])(?:{_LIST_ITEM_GAP}|\\\n|[^\n;&|`)\]])*"
+)
 # The flags of 3.9 that name the scanners to run: `--only-scanners` for the whole
 # selection and `--add-scanners` for the scanners added to it. 3.8 has `--scanners` for
-# both, which 3.9 still reads and warns about. In precommit mode 3.8 runs the five
-# scanners of the mode and every scanner `--scanners` names beside them, where
-# `--only-scanners` replaces the five, so no spelling of 3.8 means the same there:
-# `--only-scanners` stays, for the checks to refuse. `--add-scanners` adds in every mode
-# and is respelled.
+# both, which 3.9 still reads and warns about. In precommit mode over one directory 3.8
+# runs the five scanners of the mode and every scanner `--scanners` names beside them,
+# where `--only-scanners` replaces the five, so no spelling of 3.8 means the same there:
+# `--only-scanners` stays, for the checks to refuse. A workspace scan is the exception:
+# in 3.8 the mode changes only its output and applies none of its scanners (the
+# `precommit` field of its ProjectScanSettings is read by nothing), so `--scanners` is
+# the whole selection of a workspace scan in every mode and `--only-scanners` is
+# respelled. `--add-scanners` adds in every mode and is respelled.
 _SCANNER_SELECTION_FLAG = re.compile(r"(?<![\w-])--(?:only|add)-scanners(?![\w-])")
 _PRECOMMIT_MODE = re.compile(
     rf"""(?<![\w-])--mode(?:=|{_WORD_GAP})["']?precommit(?![\w-])"""
+)
+# A mode the command names, whatever it is: the CLI takes it over the one in the
+# environment. A workspace scan names its file with `--workspace`, which the render has
+# written by the time the flags are read (_SCAN_WORKSPACE).
+_MODE_OPTION = re.compile(r"(?<![\w-])--mode(?![\w-])")
+_WORKSPACE_OPTION = re.compile(r"(?<![\w-])--workspace(?![\w-])")
+# The mode in the environment of a command, which the CLI reads when the command line
+# names none: `ASH_MODE=precommit ash scan ...`.
+_PRECOMMIT_MODE_ASSIGNMENT = re.compile(
+    r"""(?<![\w-])ASH_MODE=["']?precommit(?![\w-])"""
 )
 _RELEASE_NUMBER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?!\d)")
 
@@ -340,13 +363,45 @@ def _workspace_before_the_subjects(found: "re.Match[str]") -> str:
     )
 
 
+def _logical_line_start(text: str, start: int) -> int:
+    """Where the line of ``text`` that holds ``start`` begins, taking each line that ends
+    in a backslash as one with the line after it."""
+    begin = text.rfind("\n", 0, start) + 1
+    while text.endswith(("\\\n", "\\\r\n"), 0, begin):
+        begin = text.rfind("\n", 0, begin - 1) + 1
+    return begin
+
+
+def _precommit_scan(command: "re.Match[str]") -> bool:
+    """Whether an `ash scan` command runs in precommit mode over one directory, which
+    is where 3.8 adds the scanners of the mode to the ones it is given.
+
+    The mode is the one the command names (``--mode precommit``, ``--mode=precommit``,
+    or the two items of a list of arguments) and, when it names none, the one in its
+    environment: an ``ASH_MODE=precommit`` assignment before the command on its line, or
+    on a line that a backslash joins to it (``ASH_MODE=precommit ash scan ...``,
+    ``export ASH_MODE=precommit && ash scan ...``). An assignment that belongs to an
+    earlier command of the line reads as this command's too, so the flag stays and the
+    checks refuse it. A workspace scan is never one (_WORKSPACE_OPTION).
+    """
+    text = command[0]
+    if _WORKSPACE_OPTION.search(text):
+        return False
+    if _MODE_OPTION.search(text):
+        return _PRECOMMIT_MODE.search(text) is not None
+    source, start = command.string, command.start()
+    line_start = _logical_line_start(source, start)
+    return _PRECOMMIT_MODE_ASSIGNMENT.search(source, line_start, start) is not None
+
+
 def _scanner_flags_before_the_subjects(command: "re.Match[str]") -> str:
     """The scanner-selection flags of one `ash scan` command as a release before
     SUBJECTS_RELEASE spells them: ``--scanners``, the one flag it has for both. In
-    precommit mode ``--only-scanners`` stays as it is (_SCANNER_SELECTION_FLAG).
+    precommit mode over one directory ``--only-scanners`` stays as it is
+    (_precommit_scan, _SCANNER_SELECTION_FLAG).
     """
     text = command[0]
-    keep = "--only-scanners" if _PRECOMMIT_MODE.search(text) else None
+    keep = "--only-scanners" if _precommit_scan(command) else None
     return _SCANNER_SELECTION_FLAG.sub(
         lambda flag: flag[0] if flag[0] == keep else "--scanners", text
     )
@@ -365,19 +420,23 @@ def spellings_for_release(text: str, version: str) -> str:
     that release has neither command, so there is nothing to write them as. Inside an
     ``ash scan`` command, ``--only-scanners`` and ``--add-scanners`` become
     ``--scanners``, the one flag that release has for both, except that
-    ``--only-scanners`` stays in precommit mode, where that release's ``--scanners``
-    adds to the five scanners of the mode and does not replace them. The entries of the
-    hooks in ``.pre-commit-hooks.yaml`` (HOOK_ENTRIES_BEFORE_THE_SUBJECTS) become the
-    entries that release ships, whole. Text for SUBJECTS_RELEASE or a later release
-    comes back unchanged, as does text for a version that does not start with a release
-    number (a branch name, a placeholder).
+    ``--only-scanners`` stays in precommit mode over a directory (``--mode precommit``,
+    or ``ASH_MODE=precommit`` in front of a command that names no mode), where that
+    release's ``--scanners`` adds to the five scanners of the mode and does not replace
+    them. A workspace scan applies none of those scanners, so it takes ``--scanners`` in
+    every mode. The entries of the hooks in ``.pre-commit-hooks.yaml``
+    (HOOK_ENTRIES_BEFORE_THE_SUBJECTS) become the entries that release ships, whole.
+    Text for SUBJECTS_RELEASE or a later release comes back unchanged, as does text for
+    a version that does not start with a release number (a branch name, a placeholder).
 
     A command is read as a shell writes it, with its words on one line or on lines
     joined by a backslash, and as a list of arguments (``["ash", "scan", "fs", "."]``).
-    What follows ``fs`` is its path only when it can be one: not an option, a
-    redirection (``2>&1``), a placeholder such as ``[OPTIONS]``, or ``...``. ``fs``
-    followed by the ``[PATH]`` placeholder of its usage line (``ash scan fs [OPTIONS]
-    [PATH]``) is not rewritten, since that release's ``scan`` takes no path argument.
+    The flags of an ``ash scan`` command are read across the items of a list of
+    arguments that stand on a line each. What follows ``fs`` is its path only when it
+    can be one: not an option, a redirection (``2>&1``), a placeholder such as
+    ``[OPTIONS]``, or ``...``. ``fs`` followed by the ``[PATH]`` placeholder of its
+    usage line (``ash scan fs [OPTIONS] [PATH]``) is not rewritten, since that
+    release's ``scan`` takes no path argument.
     ``workspace`` is rewritten where its file follows it, or at the end of an inline
     code span. After it, 3.8's ``--workspace`` would take an option as its value, or
     would have none when a placeholder, a redirection, a shell operator or the end of a
@@ -426,6 +485,47 @@ def _swap_hook_entries(text: str) -> str:
 # is of the same kind, at least as long, and alone on its line.
 _FENCE_OPEN = re.compile(r"^[ \t]*(?:(?P<ticks>`{3,})[^`]*|(?P<tildes>~{3,}).*)$")
 _FENCE_CLOSE = re.compile(r"^[ \t]*(?P<mark>`{3,}|~{3,})[ \t]*\r?$")
+# Where a line stands against the fenced blocks of a Markdown text (_fenced_lines).
+_PROSE, _OPENS, _BODY, _CLOSES = "prose", "opens", "body", "closes"
+
+
+def _fenced_lines(text: str) -> Iterator[Tuple[int, str, str]]:
+    """Each line of ``text`` as its number, the line with its newline, and where it
+    stands against the fenced blocks: prose, the line that opens a block, a line of its
+    body, or the line that closes it.
+
+    A block is closed by a fence of the same kind, at least as long, alone on its line
+    (_FENCE_CLOSE); one that is never closed holds the rest of the text. The empty piece
+    after a final newline is not a line, and a last line with no newline comes without
+    one.
+    """
+    pieces = text.split("\n")
+    last = len(pieces) - 1
+    opener = ""  # the mark of the fence that is open, or "" outside one
+    for index, piece in enumerate(pieces):
+        if index == last and not piece:
+            return
+        line = piece if index == last else piece + "\n"
+        if opener:
+            closing = _FENCE_CLOSE.match(piece)
+            if (
+                closing is not None
+                and closing["mark"][0] == opener[0]
+                and len(closing["mark"]) >= len(opener)
+            ):
+                opener = ""
+                yield index + 1, line, _CLOSES
+            else:
+                yield index + 1, line, _BODY
+            continue
+        opening = _FENCE_OPEN.match(piece)
+        if opening is not None:
+            opener = opening["ticks"] or opening["tildes"]
+            yield index + 1, line, _OPENS
+        else:
+            yield index + 1, line, _PROSE
+
+
 # An inline code span: a run of backticks, the code, and the next run of as many. The
 # code may wrap onto the next line.
 _CODE_SPAN = re.compile(
@@ -461,33 +561,24 @@ def _code_ranges(text: str) -> List[Tuple[int, int]]:
     A fence that is never closed holds the rest of the text, as in CommonMark.
     """
     ranges: List[Tuple[int, int]] = []
-    opener = ""  # the mark of the fence that is open, or "" outside one
+    still_open = False  # whether the last line read is in a block that is not closed
     prose_from = 0  # where the prose before the next fence starts
     body_from = 0  # where the body of the open fence starts
     position = 0  # where the line being read starts
-    for line in text.split("\n"):
-        next_position = position + len(line) + 1
-        if opener:
-            closing = _FENCE_CLOSE.match(line)
-            if (
-                closing is not None
-                and closing["mark"][0] == opener[0]
-                and len(closing["mark"]) >= len(opener)
-            ):
-                ranges.append((body_from, position))
-                opener = ""
-                prose_from = next_position
-        else:
-            opening = _FENCE_OPEN.match(line)
-            if opening is not None:
-                ranges.extend(_inline_code(text, prose_from, position))
-                opener = opening["ticks"] or opening["tildes"]
-                body_from = min(next_position, len(text))
-        position = next_position
-    if opener:
+    for _number, line, kind in _fenced_lines(text):
+        following = position + len(line)
+        if kind == _OPENS:
+            ranges.extend(_inline_code(text, prose_from, position))
+            body_from = following
+        elif kind == _CLOSES:
+            ranges.append((body_from, position))
+            prose_from = following
+        still_open = kind in (_OPENS, _BODY)
+        position = following
+    if still_open:
         ranges.append((body_from, len(text)))
     else:
-        ranges.extend(_inline_code(text, min(prose_from, len(text)), len(text)))
+        ranges.extend(_inline_code(text, prose_from, len(text)))
     return ranges
 
 
@@ -578,27 +669,15 @@ def sections_for_release(text: str, version: str) -> str:
     never closed. A marker inside a fenced block is code: it is kept, and it neither
     opens nor closes a section.
     """
-    pieces = text.split("\n")
-    lines = [piece + "\n" for piece in pieces[:-1]]
-    if pieces[-1]:
-        lines.append(pieces[-1])
     kept: List[str] = []
     keep = True
     opened: Optional[int] = None  # the line the open section starts on
-    opener = ""  # the mark of the fence that is open, or "" outside one
-    for number, line in enumerate(lines, start=1):
-        bare = line.rstrip("\n")
-        if opener:
-            closing = _FENCE_CLOSE.match(bare)
-            if (
-                closing is not None
-                and closing["mark"][0] == opener[0]
-                and len(closing["mark"]) >= len(opener)
-            ):
-                opener = ""
+    for number, line, kind in _fenced_lines(text):
+        if kind in (_BODY, _CLOSES):
             if keep:
                 kept.append(line)
             continue
+        bare = line.rstrip("\n")
         marker = _RELEASE_LINE.match(bare)
         if marker is None:
             if _RELEASE_COMMENT.search(bare):
@@ -607,9 +686,6 @@ def sections_for_release(text: str, version: str) -> str:
                     "<!-- release: since X.Y.Z -->, <!-- release: before X.Y.Z --> "
                     f"and <!-- release: end -->: {bare.strip()}"
                 )
-            opening = _FENCE_OPEN.match(bare)
-            if opening is not None:
-                opener = opening["ticks"] or opening["tildes"]
             if keep:
                 kept.append(line)
             continue
@@ -643,22 +719,12 @@ def _release_marker_line(text: str) -> Optional[Tuple[int, str]]:
     ``release``: one of the three markers, or a line sections_for_release refuses. A
     marker inside a fenced block is code, which a render keeps on the page.
     """
-    opener = ""  # the mark of the fence that is open, or "" outside one
-    for number, line in enumerate(text.split("\n"), start=1):
-        if opener:
-            closing = _FENCE_CLOSE.match(line)
-            if (
-                closing is not None
-                and closing["mark"][0] == opener[0]
-                and len(closing["mark"]) >= len(opener)
-            ):
-                opener = ""
+    for number, line, kind in _fenced_lines(text):
+        if kind in (_BODY, _CLOSES):
             continue
-        if _RELEASE_COMMENT.search(line):
-            return number, line.strip()
-        opening = _FENCE_OPEN.match(line)
-        if opening is not None:
-            opener = opening["ticks"] or opening["tildes"]
+        bare = line.rstrip("\n")
+        if _RELEASE_COMMENT.search(bare):
+            return number, bare.strip()
     return None
 
 
@@ -1035,12 +1101,23 @@ class VersionTemplateManager:
         page. convert_file names the template and the line of its first marker
         (_release_marker_line).
 
+        Nor is a template that holds a placeholder the template written from the doc
+        would lack. The doc holds ``{{RELEASE}}`` as a plain number, and
+        ``{{VERSION}}`` as one wherever no pin pattern reads it (a version named in a
+        sentence), so the template written from it renders back to the doc and has
+        lost those placeholders, and the next generate writes the numbers where they
+        stood. Each placeholder is counted, so one held twice where the written
+        template holds it once is refused too. convert_file names the placeholder and
+        the first line of the template that holds one the written template lacks
+        (_placeholder_the_page_cannot_give_back).
+
         Args:
             file_path: Path to the file to convert.
             overwrite: Replace an existing template instead of keeping it, when the
                 template written from the doc renders back to the doc and the
-                existing one holds no release marker and writes no older spellings
-                of its commands for the release the doc pins.
+                existing one holds no release marker, writes no older spellings
+                of its commands for the release the doc pins, and holds no
+                placeholder the written template lacks.
 
         Returns:
             True if conversion was successful and changes were made. False for a skip
@@ -1059,9 +1136,11 @@ class VersionTemplateManager:
         has already printed, a listed page that does not exist included, a template
         that holds a release marker (_release_marker_line), a template that renders to
         something other than the page in older spellings of its commands (_respells_for),
-        and a template that ``overwrite`` would have replaced with one that does not
-        render back to the doc (_why_it_does_not_render_back). A template it refuses is
-        left as it was.
+        a template that ``overwrite`` would have replaced with one that does not render
+        back to the doc (_why_it_does_not_render_back), and one that holds a placeholder
+        the template written from the doc would lack
+        (_placeholder_the_page_cannot_give_back). A template it refuses is left as it
+        was.
         """
         if not file_path.exists():
             # A listed target with no page is the convert-side twin of a target with no
@@ -1136,6 +1215,21 @@ class VersionTemplateManager:
                         f"from {file_path} would not give it back. {why_not}"
                     )
                     return FileResult.FAILED
+                lost = self._placeholder_the_page_cannot_give_back(kept, content)
+                if lost is not None:
+                    placeholder, number = lost
+                    given_back = content.count(placeholder)
+                    total = kept.count(placeholder)
+                    print(
+                        f"Error: not replacing {template_path}: line {number} of it "
+                        f"holds {placeholder}, which {file_path} holds as a plain "
+                        "number that no pattern turns back into a placeholder. A "
+                        "template written from the page would hold "
+                        f"{given_back} of the {total} {placeholder} this one holds, "
+                        "so the number would not follow the release. Edit the "
+                        "template instead."
+                    )
+                    return FileResult.FAILED
 
             # Create template file
             with open(template_path, "w", encoding="utf-8") as f:
@@ -1172,6 +1266,44 @@ class VersionTemplateManager:
             f"Rendered for {release}, line {number} of the page is {wanted!r} and the "
             f"template writes {written!r}."
         )
+
+    def _placeholder_the_page_cannot_give_back(
+        self, kept: str, written: str
+    ) -> Optional[Tuple[str, int]]:
+        """A placeholder the template ``kept`` holds more often than ``written``, the
+        template written from the page, and the number of the line of ``kept`` that
+        holds one ``written`` lacks; None when ``written`` holds each placeholder as
+        often as ``kept`` does.
+
+        The page holds ``{{RELEASE}}`` as a plain number, and ``{{VERSION}}`` as one
+        wherever no pin pattern reads it, and convert writes a placeholder only where a
+        pin pattern matches. So a template written from the page renders back to it and
+        has lost those placeholders, which _why_it_does_not_render_back cannot see. Each
+        placeholder is counted, so a template that holds two where the written one
+        holds one is refused as well.
+
+        The line is the first line of ``kept`` that holds the placeholder and has no
+        identical line left in ``written``: a line both templates hold is one the page
+        gives back (an install pin, written again as it stood), so it is not the one
+        named. When both placeholders are short, the one on the earlier line is named.
+        """
+        written_lines = Counter(written.split("\n"))
+        found = []
+        for placeholder in (self.release_placeholder, self.version_placeholder):
+            if kept.count(placeholder) <= written.count(placeholder):
+                continue
+            seen: "Counter[str]" = Counter()
+            for number, line in enumerate(kept.split("\n"), start=1):
+                if placeholder not in line:
+                    continue
+                seen[line] += 1
+                if seen[line] > written_lines[line]:
+                    found.append((number, placeholder))
+                    break
+        if not found:
+            return None
+        number, placeholder = min(found)
+        return placeholder, number
 
     def _version_to_render(self) -> str:
         """The version of the checkout the templates belong to, never "unknown"."""
@@ -1361,7 +1493,8 @@ def main() -> int:
         help=(
             "convert: replace an existing .template instead of keeping it, when the "
             "template written from the page renders back to the page and the existing "
-            "template holds no release marker"
+            "template holds no release marker and no placeholder that the template "
+            "written from the page would lack"
         ),
     )
 

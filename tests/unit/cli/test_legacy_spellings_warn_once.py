@@ -1515,38 +1515,183 @@ _PYPROJECT = Path(__file__).resolve().parents[3] / "pyproject.toml"
 _PROGRAMS = frozenset(
     tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"]["scripts"]
 )
+#: The programs as the alternatives of a pattern, longest first so that ``ashv3`` is
+#: not read as ``ash``.
+_PROGRAM_NAMES = "|".join(
+    re.escape(name) for name in sorted(_PROGRAMS, key=len, reverse=True)
+)
+#: A program as a page types it where it runs the CLI: one of those names, after any
+#: directory path (``./ash``, ``/usr/local/bin/ash``). A name inside a longer word
+#: (``bash``, ``my-ash``, ``x.ash``), or followed by anything but a space or the end of
+#: the text (``automated-security-helper.git``), is no program.
+_PROGRAM = re.compile(rf"(?<![\w./-])(?:[^\s`]*/)?(?:{_PROGRAM_NAMES})(?=\s|$)")
 
 
-def _no_subject_command(subjects) -> re.Pattern[str]:
-    """The forms that run the scan with no subject, and so warn: ``ash scan`` with
-    no word after it or a word that is not one of *subjects*, and a bare root with
-    an option, long or short (``ash --mode container``, ``ash -c x.yaml``)."""
-    named = "|".join(re.escape(subject) for subject in subjects)
-    return re.compile(
-        rf"\b(?:ash|ashv3) scan\b(?! (?:{named})\b)"
-        r"|(?<![\w./-])(?:\./)?(?:ash|ashv3|automated-security-helper) "
-        r"-(?!-(?:version|install-completion|show-completion)\b)"
+def _value_taking(params) -> dict[str, bool]:
+    """Each spelling of the options among *params*, with whether the option takes a
+    value: a flag or a counter stands alone."""
+    return {
+        spelling: not (param.is_flag or param.count)
+        for param in params
+        if param.param_type_name == "option"
+        for spelling in _spellings(param)
+    }
+
+
+#: The root's options, by spelling, each with whether it takes a value. The root takes
+#: every option the scan with no subject takes, so these are the options a command line
+#: can hold before its command.
+_ROOT_OPTIONS = _value_taking(_ROOT.params)
+
+
+def _scan_options() -> dict[str, bool]:
+    """The options the words after ``scan`` are read with, as the scan group reads them
+    (cli/scan_group.py, ``_routing_params``): the root's, then each subject's that the
+    root lacks, such as ``--archive``, which only ``fs`` takes."""
+    options = dict(_ROOT_OPTIONS)
+    scan = _ROOT.commands["scan"]
+    for subject in _SCAN_SUBJECTS:
+        for spelling, takes in _value_taking(scan.commands[subject].params).items():
+            options.setdefault(spelling, takes)
+    return options
+
+
+_SCAN_OPTIONS = _scan_options()
+
+
+def _no_scan_options() -> frozenset[str]:
+    """The options that answer and exit, so that a command line given one runs no scan:
+    ``--help``, ``--version`` and the two completion options, and any other option the
+    root declares eager."""
+    eager = {
+        spelling
+        for param in _ROOT.params
+        if param.is_eager
+        for spelling in _spellings(param)
+    }
+    return frozenset(
+        {"--help", "--version", "--install-completion", "--show-completion", *eager}
     )
+
+
+_NO_SCAN_OPTIONS = _no_scan_options()
+
+
+@dataclass(frozen=True)
+class _Run:
+    """One program in a command and what the CLI makes of the words after it."""
+
+    #: The text after the program's name.
+    rest: str
+    #: The root's options among those words, as spelled.
+    options: list[str]
+    #: The first word that is neither one of those options nor an option's value, or
+    #: None when the words end first.
+    command: str | None
+    #: The words after the command.
+    after: list[str]
+
+
+def _read_options(words: list[str], takes: dict[str, bool]) -> tuple[int, list[str]]:
+    """The index of the first of *words* that is neither an option nor an option's
+    value, or ``len(words)`` when there is none, and the options before it as spelled.
+
+    Read as the CLI reads them (cli/scan_group.py, ``first_positional``), with *takes*
+    saying which options take a value: a long option takes the next word as its value
+    unless it is a flag or carries ``=value``; in a cluster of short options the first
+    that takes a value takes the rest of the cluster, or the next word when it is last,
+    and one the CLI does not have ends the cluster. An option the CLI does not have
+    takes no value, and nothing after a bare ``--`` is read.
+    """
+    options: list[str] = []
+    expecting_value = False
+    for index, word in enumerate(words):
+        if expecting_value:
+            expecting_value = False
+        elif word == "--":
+            break
+        elif word.startswith("--"):
+            name, equals, _ = word.partition("=")
+            options.append(name)
+            expecting_value = takes.get(name, False) and not equals
+        elif word.startswith("-") and len(word) > 1:
+            rest = word[1:]
+            while rest:
+                name, rest = f"-{rest[0]}", rest[1:]
+                options.append(name)
+                if name not in takes:
+                    break
+                if takes[name]:
+                    expecting_value = not rest
+                    break
+        else:
+            return index, options
+    return len(words), options
+
+
+def _runs(command: str) -> list[_Run]:
+    """Each program in *command* with what the CLI makes of the words after it. A
+    program given an option that only answers (``ash --version``) runs nothing, and is
+    left out.
+
+    A quote or a parenthesis at either end of a word is taken off before the words are
+    read: the ``scan"`` of ``alias s="ash scan"`` is the command ``scan``, and the
+    ``--version)`` of ``$(ash --version)`` is the option ``--version``. A word that
+    becomes empty stays, so a quoted empty value keeps its place as the value of the
+    option before it. ``rest``, which the checks for ``--source-dir`` and
+    ``--scanners`` read, is the text as it was written."""
+    runs: list[_Run] = []
+    for program in _PROGRAM.finditer(command):
+        end = program.end()
+        rest = command[end:]
+        words = [word.strip("\"'()") for word in rest.split()]
+        index, options = _read_options(words, _ROOT_OPTIONS)
+        if _NO_SCAN_OPTIONS.isdisjoint(options):
+            word = words[index] if index < len(words) else None
+            runs.append(_Run(rest, options, word, words[index + 1 :]))
+    return runs
+
+
+def _scan_subject(words: list[str], subjects) -> str | None:
+    """The subject *words*, the words after ``scan``, name: the first word that is
+    neither an option nor an option's value, when it is one of *subjects*. A word that
+    is not one, and no word at all, is the scan with no subject: None."""
+    index, _ = _read_options(words, _SCAN_OPTIONS)
+    if index < len(words) and words[index] in subjects:
+        return words[index]
+    return None
+
+
+def _no_subject_command(subjects) -> Callable[[str], bool]:
+    """A check for the forms that run the scan with no subject, and so warn:
+    ``ash scan`` with no word after its options, or a word that is not one of
+    *subjects*, and a bare root with an option, long or short
+    (``ash --mode container``, ``ash -c x.yaml``). Each program in the text is read as
+    the CLI reads it, so a subject that follows options is a subject."""
+
+    def runs_with_no_subject(command: str) -> bool:
+        for run in _runs(command):
+            if run.command is None and run.options:
+                return True
+            if run.command == "scan" and _scan_subject(run.after, subjects) is None:
+                return True
+        return False
+
+    return runs_with_no_subject
 
 
 _NO_SUBJECT = _no_subject_command(_SCAN_SUBJECTS)
 #: A fenced line that is only the program, which runs the scan with no subject. In
 #: prose ``ash`` is the program's name, not a command to type.
-_BARE_PROGRAM = re.compile(
-    r"^\s*(?:\$\s+)?(?:uv run\s+)?(?:\./)?(?:ash|ashv3|automated-security-helper)\s*$"
-)
-#: The top-level commands that moved.
-_MOVED_COMMAND = re.compile(
-    r"(?<![\w./-])(?:\./)?(?:ash|ashv3) (?:report|merge|inspect|build-image)\b"
-)
-#: Top-level names that are no command. ``ash diff`` and ``ash trend`` live under ``ash
-#: results`` and never had a top-level spelling, so the CLI answers each with its usage
-#: error ("No such command"): a page that gives one names a command that does not
-#: exist, which is worse than a spelling that only warns.
-_NOT_A_COMMAND = re.compile(r"(?<![\w./-])(?:\./)?(?:ash|ashv3) (?:diff|trend)\b")
-_SCAN_FS = re.compile(r"\b(?:ash|ashv3) scan fs\b")
-#: A scan of any subject, or of none: ``--scanners`` is an option of the scan alone.
-_ASH_SCAN = re.compile(r"\b(?:ash|ashv3) scan\b")
+_BARE_PROGRAM = re.compile(rf"^\s*(?:\$\s+)?(?:uv run\s+)?{_PROGRAM.pattern}\s*$")
+#: The top-level commands that moved, as the command word read after the root's
+#: options.
+_MOVED_COMMAND = re.compile(r"report|merge|inspect|build-image")
+#: Top-level names that are no command, as that word. ``ash diff`` and ``ash trend``
+#: live under ``ash results`` and never had a top-level spelling, so the CLI answers
+#: each with its usage error ("No such command"): a page that gives one names a command
+#: that does not exist, which is worse than a spelling that only warns.
+_NOT_A_COMMAND = re.compile(r"diff|trend")
 #: The option ``ash scan`` and each of its subjects deprecate for ``--only-scanners``
 #: and ``--add-scanners`` (cli/scan.py prints "DeprecationWarning: --scanners (and
 #: ASH_SCANNERS) is deprecated"), as ``--scanners X`` or ``--scanners=X``. Neither
@@ -1556,7 +1701,7 @@ _ASH_SCAN = re.compile(r"\b(?:ash|ashv3) scan\b")
 _SCANNERS_OPTION = re.compile(r"(?<![\w-])--scanners(?![\w-])")
 #: What ends one command on a shell line and starts the next.
 _COMMAND_SEPARATOR = re.compile(r"&&|\|\||[;|]")
-#: A help request never warns.
+#: A help request never warns for the command it is given to, whatever that command is.
 _HELP = re.compile(r"(?<!\S)--help(?=\s|$)")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
 
@@ -1569,61 +1714,100 @@ _NOT_DOCUMENTATION = (
 )
 
 
-def _scans_with_the_deprecated_scanners_option(command: str) -> bool:
-    """Whether a command on the line *command* is an ``ash scan`` given ``--scanners``.
-
-    A line can run several commands, and an option belongs to the one it follows: the
-    ``--scanners`` of ``ash scan fs . && trivy fs --scanners vuln .`` is Trivy's.
+def _part_is_legacy(part: str, fenced: bool) -> bool:
+    """Whether *part*, a text with no command separator, runs a spelling that warns, or
+    names a top-level command that does not exist. ``_is_legacy`` says what is read.
     """
-    return any(
-        _ASH_SCAN.search(part) and _SCANNERS_OPTION.search(part)
-        for part in _COMMAND_SEPARATOR.split(command)
-    )
+    runs = _runs(part)
+    if any(run.command and _NOT_A_COMMAND.fullmatch(run.command) for run in runs):
+        return True
+    if _HELP.search(part):
+        return False
+    if _NO_SUBJECT(part) or (fenced and _BARE_PROGRAM.search(part)):
+        return True
+    for run in runs:
+        if run.command and _MOVED_COMMAND.fullmatch(run.command):
+            return True
+        if run.command == "scan":
+            subject = _scan_subject(run.after, _SCAN_SUBJECTS)
+            if subject == "fs" and "--source-dir" in run.rest:
+                return True
+            if _SCANNERS_OPTION.search(run.rest):
+                return True
+    return False
 
 
 def _is_legacy(command: str, fenced: bool = False) -> bool:
     """Whether *command*, as a reader is shown it, runs a spelling that warns, or names
     a top-level command that does not exist.
 
-    A help request never warns, whatever it follows. ``ash diff`` and ``ash trend`` are
-    flagged even beside ``--help``: the CLI refuses the word whatever follows it. A scan
-    with ``--workspace`` and no subject warns too, naming ``ash scan workspace``, and so
-    does ``--scanners`` on any scan, which ``--only-scanners`` and ``--add-scanners``
-    replace. The program alone is the bare scan only as a line of a fenced block.
+    A line can run several commands, and each is judged on its own, as the CLI reads
+    it: the root's options and their values come first, then the command, and after
+    ``scan`` the scan's options and values, then the subject. A program is any name
+    ``pyproject.toml`` installs, given by its path or not. The ``--scanners`` of
+    ``ash scan fs . && trivy fs --scanners vuln .`` is Trivy's, and the
+    ``--source-dir`` of ``ash scan fs . && ash config validate --source-dir .`` is not
+    the scan's.
+
+    A help request never warns for the command it is given to, whatever that command
+    is, and neither does an option that only answers, such as ``--version``. Another
+    command on the same line is judged as if it stood alone. ``ash diff`` and
+    ``ash trend`` are flagged even beside ``--help``: the CLI refuses the word whatever
+    follows it. A scan with no subject warns, with options or without, and so does a
+    bare root with an option. A scan with ``--workspace`` and no subject warns too,
+    naming ``ash scan workspace``, and so does ``--scanners`` on any scan, which
+    ``--only-scanners`` and ``--add-scanners`` replace. The program alone is the bare
+    scan only as a line of a fenced block.
     """
-    if _NOT_A_COMMAND.search(command):
-        return True
-    if _HELP.search(command):
-        return False
-    no_subject = _NO_SUBJECT.search(command) or (
-        fenced and _BARE_PROGRAM.search(command)
+    return any(
+        _part_is_legacy(part, fenced) for part in _COMMAND_SEPARATOR.split(command)
     )
-    if no_subject:
-        return True
-    if _MOVED_COMMAND.search(command):
-        return True
-    if _SCAN_FS.search(command) and "--source-dir" in command:
-        return True
-    return _scans_with_the_deprecated_scanners_option(command)
+
+
+#: A line that opens or closes a fenced block: three or more backticks, or three or more
+#: tildes, after any indentation.
+_FENCE_LINE = re.compile(r"\s*(`{3,}|~{3,})")
+
+
+def _inline_spans(lines: list[tuple[int, str]]) -> Iterator[tuple[int, str, bool]]:
+    """(line number, text, False) of each inline code span in a paragraph, given as
+    (line number, text) pairs. The lines are read as one, joined with a space, so a
+    span that wraps onto the next line is whole; each is numbered by the line its
+    opening backtick is on."""
+    text = " ".join(line for _, line in lines)
+    starts: list[int] = []
+    offset = 0
+    for _, line in lines:
+        starts.append(offset)
+        offset += len(line) + 1
+    for span in _INLINE_CODE.finditer(text):
+        index = sum(start <= span.start() for start in starts) - 1
+        yield lines[index][0], span[1], False
 
 
 def _commands(markdown: str):
     """(line number, text, fenced) of each command a reader of *markdown* is shown:
     every line of a fenced block that is not a comment, and every inline code span. A
-    span with no option counts too: ``to run a scan, use `ash scan``` is a command
-    to type even though it passes nothing. A fenced line that ends in a backslash
-    goes on in the next one, and the lines are one command, numbered from its first."""
-    fenced = False
+    block opens on a line that starts, after its indentation, with three backticks or
+    three tildes, and closes on a line of the same character that is at least as long,
+    so a backtick line inside a tilde block is content. A span with no option counts
+    too: ``to run a scan, use `ash scan``` is a command to type even though it passes
+    nothing. The consecutive lines of prose are one paragraph, read as one line, so a
+    span that wraps is whole. A fenced line that ends in a backslash goes on in the
+    next one, and the lines are one command, numbered from its first."""
+    fence = ""  # the fence that opened the block being read, empty outside one
     held: list[str] = []  # the lines of a command that goes on, without their backslash
     first = 0
+    paragraph: list[tuple[int, str]] = []  # the lines of prose being read
     for number, line in enumerate(markdown.splitlines(), start=1):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-            if held:  # the block ends in the middle of a command
-                yield first, " ".join(held), True
-                held = []
-            continue
-        if fenced:
+        marker = _FENCE_LINE.match(line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
+                fence = ""
+                if held:  # the block ends in the middle of a command
+                    yield first, " ".join(held), True
+                    held = []
+                continue
             if not held:
                 if line.lstrip().startswith("#"):
                     continue
@@ -1633,11 +1817,18 @@ def _commands(markdown: str):
                 continue
             yield first, " ".join([*held, line.strip()]), True
             held = []
-            continue
-        for span in _INLINE_CODE.findall(line):
-            yield number, span, False
+        elif marker:
+            yield from _inline_spans(paragraph)
+            paragraph = []
+            fence = marker[1]
+        elif line.strip():
+            paragraph.append((number, line.strip()))
+        else:
+            yield from _inline_spans(paragraph)
+            paragraph = []
     if held:
         yield first, " ".join(held), True
+    yield from _inline_spans(paragraph)
 
 
 def _legacy_commands(markdown: str) -> list[tuple[int, str]]:
@@ -1947,5 +2138,5 @@ def test_the_subjects_the_markdown_check_admits_are_the_scan_groups():
 def test_a_subject_the_scan_group_gains_is_admitted_once_it_has_it():
     command = "ash scan workspace ."
 
-    assert _no_subject_command(("fs",)).search(command)
-    assert not _no_subject_command(("fs", "workspace")).search(command)
+    assert _no_subject_command(("fs",))(command)
+    assert not _no_subject_command(("fs", "workspace"))(command)
