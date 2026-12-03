@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -80,7 +81,7 @@ def _render(template: str, install_ref: str | None, ash_version: str) -> str:
             jinja2.FileSystemLoader(str(OVERRIDES)),
         ]
     )
-    env = jinja2.Environment(loader=loader)
+    env = jinja2.Environment(loader=loader, autoescape=jinja2.select_autoescape())
     env.filters["url"] = lambda path: path
     extra = {} if install_ref is None else {"install_ref": install_ref}
     config = SimpleNamespace(
@@ -88,7 +89,7 @@ def _render(template: str, install_ref: str | None, ash_version: str) -> str:
     )
     env = _hook().on_env(env, config, None)
     page = SimpleNamespace(meta={"ash_version": ash_version})
-    return env.get_template(template).render(config=config, page=page)
+    return unescape(env.get_template(template).render(config=config, page=page))
 
 
 @pytest.mark.parametrize(("template", "older", "newer"), TEMPLATES)
