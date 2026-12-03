@@ -43,18 +43,18 @@ whose time zone was UTC), so that every member reads 03:04:06 in all three archi
 Info-ZIP records the file's time, and git archive stamps each member with its commit's
 time, which was set to the same instant.
 
-```bash
-python3 -I -B -c 'import hashlib, sys; sys.stdout.buffer.write(b"".join(hashlib.sha256(bytes([i])).digest() for i in range(8)))' > data/blob.bin
-python3 -I -B -c 'import sys; sys.stdout.buffer.write(b"0123456789abcdef\n" * 5000)' > data/repeated.txt
+The two data files came first. `data/blob.bin` holds the SHA-256 digests of the
+one-byte strings 0 to 7, one after another, and `data/repeated.txt` holds the line
+`0123456789abcdef` 5,000 times. Each was written by a `python3 -I -B -c` command,
+and the test module builds the same bytes by the same formulas (`_FIXTURE_BLOB` and
+`_FIXTURE_REPEATED`).
 
-# From the tree's root. The -x options only matter when the tree is also the git work
-# tree, as it was here.
-zip -X -r -q ../info-zip-file.zip . -x '.git' -x '.git/*'
-zip -X -r -q - . -x '.git' -x '.git/*' | cat > ../info-zip-pipe.zip
-
-# After committing the tree once, with author and committer dates 2026-01-02T03:04:06Z:
-git archive --format=zip -o ../git-archive.zip HEAD
-```
+From the tree's root, `zip -X -r -q ../info-zip-file.zip . -x '.git' -x '.git/*'`
+wrote one Info-ZIP archive to a file, and `zip -X -r -q - . -x '.git' -x '.git/*'`
+wrote the other to standard output, which `cat` copied into `../info-zip-pipe.zip`.
+The `zip -x` options only matter when the tree is also a git work tree, as it was here.
+After the tree was committed once, with author and committer dates 2026-01-02T03:04:06Z,
+`git archive --format=zip -o ../git-archive.zip HEAD` wrote the third.
 
 Plain `zip` also writes an extended-timestamp field and a Unix owner field into every
 header, and the owner field is the numeric user and group id of the account that ran
