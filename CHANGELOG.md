@@ -81,7 +81,8 @@
   warning. To keep a baseline's exclusions without naming it, copy the entries
   you rely on from its `filters_used` into `scan_settings.filters_used`, except
   its `detect_secrets.filters.common.is_baseline_file` entry, which would skip
-  every file of the baseline's name in the scanned tree; once any filter is
+  every file in the scanned tree whose base name is the filename it records (no
+  file at all when that filename has a directory part); once any filter is
   listed there, detect-secrets' default filters no longer apply unless you list
   them too. A baseline the scan reads from an enclosing
   checkout (a monorepo's, reached through a link) writes its

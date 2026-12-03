@@ -2073,14 +2073,17 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         tells the operator to copy the baseline's whole ``filters_used``: an
         updated baseline lists the ``is_baseline_file`` filter
         (``IS_BASELINE_FILE_FILTER``) there, and that entry in the operator's own
-        settings is handed to the worker, which skips every file of its
-        ``filename`` in the scanned tree, the repository's own baseline among
-        them (``_warn_of_name_filter``). The exclusion advice, to copy the
-        entries the operator relies on, names that entry as the one to leave out
-        of the copy: the warning never lists the name filter among the filters
-        that differ (``_baseline_settings_differences`` leaves it out), so an
-        operator who copied every entry the baseline holds would hand the worker
-        the same entry, and nothing but the sentence says not to. A filter the
+        settings is handed to the worker, which skips every file in the scanned
+        tree whose base name is the entry's ``filename`` (the repository's own
+        baseline among them when that is the name the baseline recorded), and no
+        file when the ``filename`` has a directory part
+        (``_warn_of_name_filter``). The exclusion advice, to copy the entries the
+        operator relies on, names that entry as the one to leave out of the copy
+        and says what it would skip in both of those shapes: the warning never
+        lists the name filter among the filters that differ
+        (``_baseline_settings_differences`` leaves it out), so an operator who
+        copied every entry the baseline holds would hand the worker the same
+        entry, and nothing but the sentence says not to. A filter the
         scan applies with another level is running, and gets neither. A word
         list the baseline names with a relative name gets the absolute path to
         name it by (``_wordlist_name_advice``) when the operator's copy of the
@@ -2125,15 +2128,20 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             # The copy leaves out the entry that skips files by name. An updated
             # baseline lists it, the report never names it among the filters that
             # differ, and in the operator's own settings it is handed to the
-            # worker, which then skips every file of that name in the scanned
-            # tree, the repository's own baseline among them.
+            # worker, which then skips every file in the scanned tree whose base
+            # name is the filename the baseline recorded, and no file when that
+            # filename has a directory part. The recorded name is the baseline's
+            # own only while the baseline keeps it: for one that was moved or
+            # renamed after it was written, the copy skips files of the old name,
+            # not the baseline's own.
             advice.append(
                 f"To keep {keep}, copy the entries you rely on from its "
                 "filters_used into scan_settings.filters_used, except its "
                 f"{IS_BASELINE_FILE_FILTER} entry, which would skip every file "
-                "of the baseline's name in the scanned tree; once any filter "
-                "is listed there, detect-secrets' default filters no longer "
-                "apply unless you list them too."
+                "in the scanned tree whose base name is the filename it "
+                "records (no file at all when that filename has a directory "
+                "part); once any filter is listed there, detect-secrets' "
+                "default filters no longer apply unless you list them too."
             )
         if verification_not_applied and plugins_pinned:
             # The operator's own baseline: the rule that keeps a repository's
@@ -2145,7 +2153,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             # tells the operator to copy the baseline's whole filters_used: an
             # updated baseline lists is_baseline_file there, and that entry in
             # the operator's own settings is handed to the worker, which skips
-            # every file of that name in the scanned tree.
+            # every file in the scanned tree whose base name is its filename.
             defaults = self._default_filters_to_list()
             defaults_clause = f": {', '.join(defaults)}. " if defaults else ". "
             advice.append(
@@ -2719,7 +2727,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         With none listed, detect-secrets keeps its default filters. With any
         listed it keeps its two always-on filters and the ones listed, and
         drops the rest of its defaults (``Settings.configure_filters``); ASH
-        hands the worker a ``filters_used`` only when the list is not empty.
+        leaves ``filters_used`` out of what it hands the worker when the list is
+        empty, and a list that is not empty can still reach the worker empty,
+        when the hand-on leaves every entry out (``_warn_of_name_filter``).
         The last entry of a path is the one that runs, as detect-secrets keeps
         it.
 
@@ -3074,22 +3084,40 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         is a file name skips every file of that name anywhere in the scanned
         tree, the repository's own ``.secrets.baseline`` among them when that is
         the name. A ``filename`` with a directory part equals no base name, so
-        that entry skips no file, and the line says that and not the first. An
-        entry whose ``filename`` is missing, empty or not text names no file name,
-        so nothing is said of it here.
+        that entry skips no file, and the line says that and not the first. When
+        the last entry's ``filename`` is missing, empty or not text it names no
+        file name, so nothing is said of it here.
 
         detect-secrets keeps the last entry of a filter path
         (``Settings.configure_filters``), so with more than one entry handed on
-        only the last one runs, and the line is about it. The line names the
-        earlier entries too, as replaced by the last, and says that removing the
-        last makes the one before it apply, so it never says the entry can be
-        removed when an earlier one would take its place. An earlier entry is
-        named only when its ``filename`` is text, as the last one is. When the
-        entry is the only filter in ``scan_settings.filters_used``, the line also
-        says that removing it brings detect-secrets' default filters back:
-        listing any filter drops them, and an empty list is not handed to the
-        worker (``_applied_filters``). With another filter listed that is not so,
-        and the line says nothing of them.
+        only the last one runs, and the line is about it. The line says that the
+        last entry replaces the earlier ones, and what removing it makes apply,
+        so it never says the entry can be removed, or tells the operator to
+        remove it, while an earlier entry would take its place, whatever that
+        entry's ``filename`` is. An earlier entry whose ``filename`` is text is
+        named, as the last one is, and the others are counted. What removing the
+        last entry makes apply is the entry before it. The line calls it "the one
+        before it" when its ``filename`` is text. When its ``filename`` is
+        missing or null (the dump leaves a null out, so the worker is handed the
+        entry without one) the line says that an entry with no filename would
+        apply, which detect-secrets cannot run, because it reads the filename
+        with no default. When its ``filename`` is empty or not text the line says
+        that the entry would apply and skips no file, since no file's base name
+        equals it.
+
+        When the entry is the only filter in ``scan_settings.filters_used``, the
+        line also says that, while it is, detect-secrets' default filters no
+        longer apply unless they are listed too: listing any filter drops them
+        (``_applied_filters``). It does not say that removing the entry brings
+        them back, because that is not always so. An empty list is left out of
+        what the worker is handed, and detect-secrets then keeps its default
+        filters, but a list that was not empty and whose entries the hand-on all
+        leaves out is handed on as an empty list, and detect-secrets then keeps
+        only the two filters it always runs. That is the case when the operator's
+        own baseline, which the scan applies, lists this filter too: its entry
+        yields to the operator's while that is listed, takes the list's place once
+        it is gone, and is left out as not the operator's. With another filter
+        listed the line says nothing of the default filters.
 
         Shown as the baseline report is (``_report_baseline_settings_not_applied``):
         the filename is the operator's text, so it is redacted with the config's
@@ -3125,32 +3153,64 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 "this entry skips no file"
             )
             removal = " and can be removed."
-        # The earlier entries the last one replaces, by the filename each one
-        # carries as text, redacted before the cut like the last one's.
+        # The earlier entries the last one replaces. Each is handed on whatever
+        # its filename is: the ones whose filename is text are named, redacted
+        # before the cut like the last one's, and the others are counted.
+        earlier_entries = name_filters[:-1]
         earlier = [
             name
-            for name in (item.get("filename") for item in name_filters[:-1])
+            for name in (item.get("filename") for item in earlier_entries)
             if isinstance(name, str) and name
         ]
-        if earlier:
+        if earlier_entries:
             # Only the last entry of a path runs, so removing it makes the one
-            # before it the entry that applies: the line cannot say it is free to
-            # remove.
+            # before it the entry that applies, whatever that entry's filename
+            # is: the line cannot say it is free to remove, and says what would
+            # apply.
+            replaced = ""
+            if earlier:
+                replaced = f", with filenames {self._listed_names(earlier, needles)}"
+                if len(earlier) < len(earlier_entries):
+                    without_a_name = len(earlier_entries) - len(earlier)
+                    replaced += f", and {without_a_name} without a file name"
+            before = earlier_entries[-1].get("filename")
+            if isinstance(before, str) and before:
+                applies = "the one before it apply instead"
+            elif before is None:
+                # Missing or null, which the dump leaves out: the worker is handed
+                # the entry without a filename, and detect-secrets reads it with
+                # no default (``filters.common._get_baseline_filename``), so it
+                # cannot run the entry.
+                applies = (
+                    "an entry with no filename apply, which detect-secrets cannot "
+                    "run: it needs the filename"
+                )
+            else:
+                # Empty or not text: no file's base name equals it.
+                applies = (
+                    "an entry whose filename is empty or not text apply, which "
+                    "skips no file"
+                )
             ending = (
                 ". detect-secrets applies only the last entry of a filter, and "
-                "this one replaces the earlier ones, with filenames "
-                f"{self._listed_names(earlier, needles)}; removing it makes the "
-                "one before it apply instead."
+                f"this one replaces the earlier ones{replaced}; removing it "
+                f"makes {applies}."
             )
         elif len(self._require_config().options.scan_settings.filters_used) == 1:
-            # The only filter listed: without it the list is empty, which is not
-            # handed to the worker, so the default filters that any listed filter
-            # drops run again (``_applied_filters``).
+            # The only filter listed: any listed filter drops detect-secrets'
+            # default filters (``_applied_filters``), so while this entry is the
+            # list they do not apply unless the operator lists them too, and the
+            # line says so. It does not say that removing the entry brings them
+            # back. An empty list is left out of what the worker is handed, which
+            # keeps the defaults, but when the operator's own baseline lists this
+            # filter too, its entry takes the list's place once the operator's is
+            # gone, the hand-on leaves it out as not the operator's, and the
+            # worker is handed an empty list, which keeps only the two filters
+            # detect-secrets always runs.
             ending = (
                 f"{removal} While it is the only filter listed in "
                 "scan_settings.filters_used, detect-secrets' default filters no "
-                "longer apply unless you list them too, and removing it brings "
-                "them back."
+                "longer apply unless you list them too."
             )
         else:
             ending = removal
