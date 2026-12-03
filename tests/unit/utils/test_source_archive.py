@@ -3510,12 +3510,58 @@ class TestOpeningAnArchive:
         assert isinstance(refused.value, zipfile.BadZipFile) is (kind is Kind.NOT_A_ZIP)
         assert handle.failed_in == "zipfile", "the error was not raised for zipfile"
 
-    def test_a_memory_error_is_raised_as_it_is(self):
-        handle = _FailingHandle(MemoryError())
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(MemoryError(), id="a-memory-error"),
+            pytest.param(OSError(errno.EIO, "Input/output error"), id="an-os-error"),
+        ],
+    )
+    def test_an_error_of_the_disk_or_the_process_is_raised_as_it_is(self, error):
+        """zipfile reads an ``OSError`` of the handle, while it looks for the end
+        record, as a file that is not a zip, and raises ``BadZipFile`` with that
+        ``OSError`` as its context. The error is the disk's, as a ``MemoryError`` is
+        the process's, so ``open_zip`` raises each one itself and refuses neither as
+        an archive."""
+        handle = _FailingHandle(error)
 
-        with pytest.raises(MemoryError):
+        with pytest.raises(type(error)) as raised:
             sa.open_zip(handle)
 
+        assert raised.value is error
+        assert handle.failed_in == "zipfile", "the error was not raised for zipfile"
+
+    def test_bytes_that_are_not_a_zip_are_refused_while_an_os_error_is_handled(self):
+        """zipfile raises ``BadZipFile`` for bytes that are not a zip outside any
+        handler of its own, so the exception its caller is handling becomes the
+        refusal's context. An ``OSError`` the caller was handling when ``open_zip``
+        was called is not the handle's: the bytes are refused as not a zip, and that
+        error is not raised again."""
+        earlier = OSError(errno.EIO, "an error the caller is handling")
+        try:
+            raise earlier
+        except OSError:
+            with pytest.raises(sa.SourceArchiveRefused) as refused:
+                sa.open_zip(io.BytesIO(b"plain text, not an archive\n"))
+
+        assert (refused.value.kind, str(refused.value)) == (
+            Kind.NOT_A_ZIP,
+            "File is not a zip file",
+        )
+
+    def test_an_os_error_of_the_handle_is_raised_while_another_is_handled(self):
+        """The handle's own ``OSError`` is raised as it is while its caller handles
+        another one."""
+        earlier = OSError(errno.EIO, "an error the caller is handling")
+        error = OSError(errno.EIO, "Input/output error")
+        handle = _FailingHandle(error)
+        try:
+            raise earlier
+        except OSError:
+            with pytest.raises(OSError) as raised:
+                sa.open_zip(handle)
+
+        assert raised.value is error
         assert handle.failed_in == "zipfile", "the error was not raised for zipfile"
 
     @pytest.mark.parametrize(
