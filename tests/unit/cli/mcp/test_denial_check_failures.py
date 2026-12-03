@@ -123,7 +123,9 @@ def test_a_network_list_naming_a_scanner_with_per_instance_requirements_is_refus
     assert result["valid"] is False, result
     denied = [e for e in result["errors"] if e["type"] == "denied_by_runtime_policy"]
     assert [e["field"] for e in denied] == ["sandbox.network_scanners"], result
-    assert f"gives a network to {scanner}" in denied[0]["message"], result
+    message = denied[0]["message"]
+    assert "gives a network to entry number 1, which" in message, result
+    assert scanner not in message, result
     assert not [
         e for e in result["errors"] if "could not be checked" in e["message"]
     ], result

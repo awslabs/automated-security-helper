@@ -88,11 +88,15 @@ KNOWN_VIOLATIONS: Dict[Tuple[str, str], int] = {
     ("base", "plugins"): 5,
     # 96 -> 97: one more utils import landed with the vocabulary/facets waves this
     # census re-measured at; the edge itself is long-known debt.
-    # 97 -> 99: the platform hook's default reads the operating system through
+    # 97 -> 98: the scanner base's _upload_ignore_paths reads
+    # utils.suppression_matcher.active_ignore_paths (a deferred import), the way
+    # the scanner base reads the rest of utils. It moved here from the snyk-code
+    # plugin so that ggshield, which also uploads what it reads, uses the same one.
+    # 98 -> 100: the platform hook's default reads the operating system through
     # utils.host_facts, and the support register's gatherer reads the interpreter
     # range grammar from utils.runtime_compat_ranges. Both are deferred imports that
     # run when a decision asks, never when a module loads.
-    ("base", "utils"): 99,
+    ("base", "utils"): 100,
     ("config", "core"): 42,
     ("config", "plugins"): 5,
     ("express", "cli"): 1,
@@ -112,11 +116,19 @@ KNOWN_VIOLATIONS: Dict[Tuple[str, str], int] = {
     # 73 -> 74: npm_audit_scanner's normalize-results harness entry resolves the
     # scanner model's AshConfig forward reference before it builds one (landed on
     # main with the consolidated fixes).
-    ("plugin_modules", "config"): 74,
+    # 74 -> 77: dependency-check and ggshield read config.tool_config_trust
+    # (empty_tool_directory) and kingfisher reads config.confinement_remedy, the
+    # way the other scanner plugins do.
+    ("plugin_modules", "config"): 77,
     # 70 -> 75: the sdist lock harvester (core.constants, core.exceptions), the MCP
     # config scanner (core.enums), cdk-nag (core.exceptions) and trivy
     # (core.container_engine) read core types the way the other plugins do.
-    ("plugin_modules", "core"): 81,
+    # 81 -> 98: credsweeper, dependency-check, ggshield, gosec, kics, kingfisher,
+    # polaris and secretlint each read core.enums (OfflineStrategy, ScannerToolType,
+    # and PackageManager for secretlint), 8 statements, and core.exceptions
+    # (ScannerError, and ToolNotProvisionableError for kics, kingfisher and the
+    # polaris installer), 9 statements, the way the other plugins do.
+    ("plugin_modules", "core"): 98,
     ("plugin_modules", "interactions"): 2,
     ("plugin_modules", "workspace"): 1,
     ("schemas", "config"): 2,

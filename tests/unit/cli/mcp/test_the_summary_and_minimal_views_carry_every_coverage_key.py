@@ -29,7 +29,8 @@ pytestmark = pytest.mark.unit
 
 #: Every coverage key of an incomplete scan, with a value a view must carry
 #: through unchanged. ``could_not_stop`` is the key the tool module's own tuple
-#: left out.
+#: left out, and ``dropped_plugin_modules`` the key a scan adds when a config named
+#: a plugin module ASH dropped.
 _COVERAGE_OF_AN_INCOMPLETE_SCAN: Dict[str, Any] = {
     "coverage_complete": False,
     "incomplete_scanners": ["semgrep"],
@@ -38,6 +39,12 @@ _COVERAGE_OF_AN_INCOMPLETE_SCAN: Dict[str, Any] = {
     "unevaluated_rules": ["cfn-nag"],
     "stale_content_databases": ["grype"],
     "could_not_stop": ["bandit"],
+    "dropped_plugin_modules": [
+        {
+            "module": "zz_off_host_plugins",
+            "reason": "its plugins send data off the host",
+        }
+    ],
 }
 
 
@@ -136,9 +143,9 @@ async def _view(ctx: MagicMock, filter_level: str) -> Dict[str, Any]:
 async def test_the_view_carries_every_coverage_key_of_the_document(
     ctx: MagicMock, filter_level: str
 ) -> None:
-    """Each of the seven coverage keys reaches the view with the document's
-    value, could_not_stop among them, and the view still says the scan is
-    incomplete."""
+    """Each of the eight coverage keys reaches the view with the document's
+    value, could_not_stop and dropped_plugin_modules among them, and the view
+    still says the scan is incomplete."""
     view = await _view(ctx, filter_level)
 
     carried = {key: view.get(key) for key in _COVERAGE_OF_AN_INCOMPLETE_SCAN}

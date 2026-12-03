@@ -1593,7 +1593,7 @@ def test_a_not_installed_in_namespace_module_is_invalid_for_validate_too(
     mcp = mcp_validate_config(config_path=str(config))
     assert mcp["valid"] is False, mcp
     messages = " ".join(error["message"] for error in mcp["errors"])
-    assert "missing_ash_plugins" in messages, mcp
+    assert "entry number 1" in messages, mcp
 
 
 def test_an_in_tree_entry_the_scan_drops_is_not_an_error_for_validate(
@@ -1777,7 +1777,7 @@ def test_mcp_validate_config_refuses_a_client_contents_added_module(
         error.get("field") == "" and "ash_plugin_modules" in error["message"]
         for error in result["errors"]
     ), result
-    assert "outside_module" in " ".join(e["message"] for e in result["errors"]), result
+    assert "entry number 1" in " ".join(e["message"] for e in result["errors"]), result
 
 
 def test_validates_module_refusal_names_an_env_read_entry_masked(

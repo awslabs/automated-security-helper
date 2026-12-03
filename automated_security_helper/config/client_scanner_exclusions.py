@@ -5,13 +5,14 @@
 
 Why this exists
 ---------------
-A config an MCP client delivered may set its own suppressions and ignore paths,
-as a repository's config may on the CLI, and each one it supplies is marked
-``client_supplied``: a finding it hides is kept in the results, suppressed and
-marked, so the results show what the client's config hid
-(``config/client_config_policy.py``). Several scanners also take exclusions in
-their own options, and those keep files away from the scanner altogether, so
-before this nothing in the results showed what a client's config had left out.
+A config an MCP client delivered may set its own suppressions, ignore paths and
+rule+path exclusions (``global_settings.exclusions``), as a repository's config
+may on the CLI, and each one it supplies is marked ``client_supplied``: a
+finding it hides is kept in the results, suppressed and marked, so the results
+show what the client's config hid (``config/client_config_policy.py``). Several
+scanners also take exclusions in their own options, and those keep files away
+from the scanner altogether, so before this nothing in the results showed what
+a client's config had left out.
 
 For each option in ``SCANNER_EXCLUSION_OPTIONS``, an entry the operator did not
 supply is removed from a delivered config before the scanner runs, and is

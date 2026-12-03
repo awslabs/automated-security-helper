@@ -935,6 +935,8 @@
           'converter_refusals': list([
           ]),
           'display_label': 'api',
+          'dropped_plugin_modules': dict({
+          }),
           'duration_seconds': 0.0,
           'error': None,
           'exceeds_threshold': False,
@@ -986,6 +988,8 @@
           'converter_refusals': list([
           ]),
           'display_label': 'web',
+          'dropped_plugin_modules': dict({
+          }),
           'duration_seconds': 0.0,
           'error': None,
           'exceeds_threshold': False,
@@ -1037,6 +1041,8 @@
           'converter_refusals': list([
           ]),
           'display_label': 'gone',
+          'dropped_plugin_modules': dict({
+          }),
           'duration_seconds': 0.0,
           'error': None,
           'exceeds_threshold': False,

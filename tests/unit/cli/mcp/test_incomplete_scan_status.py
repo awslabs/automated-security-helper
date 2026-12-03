@@ -32,6 +32,7 @@ on a tree without it they fail on the status they assert, not on an import.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from unittest.mock import patch
@@ -317,6 +318,95 @@ class TestPartialResultsStayReadable:
         assert results["coverage_complete"] is True
 
 
+#: A plugin module a config the operator did not write named and ASH dropped, and
+#: why, as the scan phase records the pair in ``metadata.dropped_plugin_modules``.
+DROPPED_MODULE = "zz_off_host_plugins"
+DROPPED_REASON = "its plugins send data off the host"
+DROPPED_ROW = [{"module": DROPPED_MODULE, "reason": DROPPED_REASON}]
+
+
+def _finishes_having_dropped_a_plugin_module(
+    *, gate_off: bool = False
+) -> Callable[[Path], Tuple[Any, Any]]:
+    """A ``_run_local_mode`` whose results record a dropped plugin module, with every
+    scanner of the roster PASSED, so the drop is the only gap."""
+
+    def run(output_dir: Path) -> Tuple[Any, Any]:
+        from automated_security_helper.config.ash_config import AshConfig
+
+        model = _model(PASSING)
+        model.metadata.dropped_plugin_modules = {DROPPED_MODULE: DROPPED_REASON}
+        if gate_off:
+            model.ash_config = AshConfig(fail_on_incomplete_scanners=False)
+        model.save_model(output_dir)
+        return model, None
+
+    return run
+
+
+class TestADroppedPluginModuleIsAGap:
+    """A scan whose config named a plugin module ASH dropped reads incomplete, with
+    the module named, instead of completed.
+
+    Every scanner here PASSED and the roster is whole, so the drop is the only thing
+    the status can be read from. The controls are the same scan with no drop, and
+    with the gate off, which accepts the gap and still names it.
+    """
+
+    def test_the_status_is_incomplete_and_the_progress_names_the_module(self, tmp_path):
+        registry, scan_id, _ = _scan(
+            tmp_path, _finishes_having_dropped_a_plugin_module()
+        )
+
+        progress = registry.check_scan_progress(scan_id)
+
+        assert progress["status"] == "incomplete", progress.get("error_message")
+        assert progress["is_complete"] is True
+        assert progress["coverage_complete"] is False
+        assert progress["error_message"] is None
+        assert progress["dropped_plugin_modules"] == DROPPED_ROW
+        assert _incomplete_rows(progress) == [], "no scanner is the gap"
+
+    def test_the_results_tool_returns_the_findings_and_names_the_module(self, tmp_path):
+        from automated_security_helper.core.resource_management.scan_tracking import (
+            get_scan_results,
+        )
+
+        registry, scan_id, output = _scan(
+            tmp_path, _finishes_having_dropped_a_plugin_module()
+        )
+        assert registry.check_scan_progress(scan_id)["status"] == "incomplete"
+
+        results = get_scan_results(output)
+
+        assert results["status"] == "incomplete"
+        assert results["coverage_complete"] is False
+        assert results["dropped_plugin_modules"] == DROPPED_ROW
+        assert set(results["raw_results"]["scanner_results"]) == set(ROSTER)
+
+    def test_the_gate_off_is_completed_and_still_names_the_module(self, tmp_path):
+        registry, scan_id, _ = _scan(
+            tmp_path, _finishes_having_dropped_a_plugin_module(gate_off=True)
+        )
+
+        progress = registry.check_scan_progress(scan_id)
+
+        assert progress["status"] == "completed"
+        assert progress["coverage_complete"] is False
+        assert progress["dropped_plugin_modules"] == DROPPED_ROW
+
+    def test_a_scan_that_dropped_nothing_adds_no_key_to_its_progress(self, tmp_path):
+        """Control, green at the base: the key is there only when a module was
+        dropped, so a client of the existing payload sees no new key."""
+        registry, scan_id, _ = _scan(tmp_path, _finishes_with(PASSING))
+
+        progress = registry.check_scan_progress(scan_id)
+
+        assert progress["status"] == "completed"
+        assert progress["coverage_complete"] is True
+        assert "dropped_plugin_modules" not in progress
+
+
 class TestTheGateOffStillReportsTheGap:
     def test_gate_off_is_completed_with_coverage_complete_false(self, tmp_path):
         """An operator who turned the gate off has accepted the gap, not hidden it."""
@@ -508,6 +598,35 @@ class TestWorkspaceProjectsFollowTheSameRule:
         assert entry.coverage["unevaluated_rules"] == ["AwsSolutions-S1"]
         assert entry.coverage["could_not_stop"] == []
 
+    def test_a_project_failing_only_on_a_dropped_plugin_module_names_it(self, tmp_path):
+        """Every scanner ran, so the only gap is the module the project's config
+        named and ASH dropped; the coverage says which, in the single scan's shape,
+        and the registry closes the project as incomplete on it."""
+        entry = self._close(
+            tmp_path,
+            scanners={"bandit": "PASSED"},
+            dropped_plugin_modules={DROPPED_MODULE: DROPPED_REASON},
+            scan_incomplete=True,
+        )
+
+        assert entry.status.value == "incomplete"
+        assert entry.coverage["incomplete_scanners"] == []
+        assert entry.coverage["dropped_plugin_modules"] == DROPPED_ROW
+        assert entry.coverage["could_not_stop"] == []
+
+    def test_a_project_with_the_gate_off_keeps_the_dropped_module_in_its_facts(
+        self, tmp_path
+    ):
+        entry = self._close(
+            tmp_path,
+            scanners={"bandit": "PASSED"},
+            dropped_plugin_modules={DROPPED_MODULE: DROPPED_REASON},
+            scan_incomplete=False,
+        )
+
+        assert entry.status.value == "completed"
+        assert entry.coverage["dropped_plugin_modules"] == DROPPED_ROW
+
     def test_a_tool_ash_could_not_stop_is_named_in_the_single_scans_shape(
         self, tmp_path
     ):
@@ -526,3 +645,169 @@ class TestWorkspaceProjectsFollowTheSameRule:
             {"scanner": "bandit", "reason": reason}
         ]
         assert entry.coverage["unevaluated_rules"] == []
+
+
+def _coverage_keys() -> list[str]:
+    """Every coverage key a results document carries, read from the code.
+
+    ``result_filters._COVERAGE_KEYS`` is the one definition of them:
+    ``coverage_complete`` and the gap keys, the list the summary and minimal views
+    keep.
+    """
+    from automated_security_helper.core.resource_management.result_filters import (
+        _COVERAGE_KEYS,
+    )
+
+    return list(_COVERAGE_KEYS)
+
+
+async def _served_description(tool: str) -> str:
+    """The description ``tools/list`` serves for *tool*.
+
+    Read from the in-process registry and serialized as the transport does, the
+    way test_mcp_wire_golden_in_process.py reads the surface it compares.
+    """
+    from automated_security_helper.cli.mcp_server import mcp
+
+    for entry in await mcp.list_tools():
+        wire = entry.model_dump(by_alias=True, mode="json", exclude_none=True)
+        if wire.get("name") == tool:
+            return wire.get("description") or ""
+    raise AssertionError(f"the server lists no tool named {tool!r}")
+
+
+def _names(description: str, key: str) -> bool:
+    """Whether *description* names *key*: in backticks, or as the label of a
+    ``- key:`` bullet, which is how get_scan_progress lists the keys it returns.
+
+    A longer name that contains the key, or the key as a bare word in a
+    sentence, does not name it.
+    """
+    in_backticks = f"`{key}`" in description
+    as_bullet = re.search(rf"^\s*- {re.escape(key)}:", description, re.MULTILINE)
+    return in_backticks or as_bullet is not None
+
+
+def _unnamed(description: str, keys: list[str]) -> list[str]:
+    """The *keys* that *description* does not name, in the order given."""
+    return [key for key in keys if not _names(description, key)]
+
+
+class TestTheToolDescriptionsNameEveryCoverageKey:
+    """get_scan_results and get_scan_progress return the same coverage keys, so
+    each description has to name every one of them: a client that reads only the
+    descriptions then learns every gap a response can report.
+
+    The keys come from the code, never from a docstring. The control runs the
+    same check on descriptions with one key left out, so the check is known to
+    fail.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["get_scan_results", "get_scan_progress"])
+    async def test_the_description_names_every_coverage_key(self, tool):
+        keys = _coverage_keys()
+        description = await _served_description(tool)
+        assert keys, "the code names no coverage keys"
+        assert description, f"{tool} is served without a description"
+
+        unnamed = _unnamed(description, keys)
+
+        assert not unnamed, (
+            f"{tool}'s description does not name {unnamed}, which its response "
+            "carries. Name each one in backticks."
+        )
+
+    @pytest.mark.parametrize(
+        "form",
+        ["The response carries `{key}`.", "    - {key}: what it holds."],
+        ids=["backticks", "bullet"],
+    )
+    def test_the_check_fails_for_a_description_with_one_key_removed(self, form):
+        """Control: the check can fail.
+
+        A description that names every key, in the form under test, passes. The
+        same description with one key left out fails, and names that key alone.
+        A longer name that contains a key, and the bare word, name nothing.
+        """
+        keys = _coverage_keys()
+        assert keys
+
+        def describing(names):
+            return "\n".join(form.format(key=name) for name in names)
+
+        assert _unnamed(describing(keys), keys) == []
+        for removed in keys:
+            others = [key for key in keys if key != removed]
+            assert _unnamed(describing(others), keys) == [removed]
+        first = keys[0]
+        assert _unnamed(f"`{first}_x` and {first}", [first]) == [first]
+
+
+def _bullet(description: str, key: str) -> str:
+    """The text of the ``- key:`` bullet of *description*, on one line.
+
+    The bullet runs from its label to the next bullet, or to the end of the
+    description, with each run of whitespace read as one space. Empty when
+    *description* has no such bullet.
+    """
+    found = re.search(
+        rf"^[ \t]*- {re.escape(key)}:(?P<text>.*?)(?=^[ \t]*- |\Z)",
+        description,
+        re.MULTILINE | re.DOTALL,
+    )
+    return " ".join(found.group("text").split()) if found else ""
+
+
+class TestTheDroppedModulesBulletSaysWhatARecordMeans:
+    """get_scan_progress lists a ``dropped_plugin_modules`` record for a plugin module
+    ASH dropped, or for the module that defines a plugin class ASH left out. The
+    scan's own messages and the results schema say the plugins of a recorded module
+    may not have run: ``run_ash_scan`` keeps a submodule of a package the operator
+    names in the record although the package's own import can run its plugins. So the
+    description may not say that they did not run.
+
+    The bullet is read from the description the server serves, and only that bullet:
+    other bullets say "did not run" of scanners and converters.
+    """
+
+    @pytest.mark.asyncio
+    async def test_the_bullet_says_the_plugins_may_not_have_run(self):
+        description = await _served_description("get_scan_progress")
+        bullet = _bullet(description, "dropped_plugin_modules")
+
+        # Control: the bullet was found, and it is this key's own.
+        assert "`module`" in bullet and "`reason`" in bullet, (
+            "get_scan_progress's description has no dropped_plugin_modules bullet "
+            f"that names `module` and `reason`: {bullet!r}"
+        )
+
+        assert "may not have run" in bullet, (
+            "the dropped_plugin_modules bullet does not say that the plugins of a "
+            f"recorded module may not have run: {bullet!r}"
+        )
+        assert "did not run" not in bullet, (
+            "the dropped_plugin_modules bullet says the plugins did not run, which "
+            f"a record cannot show: {bullet!r}"
+        )
+
+    def test_the_check_fails_for_a_bullet_that_says_they_did_not_run(self):
+        """Control: the reader returns the bullet as it read when it said the
+        plugins did not run, and stops at the next bullet, so the two checks above
+        are the ones that fail on it."""
+        old = (
+            "  - could_not_stop: Each scanner whose tool ASH could not stop.\n"
+            "  - dropped_plugin_modules: Present only when ASH left plugins of a\n"
+            "    plugin module out of the scan, one record each with `module` and\n"
+            "    `reason`. Those plugins did not run.\n"
+            "  - finished_scanners / total_scanners: How many scanners ended.\n"
+        )
+
+        bullet = _bullet(old, "dropped_plugin_modules")
+
+        assert bullet == (
+            "Present only when ASH left plugins of a plugin module out of the scan, "
+            "one record each with `module` and `reason`. Those plugins did not run."
+        )
+        assert "did not run" in bullet and "may not have run" not in bullet
+        assert _bullet(old, "no_such_key") == ""

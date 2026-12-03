@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "transcripts": [
+    {
+      "adapter_prep": "credsweeper",
+      "also_for": [],
+      "argv": [
+        "credsweeper",
+        "--path=.",
+        "--save-json=<file>",
+        "--no-stdout",
+        "--no-color",
+        "--no-progress",
+        "--hashed",
+        "--no-error"
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": null,
+      "id": "credsweeper-1.19.7-positive-json",
+      "live_input": false,
+      "note": "a directory of three files holding fabricated text (app.py, cfg.yml, clean.py); the tool reported one credential, the password at app.py line 2, and the report's line, variable and value fields are SHA-256 digests of that text (--hashed); the committed bytes were re-serialized by the repository's JSON formatter (sorted keys, two-space indent) with no value changed; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "json",
+          "path": "captured/positive.json",
+          "sha256": "3a6041651cfdfe6754802ebd9d03cfa0001e91a56b93773ed1774e17448b8f62"
+        }
+      ],
+      "retention": "current",
+      "scanner": "credsweeper",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "credsweeper",
+        "version": "1.19.7"
+      }
+    },
+    {
+      "adapter_prep": "credsweeper",
+      "also_for": [],
+      "argv": [
+        "credsweeper",
+        "--path=.",
+        "--save-json=<file>",
+        "--no-stdout",
+        "--no-color",
+        "--no-progress",
+        "--hashed",
+        "--no-error"
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": null,
+      "id": "credsweeper-1.19.7-negative-json",
+      "live_input": false,
+      "note": "a directory holding only clean.py; the tool exits 0 and writes an empty array, which the repository's JSON formatter re-serialized to []; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "json",
+          "path": "captured/negative.json",
+          "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+        }
+      ],
+      "retention": "current",
+      "scanner": "credsweeper",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "credsweeper",
+        "version": "1.19.7"
+      }
+    }
+  ],
+  "unrecorded": []
+}

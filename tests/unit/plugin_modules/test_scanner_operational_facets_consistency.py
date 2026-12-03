@@ -17,7 +17,7 @@ The sweep is pure construction and static reads: scanner instances are built
 with a mock context (no tool is run, no network is touched) and the fixtures
 are parsed, never scanned.
 
-Planted controls guard the enumerations: a count of 23, the exact set of
+Planted controls guard the enumerations: a count of 31, the exact set of
 scanner names against ``SCANNER_TOOL_TYPES``, and a classifier control for
 the output-format reader, because a sweep over a silently shrunken or
 mis-parsed universe would pass vacuously.
@@ -88,9 +88,9 @@ def _instances(_context) -> dict[type, ScannerPluginBase]:
 # ---------------------------------------------------------------------------
 
 
-def test_the_universe_is_the_twenty_three_shipped_scanners() -> None:
+def test_the_universe_is_the_thirty_one_shipped_scanners() -> None:
     assert not _REMAINING_LOAD_ERRORS, _REMAINING_LOAD_ERRORS
-    assert len(SCANNER_CLASSES) == 23, sorted(c.__name__ for c in SCANNER_CLASSES)
+    assert len(SCANNER_CLASSES) == 31, sorted(c.__name__ for c in SCANNER_CLASSES)
     names = [_ops(cls).scanner_name for cls in SCANNER_CLASSES]
     assert len(set(names)) == len(names), f"duplicate scanner_name in {names}"
     assert set(names) == set(SCANNER_TOOL_TYPES), (
@@ -181,20 +181,30 @@ def test_content_database_join_agrees_both_ways(cls) -> None:
 
 
 def test_the_service_upload_scanner_is_the_one_that_skips_offline() -> None:
-    """snyk-code uploads the source, so its row can never read as a
-    ruleset fetch, and its declared offline outcome is not_run."""
-    uploads = [
+    """snyk-code and ggshield are the two service-upload scanners. Each
+    sends what it scans to a vendor service (Snyk's, and GitGuardian's: the
+    network row in ggshield_scanner.py says the content of every file ggshield
+    reads is sent to the GitGuardian API), so neither row can read as a ruleset
+    fetch, and each declares offline outcome not_run. npm-audit and
+    dependency-check also skip offline, but their fetch kind is a content fetch
+    (an advisory feed, a vulnerability database), not an upload."""
+    uploads = sorted(
         _ops(c).scanner_name
         for c in SCANNER_CLASSES
         if _ops(c).network.fetch_kind is opsf.FetchKind.SERVICE_UPLOAD
-    ]
-    assert uploads == ["snyk-code"], uploads
+    )
+    assert uploads == ["ggshield", "snyk-code"], uploads
     skipped = sorted(
         _ops(c).scanner_name
         for c in SCANNER_CLASSES
         if _ops(c).network.offline_outcome is opsf.OfflineOutcome.NOT_RUN
     )
-    assert skipped == ["npm-audit", "snyk-code"], skipped
+    assert skipped == [
+        "dependency-check",
+        "ggshield",
+        "npm-audit",
+        "snyk-code",
+    ], skipped
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +252,22 @@ _NATIVE_FIXTURES: dict[str, tuple[str, opsf.OutputFormat]] = {
         opsf.OutputFormat.TOOL_JSON,
     ),
     "npm-audit": ("npmaudit/npm.json", opsf.OutputFormat.TOOL_JSON),
+    "credsweeper": (
+        "credsweeper/captured/positive.json",
+        opsf.OutputFormat.TOOL_JSON,
+    ),
+    "ggshield": ("ggshield/captured/positive.sarif", opsf.OutputFormat.SARIF),
+    "gosec": ("gosec/captured/positive.sarif", opsf.OutputFormat.SARIF),
+    "kics": ("kics/captured/positive.sarif", opsf.OutputFormat.SARIF),
+    "kingfisher": (
+        "kingfisher/captured/positive.sarif",
+        opsf.OutputFormat.SARIF,
+    ),
+    "polaris": ("polaris/captured/positive.json", opsf.OutputFormat.TOOL_JSON),
+    "secretlint": (
+        "secretlint/captured/positive.sarif",
+        opsf.OutputFormat.SARIF,
+    ),
 }
 
 
@@ -704,15 +730,23 @@ _IMAGE_ROUTES = {
     "cfn-lint": "dependencies_install",
     "cfn-nag": "gem_bundle",
     "checkov": "dependencies_install",
+    "credsweeper": "not_in_image",
+    "dependency-check": "not_in_image",
     "detect-secrets": "ash_wheel",
     "ferret-scan": "not_in_image",
+    "ggshield": "dependencies_install",
     "gitleaks": "release_asset",
+    "gosec": "release_asset",
     "grype": "release_asset",
     "guarddog": "dependencies_install",
     "hadolint": "release_asset",
+    "kics": "not_in_image",
+    "kingfisher": "release_asset",
     "mcp-config": "ash_wheel",
     "npm-audit": "ash_wheel",
     "opengrep": "dependencies_install",
+    "polaris": "dependencies_install",
+    "secretlint": "not_in_image",
     "semgrep": "dependencies_install",
     "snyk-code": "not_in_image",
     "syft": "release_asset",
@@ -847,7 +881,7 @@ def test_every_scanner_declares_the_route_the_dockerfile_gives_it() -> None:
         _ops(cls).scanner_name: _ops(cls).image.route.value for cls in SCANNER_CLASSES
     }
 
-    assert len(_IMAGE_ROUTES) == 23
+    assert len(_IMAGE_ROUTES) == 31
     assert declared == _IMAGE_ROUTES
     assert "os_package" not in declared.values(), "no shipped scanner uses it yet"
 
@@ -1098,20 +1132,35 @@ def test_the_install_command_reader_has_a_positive_and_a_negative_control(
     assert not has_install_commands(guarddog, "windows", "amd64")
 
 
-def test_the_two_scanners_left_out_of_the_image_say_why() -> None:
+def test_the_six_scanners_left_out_of_the_image_say_why() -> None:
     reasons = {
         name: _ops(_class_named(name)).image.reason
-        for name in ("snyk-code", "ferret-scan")
+        for name in (
+            "credsweeper",
+            "dependency-check",
+            "ferret-scan",
+            "kics",
+            "secretlint",
+            "snyk-code",
+        )
     }
 
     assert [n for n, r in sorted(_IMAGE_ROUTES.items()) if r == "not_in_image"] == [
+        "credsweeper",
+        "dependency-check",
         "ferret-scan",
+        "kics",
+        "secretlint",
         "snyk-code",
     ]
     assert "installed by the user" in reasons["snyk-code"]
     assert "account" in reasons["snyk-code"]
     assert "ferret-scan" in reasons["ferret-scan"]
     assert "another way" in reasons["ferret-scan"]
+    assert "compiler" in reasons["credsweeper"]
+    assert "Java runtime" in reasons["dependency-check"]
+    assert "download rows" in reasons["kics"]
+    assert "ASH_ALPHA_PLUGIN_MODULES" in reasons["secretlint"]
 
 
 # --- what the image row says against the Dockerfile text -------------------------------
@@ -1247,8 +1296,10 @@ _RELEASE_ASSET_NOTES: dict[str, tuple[str, ...]] = {
     "gitleaks": (
         "# gitleaks backs the builtin gitleaks scanner, which runs beside detect-secrets.",
     ),
+    "gosec": (),
     "grype": (),
     "hadolint": (),
+    "kingfisher": (),
     "syft": (),
     "trivy": (),
 }

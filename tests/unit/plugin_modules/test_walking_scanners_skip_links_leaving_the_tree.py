@@ -5,10 +5,11 @@
 
 ASH's scan set leaves out a link to a file whose target leaves the scanned tree, but
 only detect-secrets, cfn-nag, cdk-nag, npm-audit, actionlint, zizmor, cfn-lint,
-cfn-guard, guarddog and hadolint read the scan set. Every other scanner is handed a
-directory and walks it. bandit, checkov and ferret-scan are covered in their own tests
-(test_scanners_skip_links_leaving_the_tree.py and the ferret one). This covers the rest, and pins that every registered scanner is one of
-the kinds below, so a new one cannot be added without deciding which:
+cfn-guard, guarddog, hadolint and mcp-config read the scan set. Every other scanner is
+handed a directory and walks it. bandit, checkov and ferret-scan are covered in their
+own tests (test_scanners_skip_links_leaving_the_tree.py and the ferret one). This
+covers the rest, and pins that every registered scanner is one of the kinds below, so
+a new one cannot be added without deciding which:
 
 - grype and syft follow no link leaving their target (measured with grype 0.120.1
   and syft 1.54.1). Each link is still passed in ``--exclude``, as ``./<path>`` with
@@ -33,6 +34,83 @@ the kinds below, so a new one cannot be added without deciding which:
   copy: nothing a link leads to reaches what snyk reads. The refusal is checked
   here for every kind of link, and the copy alone in the cells at the end, with the
   refusal set aside.
+- credsweeper skips every link while it walks, a link to a file and a link to a
+  directory alike (read from its 1.19.7 source, which its scanner module cites). It
+  is given no exclusion and refuses nothing, and its behavior test pins that
+  ``--path`` names a directory, since a file named there is read through a link. On
+  Windows a junction is no link to that check and the ``os.walk`` of Python 3.10 and
+  3.11 enters it, so there it refuses a target holding a link to a directory that
+  leaves it (its behavior test makes a Linux host act as Windows).
+- kingfisher follows no link while it walks, but its repository audit opens what a
+  ``.git`` link leads to and reads a repository's HEAD and shallow state through links
+  (read from its v2.19.1 source, which its scanner module cites). So it refuses a
+  target holding a link that leaves it and is named ``.git`` or lies inside a
+  directory named ``.git``, at any depth and in any case, and is run on every other
+  tree. A ``.git`` link that stays inside the tree leads to a directory that can hold
+  such a link, so each link is also put to the rule at the paths a link to a
+  directory inside the tree gives it: with ``.git`` leading to ``gitdata``, the link
+  ``gitdata/HEAD`` is read as ``.git/HEAD``. ``LINK_CASES`` holds the trees, and the
+  scanner's own behavior test runs the tool on them.
+- secretlint drops every link its walk meets (read from its v14.0.1 source, which its
+  scanner module cites), but it reads the ``.secretlintignore`` of each directory
+  through a link, and it reads a glob that names an existing path as that path. So it
+  refuses a target holding a ``.secretlintignore`` link that leaves it, at any depth
+  and in any case, and one that holds the path ``**/*``, and is run on every other
+  tree. ``LINK_CASES`` holds the trees.
+- polaris opens each path whose name ends in ``.yaml`` or ``.yml``, through a link if
+  it is one, and has no option that leaves a path out (read from its v10.2.6 source,
+  which its scanner module cites). ASH only drops its results afterwards, which would
+  leave the file read. So it refuses a target holding a link leaving it, to a file or
+  to a directory, with such a name, and is run on every other tree. ``LINK_CASES``
+  holds the trees.
+- gosec has the go command read what its walk lists: a source file (Go, C, assembly
+  and the like, unless its name begins with ``_`` or ``.``), ``go.mod``, ``go.sum``,
+  ``go.work``, ``go.work.sum`` and ``vendor/modules.txt`` through a link to a file,
+  and an imported package through a link to a directory (read from its v2.30.0 source
+  and Go's, which its scanner module cites). It has no option that names one path. So
+  it refuses a target holding such a link, and a link to a directory unless an element
+  of its path below its module root (the directory of the nearest ``go.mod``) cannot
+  be part of an import path, and is run on every other tree. The go command also
+  follows a link to a directory inside the tree, so a link leaving the tree below one
+  is put to the same rule at the path an import takes to it, and the refusal names
+  both paths. ``LINK_CASES`` holds the trees.
+- kics can read any link that leaves its target: it opens a path that a JSON or YAML
+  value in the tree names, through a link of any name, to a file or to a directory,
+  and Helm's loader follows every link below a chart (read from its v2.1.20 source,
+  which its scanner module cites). Its ``--exclude-paths`` matches by file identity,
+  so it cannot name a link. So it is given none: it is run from inside a copy of the
+  target that holds no link, and each link that leaves the target is left out of the
+  copy and listed in ``inputs_not_scanned`` by its path below the target, at any
+  depth, whatever it is called and wherever it stands. A link that stays inside the
+  target is not copied either, and is listed with the reason that what it leads to is
+  scanned at its own path. It is checked here on ``HANDLING_LINKS``, ``LINK_CASES``
+  holds the other trees, and the scanner's own behavior test holds the other inputs
+  the copy leaves out.
+- dependency-check walks with Ant, which follows no link, but its npm analyzers open
+  the ``package.json`` beside a walked lock file and the packages under
+  ``node_modules`` through any link, read each name an npm lock holds as a path, and
+  open what they build through any link to a directory inside the tree (read from its
+  v13.0.0 source, which its scanner module cites). The module also refuses a
+  ``package.json`` link beside ``yarn.lock`` or ``pnpm-lock.yaml``, whose analyzers ASH
+  turns off, because the source was not read for what its other analyzers open beside
+  a file. The names the analyzers look up are compared without regard to case. So it
+  refuses a target holding a link at such a path, whether the walk finds it there or a
+  link inside the tree leads to it, one whose lock names a path outside the tree, and
+  one whose lock ASH cannot read or parse, and is run on every other tree.
+  ``LINK_CASES`` holds the trees.
+- ggshield reads a link to a file and sends what it leads to, under the link's own
+  name, and enters no link to a directory (read from its 1.56.1 source, which its
+  scanner module cites). The source target is given a copy of the files of the scan
+  set, which holds no link and no ``.git`` entry, so no link reaches it and nothing is
+  passed to name one: it is checked here on ``HANDLING_LINKS`` as a scanner that reads
+  the scan set. Only a target ggshield walks itself, the converted tree ASH wrote, is
+  given the link rules. Its ``--exclude`` names one path, so each link to a file that
+  leaves that target is passed in it as ``//<resolved path>``, and nothing is passed
+  for a link to a directory. It refuses such a target only when a pattern would hold a
+  ``*``, or would also leave out a sibling named like the link plus a newline; its
+  behavior test pins both. On Windows a junction is entered and the pattern cannot
+  match a Windows path, so there it refuses a target holding any link that leaves it
+  (its behavior test makes a Linux host act as Windows).
 """
 
 from __future__ import annotations
@@ -40,7 +118,9 @@ from __future__ import annotations
 import contextlib
 import re
 import sys
+import tempfile
 from pathlib import Path
+from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
@@ -69,9 +149,18 @@ READS_THE_SCAN_SET = "reads the scan set"
 EXCLUDES_THE_LINK = "names the link in its exclusion option"
 #: It follows no link, and its command names none.
 FOLLOWS_NO_LINK = "follows no link and is given no exclusion"
-#: It is not run on a target that holds such a link, and otherwise on a copy of the
-#: scan set that holds no link.
-REFUSES_THE_TARGET = "refuses a target holding the link"
+#: It is not run on a target that holds a link leaving it, whatever the link is:
+#: snyk-code uploads what it reads and has no option that names one path. Otherwise
+#: snyk-code is run on a copy of the scan set that holds no link.
+REFUSES_THE_TARGET = "refuses a target holding any link"
+#: It is run on a copy of the target that holds no link, and each link the copy leaves
+#: out is listed in ``inputs_not_scanned`` by its path below the target; nothing is
+#: refused. kics opens any path a value in the tree names and has no option that
+#: leaves one link out, so it is given none.
+RUNS_ON_A_COPY = "runs on a copy that holds no link and lists what it left out"
+#: It is not run on a target that holds a link its tool reads, and is run on one
+#: whose links its tool cannot reach, as the scanner's own rule says and cites.
+REFUSES_A_REACHABLE_LINK = "refuses a target holding a link its tool reads"
 
 #: How each registered scanner is kept off a link that leaves its target, which
 #: test_each_scanners_link_handling_holds checks for each of them.
@@ -109,6 +198,56 @@ LINK_HANDLING = {
     # Likewise `betterleaks dir`, whose --follow-symlinks defaults to false.
     "betterleaks": FOLLOWS_NO_LINK,
     "snyk-code": REFUSES_THE_TARGET,
+    # credsweeper's walk skips every link (credsweeper_scanner.py, "Links leaving the
+    # tree": the 1.19.7 source, read and not run).
+    "credsweeper": FOLLOWS_NO_LINK,
+    # Kingfisher's walk and its search for repositories drop every link, but its audit
+    # opens what a .git link leads to and reads a repository's HEAD and shallow state
+    # through links, so a link leaving the tree that is named .git or lies inside a
+    # directory named .git is refused, at its own path or at one a link to a directory
+    # inside the tree gives it (kingfisher_scanner.py, "Links leaving the tree": the
+    # v2.19.1 source, read and not run). The trees are LINK_CASES's.
+    "kingfisher": REFUSES_A_REACHABLE_LINK,
+    # Secretlint's walker drops every link, but the scan root's .secretlintignore is
+    # read through one and a glob that names an existing path is read as that path
+    # (secretlint_scanner.py, "Links leaving the tree": the v14.0.1 source, read and
+    # not run). The trees are LINK_CASES's.
+    "secretlint": REFUSES_A_REACHABLE_LINK,
+    # Polaris opens each path that ends in .yaml or .yml, through a link if it is one,
+    # and has no option that leaves a path out (polaris_scanner.py, "Links leaving the
+    # tree": the v10.2.6 source, read and not run). ASH only drops its results
+    # afterwards (_index_target), so the file would still be read. The trees are
+    # LINK_CASES's.
+    "polaris": REFUSES_A_REACHABLE_LINK,
+    # gosec has the go command read a link to a source file, to go.mod, go.sum,
+    # go.work, go.work.sum or vendor/modules.txt, and build an imported package
+    # through a link to a directory, one that a link to a directory inside the tree
+    # leads to included, and it has no option that names one path (gosec_scanner.py,
+    # "Links leaving the tree": the v2.30.0 and Go sources, read and not run). The
+    # trees are LINK_CASES's.
+    "gosec": REFUSES_A_REACHABLE_LINK,
+    # KICS opens the path a JSON or YAML value in the tree names, through a link of
+    # any name, and has Helm follow every link below a chart; its --exclude-paths
+    # cannot name a link (kics_scanner.py, "Links leaving the tree": the v2.1.20
+    # source, read and not run). So it is run on a copy that holds no link, and every
+    # link leaving the tree is left out of the copy and listed at its own path.
+    # HANDLING_LINKS is the check, and the other trees are LINK_CASES's.
+    "kics": RUNS_ON_A_COPY,
+    # dependency-check's walk follows no link, but its npm analyzers open the
+    # package.json beside a lock file and the packages under node_modules through
+    # one, read each name of an npm lock as a path, and open what they build through
+    # a link to a directory inside the tree (dependency_check_scanner.py, "Links
+    # leaving the tree": the v13.0.0 source, read and not run). A package.json link
+    # beside yarn.lock or pnpm-lock.yaml is refused too, though ASH turns off the
+    # analyzers that read them. The trees are LINK_CASES's.
+    "dependency-check": REFUSES_A_REACHABLE_LINK,
+    # ggshield reads a link to a file and uploads what it leads to, and enters no link
+    # to a directory (ggshield_scanner.py, "Links leaving the tree": the 1.56.1 source,
+    # read and not run). The source target is given a copy of the scan set's files,
+    # which holds no link, so it is checked as a scanner that reads the scan set. Only
+    # the converted target, which ggshield walks itself, is given --exclude=//<resolved
+    # path> for each link to a file; its behavior test holds that.
+    "ggshield": READS_THE_SCAN_SET,
 }
 
 _SCANNERS = "automated_security_helper.plugin_modules"
@@ -200,6 +339,38 @@ SCANNER_CLASSES = {
         "ash_betterleaks_plugins.betterleaks_scanner",
         "BetterleaksScanner",
         "Betterleaks",
+    ),
+    "credsweeper": (
+        "ash_credsweeper_plugins.credsweeper_scanner",
+        "CredSweeperScanner",
+        "CredSweeper",
+    ),
+    "dependency-check": (
+        "ash_dependency_check_plugins.dependency_check_scanner",
+        "DependencyCheckScanner",
+        "DependencyCheck",
+    ),
+    "ggshield": (
+        "ash_ggshield_plugins.ggshield_scanner",
+        "GgshieldScanner",
+        "Ggshield",
+    ),
+    "gosec": ("ash_gosec_plugins.gosec_scanner", "GosecScanner", "Gosec"),
+    "kics": ("ash_kics_plugins.kics_scanner", "KicsScanner", "Kics"),
+    "kingfisher": (
+        "ash_kingfisher_plugins.kingfisher_scanner",
+        "KingfisherScanner",
+        "Kingfisher",
+    ),
+    "polaris": (
+        "ash_polaris_plugins.polaris_scanner",
+        "PolarisScanner",
+        "Polaris",
+    ),
+    "secretlint": (
+        "ash_secretlint_plugins.secretlint_scanner",
+        "SecretlintScanner",
+        "Secretlint",
     ),
 }
 #: Where the scanners that take their inputs from utils/cfn_template_discovery.py
@@ -315,8 +486,64 @@ def _what_snyk_reads(scanner, target: Path) -> dict:
     return seen
 
 
-def _snyk_refusal(scanner, target: Path) -> str:
-    """What snyk-code says when it refuses ``target``; snyk is not started."""
+def _own_temp_root(base: Path, monkeypatch) -> Path:
+    """A temporary directory of this test's own: a copy is made, and a sweep of the
+    copies a killed run left is made, there and nowhere else."""
+    root = base / "temp"
+    root.mkdir(exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", root.as_posix())
+    return root
+
+
+def _kics_on_path(module, base: Path, monkeypatch) -> None:
+    """A ``kics`` on PATH with its assets directory beside it; the tool is never run."""
+    bin_dir = base / "kicsbin"
+    (bin_dir / "assets" / "queries").mkdir(parents=True)
+    (bin_dir / "assets" / "libraries").mkdir(parents=True)
+    binary = bin_dir / "kics"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(module, "find_executable", lambda command: binary.as_posix())
+
+
+def _what_the_copy_holds(scanner, target: Path) -> dict:
+    """The copy the stand-in kics is run in, read while it exists: each regular file
+    with its bytes, each link and the argv; and, once the scan is over, the paths the
+    scanner lists as not scanned."""
+    seen: dict = {}
+
+    def _record(*args, **kwargs):
+        copy = Path(kwargs["cwd"])
+        entries = sorted(copy.rglob("*"))
+        seen["files"] = {
+            path.relative_to(copy).as_posix(): path.read_bytes()
+            for path in entries
+            if path.is_file() and not path.is_symlink()
+        }
+        seen["links"] = [
+            path.relative_to(copy).as_posix() for path in entries if path.is_symlink()
+        ]
+        seen["argv"] = [str(arg) for arg in kwargs["command"]]
+        raise _Stop
+
+    scanner.dependencies_satisfied = True
+    with (
+        patch.object(scanner, "_pre_scan", return_value=True),
+        patch.object(scanner, "_post_scan"),
+        patch.object(scanner, "_run_subprocess", side_effect=_record),
+    ):
+        with pytest.raises((_Stop, ScannerError)):
+            scanner.scan(target=target, target_type="source")
+    assert seen, "kics was not started"
+    seen["listed"] = sorted(item["path"] for item in scanner.inputs_not_scanned)
+    return seen
+
+
+def _refusal(scanner, target: Path) -> str:
+    """What a scanner that refuses ``target`` says; its tool is not started.
+
+    Any scanner's ``scan()``: snyk-code raises from its own, the template scanners
+    from ``_execute_scan``, which the template wraps in its failure text.
+    """
     scanner.dependencies_satisfied = True
     with (
         patch.object(scanner, "_pre_scan", return_value=True),
@@ -377,6 +604,279 @@ HANDLING_FILES = {
     "main.tf": "",
     "requirements.txt": "six==1.0.0\n",
     "settings.yml": "a: 1\n",
+}
+
+
+class LinkCase(NamedTuple):
+    """A tree for a scanner that refuses only a link its tool reads, or that runs on a
+    copy and lists what it left out, and what it does.
+
+    ``files`` are added to ``HANDLING_FILES``; ``links`` are made as ``_tree`` makes
+    them (a target of ``outside`` or ``outside/...`` leads out of the tree, any other
+    target to a path inside it). ``refused`` is the path of the link the scanner's
+    refusal names, or None when no link of the tree stops the scan. ``listed`` is, for
+    a scanner that runs on a copy, every path its run lists as not scanned: each link,
+    sorted.
+    """
+
+    files: dict[str, str]
+    links: dict[str, str]
+    refused: str | None
+    listed: tuple[str, ...] = ()
+
+
+#: For each scanner of kind REFUSES_A_REACHABLE_LINK, the trees its rule is checked
+#: on: each has a case whose link its tool reads, and one whose link it cannot reach.
+#: The scanner's own behavior test runs the tool on the same trees.
+LINK_CASES: dict[str, dict[str, LinkCase]] = {
+    "kingfisher": {
+        "a .git link to a directory": LinkCase({}, {".git": "outside"}, ".git"),
+        "a .git link to a file": LinkCase({}, {".git": "outside/config.yml"}, ".git"),
+        "a nested .git link": LinkCase({}, {"deep/er/.git": "outside"}, "deep/er/.git"),
+        "a link to a file": LinkCase({}, {"link_out.py": "outside/secret.py"}, None),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a .git link that stays inside the tree": LinkCase(
+            {"gitdata/HEAD": "ref: refs/heads/main\n"}, {".git": "gitdata"}, None
+        ),
+        "a .git link inside the tree to a directory whose HEAD leaves it": LinkCase(
+            {},
+            {"gitdata/HEAD": "outside/config.yml", ".git": "gitdata"},
+            "gitdata/HEAD",
+        ),
+        "a link of another name inside the tree to the same directory": LinkCase(
+            {}, {"gitdata/HEAD": "outside/config.yml", ".github": "gitdata"}, None
+        ),
+        # A worktree checkout's .git is a file that names the main repository's git
+        # directory; the rule is about links, and a file is none.
+        "a regular .git file that names a git directory outside the tree": LinkCase(
+            {"vendor/x/.git": "gitdir: ../outside/repo.git\n"}, {}, None
+        ),
+        # The rows below put a link under a path the tree's .gitignore names: the rule
+        # looks at every link of the tree, so the entry changes nothing.
+        "a .git link under a path a .gitignore names": LinkCase(
+            {".gitignore": "vendor/\n"},
+            {"vendor/pkg/.git": "outside"},
+            "vendor/pkg/.git",
+        ),
+    },
+    "secretlint": {
+        "a root ignore file linking to a file": LinkCase(
+            {}, {".secretlintignore": "outside/config.yml"}, ".secretlintignore"
+        ),
+        "a root ignore file linking to a directory": LinkCase(
+            {}, {".secretlintignore": "outside"}, ".secretlintignore"
+        ),
+        "a path the glob names": LinkCase({"**/*": "x\n"}, {}, "**/*"),
+        "a link to a file": LinkCase({}, {"link_out.py": "outside/secret.py"}, None),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a nested ignore file linking to a file": LinkCase(
+            {},
+            {"sub/.secretlintignore": "outside/config.yml"},
+            "sub/.secretlintignore",
+        ),
+        "a nested ignore file linking to a directory": LinkCase(
+            {}, {"sub/.secretlintignore": "outside"}, "sub/.secretlintignore"
+        ),
+        "an ignore file two directories down": LinkCase(
+            {},
+            {"deep/er/.secretlintignore": "outside/config.yml"},
+            "deep/er/.secretlintignore",
+        ),
+        "an ignore file named in another case": LinkCase(
+            {},
+            {"sub/.SecretLintIgnore": "outside/config.yml"},
+            "sub/.SecretLintIgnore",
+        ),
+        "an ignore file link under a path a .gitignore names": LinkCase(
+            {".gitignore": "sub/\n"},
+            {"sub/.secretlintignore": "outside/config.yml"},
+            "sub/.secretlintignore",
+        ),
+        "a root ignore file linking inside the tree": LinkCase(
+            {"rules.txt": "a\n"}, {".secretlintignore": "rules.txt"}, None
+        ),
+        "a nested ignore file linking inside the tree": LinkCase(
+            {"rules.txt": "a\n"}, {"sub/.secretlintignore": "rules.txt"}, None
+        ),
+    },
+    "polaris": {
+        "a file link named for a yaml file": LinkCase(
+            {}, {"link_out.yaml": "outside/config.yml"}, "link_out.yaml"
+        ),
+        "a nested file link named for a yml file": LinkCase(
+            {}, {"deploy/link_out.yml": "outside/config.yml"}, "deploy/link_out.yml"
+        ),
+        "a directory link named for a yaml file": LinkCase(
+            {}, {"link_out.yaml": "outside"}, "link_out.yaml"
+        ),
+        "a link to a yaml file named for a text file": LinkCase(
+            {}, {"link_out.txt": "outside/config.yml"}, None
+        ),
+        "a link with an upper-case suffix": LinkCase(
+            {}, {"link_out.YAML": "outside/config.yml"}, None
+        ),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a link named for a yaml file that stays inside the tree": LinkCase(
+            {}, {"inside.yaml": "settings.yml"}, None
+        ),
+        "a yaml link under a path a .gitignore names": LinkCase(
+            {".gitignore": "deploy/\n"},
+            {"deploy/link_out.yaml": "outside/config.yml"},
+            "deploy/link_out.yaml",
+        ),
+    },
+    "gosec": {
+        "a link named for a Go file": LinkCase(
+            {}, {"link_out.go": "outside/secret.py"}, "link_out.go"
+        ),
+        "a nested link named for a C file": LinkCase(
+            {}, {"pkg/link_out.c": "outside/secret.py"}, "pkg/link_out.c"
+        ),
+        "a nested module file link": LinkCase(
+            {}, {"sub/go.mod": "outside/config.yml"}, "sub/go.mod"
+        ),
+        "a vendor modules.txt link": LinkCase(
+            {}, {"vendor/modules.txt": "outside/requirements.txt"}, "vendor/modules.txt"
+        ),
+        "a link to a directory an import can cross": LinkCase(
+            {}, {"shared": "outside"}, "shared"
+        ),
+        "a nested link to a directory": LinkCase(
+            {}, {"pkg/shared": "outside"}, "pkg/shared"
+        ),
+        "a link to a file with another name": LinkCase(
+            {}, {"link_out.py": "outside/secret.py"}, None
+        ),
+        "a link to a Go file named for a text file": LinkCase(
+            {}, {"link_out.txt": "outside/secret.py"}, None
+        ),
+        "a Go file name with a leading underscore": LinkCase(
+            {}, {"_link_out.go": "outside/secret.py"}, None
+        ),
+        "a link to a directory no import path can hold": LinkCase(
+            {}, {"my creds": "outside"}, None
+        ),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a link named for a Go file that stays inside the tree": LinkCase(
+            {}, {"inside.go": "app.py"}, None
+        ),
+        "a Go file link under a path a .gitignore names": LinkCase(
+            {".gitignore": "ignored/\n"},
+            {"ignored/link_out.go": "outside/secret.py"},
+            "ignored/link_out.go",
+        ),
+    },
+    "dependency-check": {
+        "a package.json link beside a lock file": LinkCase(
+            {"web/package-lock.json": "{}\n"},
+            {"web/package.json": "outside/config.yml"},
+            "web/package.json",
+        ),
+        "a node_modules link below a manifest": LinkCase(
+            {"package.json": "{}\n"}, {"node_modules": "outside"}, "node_modules"
+        ),
+        "a package directory link below a lock file": LinkCase(
+            {"web/package-lock.json": "{}\n"},
+            {"web/node_modules/left-pad": "outside"},
+            "web/node_modules/left-pad",
+        ),
+        "a lock file naming a path outside the tree": LinkCase(
+            {"web/package-lock.json": '{"packages": {"../../outside": {}}}\n'},
+            {},
+            "web/package-lock.json",
+        ),
+        "a package.json link with no lock file beside it": LinkCase(
+            {}, {"web/package.json": "outside/config.yml"}, None
+        ),
+        "a link to a file": LinkCase({}, {"link_out.py": "outside/secret.py"}, None),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a node_modules link with no manifest above it": LinkCase(
+            {}, {"web/node_modules/left-pad": "outside"}, None
+        ),
+        "a lock file naming a path inside the tree": LinkCase(
+            {"web/package-lock.json": '{"packages": {"../app": {}}}\n'}, {}, None
+        ),
+        # The tree's .gitignore does not reach the rule: it looks at the walk, and the
+        # analyzers open the package through the link whatever the ignore file says.
+        "a package directory link below a lock file, with node_modules ignored": (
+            LinkCase(
+                {"web/package-lock.json": "{}\n", ".gitignore": "node_modules/\n"},
+                {"web/node_modules/left-pad": "outside"},
+                "web/node_modules/left-pad",
+            )
+        ),
+    },
+    # A scanner that runs on a copy holding no link: nothing is refused, and ``listed``
+    # is every path its run lists as not scanned, sorted. A link that leaves the tree is
+    # among them wherever it stands, and so is one that stays inside, with the reason
+    # that what it leads to is scanned at its own path.
+    "kics": {
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None, (".venv/bin/python",)
+        ),
+        "a Nix result link to a directory": LinkCase(
+            {}, {"result": "outside"}, None, ("result",)
+        ),
+        "a Bazel output link to a directory": LinkCase(
+            {}, {"bazel-bin": "outside"}, None, ("bazel-bin",)
+        ),
+        "all three of those together": LinkCase(
+            {},
+            {
+                ".venv/bin/python": "outside/secret.py",
+                "result": "outside",
+                "bazel-bin": "outside",
+            },
+            None,
+            (".venv/bin/python", "bazel-bin", "result"),
+        ),
+        "a link to a file": LinkCase(
+            {}, {"link_out.py": "outside/secret.py"}, None, ("link_out.py",)
+        ),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None, ("creds",)),
+        "a nested link": LinkCase(
+            {},
+            {"deep/er/link_out.yml": "outside/config.yml"},
+            None,
+            ("deep/er/link_out.yml",),
+        ),
+        "a dangling link": LinkCase(
+            {}, {"gone.tf": "outside/missing.tf"}, None, ("gone.tf",)
+        ),
+        "a link to a file that stays inside the tree": LinkCase(
+            {}, {"inside.py": "app.py"}, None, ("inside.py",)
+        ),
+        "a link to a directory that stays inside the tree": LinkCase(
+            {"modules/m.tf": ""}, {"docs": "modules"}, None, ("docs",)
+        ),
+        "no link at all": LinkCase({}, {}, None, ()),
+        "a link under a directory a .gitignore names": LinkCase(
+            {".gitignore": "vendor/\n"},
+            {"vendor/pkg/link_out.py": "outside/secret.py"},
+            None,
+            ("vendor/pkg/link_out.py",),
+        ),
+        "a link named by a .gitignore entry": LinkCase(
+            {".gitignore": "link_out.py\n"},
+            {"link_out.py": "outside/secret.py"},
+            None,
+            ("link_out.py",),
+        ),
+    },
 }
 
 
@@ -446,9 +946,26 @@ def test_each_scanners_link_handling_holds(tmp_path, monkeypatch, name):
         return
 
     if handling == REFUSES_THE_TARGET:
-        refusal = _snyk_refusal(scanner, source)
+        refusal = _refusal(scanner, source)
         assert "'link_out.py'" in refusal, refusal
         assert "link leaves the scanned tree" in refusal, refusal
+        return
+
+    if handling == RUNS_ON_A_COPY:
+        # The tool starts in a copy that holds each regular file of the tree and no
+        # link, and nothing of what a link leads to; every link is listed.
+        _own_temp_root(tmp_path, monkeypatch)
+        _kics_on_path(module, tmp_path, monkeypatch)
+        seen = _what_the_copy_holds(scanner, source)
+        assert seen["argv"][-1] == "--path=.", seen["argv"]
+        assert seen["links"] == [], seen["links"]
+        assert sorted(seen["files"]) == sorted(HANDLING_FILES), sorted(seen["files"])
+        _no_outside_bytes(seen["files"])
+        assert seen["listed"] == sorted(HANDLING_LINKS), seen["listed"]
+        return
+
+    if handling == REFUSES_A_REACHABLE_LINK:
+        # Which links it refuses depends on the tool, so its trees are LINK_CASES's.
         return
 
     if name in _OWN_SCAN:
@@ -461,6 +978,94 @@ def test_each_scanners_link_handling_holds(tmp_path, monkeypatch, name):
     else:
         assert handling == FOLLOWS_NO_LINK
         assert naming_the_link == [], argv
+
+
+def _link_case_params(handling: str):
+    """The trees of ``LINK_CASES`` for the scanners whose link handling is ``handling``."""
+    return [
+        pytest.param(name, case_id, id=f"{name}: {case_id}")
+        for name, cases in LINK_CASES.items()
+        if LINK_HANDLING[name] == handling
+        for case_id in cases
+    ]
+
+
+@pytest.mark.unit
+def test_every_scanner_that_refuses_a_reachable_link_has_trees_of_both_kinds():
+    """Each has a link its rule refuses and one it leaves alone, so neither is vacuous."""
+    refusing = {
+        name
+        for name, handling in LINK_HANDLING.items()
+        if handling == REFUSES_A_REACHABLE_LINK
+    }
+    copying = {
+        name for name, handling in LINK_HANDLING.items() if handling == RUNS_ON_A_COPY
+    }
+
+    assert set(LINK_CASES) == refusing | copying
+    for name in refusing:
+        cases = LINK_CASES[name]
+        refused = [case_id for case_id, case in cases.items() if case.refused]
+        assert refused, f"{name} has no link its rule refuses"
+        assert len(refused) < len(cases), f"{name} has no link its rule leaves alone"
+    for name in copying:
+        cases = LINK_CASES[name]
+        listing = [case_id for case_id, case in cases.items() if case.listed]
+        assert listing, f"{name} has no tree whose run lists a link"
+        assert len(listing) < len(cases), f"{name} has no tree whose run lists none"
+        assert not [case_id for case_id, case in cases.items() if case.refused], (
+            f"{name} runs on every tree, so none of its trees is refused"
+        )
+
+
+@pytest.mark.parametrize("name, case_id", _link_case_params(RUNS_ON_A_COPY))
+@pytest.mark.unit
+def test_a_scanner_that_runs_on_a_copy_lists_each_input_it_leaves_out(
+    tmp_path, monkeypatch, name, case_id
+):
+    """Nothing is refused. The tool starts in a copy that holds every regular file of
+    the tree and no link, nothing a link leads to, and each link is listed as not
+    scanned, a link that stays inside the tree among them."""
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    case = LINK_CASES[name][case_id]
+    source = _tree(tmp_path, {**HANDLING_FILES, **case.files}, case.links)
+    module, scanner = _scanner_for(name, source, tmp_path)
+    _own_temp_root(tmp_path, monkeypatch)
+    _kics_on_path(module, tmp_path, monkeypatch)
+
+    seen = _what_the_copy_holds(scanner, source)
+
+    regular = sorted(
+        path.relative_to(source).as_posix()
+        for path in source.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    )
+    assert seen["links"] == [], seen["links"]
+    assert sorted(seen["files"]) == regular, sorted(seen["files"])
+    _no_outside_bytes(seen["files"])
+    assert seen["listed"] == sorted(case.listed), seen["listed"]
+
+
+@pytest.mark.parametrize("name, case_id", _link_case_params(REFUSES_A_REACHABLE_LINK))
+@pytest.mark.unit
+def test_a_link_is_refused_only_when_its_tool_reads_it(
+    tmp_path, monkeypatch, name, case_id
+):
+    """A link the scanner's tool reads stops the scan: the error names it and the
+    tool is not started. Any other link is left alone by the scanner's own check."""
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    case = LINK_CASES[name][case_id]
+    source = _tree(tmp_path, {**HANDLING_FILES, **case.files}, case.links)
+    _, scanner = _scanner_for(name, source, tmp_path)
+
+    if case.refused is None:
+        scanner._refuse_links_leaving(source)
+        return
+
+    refusal = _refusal(scanner, source)
+    assert f"'{case.refused}'" in refusal, refusal
+    if case.links:
+        assert "link leaves the scanned tree" in refusal, refusal
 
 
 # ---------------------------------------------------------------------------
@@ -902,7 +1507,7 @@ def test_snyk_code_refuses_a_target_holding_a_link_leaving_it(
     source = _tree(tmp_path, {"app.py": "x = 1\n"}, links)
     scanner = _snyk(source, tmp_path, monkeypatch)
 
-    refusal = _snyk_refusal(scanner, source)
+    refusal = _refusal(scanner, source)
 
     assert f"'{named}': link leaves the scanned tree" in refusal, refusal
 

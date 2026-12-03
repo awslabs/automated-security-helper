@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "transcripts": [
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "secretlint",
+        "--format=@secretlint/secretlint-formatter-sarif",
+        "--output=<file>",
+        "--secretlintrcJSON={\"rules\":[{\"id\":\"@secretlint/secretlint-rule-preset-recommend\"}]}",
+        "--no-gitignore",
+        "--no-color",
+        "--no-terminalLink",
+        "**/*"
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": null,
+      "id": "secretlint-14.0.1-positive-sarif",
+      "live_input": false,
+      "note": "one file, app.yml, holding one fabricated GitHub token on line 1; a second file with the AWS documentation example key pair produced no result, because the AWS rule skips the documented example values; secretlint@14.0.1 with @secretlint/secretlint-formatter-sarif@14.0.1, both from the npm registry, Node.js v22.23.3, run from the directory of the input; the SARIF is byte for byte what the tool produced, and the exit status is 0 because --output is given; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/positive.sarif",
+          "sha256": "6b4491c2ce67a4a849260edaf57a6f1c29b53912b624ab502d520f093d8b2f86"
+        }
+      ],
+      "retention": "current",
+      "scanner": "secretlint",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "secretlint",
+        "version": "14.0.1"
+      }
+    },
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "secretlint",
+        "--format=@secretlint/secretlint-formatter-sarif",
+        "--output=<file>",
+        "--secretlintrcJSON={\"rules\":[{\"id\":\"@secretlint/secretlint-rule-preset-recommend\"}]}",
+        "--no-gitignore",
+        "--no-color",
+        "--no-terminalLink",
+        "**/*"
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": null,
+      "id": "secretlint-14.0.1-negative-sarif",
+      "live_input": false,
+      "note": "one file with the text hello world; secretlint@14.0.1 with @secretlint/secretlint-formatter-sarif@14.0.1, both from the npm registry, Node.js v22.23.3, run from the directory of the input; the SARIF is byte for byte what the tool produced, and the exit status is 0 because --output is given; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/negative.sarif",
+          "sha256": "42a76df2d5e59ea6fe70614ae88f0369f59b747be88663db68f97cde5c7f3007"
+        }
+      ],
+      "retention": "current",
+      "scanner": "secretlint",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "secretlint",
+        "version": "14.0.1"
+      }
+    }
+  ],
+  "unrecorded": []
+}

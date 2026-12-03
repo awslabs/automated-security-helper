@@ -206,6 +206,80 @@ def test_the_drop_is_logged_at_debug_with_a_count_and_no_names(tmp_path, caplog)
     assert not any("secret-name" in t for t in texts)
 
 
+def test_the_drop_names_the_output_directories_it_removed_results_from(
+    tmp_path, monkeypatch
+):
+    """``_drop_results_naming_dirs`` removes the results ``_drop_results_under_output_dir``
+    does, and answers which of the directories ``_output_dirs_inside_target`` lists held
+    a removed result: here the earlier run's ``.ash/ash_output``, and not this run's
+    ``out``, which held none."""
+    monkeypatch.setattr(
+        WalkerScanner,
+        "_ash_output_dirs_inside",
+        lambda self, target: [Path(".ash/ash_output")],
+    )
+    scanner = _scanner(tmp_path)
+    source = Path(scanner.context.source_dir)
+    report = _report("app.py", ".ash/ash_output/reports/old.sarif")
+
+    named = scanner._drop_results_naming_dirs(report, source)
+
+    assert named == [Path(".ash/ash_output")]
+    assert _kept(report) == ["app.py"]
+
+
+def test_the_drop_names_each_directory_once_in_the_order_the_target_lists_them(
+    tmp_path, monkeypatch
+):
+    """Two results in this run's ``out`` and one in the earlier run's directory name
+    each directory once, in the order of ``_output_dirs_inside_target``: this run's
+    first."""
+    monkeypatch.setattr(
+        WalkerScanner,
+        "_ash_output_dirs_inside",
+        lambda self, target: [Path(".ash/ash_output")],
+    )
+    scanner = _scanner(tmp_path)
+    source = Path(scanner.context.source_dir)
+    report = _report(
+        "out/a.txt", ".ash/ash_output/reports/old.sarif", "out/b.txt", "app.py"
+    )
+
+    named = scanner._drop_results_naming_dirs(report, source)
+
+    assert named == [Path("out"), Path(".ash/ash_output")]
+    assert _kept(report) == ["app.py"]
+
+
+def test_the_drop_names_no_directory_when_it_removed_nothing(tmp_path):
+    scanner = _scanner(tmp_path)
+    source = Path(scanner.context.source_dir)
+    report = _report("app.py")
+    assert scanner._drop_results_naming_dirs(report, source) == []
+    assert _kept(report) == ["app.py"]
+
+    # The output directory outside the target: nothing is inside it to drop from.
+    outside = _scanner(tmp_path / "other", output_inside=False)
+    elsewhere = Path(outside.context.source_dir)
+    report = _report("app.py", "out/x.txt")
+    assert outside._drop_results_naming_dirs(report, elsewhere) == []
+    assert _kept(report) == ["app.py", "out/x.txt"]
+
+
+def test_the_drop_the_other_scanners_call_still_returns_nothing(tmp_path):
+    """Control: its callers ignore an answer, and three scanners keep a copy of it that
+    returns nothing, so it removes what it did and returns None."""
+    scanner = _scanner(tmp_path)
+    report = _report("app.py", "out/x.txt")
+
+    answer = scanner._drop_results_under_output_dir(
+        report, Path(scanner.context.source_dir)
+    )
+
+    assert answer is None
+    assert _kept(report) == ["app.py"]
+
+
 # --------------------------------------------------------------------------- #
 # The operator gate
 # --------------------------------------------------------------------------- #

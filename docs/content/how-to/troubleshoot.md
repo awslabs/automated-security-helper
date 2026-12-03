@@ -445,22 +445,23 @@ scanned directory. The warning names each
 setting and the file, says why, and says how to keep the setting. For a plugin module
 found inside a git checkout or the scanned directory, it also gives where Python found the
 module and which checkout or directory that is. For other modules, it says that the module
-is not importable, or what ASH's AWS or Snyk plugin package would send off the host.
+is not importable, or what one of ASH's off-host plugin packages would send off the host.
 
 Under `ash mcp`, a config file that an MCP client names as a scan's `config_path`, outside
 the directories `ASH_MCP_ALLOWED_CONFIG_ROOTS` names, is held to the same limits. Under the
 default policy, a config file an MCP client delivered is refused instead when its own `sandbox`
-section gives a scanner a network or an `extra_read_paths` entry the server's settings do
-not, or changes a sandbox mode other than `off` that the server sets, or when its own
+section gives a scanner a network the server's settings do not, or lists an `extra_read_paths`,
+`read_path_scanners`, `env_scanners` or `environment` entry that the server's settings lack, or
+sets a sandbox mode other than the server's when the server's mode is not `off`, or when its own
 `ash_plugin_modules` list adds a module this check would drop; see
 [What a delivered config cannot set](mcp-server.md#what-a-delivered-config-cannot-set).
 
 Fix: pass the setting with `--config-overrides`, or move the file outside every git
 checkout, such as under `/etc/ash`, and name it with `--config`. A file inside the scanned
 directory has to move out of it as well. Name a plugin module with `--ash-plugin-modules`, or install it outside
-every git checkout and the scanned directory. A config inside a checkout cannot add ASH's
-AWS or Snyk plugin package at all, so name those with `--ash-plugin-modules` or one of the
-two ways above.
+every git checkout and the scanned directory. A config inside a checkout cannot add the
+AWS, Dependency-Check, ggshield, KICS, Kingfisher or Snyk plugin package at all, so name
+those with `--ash-plugin-modules` or one of the two ways above.
 For some scanners, the file such an option names must also be outside the scanned
 tree; [Options only the operator can set](choose-scanners.md#operator-only) says
 which. See [Configuration trust model](../concepts/trust-model.md).

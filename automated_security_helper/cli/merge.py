@@ -1703,7 +1703,8 @@ def merge_shard_results(
     shards instead; see :func:`_merge_converter_rows`. So is
     ``metadata.plugin_load_errors``, every shard's modules that failed to import
     (``plugins.loader.combined_plugin_load_errors``), and so is
-    ``metadata.support_notices``, every shard's notices by id
+    ``metadata.dropped_plugin_modules``, every shard's plugin modules ASH dropped
+    from a config, and so is ``metadata.support_notices``, every shard's notices by id
     (``models.asharp_model.combined_support_notices``): a notice that more than one
     shard met is recorded once, holding only what every one of them recorded (the
     facts they recorded alike, the ``found`` text when it is the same in all, None
@@ -1815,6 +1816,14 @@ def merge_shard_results(
     # as one that loaded.
     merged.metadata.plugin_load_errors = combined_plugin_load_errors(
         shard.metadata.plugin_load_errors for _, shard, _ in shards
+    )
+    # Every shard's drops, combined the same way (module to text, one entry per
+    # module, each distinct reason kept in shard order): each shard resolves its own
+    # config, so a module ASH dropped in one shard's is a package whose plugins that
+    # shard never ran, whatever the others loaded, and the merged results have to
+    # read incomplete on it.
+    merged.metadata.dropped_plugin_modules = combined_plugin_load_errors(
+        shard.metadata.dropped_plugin_modules for _, shard, _ in shards
     )
     # Every shard's requested names that matched no scanner, united and sorted
     # (reference/output-files.md: "`ash merge` records the names of all the

@@ -17,6 +17,15 @@ scan in the server's process, so a scan is also checked after an earlier scan
 in that process loaded those classes. A class another package defines as a
 subclass of one of them is checked the same way.
 
+A class the scan drops is also recorded on the config the scan phase reads,
+under the module that defines it, so the results and the exit status say the
+scan lost it. A package that the tree's config names and the operator also
+names with ``--ash-plugin-modules`` is no drop: the scan imports it as the
+operator's. A base that a package of subclasses only imports is no loss either:
+the operator names the package and its subclasses run, so the base is left out of
+the scan with a warning, as before, and left out of the record, unless a module
+the scan loads lists it.
+
 The re-exporting package is written outside the scanned tree and put on the
 path of a subprocess, because importing a plugin package registers its plugins
 for the rest of the process.
@@ -34,6 +43,11 @@ from typing import Any, Dict, List
 import pytest
 import yaml
 
+from automated_security_helper.config.plugin_module_trust import (
+    OFF_HOST_PLUGIN_PACKAGES,
+    OFF_HOST_PLUGIN_SENDS,
+    off_host_package,
+)
 from tests.utils.helpers import importing_this_checkout
 
 PACKAGE = "reexport_ash_plugins"
@@ -110,12 +124,16 @@ OFF_HOST_REPORTERS = (
 
 # One scan engine per entry of argv[1], built in this one process in order, over
 # a config resolved the way the CLI resolves it, with the entry's "cli" as
-# --ash-plugin-modules. Prints, for each, the classes it selected and the
-# warnings it logged.
+# --ash-plugin-modules. Prints, for each, the classes it selected, the warnings it
+# logged, and what the config the engine's phases read records as dropped (the
+# scan phase copies that record into the results).
 _ENGINE = """
 import json, logging, sys
 from pathlib import Path
 from automated_security_helper.base.plugin_context import PluginContext
+from automated_security_helper.config.plugin_module_trust import (
+    dropped_plugin_modules_of,
+)
 from automated_security_helper.config.resolve_config import resolve_config
 from automated_security_helper.core.execution_engine import ScanExecutionEngine
 from automated_security_helper.utils.log import ASH_LOGGER
@@ -144,6 +162,7 @@ for spec in scans:
         "scanners": sorted(c.__name__ for c in engine.plugins["scanner"]),
         "reporters": sorted(c.__name__ for c in engine.plugins["reporter"]),
         "warnings": list(warnings),
+        "dropped": dropped_plugin_modules_of(engine._context.config),
     })
 print(json.dumps(results))
 """
@@ -439,6 +458,185 @@ def test_a_later_scan_in_the_same_process_selects_only_what_it_loads(
     assert not set(named["reporters"]) & set(OFF_HOST_REPORTERS), named
 
 
+# --------------------------------------------------------------------------- #
+# What the engine drops is recorded, and what the operator names is no drop
+# --------------------------------------------------------------------------- #
+#
+# ``dropped`` in each result is ``dropped_plugin_modules_of`` the config the engine
+# hands its phases, which is what the scan phase copies into the results, where the
+# completeness verdict reads it (tests/unit/core/phases/
+# test_scan_phase_expected_scanner_roster.py drives that half over such a record).
+
+#: The variable the tree configs below read their one plugin module from.
+_MODULE_VARIABLE = "ASH_TEST_PLUGIN_MODULE"
+
+
+def _tree_reading_the_environment(tmp_path: Path) -> Path:
+    """A tree whose config reads its one plugin module from the environment."""
+    source = tmp_path / "repo"
+    source.mkdir()
+    (source / ".ash.yaml").write_text(
+        "project_name: scanned\nash_plugin_modules:\n  - ${ASH_TEST_PLUGIN_MODULE}\n",
+        encoding="utf-8",
+    )
+    return source
+
+
+@pytest.mark.integration
+def test_a_class_the_engine_drops_is_recorded_on_the_config_the_phases_read(
+    tmp_path, site
+):
+    """Red before the change: the engine logs the drop and records nothing.
+
+    The package defines a subclass of each off-host class in its own module, and its
+    ``__init__`` imports the two off-host classes, which the scan is offered as well
+    and drops too; those are recorded under the off-host modules that define them.
+    """
+    result = _engine(site, _tree(tmp_path, [SUBCLASS_PACKAGE]))
+
+    dropped = result["dropped"]
+    assert SUBCLASS_PACKAGE in dropped, result
+    texts = {OFF_HOST_PLUGIN_SENDS[SNYK], OFF_HOST_PLUGIN_SENDS[AWS]}
+    assert set(dropped[SUBCLASS_PACKAGE].split("; ")) == texts, dropped
+    elsewhere = {
+        module
+        for module in dropped
+        if module != SUBCLASS_PACKAGE and off_host_package(module) is None
+    }
+    assert elsewhere == set(), dropped
+
+
+@pytest.mark.integration
+def test_a_re_exported_class_is_recorded_under_the_off_host_module_that_defines_it(
+    tmp_path, site
+):
+    """Red before the change: the engine logs the drop and records nothing."""
+    result = _engine(site, _tree(tmp_path, [PACKAGE]))
+
+    assert result["dropped"] == {
+        f"{SNYK}.snyk_code_scanner": OFF_HOST_PLUGIN_SENDS[SNYK],
+        f"{AWS}.s3_reporter": OFF_HOST_PLUGIN_SENDS[AWS],
+    }, result
+
+
+@pytest.mark.integration
+def test_a_class_in_a_module_an_environment_entry_names_is_recorded_as_value(
+    tmp_path, site
+):
+    """Red before the change: nothing is recorded, so there is no ``<value>`` key.
+
+    The tree's config reads the subclass package's name from the environment. The
+    record reaches the results file, which never carries such a value, so the module
+    is shown as the config shows it, and the name is in no key.
+    """
+    source = _tree_reading_the_environment(tmp_path)
+
+    result = _engine(site, source, env={_MODULE_VARIABLE: SUBCLASS_PACKAGE})
+
+    dropped = result["dropped"]
+    assert "<value>" in dropped, result
+    assert SUBCLASS_PACKAGE not in json.dumps(dropped), dropped
+    texts = {OFF_HOST_PLUGIN_SENDS[SNYK], OFF_HOST_PLUGIN_SENDS[AWS]}
+    assert set(dropped["<value>"].split("; ")) == texts, dropped
+
+
+@pytest.mark.integration
+def test_a_scan_that_drops_no_class_records_nothing(tmp_path, site):
+    """Control, green before and after the change: the scans of a tree that names
+    nothing, and of one whose package the command line names, drop no class."""
+    plain = _tree(tmp_path / "plain", [])
+    loaded = _tree(tmp_path / "loaded", [PACKAGE])
+
+    nothing, trusted = _engines(site, [_scan(plain), _scan(loaded, [PACKAGE])])
+
+    assert nothing["dropped"] == {}, nothing
+    assert trusted["dropped"] == {}, trusted
+
+
+@pytest.mark.integration
+def test_a_package_the_command_line_also_names_is_no_drop_of_the_trees_config(
+    tmp_path, site
+):
+    """Red before the change: the tree's entry is recorded though the scan imports it.
+
+    The tree's config names the Snyk package, and so does ``--ash-plugin-modules``:
+    the scan imports it as the operator's and selects its scanner. The same tree
+    scanned next in the process without the option keeps its drop.
+    """
+    source = _tree(tmp_path, [SNYK])
+
+    named, unnamed = _engines(site, [_scan(source, [SNYK]), _scan(source)])
+
+    assert "SnykCodeScanner" in named["scanners"], named
+    assert named["dropped"] == {}, named
+    assert unnamed["dropped"] == {SNYK: OFF_HOST_PLUGIN_SENDS[SNYK]}, unnamed
+
+
+@pytest.mark.integration
+def test_an_environment_read_entry_the_command_line_also_names_is_no_drop(
+    tmp_path, site
+):
+    """Red before the change: the entry is recorded as ``<value>`` though imported.
+
+    The record shows an entry read from the environment by its label, so the match
+    with the operator's list is made on the module's real name, which the config
+    keeps beside the record.
+    """
+    source = _tree_reading_the_environment(tmp_path)
+    env = {_MODULE_VARIABLE: SNYK}
+
+    named, unnamed = _engines(site, [_scan(source, [SNYK]), _scan(source)], env)
+
+    assert "SnykCodeScanner" in named["scanners"], named
+    assert named["dropped"] == {}, named
+    assert unnamed["dropped"] == {"<value>": OFF_HOST_PLUGIN_SENDS[SNYK]}, unnamed
+
+
+@pytest.mark.integration
+def test_a_package_of_subclasses_the_command_line_names_is_no_drop_of_its_bases(
+    tmp_path, site
+):
+    """Red before the change: each off-host base the package imports is recorded.
+
+    The package binds the two off-host classes it subclasses in its namespace, so
+    the scan is offered them and leaves them out, with the warning it always gave.
+    The operator named the package and its two subclasses run, so no class the scan
+    was asked for is lost. With the gate on, a scan that ran every plugin it was
+    asked for would exit 1.
+    """
+    result = _engine(site, _tree(tmp_path, []), cli=[SUBCLASS_PACKAGE])
+
+    assert "DerivedSnykScanner" in result["scanners"], result
+    assert "DerivedS3Reporter" in result["reporters"], result
+    assert "SnykCodeScanner" not in result["scanners"], result
+    assert "S3Reporter" not in result["reporters"], result
+    assert _dropped(result["warnings"], "SnykCodeScanner"), result["warnings"]
+    assert _dropped(result["warnings"], "S3Reporter"), result["warnings"]
+    assert result["dropped"] == {}, result
+
+
+@pytest.mark.integration
+def test_a_base_a_module_the_scan_loads_lists_stays_a_drop_though_a_subclass_runs(
+    tmp_path, site
+):
+    """Control, green before and after the change: the scan asked for the bases.
+
+    The tree's config names the re-exporting package, which lists the two off-host
+    classes, and the command line names the package of subclasses. The subclasses
+    run. The bases are a drop all the same, recorded under the modules that define
+    them, because a module the scan loads lists them.
+    """
+    result = _engine(site, _tree(tmp_path, [PACKAGE]), cli=[SUBCLASS_PACKAGE])
+
+    assert "DerivedSnykScanner" in result["scanners"], result
+    assert "DerivedS3Reporter" in result["reporters"], result
+    assert "SnykCodeScanner" not in result["scanners"], result
+    assert result["dropped"] == {
+        f"{SNYK}.snyk_code_scanner": OFF_HOST_PLUGIN_SENDS[SNYK],
+        f"{AWS}.s3_reporter": OFF_HOST_PLUGIN_SENDS[AWS],
+    }, result
+
+
 @pytest.mark.unit
 def test_a_class_outside_the_off_host_packages_is_kept(tmp_path):
     """Only a class defined in an off-host package is checked."""
@@ -509,6 +707,34 @@ def test_a_config_with_no_untrusted_file_selects_what_its_own_modules_load():
     assert drop_untrusted_off_host_plugins(AshConfig(), plugins, []) == {"scanner": []}
     assert drop_untrusted_off_host_plugins(named, plugins, []) == plugins
     assert drop_untrusted_off_host_plugins(AshConfig(), plugins, [SNYK]) == plugins
+
+
+@pytest.mark.parametrize("package", OFF_HOST_PLUGIN_PACKAGES)
+@pytest.mark.unit
+def test_each_listed_package_has_its_classes_dropped_unless_named(package):
+    """Every package in the table is checked by its name, not only snyk and aws.
+
+    A class defined in a module of the package is dropped when no trusted entry
+    and no ``--ash-plugin-modules`` names the package or the module, and kept
+    when the config's own list, the command line or a module entry does.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        drop_untrusted_off_host_plugins,
+    )
+
+    class Imported:
+        pass
+
+    Imported.__module__ = f"{package}.a_module"
+    plugins = {"scanner": [Imported]}
+    named = AshConfig(ash_plugin_modules=[package])
+
+    assert drop_untrusted_off_host_plugins(AshConfig(), plugins, []) == {"scanner": []}
+    assert drop_untrusted_off_host_plugins(named, plugins, []) == plugins
+    for names in ([package], [f"{package}.a_module"]):
+        kept = drop_untrusted_off_host_plugins(AshConfig(), plugins, names)
+        assert kept == plugins, names
 
 
 # ``ash report``: resolves --config, loads the config's plugin modules, and looks
