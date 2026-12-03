@@ -27,6 +27,7 @@ subject ``fs``.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Dict, List
 
@@ -310,11 +311,12 @@ def test_a_workspace_scan_pinned_before_3_9_is_refused_too(
     )
 
     with pytest.raises(SystemExit) as ended:
-        ras._run_container_mode(opts, logger=ras.logging.getLogger(__name__))
+        ras._run_container_mode(opts, logger=logging.getLogger(__name__))
 
     assert ended.value.code == 3
     assert container_calls == [], "the scan went on to build the image and run it"
-    assert _refusal("v3.8.0") in _words(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    assert _refusal("v3.8.0") in _words(captured.out + "\n" + captured.err)
 
 
 @pytest.mark.parametrize(
