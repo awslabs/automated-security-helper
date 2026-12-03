@@ -1850,6 +1850,9 @@
   record stays, and the server still puts the previous results back. A discard that
   fails leaves a debug-level line saying why the stale record stayed, instead of
   nothing.
+- The warning for a scan the history does not record now gives that run's own reason
+  (the comparison's refusal, or a report ID that cannot name a record) instead of
+  listing every reason a run can have.
 - **`./ash` keeps the container's stdin open for the commands that read it, not for
   whole command groups.** `config wizard`, `inspect findings`,
   `results inspect findings` and `mcp` keep stdin open, and so does `config lint` when

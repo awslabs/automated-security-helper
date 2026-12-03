@@ -810,15 +810,41 @@ def test_the_local_scan_takes_the_record_back_in_a_repository_while_cancelled(
     assert list(scan_history.record_names(output_dir)) == [f"{report_id(2)}.json"]
 
 
+_NOT_RECORDED = "This run is not recorded in the history:"
+
+
+def _not_recorded(caplog):
+    """The not-recorded warnings in *caplog*, as text."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "WARNING"
+        and record.getMessage().startswith(_NOT_RECORDED)
+    ]
+
+
 def test_a_scan_the_history_leaves_out_is_said_at_warning(tmp_path, caplog):
     run = results(finding("B101"), changed_files_only=True)
     with caplog.at_level(logging.WARNING, logger="ash"):
         assert scan_history.record_run(run, tmp_path) is None
-    assert any(
-        "not recorded in the history" in record.message
-        and record.levelname == "WARNING"
-        for record in caplog.records
-    )
+    (warning,) = _not_recorded(caplog)
+    # The comparison's own refusal is the reason given, not a list of every case.
+    assert "cannot compare results filtered by --changed-files-only" in warning
+
+
+def test_a_report_id_that_names_no_record_is_the_reason_given(tmp_path, caplog):
+    run = results(finding("B101"))
+    run.metadata.report_id = "ASH-1"
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        assert scan_history.record_run(run, tmp_path) is None
+    (warning,) = _not_recorded(caplog)
+    assert "report_id" in warning
+    assert "a workspace aggregate" not in warning
+    assert not (tmp_path / "history").exists()
+
+
+def test_a_scan_the_history_records_has_no_refusal():
+    assert scan_history.run_record_refusal(results(finding("B101"))) is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
@@ -880,6 +906,9 @@ def _tying_record(**row_overrides):
         {"line_start": "10"},
         {"line_end": [1]},
         {"line_start": True},
+        {"is_finding": "false"},
+        {"is_finding": 0},
+        {"result_kind": ["fail"]},
     ],
 )
 def test_a_row_with_a_value_of_the_wrong_type_makes_the_record_unreadable(
