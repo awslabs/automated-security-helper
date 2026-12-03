@@ -123,7 +123,12 @@ def test_workspace_with_source_dir_is_an_error(tmp_path, no_scan):
     )
 
     assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
-    assert "--source-dir" in result.output
+    # The refusal's own clause, not a bare token: these forms also print a
+    # deprecation line first, and the deprecation lines name the same flags,
+    # variable and command as the refusals do.
+    assert "--workspace and --source-dir are mutually exclusive." in result.output, (
+        result.output
+    )
     assert not no_scan
 
 
@@ -136,7 +141,13 @@ def test_source_dir_from_the_environment_also_conflicts(tmp_path, no_scan, monke
     result = _invoke("--workspace", str(workspace), "--dry-run")
 
     assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
-    assert "ASH_SOURCE_DIR" in result.output
+    assert "--workspace and --source-dir are mutually exclusive." in result.output, (
+        result.output
+    )
+    assert (
+        "Note that --source-dir is also set by the ASH_SOURCE_DIR "
+        "environment variable" in result.output
+    ), result.output
     assert not no_scan
 
 
@@ -446,7 +457,10 @@ def test_dry_run_without_workspace_is_an_error(tmp_path, no_scan):
     result = _invoke("--source-dir", str(tmp_path), "--dry-run")
 
     assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
-    assert "ash scan workspace <file>" in result.output
+    assert (
+        "--dry-run only applies in workspace mode; run "
+        "`ash scan workspace <file>`" in result.output
+    ), result.output
     assert not no_scan
 
 
@@ -454,7 +468,10 @@ def test_allow_missing_projects_without_workspace_is_an_error(tmp_path, no_scan)
     result = _invoke("--source-dir", str(tmp_path), "--allow-missing-projects")
 
     assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
-    assert "ash scan workspace <file>" in result.output
+    assert (
+        "--allow-missing-projects only applies in workspace mode; run "
+        "`ash scan workspace <file>`" in result.output
+    ), result.output
     assert not no_scan
 
 

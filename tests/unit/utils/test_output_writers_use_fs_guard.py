@@ -814,19 +814,6 @@ NOT_WRITES: Dict[Site, Tuple[int, str]] = {
         1,
         "nothing: it reads a member of the source archive",
     ),
-    # `tarfile.open(archive, "r:")` reads a saved image's member names to pick the
-    # stereoscope scheme; the detector cannot read the mode of a tarfile.open().
-    (f"{_ASH}/utils/image_tool_targets.py", "archive_scheme", "Path.open"): (
-        1,
-        "nothing: it reads the member names of the saved image",
-    ),
-    # `tarfile.open(image.oci_archive, "r:")` reads a saved image's record member
-    # (manifest.json/index.json, bounded) to key the payload on its own digest;
-    # the detector cannot read the mode of a tarfile.open(). Never a write.
-    (f"{_ASH}/utils/image_digest_resolver.py", "payload_digest", "Path.open"): (
-        1,
-        "nothing: it reads the saved image's record member, bounded",
-    ),
     (f"{_ASH}/cli/mcp_server.py", "_keep_stdout_off_the_wire", "os.open"): (
         1,
         _STDOUT_DIVERSION,
@@ -909,6 +896,55 @@ def test_the_detector_passes_the_guarded_writes_and_reads():
     )
 
     assert write_sites(source, "probe.py") == []
+
+
+@pytest.mark.parametrize(
+    ("module", "function"),
+    [
+        pytest.param(
+            "utils/image_tool_targets.py", "archive_scheme", id="archive_scheme"
+        ),
+        pytest.param(
+            "utils/image_digest_resolver.py", "payload_digest", id="payload_digest"
+        ),
+    ],
+)
+def test_a_saved_image_open_gives_its_mode_as_a_keyword(module, function):
+    """Both reads of a saved image's tar name their mode as a keyword, which the
+    detector reads (``_literal_mode``), so neither is a call it cannot tell from a
+    write and neither needs a NOT_WRITES entry. The same call with a mode that
+    writes is found."""
+    path = PACKAGE / module
+    name = path.relative_to(PACKAGE.parent).as_posix()
+    source = path.read_text(encoding="utf-8")
+    site = (name, function, "Path.open")
+
+    assert source.count('mode="r:"') == 1, name
+    assert site not in write_sites(source, name)
+    assert site in write_sites(source.replace('mode="r:"', 'mode="w:"'), name)
+
+
+def test_a_tar_open_whose_mode_is_given_by_position_counts_as_a_write():
+    """The detector reads ``tarfile.open(...)`` as ``Path.open``, whose mode is the
+    first positional argument. In ``tarfile.open(archive, 'r:')`` that is the
+    archive, which is not a literal, so the call counts as a write. A ``mode``
+    keyword takes the place of that argument: ``'r:'`` is a read and ``'w:'`` is a
+    write."""
+    source = (
+        "import tarfile\n"
+        "def by_position(archive):\n"
+        "    return tarfile.open(archive, 'r:')\n"
+        "def read(archive):\n"
+        "    return tarfile.open(archive, mode='r:')\n"
+        "def write(archive):\n"
+        "    return tarfile.open(archive, mode='w:')\n"
+    )
+
+    found = write_sites(source, "probe.py")
+    functions = sorted(function for _module, function, _kind in found)
+
+    assert functions == ["by_position", "write"]
+    assert {kind for _module, _function, kind in found} == {"Path.open"}
 
 
 def test_an_os_open_whose_flags_it_cannot_follow_counts_as_a_write():

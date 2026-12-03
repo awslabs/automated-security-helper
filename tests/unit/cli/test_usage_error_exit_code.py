@@ -394,13 +394,21 @@ class TestTheCodeIsPublished:
 
 #: click's own usage errors, one per command and per kind of error. None of these
 #: does any work: each is refused while the command line is parsed, or by ASH's own
-#: `typer.BadParameter` before anything is read.
+#: `typer.BadParameter` before anything is read. Each spelling a command still
+#: answers to has a case of its own: the 3.8 spellings (`ash scan` with no subject,
+#: `ash merge`, `ash report`, `ash inspect` and `ash build-image`) are deprecated,
+#: not removed, and exit the usage code as the commands they became do.
 CLICK_USAGE_ERRORS = [
     pytest.param(["--scaners", "bandit"], "No such option", id="root-unknown-option"),
     pytest.param(["scna"], "No such command", id="unknown-command"),
     pytest.param(["--mode", "bogus"], "Invalid value", id="root-bad-choice"),
     pytest.param(
         ["scan", "fs", "--mode", "bogus"], "Invalid value", id="scan-bad-mode"
+    ),
+    pytest.param(
+        ["scan", "--mode", "bogus"],
+        "Invalid value",
+        id="scan-without-a-subject-bad-mode",
     ),
     pytest.param(
         ["scan", "fs", "--strategy", "sideways"],
@@ -416,8 +424,11 @@ CLICK_USAGE_ERRORS = [
         id="scan-bad-output-format",
     ),
     pytest.param(
-        ["results", "merge"], "Missing option", id="merge-missing-required-option"
+        ["results", "merge"],
+        "Missing option",
+        id="results-merge-missing-required-option",
     ),
+    pytest.param(["merge"], "Missing option", id="merge-missing-required-option"),
     pytest.param(
         [
             "results",
@@ -430,11 +441,14 @@ CLICK_USAGE_ERRORS = [
             "pdf",
         ],
         "pdf",
-        id="merge-bad-output-format",
+        id="results-merge-bad-output-format",
     ),
     pytest.param(
-        ["results", "report", "--bogus"], "No such option", id="report-unknown-option"
+        ["results", "report", "--bogus"],
+        "No such option",
+        id="results-report-unknown-option",
     ),
+    pytest.param(["report", "--bogus"], "No such option", id="report-unknown-option"),
     pytest.param(["config"], "Missing command", id="group-without-a-command"),
     pytest.param(["config", "get", "--bogus"], "No such option", id="config-get"),
     pytest.param(["plugin", "list", "--bogus"], "No such option", id="plugin-list"),
@@ -444,12 +458,20 @@ CLICK_USAGE_ERRORS = [
     pytest.param(
         ["results", "inspect", "findings", "--bogus"],
         "No such option",
-        id="inspect-findings",
+        id="results-inspect-findings",
+    ),
+    pytest.param(
+        ["inspect", "findings", "--bogus"], "No such option", id="inspect-findings"
     ),
     pytest.param(["mcp", "--bogus"], "No such option", id="mcp"),
     pytest.param(["get-genai-guide", "--bogus"], "No such option", id="genai-guide"),
     pytest.param(
         ["container", "build", "--build-target", "bogus"],
+        "Invalid value",
+        id="container-build-bad-choice",
+    ),
+    pytest.param(
+        ["build-image", "--build-target", "bogus"],
         "Invalid value",
         id="build-image-bad-choice",
     ),
@@ -526,6 +548,8 @@ def test_a_cli_json_input_error_exits_the_usage_code(in_tmp):
     assert "unknown key 'no_such_parameter'" in _plain(result.output)
 
 
+# The 3.8 spellings (`ash scan` with no subject, `ash merge` and `ash build-image`)
+# are deprecated, not removed: they answer --help, and `ash scan` answers --version.
 @pytest.mark.parametrize(
     "args",
     [
@@ -533,9 +557,13 @@ def test_a_cli_json_input_error_exits_the_usage_code(in_tmp):
         ["--version"],
         ["scan", "fs", "--help"],
         ["scan", "fs", "--version"],
+        ["scan", "--help"],
+        ["scan", "--version"],
         ["config", "--help"],
         ["results", "merge", "--help"],
+        ["merge", "--help"],
         ["container", "build", "--help"],
+        ["build-image", "--help"],
         ["mcp", "--help"],
         ["scan", "fs", "--generate-cli-skeleton"],
     ],

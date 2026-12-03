@@ -71,7 +71,10 @@ class TestExclusivityIsRefusedBeforeAnyWork:
         monkeypatch.setenv("ASH_SOURCE_DIR", str(tmp_path))
         result = _scan("fs", "--image", IMAGE_REF)
         assert result.exit_code == ASH_EXIT_USAGE_ERROR
-        assert "ASH_SOURCE_DIR" in result.output
+        assert (
+            "--image cannot be combined with ASH_SOURCE_DIR (set in the "
+            "environment): one scan has one subject" in result.output
+        ), result.output
 
     @pytest.mark.parametrize(
         "image_options",
@@ -116,7 +119,10 @@ class TestExclusivityIsRefusedBeforeAnyWork:
         workspace.write_text('{"folders": [{"path": "."}]}', encoding="utf-8")
         result = _scan("--image", IMAGE_REF, "--workspace", str(workspace))
         assert result.exit_code == ASH_EXIT_USAGE_ERROR
-        assert "--workspace" in result.output
+        assert (
+            "--image cannot be combined with --workspace: a workspace names "
+            "directories, and one scan has one subject" in result.output
+        ), result.output
 
 
 class TestScopesAnImageScanCannotObeyAreRefused:
@@ -149,15 +155,25 @@ class TestScopesAnImageScanCannotObeyAreRefused:
         assert other[0] in result.output
         assert image_options[0] in result.output
 
-    def test_a_value_set_through_the_environment_names_the_variable(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "subject",
+        [pytest.param(("fs",), id="fs"), pytest.param((), id="without-a-subject")],
+    )
+    def test_a_value_set_through_the_environment_names_the_variable(
+        self, monkeypatch, subject
+    ):
         # A PR pipeline exports ASH_CHANGED_FILES_ONLY; the operator never
         # typed the flag, so the refusal names what actually set it, as the
         # sibling env-aware refusals do.
         monkeypatch.setenv("ASH_CHANGED_FILES_ONLY", "true")
-        result = _scan("--image", IMAGE_REF)
-        assert result.exit_code == ASH_EXIT_USAGE_ERROR
-        assert "ASH_CHANGED_FILES_ONLY is set" in result.output
-        assert "--changed-files-only" in result.output
+        with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
+            result = _scan(*subject, "--image", IMAGE_REF)
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        assert run.call_count == 0
+        assert (
+            "ASH_CHANGED_FILES_ONLY is set, and --changed-files-only cannot be "
+            "combined with --image" in result.output
+        ), result.output
 
 
 class TestThePayloadGateReachesTheOperator:
@@ -184,6 +200,10 @@ class TestANonReferenceIsRefusedBeforeAnyWork:
     """
 
     @pytest.mark.parametrize(
+        "subject",
+        [pytest.param(("fs",), id="fs"), pytest.param((), id="without-a-subject")],
+    )
+    @pytest.mark.parametrize(
         "value",
         [
             pytest.param("/etc", id="absolute-path"),
@@ -193,12 +213,73 @@ class TestANonReferenceIsRefusedBeforeAnyWork:
             pytest.param(f"{IMAGE_REF},/etc", id="in-a-list"),
         ],
     )
-    def test_the_value_is_refused_and_named(self, value):
+    def test_the_value_is_refused_and_named(self, subject, value):
         with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
-            result = _scan(f"--image={value}")
+            result = _scan(*subject, f"--image={value}")
         assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
         assert "not an image reference" in result.output
         assert run.call_count == 0
+
+
+class TestAReferenceThatIsAlsoADirectoryIsStillTheImage:
+    """``team/app`` is a valid image reference and also a relative path.
+
+    syft and grype try their local sources first for a target that names none,
+    so a reference handed over without its source would catalog ``./team/app``
+    in place of the image. The CLI hands the reference on as the image, and the
+    one translation (``utils/image_tool_targets``) gives every engine a scheme,
+    or names the declared daemon's sources.
+    """
+
+    @pytest.mark.parametrize(
+        "engine_value, remote_daemon, target, sources",
+        [
+            pytest.param("none", False, "registry:team/app", [], id="no-engine"),
+            pytest.param("docker", False, "docker:team/app", [], id="docker"),
+            pytest.param("podman", False, "podman:team/app", [], id="podman"),
+            pytest.param(
+                "docker",
+                True,
+                "team/app",
+                ["docker", "registry"],
+                id="declared-remote-docker",
+            ),
+            pytest.param(
+                "podman",
+                True,
+                "team/app",
+                ["podman", "registry"],
+                id="declared-remote-podman",
+            ),
+        ],
+    )
+    def test_the_reference_reaches_the_tools_with_its_source_named(
+        self, tmp_path, engine_value, remote_daemon, target, sources
+    ):
+        from automated_security_helper.core.asset import ImageLocator
+        from automated_security_helper.core.container_engine import ContainerEngine
+        from automated_security_helper.utils.image_tool_targets import (
+            stereoscope_sources,
+            stereoscope_target,
+        )
+
+        (tmp_path / "team" / "app").mkdir(parents=True)
+        with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
+            result = _scan("fs", "--image", "team/app")
+        assert result.exit_code == 0, result.output
+        assert run.call_count == 1
+        kwargs = run.call_args.kwargs
+        assert kwargs["image"] == "team/app"
+        assert kwargs["source_dir"] is None
+
+        locator = ImageLocator(ref=kwargs["image"])
+        engine = ContainerEngine(engine_value)
+        assert (
+            stereoscope_target(locator, engine, remote_daemon=remote_daemon) == target
+        )
+        assert (
+            stereoscope_sources(locator, engine, remote_daemon=remote_daemon) == sources
+        )
 
 
 class TestWhatTheCliHandsRunAshScan:
