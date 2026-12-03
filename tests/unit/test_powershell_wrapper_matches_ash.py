@@ -2587,6 +2587,17 @@ exit 0
             ["' scan fs"],
             id="a-closed-string-whose-first-word-is-a-quote",
         ),
+        # The same, for a string left open and for a double-quoted string.
+        pytest.param(
+            "Invoke-ASH -AshArgs ''' scan f",
+            ["' scan fs"],
+            id="a-string-left-open-whose-first-word-is-a-quote",
+        ),
+        pytest.param(
+            'Invoke-ASH -AshArgs """ scan f"',
+            ['" scan fs'],
+            id="a-closed-double-quoted-string-whose-first-word-is-a-quote",
+        ),
     ],
 )
 def test_the_completer_keeps_the_quote_when_powershell_calls_it(tmp_path, line, values):
@@ -2604,7 +2615,8 @@ def test_the_completer_keeps_the_quote_when_powershell_calls_it(tmp_path, line, 
 
 
 #: Calls the completer for -AshArgs with a word as the engine gives it for a quoted
-#: string: the token's text, its quotes included.
+#: string: the opening quote, then the string's value, in which a quote the text
+#: writes twice is one quote, with the closing quote after it or not.
 _COMPLETE_THE_GIVEN_WORD = r"""
 $c = @(& $ashArgumentCompleter 'Invoke-ASH' 'AshArgs' $env:ASH_PROBE_VALUE $null @{})
 Write-Output (ConvertTo-Json -Compress -InputObject @($c | ForEach-Object { $_.CompletionText }))
@@ -2621,12 +2633,42 @@ exit 0
         pytest.param('"scan ', ['"scan fs'], id="a-double-quoted-string-left-open"),
         pytest.param("'scan f'", ["'scan fs'"], id="a-closed-string"),
         pytest.param('"scan f"', ['"scan fs"'], id="a-closed-double-quoted-string"),
-        # A quote written twice is one quote of the text, so each of these strings is
-        # still open and ends in a word that is a quote, which matches no word offered.
+        # An even run of the string's own quote at its end is not its closing quote,
+        # so each of these strings is still open and ends in a word of quotes, which
+        # matches no word offered.
         pytest.param("'scan ''", [], id="a-doubled-quote-in-a-string-left-open"),
         pytest.param("'''", [], id="a-quote-alone-in-a-string-left-open"),
         pytest.param(
             '"scan ""', [], id="a-doubled-quote-in-a-double-quoted-string-left-open"
+        ),
+        # A value that starts with the string's own quote: the completion writes that
+        # quote twice inside the string. The engine may hand the closing quote in the
+        # word or leave it outside, so both words are given.
+        pytest.param(
+            "'' scan f'",
+            ["''' scan fs'"],
+            id="a-closed-string-whose-value-starts-with-a-quote",
+        ),
+        pytest.param(
+            "'' scan f",
+            ["''' scan fs"],
+            id="a-string-left-open-whose-value-starts-with-a-quote",
+        ),
+        pytest.param(
+            '"" scan f"',
+            ['""" scan fs"'],
+            id="a-closed-double-quoted-string-whose-value-starts-with-a-quote",
+        ),
+        pytest.param(
+            '"" scan f',
+            ['""" scan fs'],
+            id="a-double-quoted-string-left-open-whose-value-starts-with-a-quote",
+        ),
+        # A quote of the other kind is plain text inside the string and is kept as is.
+        pytest.param(
+            "'\" scan f'",
+            ["'\" scan fs'"],
+            id="a-quote-of-the-other-kind-is-left-alone",
         ),
         pytest.param("scan f", ["scan fs"], id="no-quote"),
     ],
@@ -2636,7 +2678,8 @@ def test_the_completer_keeps_the_quotes_of_the_word_it_is_given(
 ):
     """The engine replaces the whole word it hands the completer, its quotes included,
     with the completion. So a completion keeps the quote the string was opened with,
-    and the closing quote of a string that was already closed."""
+    the closing quote when the word ends with it, and every quote of the value, written
+    twice inside the string."""
     result, _ = _run_script(tmp_path, _COMPLETE_THE_GIVEN_WORD, ASH_PROBE_VALUE=word)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout.strip().splitlines()[-1]) == offered
