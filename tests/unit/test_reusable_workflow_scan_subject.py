@@ -59,10 +59,10 @@ ways the step reads as a refusal, or one whose probe fails.
 
 1. The scan runs ``ash scan fs .`` on 3.9 and ``ash --source-dir .`` on the releases
    that answer without the subject, with the same options after the directory on
-   both, for each value the step's env selects a flag from; its exit status is the
-   step's on every command it runs. On ``broken``, ``names-it-and-fails``,
-   ``numbered-failure`` and ``hostile`` the step fails with status 70 and the probe's
-   last 20 lines, and runs no scan.
+   both, for each value the step's env selects a flag from, each option named word
+   for word; its exit status is the step's on every command it runs. On ``broken``,
+   ``names-it-and-fails``, ``numbered-failure`` and ``hostile`` the step fails with
+   status 70 and the probe's last 20 lines, and runs no scan.
 2. A ``--source-dir`` in ``ash-args``, written either way, is the directory on both;
    one that is another option's value is left as that value; one that names no
    directory (the last word, or nothing after its equals sign) is refused by the step,
@@ -86,7 +86,8 @@ ways the step reads as a refusal, or one whose probe fails.
    measures. No uvx call in the workflow file drops the runner's own uv settings:
    none passes ``--no-config`` or ``--config-file``, and none has UV_NO_CONFIG or
    UV_CONFIG_FILE set for it by an env map, an export, an assignment on its line or a
-   write into GITHUB_ENV. uv's tool commands, which uvx runs, ignore the scanned
+   write into GITHUB_ENV, and the file names neither variable anywhere, so nothing in
+   it sets one by name. uv's tool commands, which uvx runs, ignore the scanned
    repository's uv settings whatever they pass, so the probes, the scan, the report
    and the tool installs all read the runner's own, such as a self-hosted runner's
    package index mirror, and the probes resolve ASH as the scan does.
@@ -160,6 +161,7 @@ line the step makes. A step that routes them again has to change those rows with
 from __future__ import annotations
 
 import functools
+import json
 import os
 import re
 import shutil
@@ -654,32 +656,6 @@ def test_the_scan_does_not_read_a_failed_probe_as_an_older_ash(
     assert "'ash scan fs --help' exited 1" in output
     # What the probe printed is the diagnosis.
     assert printed in output
-
-
-@pytest.mark.integration
-@posix_only
-@pytest.mark.parametrize(
-    "env",
-    [
-        pytest.param({}, id="defaults"),
-        pytest.param({"VERBOSE": "--verbose"}, id="verbose"),
-        pytest.param(
-            {"CHANGED_FILES_ONLY": "--changed-files-only", "BASE_REF": "0123abc"},
-            id="changed-files-only",
-        ),
-        pytest.param({"ASH_CONFIG": "ops/ash.yaml"}, id="config"),
-        pytest.param({"FAIL_ON_FINDINGS_PARAM": "--no-fail-on-findings"}, id="no-fail"),
-        pytest.param({"USE_BETTERLEAKS": "true"}, id="betterleaks"),
-        pytest.param({"ASH_ARGS": "--exclude-scanners grype -c config"}, id="ash-args"),
-    ],
-)
-def test_both_spellings_pass_the_same_options(tmp_path, helps, env):
-    (new,) = _run(tmp_path / "new", helps, RUN_ASH, "3.9", {**SCAN_ENV, **env}).calls
-    (old,) = _run(tmp_path / "old", helps, RUN_ASH, "3.8", {**SCAN_ENV, **env}).calls
-
-    assert new[: len(UVX_SCAN) + 3] == [*UVX_SCAN, "scan", "fs", "."], new
-    assert old[: len(UVX_SCAN) + 2] == [*UVX_SCAN, "--source-dir", "."], old
-    assert new[len(UVX_SCAN) + 3 :] == old[len(UVX_SCAN) + 2 :]
 
 
 @pytest.mark.integration
@@ -1226,6 +1202,15 @@ def _dropped_uv_settings(workflow: dict) -> list[tuple[str, list[str]]]:
     return found
 
 
+def _uv_settings_variables_named(workflow: dict) -> list[str]:
+    """Each of UV_NO_CONFIG and UV_CONFIG_FILE that *workflow* names anywhere: in a
+    key or a value at any depth, so in a run script, an env map or an action's input
+    alike. A run script's comments are part of its text; the parsed file holds no
+    YAML comment."""
+    text = json.dumps(workflow, default=str)
+    return [name for name in _SETTINGS_VARIABLES if name in text]
+
+
 @pytest.mark.unit
 def test_no_uvx_call_in_the_workflow_drops_the_runners_uv_settings():
     """No uvx call in the workflow file passes --no-config or --config-file, and none
@@ -1248,12 +1233,16 @@ def test_no_uvx_call_in_the_workflow_drops_the_runners_uv_settings():
     The calls are found by reading the run scripts and counted, so a reading that
     finds none, or misses one, fails here. The workflow sets neither variable, so
     test_the_check_flags_each_way_to_drop_the_runners_uv_settings feeds the check
-    each way to set them.
+    each way to set them. It names neither anywhere either: that holds the ways to set
+    one by name that the reading does not follow, such as `declare -x`, `set -a` or an
+    action's input, and test_the_file_wide_check_finds_either_variable_named_anywhere
+    feeds that check.
     """
     found = _dropped_uv_settings(_workflow())
 
     assert len(found) == TOOL_RUNS, found
     assert [(step, dropped) for step, dropped in found if dropped] == []
+    assert _uv_settings_variables_named(_workflow()) == []
 
 
 #: A call of uvx as the scan step makes one, which keeps the runner's uv settings.
@@ -1403,6 +1392,52 @@ def test_the_check_flags_each_way_to_drop_the_runners_uv_settings(workflow, drop
     workflow sets neither UV_NO_CONFIG nor UV_CONFIG_FILE, so these
     rows show that the check reads them."""
     assert _dropped_uv_settings(workflow) == [("Run ASH", dropped)]
+
+
+#: A step that sets UV_NO_CONFIG for the steps after it, with no run script:
+#: github-script's `core.exportVariable` writes the variable into GITHUB_ENV.
+_EXPORTED_BY_AN_ACTION = {
+    "uses": "actions/github-script",
+    "with": {"script": "core.exportVariable('UV_NO_CONFIG', '1')"},
+}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "workflow, named",
+    [
+        pytest.param(
+            _one_call(script="declare -x UV_NO_CONFIG=1\n"),
+            ["UV_NO_CONFIG"],
+            id="declare-x",
+        ),
+        pytest.param(
+            _one_call(script="set -a\nUV_CONFIG_FILE=/etc/ash/uv.toml\n"),
+            ["UV_CONFIG_FILE"],
+            id="set-a",
+        ),
+        pytest.param(
+            {"jobs": {"ash": {"steps": [_EXPORTED_BY_AN_ACTION]}}},
+            ["UV_NO_CONFIG"],
+            id="an-actions-input",
+        ),
+        pytest.param(
+            _one_call(
+                container={"image": "ubuntu:24.04", "options": "-e UV_NO_CONFIG=1"}
+            ),
+            ["UV_NO_CONFIG"],
+            id="container-options",
+        ),
+        pytest.param(_one_call(), [], id="a-call-that-keeps-them"),
+    ],
+)
+def test_the_file_wide_check_finds_either_variable_named_anywhere(workflow, named):
+    """The check that the workflow names neither UV_NO_CONFIG nor UV_CONFIG_FILE, fed
+    a way to set one that the reading of the run scripts does not follow: an export
+    by `declare -x`, an assignment after `set -a`, an action's input, which is in no
+    run script, and the docker options of the job's container. A call that keeps the
+    runner's uv settings names neither."""
+    assert _uv_settings_variables_named(workflow) == named
 
 
 @pytest.mark.integration
@@ -1652,6 +1687,57 @@ def test_the_steps_own_options_come_before_the_rest_of_ash_args_and_betterleaks_
     ], _output(ran)
     # Each probe names the config the scan names, as the first one always did.
     assert ran.probes == [_probe("fs", config), _probe("workspace", config)], ran.probes
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    "env, options",
+    [
+        pytest.param({}, OWN_OPTIONS, id="defaults"),
+        pytest.param(
+            {"VERBOSE": "--verbose"}, [*OWN_OPTIONS, "--verbose"], id="verbose"
+        ),
+        pytest.param(
+            {"CHANGED_FILES_ONLY": "--changed-files-only", "BASE_REF": "0123abc"},
+            [*OWN_OPTIONS, "--changed-files-only", "--base-ref", "0123abc"],
+            id="changed-files-only",
+        ),
+        pytest.param(
+            {"ASH_CONFIG": "ops/ash.yaml"},
+            [*OWN_OPTIONS, "--config", "ops/ash.yaml"],
+            id="config",
+        ),
+        pytest.param(
+            {"FAIL_ON_FINDINGS_PARAM": "--no-fail-on-findings"},
+            [
+                "--no-fail-on-findings" if word == "--fail-on-findings" else word
+                for word in OWN_OPTIONS
+            ],
+            id="no-fail",
+        ),
+        pytest.param(
+            {"USE_BETTERLEAKS": "true"},
+            [*OWN_OPTIONS, *BETTERLEAKS_OPTIONS],
+            id="betterleaks",
+        ),
+        pytest.param(
+            {"ASH_ARGS": "--exclude-scanners grype -c config"},
+            [*OWN_OPTIONS, "--exclude-scanners", "grype", "-c", "config"],
+            id="ash-args",
+        ),
+    ],
+)
+def test_both_spellings_pass_the_same_options(tmp_path, helps, env, options):
+    """Both spellings pass the same *options* after the directory, and they are the
+    ones each row names: the step's own, with the flag that a value of its env selects
+    or the words of ash-args in the place the step gives them. Held only to each
+    other, the two would agree on a flag that both dropped."""
+    (new,) = _run(tmp_path / "new", helps, RUN_ASH, "3.9", {**SCAN_ENV, **env}).calls
+    (old,) = _run(tmp_path / "old", helps, RUN_ASH, "3.8", {**SCAN_ENV, **env}).calls
+
+    assert new == [*UVX_SCAN, "scan", "fs", ".", *options], new
+    assert old == [*UVX_SCAN, "--source-dir", ".", *options], old
 
 
 def _value_after(option: str, words: list[str]) -> str | None:
