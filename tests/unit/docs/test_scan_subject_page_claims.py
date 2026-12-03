@@ -11,8 +11,10 @@ The tests of scale-large-repos.md read their page the other way round. The page 
 rendered for the release it pins, and the render respells the commands in its code, so a
 sentence of the page can be about another command than the same sentence in its
 template. Those tests read every clause of the committed page that names a workspace
-scan and an option, and run the command line the clause names, spelled as the page
-spells it.
+scan and an option. Each such clause is run as the command line it names, spelled as
+the page spells it, or it is reported, and a reported clause fails the tests: one that
+names two workspace scans, one that gives a code its prose does not state as an exit,
+and one that states neither an exit nor that the command takes none of the options.
 
 What is pinned:
 
@@ -57,9 +59,11 @@ pytestmark = pytest.mark.unit
 MIGRATE = "how-to/migrate-to-scan-subjects.md"
 
 #: How a page names a workspace scan, and the start of its command line: the deprecated
-#: option, alone or after ``ash scan``, and the subject 3.9 gives a workspace scan.
+#: option, alone, after ``ash scan`` or given to ``ash`` with no subcommand, and the
+#: subject 3.9 gives a workspace scan.
 _WORKSPACE_COMMANDS = {
     "--workspace": ("scan", "--workspace"),
+    "ash --workspace": ("--workspace",),
     "ash scan --workspace": ("scan", "--workspace"),
     "ash scan workspace": ("scan", "workspace"),
 }
@@ -71,9 +75,25 @@ _SHARDS = {"--shard-index": "0", "--shard-count": "2"}
 _FENCE_LINE = re.compile(r"^\s*(```|~~~)")
 _SPAN = re.compile(r"`([^`\n]+)`")
 #: Where a clause ends: a full stop, a semicolon or a colon, then the next sentence, a
-#: list item or a code span.
-_CLAUSE_END = re.compile(r"(?<=[.;:])\s+(?=[A-Z`-])")
-_STATED_EXIT = re.compile(r"\bexits?(?: code)? (\d)\b", re.IGNORECASE)
+#: list item or a code span. The full stop of "e.g." or "i.e." ends no clause.
+_CLAUSE_END = re.compile(r"(?<=[.;:])(?<!e\.g\.)(?<!i\.e\.)\s+(?=[A-Z`-])")
+#: A table row, and the first line of a list item: each starts a paragraph of its own,
+#: so that two rows, or two items, are never read as one clause.
+_TABLE_ROW = re.compile(r"^\s*\|")
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+#: The code cell a table row starts with (``| 4 |``, ``| `4` |``): the exit it states.
+_ROW_EXIT = re.compile(r"^\|\s*`?(\d)`?\s*\|")
+#: The exit a clause states: "exit 4", "exits 5", "exit code 3", "exits with 5", "is
+#: refused with 5", "refuses each of ... with 5", "refuses the option with 5".
+_STATED_EXIT = re.compile(
+    r"\b(?:exits?|refus(?:es|ed|e))"
+    r"(?:\s+(?:each|of|and|or|it|them|either|both|the|one|option|options))*"
+    r"\s+(?:with\s+)?(?:(?:exit\s+)?code\s+)?(\d)\b",
+    re.IGNORECASE,
+)
+#: A code in a clause's prose: a digit on its own, not part of a word, version or
+#: number.
+_A_CODE = re.compile(r"(?<![\w.])\d(?!\w|\.\d)")
 _TAKES_NONE = re.compile(r"\b(?:takes no|does not take|has no)\b")
 
 #: exit-codes.md (the usage-error paragraph): where an option typed before a subcommand
@@ -273,22 +293,33 @@ class _Claim(NamedTuple):
 
 
 def _prose_paragraphs(text: str) -> list[str]:
-    """The paragraphs of a page outside its fenced blocks, each on one line."""
+    """The paragraphs of a page outside its fenced blocks, each on one line. A table
+    row is a paragraph of its own, and a list item starts one."""
     paragraphs: list[str] = []
     lines: list[str] = []
-    fenced = False
-    for line in [*text.splitlines(), ""]:
-        if _FENCE_LINE.match(line):
-            fenced = not fenced
-        elif fenced:
-            continue
-        elif line.strip():
-            lines.append(line)
-            continue
-        # A blank line or a fence ends the paragraph before it.
+
+    def end() -> None:
         if lines:
             paragraphs.append(_one_line(" ".join(lines)))
-            lines = []
+            lines.clear()
+
+    fenced = False
+    for line in text.splitlines():
+        if _FENCE_LINE.match(line):
+            fenced = not fenced
+            end()
+        elif fenced:
+            continue
+        elif not line.strip():
+            end()
+        elif _TABLE_ROW.match(line):
+            end()
+            paragraphs.append(_one_line(line))
+        else:
+            if _LIST_ITEM.match(line):
+                end()
+            lines.append(line)
+    end()
     return paragraphs
 
 
@@ -301,27 +332,95 @@ def _clauses(paragraph: str) -> list[str]:
     return [paragraph[start:end] for start, end in zip(starts, ends, strict=True)]
 
 
+def _named(clause: str, options: dict[str, str]):
+    """The options, and the workspace scans, that the code spans of ``clause`` name.
+
+    A span names a workspace scan when its words start with one of the spellings in
+    ``_WORKSPACE_COMMANDS``, so a file or an option after them does not hide it
+    (`ash scan workspace dev.code-workspace --shard-index 0`), and a value after ``=``
+    is set aside (`ash scan --workspace=dev.code-workspace`). It names an option when
+    one of its words is one, with ``=value`` or without (`--shard-index=0`).
+    """
+    named: dict[str, None] = {}
+    commands: set[tuple[str, ...]] = set()
+    for span in _SPAN.findall(clause):
+        words = [word.partition("=")[0] for word in span.split()]
+        for spelling in sorted(_WORKSPACE_COMMANDS, key=len, reverse=True):
+            if words[: len(spelling.split())] == spelling.split():
+                commands.add(_WORKSPACE_COMMANDS[spelling])
+                break
+        for word in words:
+            if word in options:
+                named.setdefault(word)
+    return tuple(named), commands
+
+
+def _read_clauses(paragraph: str, options: dict[str, str]):
+    """Each clause of ``paragraph`` that names a workspace scan and one of ``options``,
+    as the clause, the options it names, the workspace scans it names, the exits it
+    states, its prose and the exits its prose states.
+
+    The prose is the clause without its code spans. The exits it states are the
+    prose's and, in a table row, the code that the row starts with.
+    """
+    row = _ROW_EXIT.match(paragraph)
+    row_exits = [int(row[1])] if row else []
+    for clause in _clauses(paragraph[row.end() :] if row else paragraph):
+        named, commands = _named(clause, options)
+        if named and commands:
+            prose = _SPAN.sub("", clause)
+            stated = [int(code) for code in _STATED_EXIT.findall(prose)]
+            exits = frozenset([*row_exits, *stated])
+            yield clause, named, commands, exits, prose, stated
+
+
 def _paragraph_claims(paragraph: str, options: dict[str, str]) -> list[_Claim]:
     """The claims ``paragraph`` makes about a workspace scan given one of ``options``.
 
-    A clause makes one for each workspace scan it names in a code span, when it names
-    one of the options in a code span too. Its exits are the codes its prose states
-    (``exit 4``, ``exits 5``), and it says that the command takes none of the options it
-    names when its prose says ``takes no``, ``does not take`` or ``has no``.
+    A clause makes one when it names one workspace scan and one of the options in code
+    spans. Its exits are the codes its prose states (``exit 4``, ``exits with 5``,
+    ``is refused with 5``) and, in a table row, the code that the row starts with, and
+    it says that the command takes none of the options it names when its prose says
+    ``takes no``, ``does not take`` or ``has no``.
+
+    A clause that names two workspace scans makes no claim: its verdict cannot be
+    split between them (``_unread_clauses`` reports it).
     """
     claims: list[_Claim] = []
-    for clause in _clauses(paragraph):
-        spans = _SPAN.findall(clause)
-        named = tuple(dict.fromkeys(span for span in spans if span in options))
-        commands = {_WORKSPACE_COMMANDS.get(span) for span in spans} - {None}
-        if not named:
-            continue
-        prose = _SPAN.sub("", clause)
-        exits = frozenset(int(code) for code in _STATED_EXIT.findall(prose))
-        takes_none = _TAKES_NONE.search(prose) is not None
-        for command in sorted(commands):
-            claims.append(_Claim(command, named, exits, takes_none, clause))
+    for clause, named, commands, exits, prose, _stated in _read_clauses(
+        paragraph, options
+    ):
+        if len(commands) == 1:
+            takes_none = _TAKES_NONE.search(prose) is not None
+            claims.append(
+                _Claim(next(iter(commands)), named, exits, takes_none, clause)
+            )
     return claims
+
+
+def _unread_clauses(paragraph: str, options: dict[str, str]) -> list[str]:
+    """Each clause of ``paragraph`` that the page tests cannot hold to the command line,
+    with the reason.
+
+    A clause that names a workspace scan and one of ``options`` is reported when it
+    names more than one workspace scan, when its prose gives a code that it does not
+    state as an exit, and when it states no exit and does not say that the command
+    takes none of the options. Such a clause would otherwise be skipped, or be run and
+    check nothing.
+    """
+    unread: list[str] = []
+    for clause, _options, commands, exits, prose, stated in _read_clauses(
+        paragraph, options
+    ):
+        if len(commands) > 1:
+            unread.append(f"{clause!r} names more than one workspace scan")
+        elif len(_A_CODE.findall(prose)) > len(stated):
+            unread.append(f"{clause!r} gives a code it does not state as an exit")
+        elif not exits and _TAKES_NONE.search(prose) is None:
+            unread.append(
+                f"{clause!r} states no exit and no option the command does not take"
+            )
+    return unread
 
 
 def _page_claims(page: str, options: dict[str, str]) -> list[_Claim]:
@@ -337,6 +436,22 @@ def _page_claims(page: str, options: dict[str, str]) -> list[_Claim]:
         claim
         for paragraph in _prose_paragraphs(_page_text(page))
         for claim in _paragraph_claims(paragraph, options)
+    ]
+
+
+def _page_unread(page: str, options: dict[str, str]) -> list[str]:
+    """Every clause of the committed ``docs/content/<page>`` that names a workspace
+    scan and one of ``options`` and that the page tests cannot hold to the command
+    line, each with the reason (see ``_unread_clauses``).
+
+    A clause that the reader cannot read is reported and not skipped: a page that
+    states an exit in words the reader does not know, or in a clause about two
+    commands, would otherwise pass with nothing run for it.
+    """
+    return [
+        problem
+        for paragraph in _prose_paragraphs(_page_text(page))
+        for problem in _unread_clauses(paragraph, options)
     ]
 
 
