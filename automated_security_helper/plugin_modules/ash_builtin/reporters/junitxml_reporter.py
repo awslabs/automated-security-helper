@@ -98,6 +98,11 @@ import warnings
 # does not count is skipped as not evaluated: the rule was NOT evaluated, so a
 # bare test case would say it passed (see the emit cascade in `report`).
 #
+# A result that states a finding is judged by that gate alone. The exit code reads
+# neither a `below_threshold` property nor a per-result `severity_threshold`, so
+# the report does not either; only a result that states no finding reads them, and
+# there they choose between a passing test case and a skipped one.
+#
 # With the threshold not respected no severity is graded. A result of kind `fail`,
 # `open` or `review` is an <error>, and so is a `pass` or `informational` result
 # at level `error` or `warning`; every `notApplicable` result is skipped.
@@ -554,35 +559,31 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                     # to the threshold grading below, the fail-closed side.
                     is_policy_skip = True
                 else:
-                    # Determine if finding is actionable based on severity threshold
+                    # Determine if the result is actionable based on the severity
+                    # threshold
                     is_actionable = True
 
-                    # An explicit below_threshold property is consulted first,
-                    # but only `True` is decisive: it sets is_actionable False,
-                    # which makes the `if is_actionable and ...` gate below
-                    # short-circuit. `False` is *not* decisive -- it leaves
-                    # is_actionable True, the gate runs anyway, and the gate may
-                    # override it back to False. So the property can force a
-                    # finding below threshold but cannot force one above it.
+                    # A result that states a finding is judged by the gate alone:
+                    # the threshold its scanner is judged against (below) and its
+                    # graded severity. The exit code reads neither a
+                    # `below_threshold` property nor a per-result
+                    # `severity_threshold`, so a report that read them would write
+                    # a skip for a result the exit code fails on, or an error for
+                    # one it does not.
                     #
-                    # That asymmetry is deliberate rather than tidy: this arm can
-                    # only ever mark a finding as needing no attention, so a
-                    # producer that writes it cannot use it to suppress the
-                    # configured gate and smuggle a sub-threshold finding back in
-                    # as an error.
-                    #
-                    # Read with getattr because pydantic's extra="allow" exposes
-                    # extras as attributes, so the older
-                    # hasattr-then-__pydantic_extra__ pair had an unreachable
-                    # second branch. Nothing in ASH writes this property -- both
-                    # readers, here and in bedrock_summary_reporter, have no
-                    # writer -- so in a real scan this leaves is_actionable alone
-                    # and the gate below decides.
-                    if respect and props:
+                    # A result that states no finding is counted nowhere by the
+                    # exit code, so the two properties are read for it alone, and
+                    # there they choose between a passing case and a skip. Read
+                    # with getattr because pydantic's extra="allow" exposes extras
+                    # as attributes. Nothing in ASH writes either property, so in
+                    # a real scan they are absent and the gate below decides.
+                    own_properties = respect and bool(props) and not counts_as_finding
+                    if own_properties:
                         # Read as a flag: the string "false" is truthy to Python,
-                        # and negating it marked an actionable finding as
-                        # below threshold. A value that states neither true nor
-                        # false decides nothing, and the gate runs.
+                        # and negating it marked a passing result as below
+                        # threshold. A value that states neither true nor false
+                        # decides nothing, and the gate runs. Only `True` is
+                        # decisive; `False` leaves the gate to decide.
                         below_threshold = _as_flag(
                             getattr(props, BELOW_THRESHOLD_PROPERTY, None)
                         )
@@ -607,12 +608,7 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                         # consulted. Bandit's LOW findings are SARIF `note`,
                         # which is how a clean scan came back red in CI.
                         #
-                        # A per-result property still wins where one is present,
-                        # since a finding-level statement is more specific than a
-                        # scan-level default; it is simply no longer the only
-                        # source.
-                        #
-                        # After it, the most specific recorded gate: the threshold
+                        # The most specific recorded gate: the threshold
                         # the project's verdict graded this finding's scanner by
                         # (the scanner's own options.severity_threshold, as the
                         # project's outcome recorded it), then the project's gate
@@ -629,9 +625,18 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                         # project's config tightened or relaxed was judged by its
                         # own setting, and reading the project gate first graded
                         # its findings differently from the verdict.
+                        #
+                        # A result that states no finding may name a threshold of
+                        # its own in `properties.severity_threshold`, which then
+                        # comes before all of these. One that states a finding
+                        # never does: the exit code reads no such property.
                         threshold = (
-                            _normalized_threshold(
-                                getattr(props, "severity_threshold", None)
+                            (
+                                _normalized_threshold(
+                                    getattr(props, "severity_threshold", None)
+                                )
+                                if own_properties
+                                else None
                             )
                             or (
                                 project_scanner_thresholds.get(project, {}).get(
