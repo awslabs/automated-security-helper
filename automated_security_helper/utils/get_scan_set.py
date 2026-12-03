@@ -671,14 +671,19 @@ def _excluded_by_ash_itself(
       the path below the scan root (:func:`_is_bundled_cdk_below`), as the scan set
       tests it, with *root_name*, the scan root's last component, in front.
       *walked* is not read.
-    - Any ``*.template.json`` is kept otherwise, which is what the forced-inclusion
+    - A ``.git`` component, file or directory, is left out (rule ``.git``), and
+      the forced inclusion of ``*.template.json`` does not bring back a name that
+      has one (:func:`_forced_in`). The component is matched exactly, so ``.GIT``
+      is an ordinary name.
+    - Any other ``*.template.json`` is kept, which is what the forced-inclusion
       pass does whatever else matched, unless a directory above it, below the scan
       root, is itself named ``*.template.json`` (:func:`_forced_in`).
-    - A ``.git`` component, file or directory, is left out (rule ``.git``).
     - An ``asset.*`` component directly under a ``cdk.out`` component is left out
       (rule ``**/cdk.out/asset.*``).
     """
     if _bundled_cdk_in(parts, root_name):
+        return True
+    if ".git" in parts:
         return True
     if (
         parts
@@ -687,8 +692,6 @@ def _excluded_by_ash_itself(
     ):
         return False
     for index, part in enumerate(parts):
-        if part == ".git":
-            return True
         if part.startswith("asset.") and index > 0 and parts[index - 1] == "cdk.out":
             return True
     return False
@@ -731,9 +734,17 @@ def _count_templates(directory: str, source: Optional[str] = None) -> int:
     A directory named ``*.template.json`` below the scan root (below *directory*
     without *source*) is not entered: the forced inclusion does not name a file
     below one (:func:`_forced_in`), so the scan set leaves those out and so does this.
+
+    Nor is a ``.git`` directory: the forced inclusion keeps no name with a ``.git``
+    component (:func:`_forced_in`), so nothing under one is counted, whether
+    *directory* is one, lies below one, or holds one. The component is looked for in
+    the path below *source*, as the scan set does, and in the whole path without it.
     """
     root_absolute = None if source is None else os.path.abspath(source)
     reference = os.path.abspath(directory if source is None else source)
+    # Where the path read for a .git component starts: the scan root, or the top of
+    # the file system when the caller has none.
+    git_anchor = root_absolute or Path(reference).anchor
 
     def bundled(full: str) -> bool:
         if root_absolute is None:
@@ -742,7 +753,7 @@ def _count_templates(directory: str, source: Optional[str] = None) -> int:
 
     count = 0
     for root, dirs, files in _walk_unless_link(directory):
-        if any(
+        if ".git" in _relative_parts(root, git_anchor) or any(
             part.endswith(".template.json") for part in _relative_parts(root, reference)
         ):
             dirs[:] = []
@@ -781,11 +792,12 @@ def _count_files_ash_would_scan(
     files for the names of its symlinks (:func:`_names_of_links_in`, which answers
     from the listing and not from an ``lstat`` per file), and a string test per
     file: a directory on the
-    bundled aws-cdk path is not entered, and a ``.git`` directory or a CDK asset
-    directory is only searched for the ``*.template.json`` files the forced
-    inclusion keeps. Links to directories are not followed, as in the walk that
-    pruned *directory*: neither *directory* itself nor one below it, including a
-    ``.git`` or asset directory searched for templates (:func:`_walk_unless_link`).
+    bundled aws-cdk path or a ``.git`` directory is not entered (the forced
+    inclusion keeps no template below ``.git``), and a CDK asset directory is only
+    searched for the ``*.template.json`` files the forced inclusion keeps. Links to
+    directories are not followed, as in the walk that pruned *directory*: neither
+    *directory* itself nor one below it, including an asset directory searched for
+    templates (:func:`_walk_unless_link`).
     A link to a file whose target leaves *source* is not counted either: the scan-set
     walk never keeps one (:func:`_left_out_as_a_link_leaving_the_tree`), so the
     ignore file did not remove it.
@@ -805,11 +817,9 @@ def _count_files_ash_would_scan(
                 if own_output_counts is not None:
                     own_output_counts[candidate] = _count_files_in_own_output(candidate)
                 continue
-            if _is_bundled_cdk_below(candidate, root_absolute):
+            if d == ".git" or _is_bundled_cdk_below(candidate, root_absolute):
                 continue
-            if d == ".git" or (
-                d.startswith("asset.") and parts and parts[-1] == "cdk.out"
-            ):
+            if d.startswith("asset.") and parts and parts[-1] == "cdk.out":
                 count += _count_templates(candidate, source)
                 continue
             kept_dirs.append(d)
@@ -1641,7 +1651,8 @@ def _forced_inclusion_spec(source_dir: str | Path) -> IgnoreParser:
 
     Each entry is stripped of its leading ``!`` and added as an ordinary rule, so
     a match against this parser means "ASH wants this file in the scan set no
-    matter what the ignore files said".
+    matter what the ignore files said", unless a ``.git`` directory is above it
+    (:func:`_forced_in`).
 
     Separate from the main spec because a negation inside that spec cannot do the
     job: git -- and igittigitt implementing it -- will not let a negation
@@ -2134,6 +2145,13 @@ def _forced_in(
     user-ignored files among them, forced into the scan set. A file counts when
     no directory above it, below the scan root, is matched by a forced rule.
 
+    Nor does one count with a directory named ``.git`` above it, below the scan
+    root, whatever the file is called: ASH leaves git's own directory out (rule
+    ``.git``), and a forced inclusion is for the templates a CDK app writes, not for
+    a branch, a reflog or a note that happens to be named like one. The name is
+    matched exactly, so ``.GIT`` is an ordinary directory, and a scan root that is
+    itself called ``.git`` is not below itself.
+
     *forced_directories* remembers each directory's answer between calls. At module
     level so that the test of :func:`_excluded_by_ash_itself`, which restates this
     from names, can compare against it.
@@ -2143,6 +2161,8 @@ def _forced_in(
     for parent in file_path.parents:
         if str(parent) == root_absolute or not parent.is_relative_to(root_absolute):
             break
+        if parent.name == ".git":
+            return False
         matched = forced_directories.get(parent)
         if matched is None:
             matched = forced_directories[parent] = forced_inclusions.match(parent)
@@ -2180,7 +2200,8 @@ def get_files_not_matching_spec(
     # "out/" in src/cdk/.gitignore beat "!**/*.template.json" and took
     # src/cdk/out/Stack.template.json out of the scan set that cdk_nag_scanner and
     # cfn_nag_scanner read, so CloudFormation analysis of that template stopped
-    # with nothing logged to say so.
+    # with nothing logged to say so. It does not reach into a .git directory, which
+    # ASH leaves out whole (_forced_in).
     forced_inclusions = _forced_inclusion_spec(path)
     root_absolute = os.path.abspath(path)
     forced_directories: Dict[Path, bool] = {}
@@ -2239,9 +2260,13 @@ _GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
 #: index. A foreign GIT_OBJECT_DIRECTORY makes the named revision unreadable
 #: ("bad revision", measured), so the diff reports nothing. The diff compares two
 #: commits (``<base>...HEAD``) and reads no index, and the nesting lookups left
-#: GIT_INDEX_FILE out already; it is dropped here as defense in depth, so that no
-#: git this module starts reads an index exported for another purpose (a
-#: pre-commit hook's temporary index, a stale export, a path that is gone).
+#: GIT_INDEX_FILE out already; it is dropped here as defense in depth, so that
+#: none of these lookups reads an index exported for another purpose (a stale
+#: export, a path that is gone). The staged-file read takes it back
+#: (:func:`staged_index_environ`): it asks what the commit being made would
+#: contain, and a commit hands its pre-commit hook the index it commits from in
+#: this variable (the repository's own for a plain ``git commit``, a lock file
+#: beside it for ``git commit -a`` and ``git commit <paths>``).
 _GIT_STATE_ENV = (
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
@@ -2454,11 +2479,10 @@ def _layout_environ(cwd: "str | os.PathLike[str] | None") -> Dict[str, str]:
     exported with an empty value is read as unset (and left out of the copy):
     git itself refuses the empty string as a path.
 
-    A kept copy never carries GIT_INDEX_FILE: the diff compares two commits and
-    reads no index, so the variable is left out as defense in depth, and no git
-    started here reads an index exported for another purpose (a pre-commit
-    hook's temporary index names the files being committed, not the tree). The
-    object-store overrides
+    A kept copy never carries GIT_INDEX_FILE: the root lookup and the diff read no
+    index, so it is left out as defense in depth; only the staged-file read takes
+    it back (``staged_index_environ``), because the index a commit hook exports
+    holds what the commit is made from. The object-store overrides
     (GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES) are kept with a kept
     layout: a pre-receive hook's quarantine puts the pushed objects in a directory
     only those two variables name, and dropping them there made the named
@@ -2495,6 +2519,48 @@ def _layout_environ(cwd: "str | os.PathLike[str] | None") -> Dict[str, str]:
     if git_dir and not work_tree and _core_worktree_names_a_tree(git_dir, started_in):
         return environ
     return _git_environ()
+
+
+def staged_index_environ(cwd: "str | os.PathLike[str] | None") -> Dict[str, str]:
+    """The environment of the staged read, ``git diff --cached`` started in *cwd*.
+
+    :func:`_layout_environ`'s copy with the index this process was started with
+    added: the staged list is the one git read in this module that is about an
+    index. git starts a commit hook with GIT_INDEX_FILE naming the index the commit
+    is made from. For a plain ``git commit`` that is the repository's own;
+    ``git commit -a`` and ``git commit <paths>`` build another one (``.git/index.lock``
+    for ``-a``) that holds what the commit will contain, and the repository's own
+    holds none of the work they add. With the variable left out the read would
+    list the repository's own index: a file the commit carries would be outside
+    the staged scope with no record, and with nothing staged beforehand the scope
+    would be empty, so ``--staged`` would find nothing to scan and exit clean.
+
+    The value is the one in this process's environment, and it goes to git as
+    written. An absolute value names the index outright (``git commit -a`` and
+    ``git commit <paths>`` hand their hook one, the path of a lock file). A
+    relative value is passed through unchanged, and git resolves it, not this
+    module: the staged read starts git at the repository root, so git reads it
+    against the top of the work tree, the same index the commit reads. A plain
+    ``git commit`` hands its hook the repository's own index as a relative path
+    (``.git/index`` where git found the repository as ``.git``), so a hook that
+    changes directory before it starts ASH still reads the commit's index. A
+    value exported empty names no file and is read as unset, as the location
+    variables are. With no value the copy is :func:`_layout_environ`'s,
+    unchanged.
+
+    The value is not checked. A path that names no file is an empty index to git,
+    so a stale export lists nothing; a file that is not an index makes the read
+    fail, which :func:`get_staged_files` reports as ``None``.
+
+    The mapping is new on every call. A caller that reads the content of the staged
+    names (``git cat-file``, ``git show :<path>``) starts git with this same
+    environment, so that the names and the bytes it reads come from one index.
+    """
+    environ = _layout_environ(cwd)
+    index = child_environ().get("GIT_INDEX_FILE")
+    if index:
+        environ["GIT_INDEX_FILE"] = index
+    return environ
 
 
 def _is_at_or_below(path: str, root: str) -> bool:
@@ -3287,6 +3353,14 @@ def get_staged_files(cwd: Optional[Path] = None) -> Optional[List[Path]]:
     ``--`` and the decoding are :func:`get_changed_files`'s, for the same
     reasons.
 
+    The index is the one the commit is made from. When GIT_INDEX_FILE is set in
+    this process's environment, as a commit hook's is (``git commit -a`` and
+    ``git commit <paths>`` name a temporary index that holds what the commit
+    will contain), the read runs with it, passed to git as written
+    (:func:`staged_index_environ`); git resolves a relative value against the top
+    of the work tree. Without it the repository's own index is read. No other git
+    lookup in this module reads that variable.
+
     Args:
         cwd: Directory to run git from (must be inside the target repository).
             Defaults to the current working directory.
@@ -3321,7 +3395,9 @@ def get_staged_files(cwd: Optional[Path] = None) -> Optional[List[Path]]:
             stdin=subprocess.DEVNULL,
             timeout=30,
             cwd=cwd,
-            env=_layout_environ(cwd),
+            # The layout the diff and the root lookup use, and the index the
+            # commit is made from: this is the one read that is about an index.
+            env=staged_index_environ(cwd),
         )
     except FileNotFoundError as error:
         ASH_LOGGER.warning(_why_git_did_not_start(error, cwd), extra=NO_MARKUP)
