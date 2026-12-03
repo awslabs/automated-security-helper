@@ -796,11 +796,13 @@ VERIFICATION_FILTER = (
 )
 SEQUENTIAL_FILTER = "detect_secrets.filters.heuristic.is_sequential_string"
 
-#: A sentence that tells the operator to copy the baseline's list of filters, in
-#: either of the ways the verification advice has said it.
-COPIES_THE_BASELINES_FILTERS = re.compile(
-    r"\bcop(?:y|ying) (?:the baseline's|its) (?:whole )?filters_used\b"
-)
+#: A clause that tells the operator to copy the baseline's list of filters, in any
+#: words: a form of "copy", then anything up to a full stop or a semicolon, then
+#: ``filters_used``. The reader fails closed on it: a wording nobody has taught the
+#: reader still reads as a copy, which leads to every entry the baseline lists,
+#: where reading it as a list of named filters let a sentence that copies the rest
+#: of ``filters_used`` pass as advice that never leads to the name filter.
+COPIES_THE_BASELINES_FILTERS = re.compile(r"\bcop(?:y|ying)\b[^.;]*\bfilters_used\b")
 #: A filter the sentence names by its path.
 NAMED_FILTER = re.compile(r"\bdetect_secrets(?:\.\w+)+")
 
@@ -852,17 +854,24 @@ def _filters_the_operator_lists(
     """The ``filters_used`` of an operator who does what *advice* says, read from
     the text alone.
 
-    A sentence that tells the operator to copy the baseline's ``filters_used``
-    means every entry of it. A filter the sentence names by its path, or as the
-    verification filter, means the baseline's entry with that path, or a bare entry
-    for a path the baseline does not list. A sentence that does neither fails the
-    test by an assertion: an operator who reads no instruction hands the worker
-    nothing, and a test that went on from there would pass while the advice led
-    somewhere it never checked.
+    A clause that tells the operator to copy the baseline's ``filters_used``, in any
+    words (``COPIES_THE_BASELINES_FILTERS``), means every entry of it. A filter the
+    sentence names by its path, or as the verification filter, means the baseline's
+    entry with that path, or a bare entry for a path the baseline does not list. In
+    both readings an entry the sentence leaves out (``except its <path> entry``,
+    ``LEFT_OUT_OF_THE_COPY``) is not among them. A sentence that tells no copy and
+    names no filter fails the test by an assertion: an operator who reads no
+    instruction hands the worker nothing, and a test that went on from there would
+    pass while the advice led somewhere it never checked.
     """
-    if COPIES_THE_BASELINES_FILTERS.search(advice):
-        return [dict(entry) for entry in baseline_filters]
-    wanted = NAMED_FILTER.findall(advice)
+    copy = COPIES_THE_BASELINES_FILTERS.search(advice)
+    if copy:
+        left_out = set(LEFT_OUT_OF_THE_COPY.findall(advice[copy.start() :]))
+        return [
+            dict(entry) for entry in baseline_filters if entry["path"] not in left_out
+        ]
+    left_out = set(LEFT_OUT_OF_THE_COPY.findall(advice))
+    wanted = [path for path in NAMED_FILTER.findall(advice) if path not in left_out]
     if "name the verification filter" in advice:
         wanted.append(VERIFICATION_FILTER)
     assert wanted, f"this advice names no filter and tells no copy: {advice!r}"
@@ -1348,10 +1357,12 @@ def _this_entry_replaces_the_earlier_ones(
     filter entry: detect-secrets applies only the last, which replaces the earlier
     ones, and removing it makes the one before it apply.
 
-    *earlier* holds the filenames of the earlier entries that have one as text,
-    which the line names, and *unnamed* counts the earlier entries that have not.
-    *applies* is what removing the entry makes apply: the entry before it, unless
-    that entry has no filename that is text (``AN_ENTRY_WITH_NO_FILENAME``,
+    *earlier* holds the filenames of the earlier entries that have one as non-empty
+    text, which the line names, and *unnamed* counts the earlier entries that have
+    not. The line states that count only beside a named entry: with *earlier* empty
+    it names none and counts none, whatever *unnamed* is. *applies* is what
+    removing the entry makes apply: the entry before it, unless that entry has no
+    filename that is text (``AN_ENTRY_WITH_NO_FILENAME``,
     ``AN_ENTRY_THAT_NAMES_NO_FILE``).
     """
     replaced = f", with filenames {', '.join(earlier)}" if earlier else ""
@@ -1375,9 +1386,10 @@ def _warning_for_a_file_name(
     filter and its filename is a file name: the filter skips every file of that
     name in the scanned tree.
 
-    *earlier* holds the filenames of the entries before it that have one, which
-    detect-secrets replaces with it, and *unnamed* counts the entries before it
-    that have none; *applies* says what removing it makes apply (see
+    *earlier* holds the filenames of the entries before it that have one as
+    non-empty text, which detect-secrets replaces with it, and *unnamed* counts the
+    entries before it that have none, a count the line states only beside a named
+    entry; *applies* says what removing it makes apply (see
     ``_this_entry_replaces_the_earlier_ones``). With no entry before it, the line
     ends with the hint to remove the entry, and, when *only_filter* is true (the
     entry is the only filter in the operator's settings), with what the entry does
@@ -1772,8 +1784,9 @@ def test_a_name_filter_that_replaces_an_entry_with_no_filename_is_not_said_to_be
     path, so removing the last makes that earlier entry apply. The line never says
     the last entry can be removed, or tells the operator to remove it, then. It
     says that the last replaces the earlier ones, names the earlier entries that
-    have a filename and counts the rest, and says what removing the last makes
-    apply: the entry before it. Where that entry has no ``filename`` (a missing or
+    have a filename, counts the rest only beside a named one (with none named it
+    names and counts none), and says what removing the last makes apply: the entry
+    before it. Where that entry has no ``filename`` (a missing or
     a null one, which the dump leaves out) detect-secrets cannot run it, because it
     reads the filename with no default; where the filename is empty the entry
     applies and skips no file. Every entry is still handed on as written.

@@ -103,6 +103,25 @@
   that no longer skips the files a
   baseline's exclusions covered reads more of the tree, so a large tree can
   reach `scan_timeout` or `max_worker_output_mib`.
+- **A name filter entry with no `filename` stops the scan with a message of
+  ASH's own.** The `detect_secrets.filters.common.is_baseline_file` entry of
+  `scan_settings.filters_used` skips every file whose base name is its
+  `filename`, and detect-secrets cannot run the entry without one. When the last
+  such entry has no `filename` (the key missing, or null), the scan stops before
+  the worker starts, names the filter, and tells you to give the entry a
+  filename or remove it; the scan used to fail with the worker's own exit
+  message. An earlier entry with no `filename` does not stop the scan, because
+  detect-secrets applies only the last entry of a filter.
+- **The warning for a name filter entry in `scan_settings.filters_used` says
+  when the entry skips no file and counts the filters the scan keeps.** An entry
+  whose `filename` is empty, `.` or `..` skips no file, because no scanned file
+  has that base name, as an entry whose `filename` has a directory part skips
+  none; the warning says so, and that the entry can be removed unless an earlier
+  entry would take its place. Where the warning says that detect-secrets'
+  default filters no longer apply while the entry is the only filter, it means
+  the only filter the scan keeps from your list: the scan leaves out the
+  verification filter in offline mode and a word list it refuses, so the list
+  you wrote can be longer than the list the scan uses.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run
