@@ -3022,16 +3022,17 @@ $ashArgumentCompleter = {
         # -AshArgs is one string: complete its last word and keep the rest.
         # The engine replaces the whole word it was given, its quotes too,
         # with the completion, so the completion keeps the opening quote
-        # and, for a string that was already closed, the closing one.
+        # and, when the word ends with the closing quote, that one too.
         $given = "$wordToComplete"
         $line = $given
         if ($given.Length -gt 0 -and ($given[0] -eq [char]39 -or $given[0] -eq [char]34)) {
             $opening = $given.Substring(0, 1)
             $line = $given.Substring(1)
-            # Inside the string its own quote is written twice, or, in double
-            # quotes, after a backtick that is not itself escaped. So the string is
-            # closed only by an odd run of that quote at its end, and only the
-            # quotes that open and close it are taken off.
+            # The rest is the string's value as the engine hands it, so a
+            # quote the text writes twice is one quote here. An odd run of
+            # the string's own quote at its end is its closing quote, not
+            # counting a double quote after an odd run of backticks, and
+            # only that quote is taken off.
             $quotes = 0
             $index = $line.Length - 1
             while ($index -ge 0 -and $line[$index] -eq $given[0]) {
@@ -3063,6 +3064,10 @@ $ashArgumentCompleter = {
             $before = @($words | Select-Object -First ($words.Count - 1))
         }
         $lead = if ($before.Count -gt 0) { ($before -join ' ') + ' ' } else { '' }
+        # Back inside the string, the string's own quote is written twice.
+        if ($opening -ne '') {
+            $lead = $lead.Replace($opening, $opening + $opening)
+        }
         $lead = $opening + $lead
     }
     else {
