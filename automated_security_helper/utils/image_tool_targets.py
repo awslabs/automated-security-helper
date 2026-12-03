@@ -58,7 +58,7 @@ def archive_scheme(archive: Path) -> str:
     import tarfile
 
     try:
-        with tarfile.open(archive, "r:") as saved:
+        with tarfile.open(archive, mode="r:") as saved:
             names = set()
             for member in saved:
                 name = member.name.lstrip("./")
