@@ -28,6 +28,17 @@ What is asserted:
   plugin module, and the note still names every accepted value. Read on a planted pair
   and on the reporters this build ships, both found through ``_plugin_reference``'s
   ``discover``, which is how the generator learns the reporters.
+* Each accepted value is in the sentence of the reporter that writes it: a value of a
+  built-in reporter among those that write a report, a value only a reporter of a
+  plugin module writes in the sentence that says its module must be loaded, and a value
+  no reporter writes among those said to name none. A note with a value in the sentence
+  of the other kind of reporter fails the check, shown on a planted note.
+* A reporter of a plugin module whose name is not an accepted value is refused as a
+  built-in one is, and the note names it in a sentence of its own. It is never folded
+  into the sentence of the built-in reporters that are refused, which would say that
+  every reporter of a plugin module is refused.
+* One page reads the reporters in one discovery pass, however many options have a note
+  that lists them.
 """
 
 from __future__ import annotations
@@ -61,9 +72,18 @@ ABSENT_KEY = (("no-such-command",), OPTION)
 @pytest.fixture
 def cli_docs(script_loader, monkeypatch):
     module = script_loader("generate_cli_docs")
-    # The note lists the reporters this build has, which plugin discovery finds. What is
-    # asserted does not depend on which they are, so the discovery is left out.
-    monkeypatch.setattr(module, "_builtin_reporters", lambda: ["sarif"])
+    reference = _plugin_reference()
+    # The note lists the reporters this build has, which plugin discovery finds.
+    # Discovery answers with one built-in reporter, and what is asserted does not
+    # depend on which reporters there are.
+    planted = [_reporter(reference, "sarif", reference.BUILTIN_PACKAGE)]
+
+    def discover(kind):
+        return list(planted) if kind == "reporter" else []
+
+    monkeypatch.setattr(reference, "discover", discover)
+    # And where the generator would hold the name had it imported it once.
+    monkeypatch.setattr(module, "discover", discover, raising=False)
     return module
 
 
@@ -152,6 +172,10 @@ def test_a_key_that_names_no_command_or_no_option_of_it_is_found(
 #: The sentence of the note that lists the accepted values no reporter writes.
 NO_REPORTER = "Values that name no reporter and write no report"
 
+#: The end of the lead-in of the sentence that lists the accepted values a reporter of a
+#: plugin module writes once its module is loaded and the reporter is enabled.
+WHEN_LOADED = "the reporter is enabled"
+
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 
 
@@ -185,17 +209,48 @@ def _reporter(reference, name: str, package: str):
     )
 
 
-def _assert_only_unwritten_values_name_no_reporter(note: str, reporters: set) -> None:
-    """The values the note says name no reporter are the accepted values that no
-    reporter in *reporters* writes, and the note names every accepted value."""
+def _names(text: str) -> set:
+    """The values the note puts in backticks in *text*."""
+    return set(re.findall(r"`([^`]+)`", text))
+
+
+def _values_of(note: str, lead_in: str) -> set | None:
+    """The values that the sentence of *note* with *lead_in* before its list names, or
+    None when the note has no such sentence."""
+    sentence = re.search(rf"{lead_in} ([^.]*)\.", note)
+    return None if sentence is None else _names(sentence.group(1))
+
+
+def _assert_each_value_is_in_its_sentence(
+    note: str, builtin: set, in_modules: set
+) -> None:
+    """Each accepted value is in the sentence of the reporter that writes it.
+
+    A value that a reporter in *builtin* writes is among those that write a report. A
+    value that only a reporter in *in_modules* writes is in the sentence that says its
+    plugin module must be loaded and the reporter enabled, which the note leaves out
+    when no value is. A value no reporter writes is among those said to name none. The
+    note names every accepted value.
+    """
     accepted = _accepted()
-    sentence = re.search(rf"{NO_REPORTER}: ([^.]*)\.", note)
-    assert sentence, f"no sentence opens with {NO_REPORTER!r}: {note}"
-    named = set(re.findall(r"`([^`]+)`", sentence.group(1)))
-    written = sorted(named & reporters)
+    writes = {value for value in accepted if value in builtin}
+    loaded = {value for value in accepted if value in in_modules - builtin}
+    nothing = {value for value in accepted if value not in builtin | in_modules}
+
+    named = _values_of(note, NOTE_OPENS)
+    assert named is not None, f"no sentence opens with {NOTE_OPENS!r}: {note}"
+    assert named == writes, f"among the values that write a report: {sorted(named)}"
+
+    # The note has no sentence for the values of plugin modules when there are none.
+    named = _values_of(note, f"{WHEN_LOADED}:")
+    assert named == (loaded or None), f"among the values written when loaded: {named}"
+
+    named = _values_of(note, f"{NO_REPORTER}:")
+    assert named is not None, f"no sentence opens with {NO_REPORTER!r}: {note}"
+    written = sorted(named & (builtin | in_modules))
     assert written == [], f"values a reporter writes, said to name none: {written}"
-    assert named == {value for value in accepted if value not in reporters}, note
-    unnamed = sorted(set(accepted) - set(re.findall(r"`([^`]+)`", note)))
+    assert named == nothing, note
+    unnamed = sorted(set(accepted) - _names(note))
     assert unnamed == [], f"accepted values the note does not name: {unnamed}"
 
 
@@ -209,8 +264,10 @@ def test_a_plugin_module_reporters_value_is_not_said_to_name_no_reporter(
         _reporter(reference, "sarif", reference.BUILTIN_PACKAGE),
         _reporter(reference, "s3", f"{reference.PLUGIN_ROOT}.ash_aws_plugins"),
     ]
-    # The control: one reporter of the pair is built in and the other is not.
+    # The control: one reporter of the pair is built in and the other is not, and the
+    # one of the module is an accepted value, so the note can put it in a wrong place.
     assert [plugin.builtin for plugin in planted] == [True, False]
+    assert "s3" in _accepted()
 
     def discover(kind):
         return list(planted) if kind == "reporter" else []
@@ -221,7 +278,86 @@ def test_a_plugin_module_reporters_value_is_not_said_to_name_no_reporter(
 
     note = module._output_formats_note(None)
 
-    _assert_only_unwritten_values_name_no_reporter(note, {"sarif", "s3"})
+    _assert_each_value_is_in_its_sentence(note, {"sarif"}, {"s3"})
+
+
+def test_a_refused_reporter_of_a_plugin_module_has_a_sentence_of_its_own(
+    script_loader, monkeypatch
+):
+    """A reporter of a plugin module whose name is no accepted value is refused as a
+    built-in one is, and the note names it in a sentence of its own: the sentence of
+    the built-in reporters that are refused does not speak for it."""
+    module = script_loader("generate_cli_docs")
+    reference = _plugin_reference()
+    aws = f"{reference.PLUGIN_ROOT}.ash_aws_plugins"
+    planted = [
+        _reporter(reference, "aggregated", reference.BUILTIN_PACKAGE),
+        _reporter(reference, "asff", reference.BUILTIN_PACKAGE),
+        _reporter(reference, "aws-security-hub", reference.BUILTIN_PACKAGE),
+        _reporter(reference, "planted-only-reporter", reference.BUILTIN_PACKAGE),
+        _reporter(reference, "s3", aws),
+        _reporter(reference, "planted-module-reporter", aws),
+    ]
+    # The controls: four of the reporters are built in and two are not, the ``s3`` of
+    # the module is an accepted value, and neither planted name is.
+    assert [plugin.builtin for plugin in planted] == [True] * 4 + [False] * 2
+    accepted = _accepted()
+    assert "s3" in accepted
+    assert "planted-only-reporter" not in accepted
+    assert "planted-module-reporter" not in accepted
+
+    def discover(kind):
+        return list(planted) if kind == "reporter" else []
+
+    monkeypatch.setattr(reference, "discover", discover)
+    # And where the generator would hold the name had it imported it once.
+    monkeypatch.setattr(module, "discover", discover, raising=False)
+
+    note = module._output_formats_note(None)
+
+    built_in = _values_of(note, "Built-in reporters that are refused:")
+    in_modules = _values_of(note, "Reporters in plugin modules that are refused:")
+    assert built_in == {"planted-only-reporter"}, note
+    assert in_modules is not None, f"no sentence names the module reporter: {note}"
+    assert in_modules == {"planted-module-reporter"}, note
+    assert "so are the reporters in plugin modules" not in note
+    _assert_each_value_is_in_its_sentence(
+        note,
+        {"aggregated", "asff", "aws-security-hub", "planted-only-reporter"},
+        {"s3", "planted-module-reporter"},
+    )
+
+
+def test_the_sentence_check_refuses_a_module_value_among_the_values_that_write_a_report(
+    script_loader, monkeypatch
+):
+    """The planted pair again, with ``s3`` moved into the sentence of the values that
+    write a report and out of its own: every accepted value is still named and none is
+    said to name no reporter, and the check that reads each value in its sentence
+    refuses the note all the same."""
+    module = script_loader("generate_cli_docs")
+    reference = _plugin_reference()
+    planted = [
+        _reporter(reference, "sarif", reference.BUILTIN_PACKAGE),
+        _reporter(reference, "s3", f"{reference.PLUGIN_ROOT}.ash_aws_plugins"),
+    ]
+
+    def discover(kind):
+        return list(planted) if kind == "reporter" else []
+
+    monkeypatch.setattr(reference, "discover", discover)
+    # And where the generator would hold the name had it imported it once.
+    monkeypatch.setattr(module, "discover", discover, raising=False)
+
+    note = module._output_formats_note(None)
+    added = note.replace(f"{NOTE_OPENS} `sarif`.", f"{NOTE_OPENS} `sarif`, `s3`.")
+    assert added != note, note
+    moved = re.sub(rf" [^.]*{WHEN_LOADED}: `s3`\.", "", added)
+    assert moved != added, added
+
+    _assert_each_value_is_in_its_sentence(note, {"sarif"}, {"s3"})
+    with pytest.raises(AssertionError):
+        _assert_each_value_is_in_its_sentence(moved, {"sarif"}, {"s3"})
 
 
 def test_the_shipped_reporters_leave_only_unwritten_values_naming_no_reporter(
@@ -242,6 +378,33 @@ def test_the_shipped_reporters_leave_only_unwritten_values_naming_no_reporter(
 
     note = module._output_formats_note(None)
 
-    _assert_only_unwritten_values_name_no_reporter(
-        note, {plugin.name for plugin in found}
+    _assert_each_value_is_in_its_sentence(
+        note,
+        {plugin.name for plugin in found if plugin.builtin},
+        {plugin.name for plugin in found if not plugin.builtin},
     )
+
+
+def test_one_page_reads_the_reporters_in_one_discovery_pass(
+    script_loader, monkeypatch, root
+):
+    """Plugin discovery imports every plugin package, and the page has several options
+    with a note that lists the reporters: it reads them once, not once per note."""
+    module = script_loader("generate_cli_docs")
+    reference = _plugin_reference()
+    planted = [_reporter(reference, "sarif", reference.BUILTIN_PACKAGE)]
+    calls = []
+
+    def discover(kind):
+        calls.append(kind)
+        return list(planted) if kind == "reporter" else []
+
+    monkeypatch.setattr(reference, "discover", discover)
+    # And where the generator would hold the name had it imported it once.
+    monkeypatch.setattr(module, "discover", discover, raising=False)
+
+    page, _stats = module.generate(root)
+
+    # The control: the notes were written, so the one pass is what fed them.
+    assert NOTE_OPENS in page
+    assert calls == ["reporter"], calls

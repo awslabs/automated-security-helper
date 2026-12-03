@@ -1349,7 +1349,9 @@ def _assert_output_formats_row(
     nothing, only the values that no reporter writes, built in or in a plugin module
     (*in_modules*); and, only when there are any, the built-in reporters it refuses.
     A plugin module's value may be among those that write a report, or in a sentence
-    of its own, but never among those that write nothing."""
+    of its own, but never among those that write nothing. A plugin-module reporter
+    that is refused is named in a sentence of its own, and the note never folds the
+    plugin modules' reporters into the built-in sentence."""
     writes, nothing = (
         re.search(pattern, row).group(1)
         for pattern in (
@@ -1366,6 +1368,22 @@ def _assert_output_formats_row(
         assert set(re.findall(r"`([^`]+)`", refused.group(1))) == reporters - formats
     else:
         assert refused is None, f"no built-in reporter is refused, but: {row}"
+    assert "so are the reporters in plugin modules" not in row, row
+    refused_in_modules = re.search(
+        r"Reporters in plugin modules that are refused: ([^.]*)\.", row
+    )
+    if in_modules - formats:
+        assert refused_in_modules, (
+            f"the refused plugin-module reporters are not named: {row}"
+        )
+        assert (
+            set(re.findall(r"`([^`]+)`", refused_in_modules.group(1)))
+            == in_modules - formats
+        )
+    else:
+        assert refused_in_modules is None, (
+            f"no plugin-module reporter is refused, but: {row}"
+        )
 
 
 @pytest.mark.unit
@@ -1416,10 +1434,18 @@ def test_output_formats_note_names_refused_reporters_only_when_there_are_some(
 
 @pytest.mark.unit
 def test_report_format_lists_the_reporters() -> None:
-    """``ash report --format`` takes a loaded reporter's name, not an ExportFormat value."""
-    row = _row(_page("cli.md"), "report--format")
-    accepted = re.search(r"Accepted values: ([^.]*)\.", row).group(1)
-    assert _builtin_reporter_names() <= set(re.findall(r"`([^`]+)`", accepted))
+    """``ash report --format`` and ``ash results report --format`` take a loaded
+    reporter's name, not an ExportFormat value, and each command's row says so."""
+    reporters = _builtin_reporter_names()
+    assert reporters, "no built-in reporters read from reporters.md"
+    page = _page("cli.md")
+    anchors = re.findall(r'<a id="([a-z-]*report--format)"></a>', page)
+    assert {"report--format", "results-report--format"} <= set(anchors), anchors
+    for anchor in anchors:
+        accepted = re.search(r"Accepted values: ([^.]*)\.", _row(page, anchor))
+        assert accepted, f"{anchor}: no accepted values in the row"
+        names = set(re.findall(r"`([^`]+)`", accepted.group(1)))
+        assert reporters <= names, f"{anchor}: missing {sorted(reporters - names)}"
 
 
 #: What generate_cli_docs.py writes under a command that ignores unknown options.

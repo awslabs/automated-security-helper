@@ -24,7 +24,10 @@ For each of the two commands:
 
 from __future__ import annotations
 
+import importlib
 import re
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -44,17 +47,38 @@ REPORT_COMMANDS = [
 #: A name that no reporter answers to.
 NOT_A_REPORTER = "not-a-reporter"
 
+#: The directory the generator imports its helper modules from.
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+
 _EXIT_SENTENCE = re.compile(r"exits with code (\d+)")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _BOX = re.compile(r"[│╭╮╰╯─]")
 
 
+def _plugin_reference():
+    """The module the generator reads the reporters from, imported by its bare name as
+    the generator imports it, so a patch of it is the generator's."""
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        return importlib.import_module("_plugin_reference")
+    finally:
+        sys.path.remove(str(SCRIPTS))
+
+
 @pytest.fixture
 def cli_docs(script_loader, monkeypatch):
     module = script_loader("generate_cli_docs")
-    # The sentence under test does not depend on which reporters this build has, so the
-    # plugin discovery that lists them is left out.
-    monkeypatch.setattr(module, "_builtin_reporters", lambda: ["sarif"])
+    reference = _plugin_reference()
+    # The sentence under test does not depend on which reporters this build has, so
+    # the plugin discovery that lists them answers with one built-in reporter.
+    planted = [SimpleNamespace(name="sarif", builtin=True)]
+
+    def discover(kind):
+        return list(planted) if kind == "reporter" else []
+
+    monkeypatch.setattr(reference, "discover", discover)
+    # And where the generator would hold the name had it imported it once.
+    monkeypatch.setattr(module, "discover", discover, raising=False)
     return module
 
 

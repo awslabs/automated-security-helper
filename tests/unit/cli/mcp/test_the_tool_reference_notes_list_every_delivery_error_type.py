@@ -33,7 +33,8 @@ The finalize note also names each rule that can refuse an archive, by the kind t
 refusal carries (``SourceArchiveRefusal``). The kind is not in the response, and the
 note says so. The rows hold the note to the enum: every kind the finalize can make is
 named, so a kind added to the enum fails here until the note names it, and the two kinds
-that only ``ash scan fs --archive`` makes are not named.
+that only ``ash scan fs --archive`` makes are not named; a name the note gives that
+no kind has fails here too.
 """
 
 from __future__ import annotations
@@ -394,6 +395,33 @@ def test_the_finalize_note_says_the_rule_is_not_a_field_of_the_response(tool_not
     text = _text(tool_notes, "set_source_zip_finalize")
 
     assert "the name of the rule is not a field of the response" in text
+
+
+#: A rule's name as the finalize note writes it: a backticked word of lowercase
+#: letters and digits with at least one hyphen. The caveat that lists the rules also
+#: backticks ``error``, ``..`` and ``.``; none has a hyphen, so none is read as a name.
+RULE_NAME = re.compile(r"`([a-z0-9]+(?:-[a-z0-9]+)+)`")
+
+
+def test_the_finalize_note_names_only_rules_the_validator_has(tool_notes):
+    """Each name the note gives a rule is the kind of a refusal the finalize can make:
+    a name kept after its rule is renamed or removed fails here, and so does a name
+    no rule ever had. The names are read from the one caveat that says the name of
+    the rule is not a field of the response."""
+    (rules,) = [
+        caveat
+        for caveat in tool_notes["set_source_zip_finalize"]["caveats"]
+        if "the name of the rule is not a field of the response" in caveat
+    ]
+    named = set(RULE_NAME.findall(rules))
+    made = {
+        kind.value for kind in SourceArchiveRefusal if kind not in ARCHIVE_OPTION_ONLY
+    }
+
+    # Control: the reader finds a name, so an empty read cannot satisfy what follows.
+    assert SourceArchiveRefusal.UNSUPPORTED_COMPRESSION.value in named
+    assert sorted(named - made) == []
+    assert sorted(made - named) == []
 
 
 def test_the_two_refusals_left_out_are_made_only_by_the_archive_option():
