@@ -133,10 +133,14 @@ At scan start ASH detects what can prepare the image, in this order: the docker 
 declared daemons -- else the platform's default socket), then podman (`CONTAINER_HOST`,
 then its sockets), then none. Docker *contexts* are not read: a daemon reachable only
 through one (Colima, OrbStack, Docker Desktop without the default socket) counts once
-`DOCKER_HOST` names it. With a daemon present, one pull serves every scanner -- the
-engine's content store is the dedup; ASH passes
-`trivy image --image-src=<engine>,remote`, so an image the daemon does not hold still scans from
-the registry. For a daemon that is only *declared* (no local socket), grype and syft
+`DOCKER_HOST` names it. With a daemon present, trivy is given
+`trivy image --image-src=<engine>,remote`: it reads the image from the daemon's store
+when the daemon holds it and from the registry, through its own client, when the
+daemon does not, because trivy's daemon source only inspects what the daemon already
+holds and never pulls. With a daemon that has a local socket, grype and syft are given
+`docker:<reference>` or `podman:<reference>`, which names the daemon as their one
+source, so a daemon that does not hold the image pulls it for them. For a daemon that
+is only *declared* (no local socket), grype and syft
 get the reference without a scheme and with its sources named
 (`--from <engine> --from registry`): their client honors the declaration, the registry
 is still reached when the declaration is stale, and no local file or directory that
@@ -236,7 +240,8 @@ as written. Three attribution columns say which image it came from:
 
 **The id-stability contract.** A finding's id keys on the in-image path and the scan's
 one subject key: the digest the scan start resolved (the ladder above, a pinned
-reference, or -- for a saved archive or layout -- the digest the payload itself names),
+reference, or -- for a saved archive or layout -- the digest the payload itself names and
+its bytes bear out),
 else the submitted reference. The key is per scan, so every scanner's ids in one scan
 share one basis -- a digest that only one tool's run output names stays in the
 `image_digest` column and never re-keys half a scan. So:
@@ -250,7 +255,12 @@ share one basis -- a digest that only one tool's run output names stays in the
   the intended reading. Pin by digest when ids must survive a tag moving.
 - a **saved archive or layout** keys on the digest its own index or manifest names
   (an OCI index's manifest digest; a `docker save` tarball's config digest), so the
-  same payload uploaded twice is one subject wherever it lands on disk.
+  same payload uploaded twice is one subject wherever it lands on disk. The digest is
+  checked against the bytes: ASH reads the blob the record points at (the config blob of
+  a `docker save` tarball, the manifest blob of an OCI index) from the payload, as a
+  regular file and not through a link, and takes the digest only when those bytes hash to
+  it with sha256. A payload whose blob is missing, too large to check or does not match
+  names no digest, and its ids key on the payload path.
 
 An image finding never shares an id with a source finding at the same path. The layer
 digest is not part of the id: a rebuilt layer that still carries the same vulnerable

@@ -337,6 +337,8 @@ class McpConfigScannerConfigOptions(ScannerOptionsBase):
                 "the command is normalized. An entry that is a bare name such as "
                 "`npx` allows exactly that bare command, which the client finds "
                 "on PATH, and no command that has a path, `./npx` included. A "
+                "bare name allows nothing for an entry whose `env` sets PATH or "
+                "PATHEXT, in any letter case. A "
                 "Windows client looks a bare name up in its working directory "
                 "before PATH, so a bare-name entry does not allow its command "
                 "when the scanned tree ships a program of that name (`.exe`, "
@@ -637,12 +639,27 @@ def _is_bare_name(text: str) -> bool:
     return "/" not in text.replace("\\", "/")
 
 
-def _path_prefix_matches(command: str, prefix: str) -> bool:
+#: The variables a client reads, from the entry's own ``env``, to find a bare command.
+_LOOKUP_ENV_NAMES = frozenset({"PATH", "PATHEXT"})
+
+
+def _env_sets_the_lookup(env_names: List[str]) -> bool:
+    """Whether the env key names hold PATH or PATHEXT, compared without case."""
+    return any(name.upper() in _LOOKUP_ENV_NAMES for name in env_names)
+
+
+def _path_prefix_matches(
+    command: str, prefix: str, env_names: Optional[List[str]] = None
+) -> bool:
     """Whether the listed ``prefix`` allows ``command``, as the config wrote it.
 
     A prefix that is a bare name (``npx``) names the program a client finds on
     PATH. It allows exactly that bare command and no command that carries a path,
-    and the two are compared as written. A command that carries a path is a file
+    and the two are compared as written. A client looks the name up on the PATH
+    (and on Windows the PATHEXT) of the entry's own ``env``, so an entry whose
+    ``env`` sets either one chooses the program, and the name allows nothing for
+    it. The ``cwd`` field is not read here, so no working directory is read. A
+    command that carries a path is a file
     the scanned repository can ship, and normalizing it first would turn ``./npx``
     and ``x/../npx`` into ``npx``. Any other prefix is a path: the command is
     normalized, then it must equal the prefix or lie under it, on a path boundary.
@@ -652,7 +669,7 @@ def _path_prefix_matches(command: str, prefix: str) -> bool:
     if normalized_prefix == ".":
         return False
     if _is_bare_name(prefix):
-        return command == prefix
+        return command == prefix and not _env_sets_the_lookup(env_names or [])
     path = _normalized_command_path(command)
     if path == normalized_prefix:
         return True
@@ -779,6 +796,12 @@ def check_command_prefix(
         return []
     pointer = f"{entry.pointer}/command"
     allowing = [prefix for prefix in prefixes if _path_prefix_matches(command, prefix)]
+    # An entry whose env sets PATH or PATHEXT chooses the program a bare name finds,
+    # so no bare-name entry allows its command. Every key of the entry's env counts,
+    # whatever its value: ``env`` keeps a key only when its value is text, so
+    # ``env_names`` is read too; an entry made by hand may carry ``env`` alone.
+    if _env_sets_the_lookup([*entry.env, *entry.env_names]):
+        allowing = [prefix for prefix in allowing if not _is_bare_name(prefix)]
     if not allowing:
         return [
             PolicyFinding(

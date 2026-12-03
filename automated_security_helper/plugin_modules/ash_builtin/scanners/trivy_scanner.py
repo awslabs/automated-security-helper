@@ -945,19 +945,18 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         env = with_offline_tool_environment(env, self._scanner_offline())
         # What is LEFT of the scan's one budget, not a second full one: the
         # SARIF run already spent part of it, and an attribution pass must not
-        # double the time an operator bounded. The floor keeps a nearly-spent
-        # budget from turning into an unbounded wait (0 disables trivy's own
-        # timeout). Cancellation passes through: ScanCancelled is a
+        # double the time an operator bounded. It is measured on the monotonic
+        # clock from where the scan started (_scan_timeout_left, which the
+        # misconfiguration resource pass uses too), so a step of the wall clock
+        # during the scan does not change it. A budget the SARIF run has spent
+        # leaves the pass a one-second bound (the floor), not zero or a negative
+        # number, which the runner would read as a deadline already passed and end
+        # the pass at once. Cancellation passes through: ScanCancelled is a
         # BaseException, which the attribution except below never catches. The
         # budget is worked out inside the try as well: a failure there is the
         # pass's own, and the pass never fails a scan.
         try:
-            budget = self._effective_scan_timeout()
-            if budget is not None and self.start_time is not None:
-                from datetime import datetime, timezone
-
-                elapsed = (datetime.now(timezone.utc) - self.start_time).total_seconds()
-                budget = max(1.0, budget - elapsed)
+            budget = self._scan_timeout_left()
             completed = spawn_run(
                 argv,
                 capture_output=True,
