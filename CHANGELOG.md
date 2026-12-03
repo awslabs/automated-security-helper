@@ -179,7 +179,10 @@
   narrows, trivy-repo's `scanners` without `misconfig` or `vuln`, guarddog's `verify`
   and syft's sdist harvest off, and a lower `max_sdist_mb`. A prefix list it narrows
   keeps only what its list and the base's both admit, and where the two share nothing
-  the base keeps its own list. The base's trivy-repo `scanners` list never gains
+  the base keeps its own list, except that a `.` entry, which allows no command,
+  leaves the base's command list holding `.` alone, so no stdio command is allowed
+  and each one is reported under MCP-COMMAND-PREFIX. The base's trivy-repo `scanners`
+  list never gains
   `misconfig` or `vuln` from it, and loses each one its list leaves out unless both
   lists hold nothing but those two and share neither. A looser value
   there, and its trivy-repo `module_dir`, actionlint programs, cfn-guard `rules_paths`

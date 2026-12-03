@@ -36,7 +36,10 @@ let a file the repository wrote set, because they cannot widen anything:
   lower ``max_sdist_mb``. The base is held to each the way a config that is not the
   operator's is held to the base, except for the lists. A prefix list keeps what both
   lists admit, takes the file's over an empty base list, which admits every address,
-  and keeps the base's own where the two share nothing. trivy-repo's ``scanners``
+  and keeps the base's own where the two share nothing, except that a ``.`` entry is
+  under any list and allows no command: a command list the file gives ``.`` leaves
+  the base holding ``.`` alone, so no stdio command is allowed and each one is
+  reported under ``MCP-COMMAND-PREFIX``. trivy-repo's ``scanners``
   keeps the base's entries less ``misconfig`` and ``vuln`` where the file's list lacks
   them; where that leaves nothing it takes the file's entries less those two where
   the base's list lacks them, and where that leaves nothing too the base keeps its
@@ -150,7 +153,10 @@ Limits
   an empty list would admit every address. The same holds for trivy-repo's
   ``scanners`` where both lists hold nothing but ``misconfig`` and ``vuln`` and share
   neither, such as a file's ``[misconfig]`` or ``[]`` over a base's ``[vuln]``: the
-  only list both admit is empty, and an empty list gives trivy its own default.
+  only list both admit is empty, and an empty list gives trivy its own default. A
+  ``.`` entry in a command list is the one exception among the prefix lists: it is
+  under any list and allows no command, so the base ends holding ``.`` alone, which
+  allows no stdio command.
 - The floors' view applies each of the operator's own chain files' ``patch``
   operations under ``/scanners`` and ``/converters``, and one at the whole document,
   to what that file and its own bases wrote, as the chain load applies them, and the
@@ -297,7 +303,9 @@ def _keep_floors(base: "AshConfig", source: "AshConfig") -> None:
     operator's place, with ``narrow_only`` set, so every rule only narrows *base*.
     A prefix list keeps the addresses both lists admit, takes *source*'s over an
     empty one, which admits every address, and stays *base*'s own where the two
-    share nothing. trivy-repo's ``scanners`` drops from *base*'s list each of
+    share nothing, except that a ``.`` entry, which is under any list and allows no
+    command, leaves *base* holding ``.`` alone. trivy-repo's ``scanners`` drops from
+    *base*'s list each of
     ``misconfig`` and ``vuln`` that *source*'s list lacks; where that leaves nothing
     it takes *source*'s entries less those two where *base*'s list lacks them, and
     where that leaves nothing too it stays *base*'s own, so *base* never gains
@@ -957,7 +965,9 @@ def _narrowed(
     may only narrow ``current``: the result also keeps the operator's entries under
     one of ``current``'s prefixes, so it holds the addresses both lists admit, and
     where they admit none in common ``current`` stands, so it never admits an
-    address ``current`` did not.
+    address ``current`` did not. A ``.`` entry of the operator's is under any list
+    and admits no command, so it is kept, and where no other entry is under
+    ``current`` the result is ``.`` alone, which admits no command at all.
     """
     if not operator:
         return current
