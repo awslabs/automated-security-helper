@@ -1705,7 +1705,9 @@ def test_nx_is_started_with_env_i_in_a_session_of_its_own_and_nothing_is_swept(
     assert env[CACHE_VARIABLE] == str(cache), "the launch names the directory it got"
     assert _without_marker(env) == _nx_env(tmp_path, home=home, cache_dir=cache)
     assert kwargs["cwd"] == tmp_path and kwargs["stdin"] == subprocess.DEVNULL
-    assert kwargs["env"] == {"PATH": _api("env", "SYSTEM_PATH")}
+    process_env = kwargs["env"]
+    assert set(process_env) == {"PATH"}
+    assert process_env["PATH"] == _api("env", "SYSTEM_PATH")
     assert kwargs["timeout"] == 37 and kwargs["start_new_session"] is True
     assert kwargs["containers"] is None, "nx starts no container, so none is swept"
 
@@ -2743,7 +2745,8 @@ def test_launch_nx_runs_the_steps_with_the_session_s_tool_and_the_run_s_director
         "git_home": tmp_path / "git-home",
         "timeout": 77.0,
     }
-    assert kwargs["outer"] is os.environ
+    outer_is_environ = kwargs["outer"] is os.environ
+    assert outer_is_environ
     assert (launched.log, launched.code) == (tmp_path / "out" / "nx.log", 1)
     assert launched.steps == {"1-first-run": 0, "2-second-run": None}
     assert launched.timed_out == "did not finish"
@@ -2961,7 +2964,8 @@ def test_the_nx_preparation_commits_the_page_s_workspace_and_builds_the_ash_envi
     assert (build["venv"], build["requirement"]) == (nx.venv, REQUIREMENT)
     assert (build["work"], build["out"]) == (prep.work, prep.out)
     assert build["tool_cache"] == prep.session.tool_cache and build["timeout"] == 123.0
-    assert build["outer"] is os.environ
+    outer_is_environ = build["outer"] is os.environ
+    assert outer_is_environ
 
 
 @pytest.mark.unit

@@ -2519,8 +2519,10 @@ def test_nothing_of_the_callers_npm_settings_reaches_npm(tmp_path, monkeypatch):
     _install_pkg(tmp_path, entry, npm, search_path)
     ((_argv, kwargs),) = npm.calls
     env = kwargs["env"]
-    assert set(env) == NPM_ENV_KEYS, sorted(set(env) ^ NPM_ENV_KEYS)
-    assert "from-the-caller" not in "\n".join(env.values()), env
+    names = set(env)
+    assert names == NPM_ENV_KEYS, sorted(names ^ NPM_ENV_KEYS)
+    leaked = [key for key, value in env.items() if "from-the-caller" in value]
+    assert leaked == []
 
 
 @pytest.mark.unit
