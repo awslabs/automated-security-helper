@@ -40,6 +40,11 @@ event. A thread does not inherit context, so the scanner thread pools submit
 each task with ``contextvars.copy_context().run``; without that, the scanners of
 a parallel scan would never see the cancel.
 
+The variable, :class:`ScanCancelled` and :func:`outside_cancel_scope` are
+defined in ``utils/cancel_context`` and re-exported here, so that
+``utils/scan_history``, which sits below ``core`` in the layer order, can leave
+a scope and catch a cancel without importing ``core``.
+
 Outside a scope (a CLI command that is not ``ash scan``, or a scan the MCP
 server did not start) the variable is unset, every check is a no-op, and
 subprocesses run with no cancel event. The CLI's ``ash scan`` enters a scope of
@@ -120,7 +125,6 @@ Limits
 from __future__ import annotations
 
 import contextlib
-import contextvars
 import os
 import signal
 import threading
@@ -128,31 +132,11 @@ import time
 from types import FrameType
 from typing import Any, Iterator, Optional, Tuple, cast
 
-
-class ScanCancelled(BaseException):
-    """Raised inside a scan whose cancel event was set.
-
-    A ``BaseException``, as ``asyncio.CancelledError`` is. ASH's phases, scanners
-    and orchestrator catch ``Exception`` to record a failure and carry on, which
-    is right for a scanner that broke and wrong for a cancel: caught there, the
-    cancel would become one scanner's error and the scan would continue with the
-    next one.
-
-    ``could_not_stop`` carries the tools a stop could not end, as
-    ``(tool, pid)`` pairs: data for the exit line, which names each one
-    instead of matching the cancel's text. Raise sites that know the scan's
-    event pass its accumulated records
-    (:meth:`CancelEvent.could_not_stop_records`); others leave it empty.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        could_not_stop: Tuple[Tuple[str, int], ...] = (),
-    ) -> None:
-        super().__init__(message)
-        self.could_not_stop = tuple(could_not_stop)
+from automated_security_helper.utils.cancel_context import (
+    _CANCEL_EVENT,
+    ScanCancelled as ScanCancelled,
+    outside_cancel_scope as outside_cancel_scope,
+)
 
 
 #: One slice of a cancel-event wait. The ``wait`` overrides below re-read the
@@ -360,11 +344,6 @@ def _link_if_unlinked(event: "CancelEvent", parent: threading.Event) -> None:
             event._parent = parent
 
 
-_CANCEL_EVENT: contextvars.ContextVar[Optional[threading.Event]] = (
-    contextvars.ContextVar("ash_scan_cancel_event", default=None)
-)
-
-
 @contextlib.contextmanager
 def cancel_scope(event: threading.Event) -> Iterator[None]:
     """Run the enclosed code as a scan that ``event`` cancels.
@@ -379,28 +358,6 @@ def cancel_scope(event: threading.Event) -> Iterator[None]:
         if ambient is not None:
             _link_if_unlinked(event, ambient)
     token = _CANCEL_EVENT.set(event)
-    try:
-        yield
-    finally:
-        _CANCEL_EVENT.reset(token)
-
-
-@contextlib.contextmanager
-def outside_cancel_scope() -> Iterator[None]:
-    """Run the enclosed code as code outside every scan's cancel scope.
-
-    For the cleanup a cancel itself sets off, which has to finish while that
-    cancel propagates. Inside the cancelled scope every spawn is refused
-    (``utils/subprocess_utils.spawn_run`` reads the cancel before it starts a
-    child), so a cleanup that has to ask git something first could never run
-    there: ``utils/scan_history.discard_run_record`` lists git's index before it
-    removes a cancelled run's record. In this block :func:`raise_if_cancelled` is
-    a no-op and a spawn runs as one outside any scope does, bounded by its own
-    timeout and still refused once the server is stopping
-    (``subprocess_utils._begin_spawn``). The enclosing scope, if any, is in force
-    again when the block ends, however it ends.
-    """
-    token = _CANCEL_EVENT.set(None)
     try:
         yield
     finally:
@@ -615,8 +572,8 @@ _DIE_NOW_MESSAGE: Optional[bytes] = None
 #: The exit status of a die-now ending that prints a recorded message: the 130
 #: a shell reports for an interrupted process, and the status exit-codes.md
 #: pins for Ctrl-C in every mode (core/constants.ASH_EXIT_INTERRUPTED; not
-#: imported here, so this module keeps its no-ASH-imports rule for code the
-#: signal frame runs).
+#: imported here, so this module keeps its rule for code the signal frame
+#: runs: it imports nothing from ASH but the stdlib-only utils/cancel_context).
 _DIE_NOW_EXIT = 130
 
 

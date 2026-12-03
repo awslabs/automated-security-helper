@@ -75,7 +75,7 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
-from automated_security_helper.core.cancellation import (
+from automated_security_helper.utils.cancel_context import (
     ScanCancelled,
     outside_cancel_scope,
 )
