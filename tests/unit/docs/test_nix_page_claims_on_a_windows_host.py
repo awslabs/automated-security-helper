@@ -17,12 +17,20 @@ reads a Windows host from a planted host reader and finds no ``nix``, on its PAT
 the other directories it searches. The assertions of the page-claim test are then the
 ones a Windows run makes. A machine that holds a ``nix`` in one of those directories
 skips these tests.
+
+Each test then shows that the page-claim test took its Windows branch. The page-claims
+module's check of the refusal, ``_assert_nix_is_refused_on_windows``, is replaced by a
+function that records its calls and then runs the check, and the test asserts one call
+once the page-claim test returns. A case that the page-claim test ends before that
+branch makes none, as one that a config error refuses with exit code 3 does, and fails
+the count.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,6 +45,7 @@ pytestmark = pytest.mark.integration
 
 #: The cases of the config page-claim test that no config error ends first: a file
 #: that loads, and a discovered name that is missing, so the scan goes on to ``nix``.
+#: A case that one does end checks no refusal, and the test below fails on it.
 _CONFIGS_THAT_REACH_NIX = [
     ("named", "control-a-file-that-loads"),
     ("ash-config", "control-a-file-that-loads"),
@@ -90,31 +99,66 @@ def a_windows_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return run_in
 
 
+_RefusalChecks = list[subprocess.CompletedProcess]
+
+
+@pytest.fixture
+def refusal_checks(monkeypatch: pytest.MonkeyPatch) -> _RefusalChecks:
+    """The scans that the page-claims module's check of the Windows refusal is called
+    with, in order.
+
+    That check, ``_assert_nix_is_refused_on_windows``, is replaced as the module's
+    attribute by a function that records the scan it is given and then runs the check,
+    so a scan that is not refused fails as it does there.
+    """
+    checked: _RefusalChecks = []
+    check = page_claims._assert_nix_is_refused_on_windows
+
+    def record_then_check(result: subprocess.CompletedProcess) -> None:
+        checked.append(result)
+        check(result)
+
+    monkeypatch.setattr(
+        page_claims, "_assert_nix_is_refused_on_windows", record_then_check
+    )
+    return checked
+
+
+def _the_refusal_was_checked_once(checked: _RefusalChecks) -> None:
+    """The page-claim test that returned took its Windows branch, which checks the
+    refusal once. A case that it ends before that branch makes no call."""
+    assert len(checked) == 1, (
+        f"the page-claim test checked the Windows refusal {len(checked)} times, "
+        "where its Windows branch checks it once"
+    )
+
+
 def _no_stand_in_nix_was_made(directory: Path) -> None:
-    """A page-claim test that takes its non-Windows branch puts a stand-in ``nix`` in
-    ``bin`` under its directory, so that none is there says it took the Windows one."""
+    """``directory`` has no ``bin`` directory. The Ctrl-C page-claim test makes one,
+    with a stand-in ``nix`` in it, when it starts a Nix scan, which its Windows branch
+    does not."""
     assert not (directory / "bin").exists()
 
 
 @pytest.mark.parametrize("which, state", _CONFIGS_THAT_REACH_NIX)
 def test_a_nix_scan_that_resolves_its_config_is_refused_on_a_windows_host(
-    a_windows_host: Path, which: str, state: str
+    a_windows_host: Path, refusal_checks: _RefusalChecks, which: str, state: str
 ) -> None:
     page_claims.test_a_nix_scan_resolves_its_config_on_the_host_before_the_shell_starts(
         a_windows_host, which, state
     )
 
-    _no_stand_in_nix_was_made(a_windows_host)
+    _the_refusal_was_checked_once(refusal_checks)
 
 
 def test_a_nix_scan_beside_a_config_that_loads_is_refused_on_a_windows_host(
-    a_windows_host: Path,
+    a_windows_host: Path, refusal_checks: _RefusalChecks
 ) -> None:
     page_claims.test_an_unusable_ash_config_file_beside_a_valid_config_is_refused_on_the_host(
         a_windows_host, "nix", "control-a-file-that-loads"
     )
 
-    _no_stand_in_nix_was_made(a_windows_host)
+    _the_refusal_was_checked_once(refusal_checks)
 
 
 @pytest.mark.parametrize(
@@ -122,6 +166,7 @@ def test_a_nix_scan_beside_a_config_that_loads_is_refused_on_a_windows_host(
 )
 def test_a_nix_scan_that_would_be_interrupted_is_refused_on_a_windows_host(
     a_windows_host: Path,
+    refusal_checks: _RefusalChecks,
     mode: str,
     behavior: str,
     terminal: bool,
@@ -132,6 +177,7 @@ def test_a_nix_scan_that_would_be_interrupted_is_refused_on_a_windows_host(
         a_windows_host, mode, behavior, terminal, interrupts, windows
     )
 
+    _the_refusal_was_checked_once(refusal_checks)
     _no_stand_in_nix_was_made(a_windows_host)
 
 
@@ -173,11 +219,11 @@ def ash_bin_nix_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @_STAND_IN_NIX_IS_A_SCRIPT
 def test_a_nix_in_the_ash_bin_directory_is_not_run_on_a_windows_host(
-    ash_bin_nix_calls: Path, a_windows_host: Path
+    ash_bin_nix_calls: Path, a_windows_host: Path, refusal_checks: _RefusalChecks
 ) -> None:
     try:
         test_a_nix_scan_beside_a_config_that_loads_is_refused_on_a_windows_host(
-            a_windows_host
+            a_windows_host, refusal_checks
         )
     finally:
         assert ash_bin_nix_calls.read_text(encoding="utf-8") == ""
