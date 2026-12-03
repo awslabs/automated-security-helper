@@ -32,6 +32,9 @@ The gates also read an option's name out of the same help (``--fail-on-incomplet
 in ``ash scan fs --help``, which they refuse to scan without), so that name is asserted
 in the environment they use.
 
+``test_probe_marker_checks_are_tied_to_the_probes_and_this_checkout.py`` asserts that
+each probe file still searches the help for these names.
+
 What it does not cover
 ----------------------
 No older ASH is installed, so the answers an older ASH gives (the subject-less help, the
@@ -41,7 +44,6 @@ usage error for the word ``fs``) are the stand-ins of each probe's own test.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess  # nosec B404 - runs this repository's own console script
 import sys
 from pathlib import Path
@@ -77,11 +79,16 @@ COMPLETENESS_OPTION = "--fail-on-incomplete-scanners"
 
 def _ash() -> str:
     beside = Path(sys.executable).with_name("ash")
-    found = str(beside) if beside.exists() else shutil.which("ash")
     # Not a skip: a probe test that skips where the console script is missing would
-    # read as green while checking nothing.
-    assert found, "no `ash` console script beside this interpreter or on PATH"
-    return found
+    # read as green while checking nothing. And not a search of PATH: the first `ash`
+    # there can be another install of ASH or a shell (BusyBox's /bin/ash), and the
+    # help it prints says nothing about this checkout.
+    assert beside.exists(), (
+        f"no `ash` console script beside sys.executable ({sys.executable}); these "
+        "tests run in this checkout's environment (`uv run pytest`), whose "
+        "interpreter has the script beside it"
+    )
+    return str(beside)
 
 
 def _help(
