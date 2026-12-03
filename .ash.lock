@@ -166,7 +166,7 @@
           "symbol": "test_the_scanned_repos_secret_config_cannot_disable_rules"
         }
       ],
-      "sha256": "a4043126c5f41d04c30d0264f277e5a561066827345919ecdd2f311570efbb3b"
+      "sha256": "e2465e675289b545487d18f68b68a780dc9bc455ebf6ec6231805c134fc594e4"
     },
     "tests/snapshot/test_snapshot_normalizer.py": {
       "created": "2026-11-25T17:03:00Z",
