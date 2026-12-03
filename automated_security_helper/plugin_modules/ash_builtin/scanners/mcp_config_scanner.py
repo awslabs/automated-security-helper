@@ -815,8 +815,9 @@ class ShippedPrograms:
     Every folder that matches is read, since a checkout that tells case apart can hold
     both ``Tools`` and ``tools``, and a link counts when it leads to a folder inside
     the tree. A component that matches no folder leaves the ``cwd`` unread, and the
-    root alone is read. The folders are read as they are on disk, so a program that an
-    ignore file keeps out of the scan still counts.
+    root alone is read. A component with nothing left after the trim names the folder
+    already reached, and is skipped. The folders are read as they are on disk, so a
+    program that an ignore file keeps out of the scan still counts.
     """
 
     def __init__(self, root: Path) -> None:
@@ -828,7 +829,8 @@ class ShippedPrograms:
 
         ``cwd`` is followed only as a plain relative path that stays in the tree (see
         :func:`cwd_below_root`), one component at a time; any other spelling leaves
-        the root alone, and so does a component that matches no folder.
+        the root alone, and so does a component that matches no folder. A component
+        with nothing left once its trailing dots and spaces are trimmed is skipped.
         """
         found = self._read(self._root).files
         relative = cwd_below_root(cwd)
@@ -847,9 +849,13 @@ class ShippedPrograms:
         A Windows client trims trailing dots and spaces from the component and matches
         it against the names in the parent without regard to case, so ``Tools.`` names
         ``tools``. Every entry that matches counts, and a link counts when it leads to
-        a folder inside the tree.
+        a folder inside the tree. A component with nothing left after the trim, such as
+        ``...`` or a lone space, names the folder already reached, so ``parents`` come
+        back as they are.
         """
         wanted = component.rstrip(". ").lower()
+        if not wanted:
+            return parents
         found: List[Path] = []
         for parent in parents:
             for name in self._read(parent).entries:
