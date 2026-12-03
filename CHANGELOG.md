@@ -203,6 +203,13 @@
   value follows a space or an equals sign, with an error that names its position. The
   step checks `ash-args` word by word and cannot see what a document of parameters sets,
   so write those options as words of `ash-args`.
+- **The reusable scan workflow refuses `--help`, `--version` and `-h` in `ash-args`**,
+  by position before it runs anything. ASH answers `--help` and `--version` and exits 0
+  without scanning, so with either in `ash-args` the Run ASH step passed with nothing
+  scanned, and the job failed later, in the steps that read what a scan writes, with
+  errors that did not name the word. ASH does not define `-h`, and refused it only
+  after the step's probe and a reinstall. A word that is the value of an option, such
+  as the `--help` in `--config --help`, is still that value.
 - **The reusable scan workflow runs `ash scan workspace` when `ash-args` names a
   workspace, and scans a clone, an image or an archive with `ash scan fs` and no
   directory.** A `--workspace FILE` in `ash-args`, with the `--workspace-config` that

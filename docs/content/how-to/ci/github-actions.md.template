@@ -262,6 +262,13 @@ project outside the checkout's repository would report the findings in every fil
 The step also refuses an option that takes a value and has nothing after its equals sign, such
 as `--config=`, the way it refuses one with no value after it.
 
+It refuses `--help` and `--version` as well, before it runs ASH: ASH answers either one
+and exits 0 without scanning, so the step would pass with nothing scanned, and the job
+would fail later, in the steps that read what a scan writes, with errors that do not
+name the word. It refuses `ash-args: -h` too, a spelling ASH does not define and would
+refuse only after the install. A `--help` that is an option's value, as in
+`--config --help`, is that value.
+
 <!-- release: end -->
 After the scan, whether it passed or failed, the scan job appends `ash.summary.md` to the
 job summary and uploads the artifact `ash_output`, kept for 7 days. The artifact holds

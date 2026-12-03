@@ -40,6 +40,12 @@ What is asserted
   checks ash-args word by word, so a mode, a directory or a workspace set inside the
   document would reach ASH past every check the step makes. The word after another
   option that takes a value is that value, though it is spelled `--cli-json-input`.
+* `--help`, `--version` and `-h` fail the step the same way, named by the position of
+  their word: ASH answers the first two and exits 0 before it scans, so the step would
+  pass with nothing scanned and the job would fail later, in the steps that read what
+  a scan writes, with errors that do not name the word. ASH refuses `-h`, which it does
+  not define, only after the probe and the install. The word after an option that
+  takes a value is that value, though it is spelled `--help`.
 * Options whose values name a subcommand reach uvx unchanged, after the workflow's own
   options, and ash's own CLI parses that command line, strictly as a run does (an
   option the command lacks, or a value its type refuses, is a failure here too), as the
@@ -81,8 +87,10 @@ What is asserted
   short spellings, each taking one word. `ash scan fs` takes two the group does not,
   `--archive` and `--cli-json-input`. The scan step refuses the second by name, so a
   document of parameters cannot come in through ash-args; it stays in the list so that
-  the step that reads the effective mode skips its value, as click does. It has no
-  short spelling for the refusal to miss.
+  the step that reads the effective mode skips its value, as click does. Every option
+  the steps act on by name, this one among them, has its long spelling alone on the
+  `ash` group, `ash scan fs` and `ash scan workspace`, so no short or second spelling
+  comes in past a check by name, and no option there is spelled `-h`.
 * Click does read a bare word after the options as a subcommand, and a word after a
   value-taking option as its value (a control on ASH's own CLI).
 * An ASH that has the `fs` subject (3.9 and later) scans the checkout as the path of
@@ -90,7 +98,9 @@ What is asserted
   the step asks that ASH's `ash scan fs --help`, with color off, before it scans. An
   ASH whose help does not name `scan fs` (an older release that ash-version names), or
   that refuses the word, gets the command line it always got, and a help that cannot be
-  read never makes the step scan with the newer spelling.
+  read stops the step with status 70 before it scans. The help that routes a workspace
+  is the `workspace` subject's own, asked with color off as well: the stand-in answers
+  each probe with the help of the subject it names.
 * The ash-args input's description says where the options go (`ash scan workspace FILE`
   for a workspace, `ash scan fs` with no directory for a clone, an image or an archive)
   and names the words the step refuses, and a BEHAVIOR CHANGE note right above the
@@ -198,12 +208,18 @@ SUBJECT_HELP_IN_COLOR = (
     "\n \x1b[33mUsage:\x1b[0m \x1b[1mash scan\x1b[0m \x1b[1mfs\x1b[0m [OPTIONS] [PATH]\n\n"
     " Scan a directory for code, infrastructure, secrets, and dependency findings.\n"
 )
-#: The help of an ASH that has the `workspace` subject as well as `fs`. The stand-in
-#: prints one text for every probe, so this one names both subjects: the probe for `fs`
-#: finds `scan fs` in it, and the probe for `workspace` finds `scan workspace`.
-SUBJECTS_HELP = (
-    "\n Usage: ash scan fs [OPTIONS] [PATH]\n\n"
-    " Usage: ash scan workspace [OPTIONS] {FILE}\n"
+#: What `ash scan workspace --help` prints from an ASH that has the `workspace`
+#: subject: plain with NO_COLOR set, as the step asks, and in a terminal that takes
+#: color with the codes rich writes around each part of the usage line, which fall
+#: between the words `scan` and `workspace`. The stand-in answers each probe with the
+#: help of the subject it names, so the probe for `fs` never reads this text.
+WORKSPACE_HELP = (
+    "\n Usage: ash scan workspace [OPTIONS] FILE\n\n"
+    " Scan each project of a workspace file.\n"
+)
+WORKSPACE_HELP_IN_COLOR = (
+    "\n \x1b[33mUsage:\x1b[0m \x1b[1mash scan\x1b[0m \x1b[1mworkspace\x1b[0m"
+    " [OPTIONS] FILE\n\n Scan each project of a workspace file.\n"
 )
 OLDER_HELP = (
     "\n Usage: ash scan [OPTIONS]\n\n"
@@ -258,36 +274,50 @@ def _run(
     help_exit: int = 0,
     *,
     in_color: str | None = None,
+    workspace_help: str = "",
+    workspace_in_color: str | None = None,
     inputs: dict[str, str] | None = None,
 ):
     """Run the step's script with a uvx that records its argv; return (result, argv).
 
-    A call whose last word is ``--help`` is the step asking which spelling the ASH it
-    installed reads: the stand-in prints ``help_text``, or ``in_color`` (the same text
-    unless given) when NO_COLOR is not set, exits ``help_exit``, and adds the directory
-    it was started in to ``uvx-help-cwd``, a line per probe. Any other call is the
-    scan, whose argv is returned. ``inputs`` gives the step's own inputs a value on top
-    of the ones left empty (VERBOSE, CHANGED_FILES_ONLY, BASE_REF), as ASH_CONFIG and
-    USE_BETTERLEAKS, which are not set at all otherwise.
+    A call ``--from SOURCE ash scan SUBJECT [--config FILE] --help`` is the step asking
+    the ASH it installed about a subject. The stand-in answers with that subject's
+    help: ``help_text`` for ``fs`` and ``workspace_help`` for ``workspace``, or
+    ``in_color`` and ``workspace_in_color`` (the same texts unless given) when NO_COLOR
+    is not set. It exits ``help_exit`` and adds the directory it was started in to
+    ``uvx-help-cwd``, a line per probe. Any other call is the scan, whose argv is
+    returned, a scan whose last word is ``--help`` among them. ``inputs`` gives the
+    step's own inputs a value on top of the ones left empty (VERBOSE,
+    CHANGED_FILES_ONLY, BASE_REF), as ASH_CONFIG and USE_BETTERLEAKS, which are not set
+    at all otherwise.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "uvx-argv"
-    help_file = tmp_path / "uvx-help.txt"
-    help_file.write_text(help_text, encoding="utf-8")
-    color_file = tmp_path / "uvx-help-in-color.txt"
-    color_file.write_text(help_text if in_color is None else in_color, encoding="utf-8")
+    for subject, plain, colored in (
+        ("fs", help_text, in_color),
+        ("workspace", workspace_help, workspace_in_color),
+    ):
+        (tmp_path / f"uvx-help-{subject}.txt").write_text(plain, encoding="utf-8")
+        (tmp_path / f"uvx-help-{subject}-in-color.txt").write_text(
+            plain if colored is None else colored, encoding="utf-8"
+        )
     help_cwd = tmp_path / "uvx-help-cwd"
     uvx = bin_dir / "uvx"
     uvx.write_text(
         "#!/bin/sh\n"
-        "for last; do :; done\n"
-        'if [ "${last:-}" = "--help" ]; then\n'
+        'subject=""\n'
+        'if [ "$1" = --from ] && [ "$3" = ash ] && [ "$4" = scan ]; then\n'
+        '  case "$#:$6:$8" in\n'
+        '    6:--help:|8:--config:--help) subject="$5" ;;\n'
+        "  esac\n"
+        "fi\n"
+        'if [ -n "${subject}" ]; then\n'
         f'  pwd >> "{help_cwd}"\n'
         '  if [ -n "${NO_COLOR:-}" ]; then\n'
-        f'    cat "{help_file}"\n'
+        f'    cat "{tmp_path}/uvx-help-${{subject}}.txt"\n'
         "  else\n"
-        f'    cat "{color_file}"\n'
+        f'    cat "{tmp_path}/uvx-help-${{subject}}-in-color.txt"\n'
         "  fi\n"
         f"  exit {help_exit}\n"
         "fi\n"
@@ -692,16 +722,20 @@ def test_an_ash_without_the_fs_subject_gets_the_command_line_it_always_got(
 @pytest.mark.integration
 @posix_only
 def test_a_help_that_fails_never_picks_the_newer_spelling(tmp_path):
-    """A help that cannot be read says nothing about the ASH. The step either runs the
-    scan with the spelling every ASH reads or stops before uvx scans: it never takes
-    the newer one on a guess, which an ASH older than 3.9 would refuse."""
+    """A help that cannot be read says nothing about the ASH, so the step stops before
+    uvx scans, with status 70, which ASH never gives, one error that says the spelling
+    could not be told, and the end of what the probe printed. It neither takes the
+    newer spelling on a guess, which an ASH older than 3.9 would refuse, nor falls back
+    to the older one, which would hide a probe that failed for another reason (uvx
+    could not fetch the source, ASH crashed) behind a scan that runs."""
     result, argv = _run(tmp_path, "--verbose", help_text=SUBJECT_HELP, help_exit=1)
 
-    if result.returncode == 0:
-        assert argv == _OWN_OPTIONS + ["--verbose"], argv
-    else:
-        assert argv is None, f"uvx scanned with {argv}"
-        assert "::error::" in result.stdout + result.stderr
+    assert result.returncode == 70, result.stdout + result.stderr
+    assert argv is None, f"uvx scanned with {argv}"
+    (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
+    assert command.startswith("::error::Could not tell whether the ASH"), command
+    assert "has 'ash scan fs'" in command, command
+    assert "Usage: ash scan fs" in result.stderr, result.stderr
 
 
 _BOTH_SPELLINGS = pytest.mark.parametrize(
@@ -825,11 +859,16 @@ def test_a_workspace_in_ash_args_goes_to_the_workspace_subject_of_an_ash_with_it
     workspace FILE` with its own options, and this tree's CLI reads that command line
     strictly (an option the subject lacks, or a value its type refuses, fails here), as
     the scan of that workspace with its policy file, behind the workflow's findings
-    gate."""
+    gate. Each probe is answered with the help of the subject it names, in color unless
+    NO_COLOR is set, so the route comes from the `workspace` subject's own help, read
+    with color off."""
     result, argv = _run(
         tmp_path,
         f"--workspace {_WORKSPACE} --workspace-config policy.yaml",
-        help_text=SUBJECTS_HELP,
+        help_text=SUBJECT_HELP,
+        in_color=SUBJECT_HELP_IN_COLOR,
+        workspace_help=WORKSPACE_HELP,
+        workspace_in_color=WORKSPACE_HELP_IN_COLOR,
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
@@ -865,7 +904,10 @@ def test_the_workflows_own_inputs_reach_the_workspace_subject_as_options_it_take
     result, argv = _run(
         tmp_path,
         f"--workspace {_WORKSPACE}",
-        help_text=SUBJECTS_HELP,
+        help_text=SUBJECT_HELP,
+        in_color=SUBJECT_HELP_IN_COLOR,
+        workspace_help=WORKSPACE_HELP,
+        workspace_in_color=WORKSPACE_HELP_IN_COLOR,
         inputs=_WORKSPACE_INPUTS,
     )
 
@@ -927,7 +969,9 @@ def test_a_workspace_no_scan_takes_is_refused_by_position_before_the_ash_is_aske
     to a workspace scan. Left to ASH, each would end the step after the help was asked
     and the scan installed, so the step refuses the word itself, by position as it
     refuses a bare word, before it asks the ASH anything."""
-    result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
+    result, argv = _run(
+        tmp_path, ash_args, help_text=SUBJECT_HELP, workspace_help=WORKSPACE_HELP
+    )
 
     _assert_refused(result, argv)
     (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
@@ -991,7 +1035,9 @@ def test_a_second_image_or_clone_is_refused_by_position_before_the_ash_is_asked(
     and `--image-layout` take one value each, and click keeps the last of a repeat, so
     the others would be dropped without a word. The step refuses each, by the position
     of the word, before it asks the ASH anything."""
-    result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
+    result, argv = _run(
+        tmp_path, ash_args, help_text=SUBJECT_HELP, workspace_help=WORKSPACE_HELP
+    )
 
     _assert_refused(result, argv)
     (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
@@ -1013,7 +1059,9 @@ def test_a_workspace_named_beside_a_clone_is_left_for_fs_to_refuse(
     in place of both."""
     ash_args = f"--workspace {_WORKSPACE} --source-git {_CLONE}"
 
-    result, argv = _run(tmp_path, ash_args, help_text=SUBJECTS_HELP)
+    result, argv = _run(
+        tmp_path, ash_args, help_text=SUBJECT_HELP, workspace_help=WORKSPACE_HELP
+    )
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert argv == _fs_options_for(None) + ash_args.split(), argv
@@ -1169,16 +1217,63 @@ def test_the_options_that_take_a_value_are_those_of_the_ash_group_and_its_subjec
     assert all(option.nargs == 1 for option in _options_of(_workspace()))
 
 
-@pytest.mark.unit
-def test_the_document_option_of_fs_has_its_long_spelling_only():
-    """The scan step refuses `--cli-json-input` by that one spelling, alone or with `=`.
-    A short one would come in inside a cluster of short options (`-vX params.json`),
-    which the step reads letter by letter and passes on, so a short spelling added to
-    the option needs a refusal of its own, and this test fails first."""
-    (option,) = [o for o in _options_of(_fs()) if "--cli-json-input" in o.opts]
+#: The options the scan steps act on by name. The Run ASH step refuses
+#: `--cli-json-input`, `--help` and `--version`, refuses a second clone, image or
+#: archive and a workspace no scan takes, and moves the directory and the workspace to
+#: where the scan takes them; the step that resolves the base for changed-files-only
+#: reads `--mode`. `--help` is click's own option, which every command has.
+_OPTIONS_THE_STEPS_NAME = (
+    "--archive",
+    "--cli-json-input",
+    "--help",
+    "--image",
+    "--image-archive",
+    "--image-layout",
+    "--mode",
+    "--source-dir",
+    "--source-git",
+    "--version",
+    "--workspace",
+    "--workspace-config",
+)
 
-    assert option.opts == ["--cli-json-input"], option.opts
-    assert not option.secondary_opts, option.secondary_opts
+
+def _commands_with_their_contexts() -> list:
+    """The `ash` group, `ash scan fs` and `ash scan workspace`, each with a context
+    made under its parents', as a run makes it, so what a command inherits from them,
+    such as the names of its help option, is read as a run reads it."""
+    ash = _ash_group()
+    root = ash.make_context("ash", [], resilient_parsing=True)
+    scan = ash.commands["scan"]
+    under = scan.make_context("scan", [], parent=root, resilient_parsing=True)
+    found = [(ash, root)]
+    for name in ("fs", "workspace"):
+        command = scan.commands[name]
+        context = command.make_context(name, [], parent=under, resilient_parsing=True)
+        found.append((command, context))
+    return found
+
+
+@pytest.mark.unit
+def test_the_options_the_steps_name_have_their_long_spelling_only():
+    """The steps match each of these options by its long spelling, as a word or before
+    `=`. A short spelling would come in inside a cluster of short options (`-vX
+    params.json`), which the steps read letter by letter and pass on, and a second long
+    one would come in under its own name, so either needs a check of its own, and this
+    test fails first. Each is read on the `ash` group, `ash scan fs` and `ash scan
+    workspace`, the help option included, and no option there is spelled `-h`: the
+    step refuses `-h` as a word, which would refuse an option that had that
+    spelling."""
+    found = set()
+    for command, context in _commands_with_their_contexts():
+        for param in command.get_params(context):
+            spellings = [*param.opts, *param.secondary_opts]
+            assert "-h" not in spellings, (command.name, spellings)
+            named = [s for s in spellings if s in _OPTIONS_THE_STEPS_NAME]
+            if named:
+                found.update(named)
+                assert spellings == named[:1], (command.name, spellings)
+    assert found == set(_OPTIONS_THE_STEPS_NAME), found
 
 
 @pytest.mark.integration
@@ -1248,14 +1343,65 @@ def test_a_value_spelled_like_the_document_option_is_that_value(tmp_path):
     assert argv == _SUBJECT_OPTIONS + ["--config", "--cli-json-input"], argv
 
 
+#: --help, --version and -h in ash-args, alone and after an option or a value, with the
+#: position of the word that names one.
+_HELP_OR_VERSION_IN_ASH_ARGS = [
+    ("--help", 1),
+    ("--version", 1),
+    ("-h", 1),
+    ("--verbose --help", 2),
+    ("--exclude-scanners grype --version", 3),
+]
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(("ash_args", "position"), _HELP_OR_VERSION_IN_ASH_ARGS)
+def test_a_help_or_a_version_in_ash_args_is_refused_by_position(
+    tmp_path, ash_args, position
+):
+    """ASH answers `--help` with its help and `--version` with its version and exits 0
+    before it scans, so a scan given either passed the step with nothing scanned,
+    findings gate and all. `-h` is no option of ASH, which refused it only once the
+    step had asked its help and installed it. The step refuses all three by the
+    position of the word, as it refuses a bare word, before it asks the ASH anything;
+    the stand-in takes a scan whose last word is `--help` for the scan it is, so a
+    scan that got the word would be seen."""
+    result, argv = _run(tmp_path, ash_args, help_text=SUBJECT_HELP)
+
+    _assert_refused(result, argv)
+    (command,) = ga.workflow_command_lines(result.stdout, result.stderr)
+    word = ash_args.split()[position - 1]
+    assert command.startswith(f"::error::ash-args word {position} is {word},"), command
+    # The stand-in writes where it was started whenever it is asked for a help.
+    assert not (tmp_path / "uvx-help-cwd").exists()
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    "ash_args", ["--config --help", "-c -h", "--base-ref --version"]
+)
+def test_a_value_spelled_like_a_help_or_a_version_is_that_value(tmp_path, ash_args):
+    """The control of the refusal above: the word after an option that takes a value is
+    that value, as click reads it, so `--config --help` names a config file and asks
+    for no help. The step refuses the word only where click would read it as an
+    option."""
+    result, argv = _run(tmp_path, ash_args, help_text=SUBJECT_HELP)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert argv == _SUBJECT_OPTIONS + ash_args.split(), argv
+
+
 @pytest.mark.unit
 def test_the_ash_args_input_says_what_makes_the_step_fail():
     """A caller reads the input's description before writing ash-args, so it says where
     the options go (`ash scan workspace FILE` for a workspace, `ash scan fs` with no
     directory for a clone, an image or an archive) and names the words the step
     refuses: one that is no option or value, `--`, a document of parameters in either
-    spelling, an option that takes a value and has none, a second workspace, and a
-    workspace, a clone, an image or an archive while changed-files-only is on."""
+    spelling, a help or a version, an option that takes a value and has none, a second
+    workspace, and a workspace, a clone, an image or an archive while
+    changed-files-only is on."""
     workflow = _workflow()
     # PyYAML reads the key `on` as a Boolean.
     description = workflow[True]["workflow_call"]["inputs"]["ash-args"]["description"]
@@ -1264,6 +1410,7 @@ def test_the_ash_args_input_says_what_makes_the_step_fail():
     assert "fails on any other word" in text, text
     assert "or on --," in text, text
     assert "--cli-json-input in either spelling" in text, text
+    assert "--help, --version or -h" in text, text
     assert "an option that takes a value and has none" in text, text
     assert "ash scan workspace FILE" in text, text
     assert "ash scan fs with no directory" in text, text
@@ -1275,8 +1422,9 @@ def test_the_ash_args_input_says_what_makes_the_step_fail():
 def test_the_ash_args_input_has_a_behavior_change_note_above_it():
     """What ash-args does changed for a caller: where its options go, and which words
     end the job. The workflow flags such a change with a BEHAVIOR CHANGE comment right
-    above the input, as it does for its other inputs, and the note names the refusal of
-    a document of parameters and the routing to `ash scan workspace`."""
+    above the input, as it does for its other inputs, and the note names the refusals
+    of a document of parameters and of a help or a version, and the routing to `ash scan
+    workspace`."""
     lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
     above = []
     for line in reversed(lines[: lines.index("      ash-args:")]):
@@ -1290,6 +1438,7 @@ def test_the_ash_args_input_has_a_behavior_change_note_above_it():
     ), above[0]
     note = " ".join(above)
     assert "--cli-json-input" in note, note
+    assert "--help, --version and -h" in note, note
     assert "ash scan workspace" in note, note
 
 

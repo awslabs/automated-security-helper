@@ -167,17 +167,20 @@ on:
       #     with each, after this workflow's own options.
       #   * Words that used to reach ASH are refused by position before anything
       #     runs: --cli-json-input in either spelling (`--cli-json-input=FILE`
-      #     reached ASH before), an option that takes a value and has none, at the
-      #     end of ash-args or with nothing after its equals sign, a second
-      #     --workspace, a --workspace beside --source-dir, a --workspace-config with
-      #     no --workspace, a second --image or a comma in an --image value, a second
-      #     --source-git, --image-archive, --image-layout or --archive, and a
-      #     workspace, a clone, an image or an archive while changed-files-only is on.
+      #     reached ASH before), --help, --version and -h (ASH answered the first
+      #     two and exited 0 with nothing scanned), an option that takes a value and
+      #     has none, at the end of ash-args or with nothing after its equals sign, a
+      #     second --workspace, a --workspace beside --source-dir, a
+      #     --workspace-config with no --workspace, a second --image or a comma in an
+      #     --image value, a second --source-git, --image-archive, --image-layout or
+      #     --archive, and a workspace, a clone, an image or an archive while
+      #     changed-files-only is on.
       #
       # To keep a call working: write the options of a --cli-json-input document as
-      # words of ash-args, give every option that takes a value its value, name one
-      # workspace, image, clone or archive per call, and turn changed-files-only off
-      # for a scan of a workspace, a clone, an image or an archive.
+      # words of ash-args, leave --help, --version and -h out of it, give every
+      # option that takes a value its value, name one workspace, image, clone or
+      # archive per call, and turn changed-files-only off for a scan of a workspace,
+      # a clone, an image or an archive.
       ash-args:
         description: >-
           Additional options for ash scan, one line split on whitespace, passed after
@@ -191,13 +194,14 @@ on:
           after a flag, or on --, since click would run that subcommand without this
           workflow's options. A value may name a subcommand (--phases scan, --config
           config). The job also fails on --cli-json-input in either spelling: write
-          its options as words. It fails on an option that takes a value and has none,
-          at the end of ash-args or with nothing after its equals sign. Before it runs
-          anything, it also fails on a second --workspace, a --workspace beside
-          --source-dir, a --workspace-config with no --workspace, a second --image or a
-          comma in an --image value, a second --source-git, --image-archive,
-          --image-layout or --archive, and a workspace, a clone, an image or an archive
-          while changed-files-only is on.
+          its options as words. It fails on --help, --version or -h, which ask for
+          help or a version, not a scan. It fails on an option that takes a value and
+          has none, at the end of ash-args or with nothing after its equals sign.
+          Before it runs anything, it also fails on a second --workspace, a
+          --workspace beside --source-dir, a --workspace-config with no --workspace, a
+          second --image or a comma in an --image value, a second --source-git,
+          --image-archive, --image-layout or --archive, and a workspace, a clone, an
+          image or an archive while changed-files-only is on.
         required: false
         default: ""
         type: string
@@ -2437,6 +2441,16 @@ jobs:
                 ;;
               --cli-json-input | --cli-json-input=*)
                 echo "::error::ash-args word $(one_line "${position}") is --cli-json-input, which hands ash scan fs a document of parameters. A document of parameters is not taken through ash-args, because this step checks ash-args word by word and cannot see what the document sets: a mode, a directory or a workspace in it would reach ASH without those checks. Write those options as words of ash-args instead."
+                exit 1
+                ;;
+              # ASH answers --help and --version and exits 0 before it scans, so this
+              # step would pass with nothing scanned, and the job would fail later, in
+              # the steps that read what a scan writes, with errors that do not name the
+              # word; -h is no option of ASH, which refuses it only after the probe and
+              # the install. A word that is an option's value is read above and never
+              # gets here.
+              --help | --version | -h)
+                echo "::error::ash-args word $(one_line "${position}") is $(one_line "${word}"), which asks ASH for its help or its version, not a scan: ASH prints its help for --help and its version for --version and exits 0 without scanning, so this step would pass with nothing scanned, and the job would fail later, in the steps that read what a scan writes, with errors that do not name the word. ASH refuses -h, which it does not define, only after the probe and the install. ash-args takes options of ash scan only."
                 exit 1
                 ;;
               --source-dir=*)
