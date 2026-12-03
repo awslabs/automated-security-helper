@@ -103,6 +103,7 @@ from tests.utils.refusing_proxy import (
     route_through,
     scrub_cloud_credentials,
 )
+from tests.utils.trivy_help import the_help_answers, the_probe_asks_trivy
 
 pytestmark = pytest.mark.integration
 
@@ -312,8 +313,15 @@ class TestTrivyRepoOffline:
         they cannot tell the modes apart. Only offline skips the shared database
         update (``prepare_content_db``) and turns trivy's version check off by
         environment rather than by flag.
+
+        ``--skip-check-update`` is on an online scan only when its command runs
+        ``misconfig``, which it does when trivy's help gives the list of
+        misconfiguration scanners to keep. Both modes read that list here; the
+        module's fixture leaves it unreadable for the tests that do not ask.
         """
         request.getfixturevalue(mode)
+        the_probe_asks_trivy(monkeypatch)
+        the_help_answers(monkeypatch)
         updates: List[Any] = []
         monkeypatch.setattr(
             trivy_base,
