@@ -148,6 +148,19 @@ def test_home_and_userprofile_name_the_directory_given(path):
     assert built["USERPROFILE"] == os.fspath(path)
 
 
+@pytest.mark.parametrize("path", [HOME, Path(HOME)], ids=["str", "path"])
+def test_appdata_and_localappdata_name_the_directory_given(path):
+    operators = {
+        "APPDATA": "C:\\operator\\AppData\\Roaming",
+        "LOCALAPPDATA": "C:\\operator\\AppData\\Local",
+    }
+
+    built = credential_free_environment(operators, path)
+
+    assert built.get("APPDATA") == os.fspath(path)
+    assert built.get("LOCALAPPDATA") == os.fspath(path)
+
+
 def test_the_settings_come_last_and_replace_the_callers_own():
     source = {
         "GIT_TERMINAL_PROMPT": "1",

@@ -11,15 +11,17 @@ Both trivy children of that scan, the scan and its second, JSON run, start with:
 - an environment built from an allowlist of ASH's own (``PATH``, the locale, the
   temporary directories, the CA bundles, proxies without credentials in them, and
   the operator's ``TRIVY_`` settings), never from the whole of it;
-- ``HOME`` and ``USERPROFILE`` naming a new, empty directory outside the scanned tree;
+- ``HOME``, ``USERPROFILE``, ``APPDATA`` and ``LOCALAPPDATA`` naming a new, empty
+  directory outside the scanned tree;
 - git with no system or global configuration, no credential helper, no askpass
   program, no prompt, and an ssh command that uses no agent, key or configuration;
 - the cloud SDKs' instance metadata lookup turned off.
 
 The cells read the environment each child is handed where the spawn layer starts it
 (``tests/utils/trivy_repo_fetch_scan.py``), after ``child_environ`` has added ASH's own
-settings. A scan that leaves the Terraform checks out (the fetch off, or ASH offline)
-keeps ASH's whole environment.
+settings. A scan that leaves the Terraform checks out (the fetch off, or ASH offline
+with the option on or off) keeps ASH's whole environment and gets none of the fetch's
+settings.
 """
 
 from __future__ import annotations
@@ -122,6 +124,8 @@ _PROXIES = (
 _FETCH_SETTINGS = (
     "HOME",
     "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
     "GIT_CONFIG_NOSYSTEM",
     "GIT_CONFIG_GLOBAL",
     "GIT_TERMINAL_PROMPT",
@@ -146,11 +150,14 @@ EACH_CHILD = pytest.mark.parametrize("which", [0, 1], ids=["scan", "second-run"]
 def operator_home(monkeypatch, tmp_path) -> Path:
     """ASH online, trivy's file settings unset, and a home with git and ssh files.
 
-    The test session sets ``AWS_EC2_METADATA_DISABLED`` for every test; it is unset
-    here, so a child that has it was given it for the fetch.
+    The home is also the operator's Windows profile: ``APPDATA`` and ``LOCALAPPDATA``
+    name directories inside it. The test session sets ``AWS_EC2_METADATA_DISABLED``
+    for every test; it is unset here, and so is ``GIT_TERMINAL_PROMPT``, so a child
+    that has either was given it for the fetch.
     """
     monkeypatch.delenv("ASH_OFFLINE", raising=False)
     monkeypatch.delenv("AWS_EC2_METADATA_DISABLED", raising=False)
+    monkeypatch.delenv("GIT_TERMINAL_PROMPT", raising=False)
     for name in ("TRIVY_CONFIG", "TRIVY_IGNOREFILE", "TRIVY_SECRET_CONFIG"):
         monkeypatch.delenv(name, raising=False)
     for name in list(os.environ):
@@ -161,6 +168,8 @@ def operator_home(monkeypatch, tmp_path) -> Path:
     (home / ".gitconfig").write_text("[credential]\n\thelper = store\n")
     monkeypatch.setenv("HOME", home.as_posix())
     monkeypatch.setenv("USERPROFILE", home.as_posix())
+    monkeypatch.setenv("APPDATA", (home / "AppData" / "Roaming").as_posix())
+    monkeypatch.setenv("LOCALAPPDATA", (home / "AppData" / "Local").as_posix())
     return home
 
 
@@ -249,6 +258,19 @@ def test_a_fetch_childs_home_is_a_new_empty_directory_outside_the_tree(
     assert path != Path(os.path.realpath(operator_home))
     assert tree not in path.parents
     assert env.get("USERPROFILE") == home
+
+
+@EACH_CHILD
+def test_a_fetch_childs_appdata_and_localappdata_are_its_new_home(
+    monkeypatch, tmp_path, which
+):
+    _, children = scan_with_fetch(monkeypatch, tmp_path)
+    env = children[which].env
+
+    home = env.get("HOME")
+    assert home is not None
+    assert env.get("APPDATA") == home
+    assert env.get("LOCALAPPDATA") == home
 
 
 @EACH_CHILD
@@ -345,11 +367,26 @@ def test_a_proxy_with_credentials_in_it_is_left_out_and_the_others_are_kept(
 #: the operator's environment: git's block, which ends with ASH's own entries.
 REWRITTEN = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 
-#: The fetch off while online, and ASH offline with the fetch on.
+#: The entries ``child_environ`` writes after a child's own git block.
+GIT_SAFETY_ENTRIES = [
+    ("core.fsmonitor", "false"),
+    ("core.hooksPath", "/dev/null"),
+    ("safe.bareRepository", "explicit"),
+]
+
+#: The settings only the fetch adds. The operator's environment holds none of them
+#: here (``operator_home`` unsets them).
+FETCH_ONLY = (
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_TERMINAL_PROMPT",
+    "AWS_EC2_METADATA_DISABLED",
+)
+
+#: The fetch off while online, and ASH offline with the fetch on or off.
 CHECKS_LEFT_OUT = pytest.mark.parametrize(
     ("offline", "fetch", "started"),
-    [(False, False, 2), (True, True, 1)],
-    ids=["fetch-off", "offline"],
+    [(False, False, 2), (True, True, 1), (True, False, 1)],
+    ids=["fetch-off", "offline", "offline-fetch-off"],
 )
 
 
@@ -376,6 +413,8 @@ def test_with_the_terraform_checks_left_out_the_children_get_the_whole_environme
         )
         assert lost == []
         assert child.env.get("HOME") == operator_home.as_posix()
+        assert [name for name in FETCH_ONLY if name in child.env] == []
+        assert git_block(child.env) == [*git_block(OVERRIDDEN), *GIT_SAFETY_ENTRIES]
 
 
 def test_the_scan_leaves_the_operators_own_environment_as_it_was(monkeypatch, tmp_path):

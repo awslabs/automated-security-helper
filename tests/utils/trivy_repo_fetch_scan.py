@@ -84,6 +84,32 @@ def option(argv: List[str], long: str, short: Optional[str] = None) -> Optional[
     return None
 
 
+def argv_shape(argv: List[str], directory: Path) -> List[str]:
+    """An argv in a form two runs of one test can compare.
+
+    The program is kept as its name: the spawn layer replaces it with the file it
+    found on the child's PATH. A flag, a token that starts with ``-``, is kept as the
+    text before its ``=``. Every other token is kept with ``directory``, the test's
+    own temporary directory, written as ``<tmp>``, and with ``/`` as its separator.
+    """
+    spellings = {
+        str(directory),
+        directory.as_posix(),
+        os.path.realpath(directory),
+        Path(os.path.realpath(directory)).as_posix(),
+    }
+    program = os.path.splitext(os.path.basename(argv[0]))[0] if argv else ""
+    shape = [program]
+    for token in argv[1:]:
+        if token.startswith("-"):
+            shape.append(token.partition("=")[0])
+            continue
+        for spelling in sorted(spellings, key=len, reverse=True):
+            token = token.replace(spelling, "<tmp>")
+        shape.append(token.replace("\\", "/"))
+    return shape
+
+
 @dataclass
 class Child:
     """One trivy process the spawn layer was about to start."""
