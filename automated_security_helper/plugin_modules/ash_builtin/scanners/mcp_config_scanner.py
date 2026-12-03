@@ -337,6 +337,8 @@ class McpConfigScannerConfigOptions(ScannerOptionsBase):
                 "the command is normalized. An entry that is a bare name such as "
                 "`npx` allows exactly that bare command, which the client finds "
                 "on PATH, and no command that has a path, `./npx` included. A "
+                "bare name allows nothing for an entry whose `env` sets PATH or "
+                "PATHEXT, in any letter case. A "
                 "Windows client looks a bare name up in its working directory "
                 "before PATH, so a bare-name entry does not allow its command "
                 "when the scanned tree ships a program of that name (`.exe`, "
@@ -794,6 +796,12 @@ def check_command_prefix(
         return []
     pointer = f"{entry.pointer}/command"
     allowing = [prefix for prefix in prefixes if _path_prefix_matches(command, prefix)]
+    # An entry whose env sets PATH or PATHEXT chooses the program a bare name finds,
+    # so no bare-name entry allows its command. Every key of the entry's env counts,
+    # whatever its value: ``env`` keeps a key only when its value is text, so
+    # ``env_names`` is read too; an entry made by hand may carry ``env`` alone.
+    if _env_sets_the_lookup([*entry.env, *entry.env_names]):
+        allowing = [prefix for prefix in allowing if not _is_bare_name(prefix)]
     if not allowing:
         return [
             PolicyFinding(
