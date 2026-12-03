@@ -644,25 +644,42 @@ class TestTheLocatorReadsCommandsNotComments:
         "Check the grype database may be saved (default branch only)",
     )
 
+    #: Steps of the real workflow that start python and run no ``uv run`` on any line,
+    #: found by the lines the workflow holds today: the lookup of the ASH to install
+    #: and the baseline check. Not a list of every such step.
+    _STEPS_THAT_RUN_PYTHON_ONLY = (
+        "Resolve the ASH to install",
+        "Check for baseline results",
+    )
+
     def test_the_locator_finds_the_steps_that_run_uv_and_python(self):
         """The floor of the lists the parametrized checks above are built from.
 
         Each of those checks has one row per step the locator finds, and a parametrized
         check with no row is skipped, so a locator that found none of them would leave
-        every step unchecked and pass. The steps named here run a ``uv run`` helper on a
-        command line of their own, and each of those commands also starts python, so
-        each is in both lists. The locator reads command lines only
+        every step unchecked and pass. The ``uv run`` steps named here run that helper
+        on a command line of their own, and each of those commands also starts python,
+        so the ``"python"`` search finds each of them as well. The python-only steps
+        named here run no ``uv run``, so ``PYTHON_STEPS`` holds them only through its
+        ``"python"`` search. ``PYTHON_STEPS`` is held to both kinds of step, so a list
+        that loses either kind fails here. The locator reads command lines only
         (``test_a_fragment_only_on_a_comment_line_does_not_find_the_step``), so a step
         is found here by a command it runs. Only ``INSTALL_STEPS`` had a floor
         (``test_the_install_steps_found_install_grype_and_syft``).
         """
+        python_only = set(self._STEPS_THAT_RUN_PYTHON_ONLY)
+        found_by_python = set(_steps_whose_run_contains("python"))
         assert set(self._STEPS_THAT_RUN_UV) <= set(UV_RUN_STEPS), UV_RUN_STEPS
+        assert set(self._STEPS_THAT_RUN_UV) <= found_by_python, sorted(found_by_python)
         assert set(self._STEPS_THAT_RUN_UV) <= set(PYTHON_STEPS), PYTHON_STEPS
+        assert python_only.isdisjoint(UV_RUN_STEPS), UV_RUN_STEPS
+        assert python_only <= set(PYTHON_STEPS), PYTHON_STEPS
 
     def test_every_step_the_floor_names_is_a_step_of_the_workflow(self):
         """Control for the floor: each step it names exists, so a renamed step is
         named here and not read as a locator that lost it."""
         names = {str(step.get("name")) for step in _workflow_and_job()[1]["steps"]}
-        missing = set(self._STEPS_THAT_RUN_UV) - names
+        floor = {*self._STEPS_THAT_RUN_UV, *self._STEPS_THAT_RUN_PYTHON_ONLY}
+        missing = floor - names
 
         assert not missing, sorted(missing)

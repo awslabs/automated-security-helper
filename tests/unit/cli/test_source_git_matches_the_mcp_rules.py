@@ -543,7 +543,7 @@ class TestTheCommandLine:
 
         assert result.exit_code == 0, result.output
         (root,) = roots
-        output = result.output
+        output = result.stderr
         assert "--source-git: could not remove all of the temporary clone" in output
         assert f"delete this directory by hand: {root}" in output
 
@@ -582,7 +582,7 @@ class TestTheCommandLine:
 
         assert result.exit_code == 0, result.output
         (root,) = roots
-        output = result.output
+        output = result.stderr
         assert "--source-git: could not remove all of the temporary clone" in output
         assert f"delete this directory by hand: {root}" in output
 

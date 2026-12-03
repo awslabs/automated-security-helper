@@ -13,7 +13,7 @@ that variable, so every image scan through the entrypoint stopped on a usage err
 inside the container.
 
 Each row here runs the entrypoint with a fake runner, takes the inner ``ash`` argument
-list and the directory variables out of what the runner was given, and runs the CLI
+list and the ``ASH_*`` variables out of what the runner was given, and runs the CLI
 in-process with exactly those, the mounted directories replaced by temporary ones and
 the working directory set to the mounted source, where the container starts. A path
 given to ``--image-archive``, ``--image-layout`` or ``--cli-json-input`` is handed over
@@ -112,12 +112,33 @@ def _entrypoint_run_argv(runner, tmp_path, *words):
 
 
 def _variables_given_to_the_container(run_argv):
-    """The NAME=VALUE pairs handed to the container with ``-e``."""
-    return dict(
-        word.split("=", 1)
-        for flag, word in zip(run_argv, run_argv[1:])
-        if flag == "-e" and "=" in word
-    )
+    """The variables the run line hands the container, by name.
+
+    Read from the runner's own words, the ones before the image: each ``-e`` or
+    ``--env`` with its ``NAME=VALUE`` as the next word, or after ``--env=``. A bare
+    ``NAME`` hands over the value the name has where the runner starts, the
+    environment this process gives the entrypoint, and nothing when it is unset
+    there. An ``--env-file`` is refused: what it hands over is not on the run line,
+    so a row read past it could pass while the container gets a variable this
+    reading never saw.
+    """
+    given = {}
+    words = iter(run_argv[: run_argv.index(IMAGE)])
+    for word in words:
+        if word in ("-e", "--env"):
+            item = next(words, "")
+        elif word.startswith("--env="):
+            item = word.removeprefix("--env=")
+        elif word == "--env-file" or word.startswith("--env-file="):
+            raise AssertionError(f"the run line hands over an env file: {run_argv}")
+        else:
+            continue
+        name, equals, value = item.partition("=")
+        if equals:
+            given[name] = value
+        elif name in os.environ:
+            given[name] = os.environ[name]
+    return given
 
 
 def _in_the_container(**variables):
@@ -153,18 +174,18 @@ def _word_inside(word, container):
 
 
 def _scan_inside(run_argv, container):
-    """Runs the CLI as the container would: the inner argument list as it is, the
-    source and output variables as they are, the mounts' paths, and the paths under
-    them, replaced by the stand-in directories. Returns the CLI's result and the
-    stand-in for the scan."""
+    """Runs the CLI as the container would: the inner argument list and every
+    ``ASH_*`` variable the run line hands over as they are, the mounts' paths, and the
+    paths under them, replaced in both by the stand-in directories. Returns the CLI's
+    result and the stand-in for the scan."""
     inner = run_argv[run_argv.index(IMAGE) + 1 :]
     assert inner[0] == "ash", inner
     given = _variables_given_to_the_container(run_argv)
     environment = _in_the_container(
         **{
-            name: str(container[given[name]])
-            for name in ("ASH_SOURCE_DIR", "ASH_OUTPUT_DIR")
-            if name in given
+            name: _path_inside(value, container)
+            for name, value in given.items()
+            if name.startswith("ASH_")
         }
     )
     words = [_word_inside(word, container) for word in inner[1:]]
@@ -194,11 +215,11 @@ def _scan_inside(run_argv, container):
             ["scan", "--image", IMAGE_REF], True, id="an-image-with-no-subject"
         ),
         pytest.param(
-            ["--image", IMAGE_REF], None, id="an-image-with-no-command-at-all"
+            ["--image", IMAGE_REF], True, id="an-image-with-no-command-at-all"
         ),
         pytest.param(
             [f"scan fs --image {IMAGE_REF}"],
-            None,
+            True,
             id="an-image-in-one-quoted-argument",
         ),
         pytest.param(
@@ -221,8 +242,7 @@ def test_the_scan_inside_does_not_refuse_what_the_entrypoint_hands_it(
     result, scan = _scan_inside(run_argv, container)
 
     assert VARIABLE_REFUSAL not in result.output, (run_argv, result.output)
-    if reaches_the_scan is not None:
-        assert (scan.call_count == 1) is reaches_the_scan, (run_argv, result.output)
+    assert (scan.call_count == 1) is reaches_the_scan, (run_argv, result.output)
 
 
 def test_an_image_archive_inside_another_scanned_directory_is_read_from_the_mount(
@@ -258,9 +278,9 @@ def test_an_image_archive_inside_another_scanned_directory_is_read_from_the_moun
 
 
 def test_the_cli_does_refuse_an_image_beside_the_variable(container):
-    """Control for the rows above: the harness sees the refusal when it is there. The
-    variable the entrypoint used to hand an image scan, set the way the container sets
-    it, is refused in the words the rows look for, and the scan is never reached."""
+    """The CLI's side of the controls below: the variable the entrypoint used to hand
+    an image scan, set the way the container sets it, is refused in the words the rows
+    look for, and the scan is never reached."""
     with patch("automated_security_helper.cli.scan.run_ash_scan") as scan:
         result = CliRunner().invoke(
             app,
@@ -270,3 +290,52 @@ def test_the_cli_does_refuse_an_image_beside_the_variable(container):
 
     assert VARIABLE_REFUSAL in result.output, result.output
     assert scan.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("route", "host_value"),
+    [
+        pytest.param(["-e", "ASH_SOURCE_DIR=/src"], None, id="e-with-its-value"),
+        pytest.param(["--env", "ASH_SOURCE_DIR=/src"], None, id="env-with-its-value"),
+        pytest.param(["--env=ASH_SOURCE_DIR=/src"], None, id="env-with-it-attached"),
+        pytest.param(["-e", "ASH_SOURCE_DIR"], "/src", id="e-by-name"),
+        pytest.param(["--env", "ASH_SOURCE_DIR"], "/src", id="env-by-name"),
+    ],
+)
+def test_the_harness_sees_the_refusal_by_each_route_the_variable_can_take(
+    runner, tmp_path, container, monkeypatch, route, host_value
+):
+    """Control for the rows above: the harness sees the refusal when it is there. The
+    variable the entrypoint used to hand an image scan is planted, ahead of the image,
+    on the run line the entrypoint gives such a scan, by one route the runner reads,
+    and that line goes through the reading the rows use. A bare name takes the value
+    set where the runner starts, set here after the entrypoint has run so that the
+    entrypoint itself does not read it."""
+    run_argv = _entrypoint_run_argv(
+        runner, tmp_path, "scan", "fs", "--image", IMAGE_REF
+    )
+    at = run_argv.index(IMAGE)
+    planted = [*run_argv[:at], *route, *run_argv[at:]]
+    if host_value is not None:
+        monkeypatch.setenv("ASH_SOURCE_DIR", host_value)
+
+    result, scan = _scan_inside(planted, container)
+
+    assert VARIABLE_REFUSAL in result.output, (planted, result.output)
+    assert scan.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        pytest.param(["--env-file", "container.env"], id="separate"),
+        pytest.param(["--env-file=container.env"], id="attached"),
+    ],
+)
+def test_the_harness_refuses_a_run_line_that_hands_over_an_env_file(route):
+    """What an env file hands the container is not on the run line, so a row read
+    past it could pass while the container gets a variable the harness never saw."""
+    run_argv = ["run", *route, IMAGE, "ash", "scan", "fs", "--image", IMAGE_REF]
+
+    with pytest.raises(AssertionError, match="env file"):
+        _variables_given_to_the_container(run_argv)

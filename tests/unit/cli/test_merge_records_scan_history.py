@@ -134,6 +134,14 @@ def test_config_overrides_enable_recording_at_the_merge(tmp_path):
     # merge with --config-overrides, the knob the merge gives the operator for
     # settings the shards recorded (apply_operator_overrides).
     shard_paths = write_shards(tmp_path / "artifacts", build_shards(3))
+    # The control: the same shards merged without the override record nothing, so the
+    # one record below is the override's.
+    without = tmp_path / "merged-without-the-override"
+    control = _invoke(_merge_args(shard_paths, without))
+    assert control.exit_code == 2, control.output
+    assert list(scan_history.record_names(without)) == []
+    assert not scan_history.history_dir(without).exists()
+
     output_dir = tmp_path / "merged"
     args = _merge_args(shard_paths, output_dir) + [
         "--config-overrides",
@@ -146,7 +154,7 @@ def test_config_overrides_enable_recording_at_the_merge(tmp_path):
     assert len(list(scan_history.record_names(output_dir))) == 1
 
 
-def test_a_re_merge_of_the_same_shards_replaces_its_record(tmp_path):
+def test_a_re_merge_of_the_same_shards_replaces_its_record(tmp_path, merge_warnings):
     # The merged report_id is derived from the shard ids (_union_report_id), so
     # merging the same shards again writes the same record name: the history
     # holds one run, not one entry per invocation of ``ash merge``.
@@ -155,10 +163,22 @@ def test_a_re_merge_of_the_same_shards_replaces_its_record(tmp_path):
 
     first = _invoke(_merge_args(shard_paths, output_dir))
     assert first.exit_code == 2, first.output
+    (name,) = scan_history.record_names(output_dir)
+    path = scan_history.history_dir(output_dir) / name
+    # A changed copy where the record is, its rows taken out: a second merge that
+    # skipped or failed its write would leave it in place of the merged run's record.
+    changed = json.loads(path.read_text(encoding="utf-8"))
+    changed["findings"] = []
+    path.write_text(json.dumps(changed), encoding="utf-8")
+
     second = _invoke(_merge_args(shard_paths, output_dir))
     assert second.exit_code == 2, second.output
 
-    assert len(list(scan_history.record_names(output_dir))) == 1
+    assert list(scan_history.record_names(output_dir)) == [name]
+    record = scan_history.read_run_record(path)
+    assert record is not None
+    assert len(record["findings"]) == sum(len(rows) for rows in FINDINGS.values())
+    assert _about(merge_warnings, "Could not record") == [], merge_warnings
 
 
 @pytest.fixture
