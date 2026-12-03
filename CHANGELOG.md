@@ -90,8 +90,10 @@
   pattern you copy into your own `scan_settings.filters_used` to be relative to
   the scanned directory; a pattern in a config file the repository carries is
   matched relative to that checkout, like the baseline's own, and stays as it
-  is. A word list's relative `file_name` is read from the directory of the file
-  that names it, so a copy in your settings needs the absolute path when your
+  is, unless your own settings name the same pattern: it is then yours, and is
+  matched relative to the scanned directory. A word list's relative `file_name`
+  is read from the directory of the file that names it, so a copy in your
+  settings needs the absolute path when your
   config file is not beside the baseline, and the warning gives it. Leave the
   verification filter out of that copy: copying it turns verification on,
   which sends each candidate secret to the service that issued it. ASH never
