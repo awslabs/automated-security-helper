@@ -6981,6 +6981,10 @@ def _gating_actionable_count(
     or above ``--min-severity`` is actionable. Printed from the in-memory metrics
     instead, "Exiting due to N actionable findings" could name a different N than
     the one that decided the exit.
+
+    Content of that report with nothing to judge counts as one actionable finding
+    each, at every ``--min-severity``: a results entry that is not a JSON object,
+    and a results member that is a string or an object. A warning names the first.
     """
     reports_dir = Path(opts.output_dir).joinpath("reports")
     sarif_name = report_file_written_as(results, "sarif")
@@ -7072,8 +7076,34 @@ def _gating_actionable_count(
             # Judging the model's results against a count made from the file
             # read a run whose only finding sat in the file as having none.
             file_has_qualifying = False
-            for sarif_run in sarif_json.get("runs", []):
-                for r in sarif_run.get("results", []):
+            # Content the count cannot judge is counted, not read as clean. A results
+            # member that is a string or an object is not a list of results, and an
+            # entry of a results list that is not an object is not a result: each is
+            # one actionable finding at every minimum, and none is graded. A string
+            # walked as results would yield its characters and an object its keys,
+            # each graded as a result of medium severity. An empty string or object
+            # holds no results, as an empty list does. Any other member (null, a
+            # number, a boolean) is not iterable here, so the read raises and the
+            # count falls back to the model's.
+            unjudgeable = 0
+            first_unjudgeable = ""
+            for run_index, sarif_run in enumerate(sarif_json.get("runs", [])):
+                run_results = sarif_run.get("results", [])
+                if isinstance(run_results, (str, dict)):
+                    if run_results:
+                        unjudgeable += 1
+                        first_unjudgeable = first_unjudgeable or (
+                            f"runs[{run_index}].results is not a list of results"
+                        )
+                    continue
+                for result_index, r in enumerate(run_results):
+                    if not isinstance(r, dict):
+                        unjudgeable += 1
+                        first_unjudgeable = first_unjudgeable or (
+                            f"runs[{run_index}].results[{result_index}] "
+                            "is not a JSON object"
+                        )
+                        continue
                     # A suppression hides the result only when it is in effect:
                     # one whose state is rejected or underReview (SARIF 3.35.4)
                     # was never an approval, so the finding counts and the scan
@@ -7097,8 +7127,20 @@ def _gating_actionable_count(
                         >= min_sev_rank
                     ):
                         file_has_qualifying = True
+            sarif_active += unjudgeable
+            file_has_qualifying = file_has_qualifying or unjudgeable > 0
             actionable_findings = sarif_active + non_sarif_actionable
             counted_in_file = file_has_qualifying or non_sarif_qualifying
+            if unjudgeable:
+                # After the count is set, so a fault in logging cannot change it.
+                ASH_LOGGER.warning(
+                    shown_on_one_line(
+                        f"{sarif_name}: {first_unjudgeable}, so it is counted as "
+                        "one actionable finding. Entries counted this way: "
+                        f"{unjudgeable}."
+                    ),
+                    extra=NO_MARKUP,
+                )
         except Exception:  # nosec B110
             pass  # Fall through to the unified-metrics count
 
