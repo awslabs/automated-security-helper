@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The warning for a relative ASH_BIN_PATH says what ASH uses in its place.
 
 ``usable_bin_path`` does not use a relative ASH_BIN_PATH. With a usable home the bin

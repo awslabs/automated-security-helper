@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The container images page says what each image tool reads from a daemon.
 
 With a daemon present ASH names it to every image tool, and the tools do not read from
