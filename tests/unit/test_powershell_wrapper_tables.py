@@ -221,9 +221,9 @@ def _refusals(text: str) -> tuple[set[str], set[str]]:
     """The options and the subjects of ``scan`` that Invoke-ASH refuses with exit 3
     instead of passing on, read from the refusals themselves: the workspace options,
     the archive option of ``scan`` and the ``workspace`` subject."""
-    workspace_options = re.search(r"\$argWord -cin @\(([^)]*)\)", text)
+    workspace_options = re.search(r"Test-AshWordIn \$argWord @\(([^)]*)\)", text)
     archive_option = re.search(
-        r"\$word -ceq '(--[a-z-]+)' -or \$word -clike '\1=\*'", text
+        r"\(Test-AshWordIn \$word @\('(--[a-z-]+)'\)\) -or \$word -clike '\1=\*'", text
     )
     subject = re.search(r"if \(\$scanSubject -ceq '([a-z]+)'\) \{", text)
     assert workspace_options, "the workspace option refusal was not found"

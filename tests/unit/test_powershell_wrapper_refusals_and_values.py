@@ -951,6 +951,145 @@ def test_a_workspace_scan_is_refused(flag, pwsh, recording_docker, tmp_path):
     )
 
 
+#: What the refusal of a path outside -SourceDir, and of a path in a directory that is
+#: not there, tell the operator about the mount. The refusals of a file:// URI and of a
+#: drive-relative path name no mount.
+_MOUNT_EXPLANATION = ("Invoke-ASH mounts only", "at /src.")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "option", "phrases"),
+    [
+        pytest.param(
+            "scan fs --image-archive '{elsewhere}/app.tar'",
+            "--image-archive",
+            ("names a path outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="an-image-archive-elsewhere",
+        ),
+        pytest.param(
+            "scan '--image-layout={elsewhere}/layout'",
+            "--image-layout",
+            ("names a path outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="an-attached-image-layout-elsewhere",
+        ),
+        pytest.param(
+            "scan fs --image-archive app.tar",
+            "--image-archive",
+            ("names a path outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="a-relative-name-is-read-from-the-working-directory",
+        ),
+        pytest.param(
+            "scan --cli-json-input '{elsewhere}/doc.json'",
+            "--cli-json-input",
+            ("names a file outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="a-document-elsewhere",
+        ),
+        pytest.param(
+            "scan --cli-json-input 'file:///x%20y.json'",
+            "--cli-json-input",
+            ("is a file:// URI with a percent escape",),
+            id="a-file-uri-with-a-percent-escape",
+        ),
+        pytest.param(
+            "scan --image-archive no-such-dir/app.tar",
+            "--image-archive",
+            (
+                "names a path in a directory that does not exist or cannot be entered",
+                *_MOUNT_EXPLANATION,
+            ),
+            id="a-directory-that-is-not-there",
+        ),
+        pytest.param(
+            "scan --image-archive '{drive}app.tar'",
+            "--image-archive",
+            ("is a drive-relative path",),
+            id="a-drive-relative-path",
+            marks=pytest.mark.skipif(
+                os.name != "nt", reason="a drive-relative path is a Windows form"
+            ),
+        ),
+    ],
+)
+def test_a_path_the_container_cannot_read_is_refused(
+    words, option, phrases, pwsh, recording_docker, tmp_path
+):
+    """Invoke-ASH mounts only -SourceDir, at /src, so it judges a host path given for
+    the scan to read by where the path is on the host: read from the working
+    directory, links followed. The value of --image-archive or --image-layout (a
+    scan) and of --cli-json-input (any command), as two words or as
+    ``--option=value``, is refused with 3, before anything is built or run, when it
+    is outside -SourceDir; a relative name is read from the working directory, not
+    from -SourceDir. Three values cannot be judged and each is refused with a text of
+    its own: a path in a directory that is not there, a file:// URI with a percent
+    escape, which is not decoded, and, on Windows, a path with a drive and no root,
+    which names a file in that drive's current directory."""
+    outside = tmp_path / "elsewhere"
+    (tmp_path / "src").mkdir()
+    outside.mkdir()
+    # The names that can exist do, so a refusal is about where a name is and not
+    # about its absence.
+    (outside / "app.tar").write_bytes(b"")
+    (outside / "layout").mkdir()
+    (outside / "doc.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "app.tar").write_bytes(b"")
+    typed = words.format(elsewhere=outside.as_posix(), drive=tmp_path.drive)
+
+    result = _invoke(
+        pwsh, tmp_path, recording_docker, f"-SourceDir src -OutputDir out {typed}"
+    )
+
+    stderr = " ".join(result.stderr.split())
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert not (tmp_path / "docker-args.txt").exists()
+    assert option in stderr, result.stderr
+    for phrase in phrases:
+        assert phrase in stderr, result.stderr
+
+
+@pytest.mark.integration
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("words", "handed_over"),
+    [
+        pytest.param(
+            "scan fs --image-archive '{source}/app.tar'",
+            ["--image-archive", "/src/app.tar"],
+            id="an-absolute-image-archive",
+        ),
+        pytest.param(
+            "scan --cli-json-input src/doc.json",
+            ["--cli-json-input", "/src/doc.json"],
+            id="a-relative-document",
+        ),
+        pytest.param(
+            "scan '--image-layout=src/layout'",
+            ["--image-layout=/src/layout"],
+            id="an-attached-image-layout",
+        ),
+    ],
+)
+def test_a_path_inside_the_source_reaches_the_scan_under_src(
+    words, handed_over, pwsh, recording_docker, tmp_path
+):
+    """Control: a path inside -SourceDir is not refused. The scan inside reads the
+    mount as /src, so the value reaches it as ``/src/<rest>``, in the form it was
+    given, whether it was typed absolute or relative to the working directory."""
+    (tmp_path / "src" / "layout").mkdir(parents=True)
+    (tmp_path / "src" / "app.tar").write_bytes(b"")
+    (tmp_path / "src" / "doc.json").write_text("{}", encoding="utf-8")
+    typed = words.format(source=(tmp_path / "src").as_posix())
+
+    result = _invoke(
+        pwsh, tmp_path, recording_docker, f"-SourceDir src -OutputDir out {typed}"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = _recorded(tmp_path)
+    runs = [args[at : at + len(handed_over)] for at in range(len(args))]
+    assert handed_over in runs, args
+
+
 def _self_recording_runner(directory: Path, log: Path) -> Path:
     """A ``docker`` that appends its own path and its first argument to *log*."""
     directory.mkdir(parents=True)
@@ -2171,13 +2310,19 @@ def test_the_scanner_lists_reach_the_scan(pwsh, recording_docker, tmp_path):
         pytest.param(
             "-SourceDir src -OutputDir out", {"ASH_CONFIG": "missing.yaml"}, id="config"
         ),
+        pytest.param(
+            "-SourceDir src -OutputDir out -AshArgs 'scan fs --image-archive app.tar'",
+            None,
+            id="an-image-archive-outside-the-source",
+        ),
     ],
 )
 def test_a_build_without_a_run_checks_nothing_it_would_mount(
     arguments, extra_env, pwsh, recording_docker, tmp_path
 ):
-    """-NoRun mounts nothing, so neither the mount paths nor the ASH_CONFIG file are
-    checked."""
+    """-NoRun mounts nothing, so neither the mount paths, nor the ASH_CONFIG file, nor
+    where a path handed to the scan is on the host (an image archive outside
+    -SourceDir) is checked."""
     (tmp_path / "src").mkdir()
 
     result = _invoke(pwsh, tmp_path, recording_docker, f"-NoRun {arguments}", extra_env)

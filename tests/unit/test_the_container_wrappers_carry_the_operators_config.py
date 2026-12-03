@@ -1525,6 +1525,57 @@ def test_another_subcommand_still_names_a_dropped_ash_config(fake_runner, tmp_pa
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "named"),
+    [
+        pytest.param(["results", "report"], "results report", id="results-report"),
+        pytest.param(
+            ["results", "diff", "a.json", "b.json"],
+            "results diff",
+            id="results-diff",
+        ),
+        pytest.param(["container", "build"], "container build", id="container-build"),
+        # Controls: a command that is not under a group is named by its one word, and
+        # so is a group followed by a word the group table does not name.
+        pytest.param(["report"], "report", id="no-group"),
+        pytest.param(
+            ["results", "nosuch"],
+            "results",
+            id="a-command-word-the-table-does-not-name",
+        ),
+    ],
+)
+def test_the_ash_config_warning_names_the_command_as_typed(
+    words, named, fake_runner, tmp_path
+):
+    """The warning names the command as it was typed: a command under a group is named
+    with its command word (`results report`, `container build`), and any other command
+    by its one word. A group followed by a word that no table entry names is named by
+    the group alone."""
+    source = tmp_path / "project"
+    source.mkdir()
+    env_config = tmp_path / "base.yaml"
+    env_config.write_text("project_name: base\n", encoding="utf-8")
+
+    rc, output_text, _ = _run_ash(
+        fake_runner,
+        source,
+        ["--no-build", "--output-dir", str(tmp_path / "out"), *words],
+        {"ASH_CONFIG": str(env_config)},
+    )
+
+    assert rc == 0, output_text
+    warning_lines = [
+        line
+        for line in output_text.splitlines()
+        if line.startswith("WARNING: ASH_CONFIG")
+    ]
+    assert len(warning_lines) == 1, output_text
+    ending = f"only for a scan, so ash {named} there does not read it."
+    assert warning_lines[0].endswith(ending), warning_lines[0]
+
+
+@pytest.mark.integration
 def test_an_explicit_scan_subcommand_gets_the_same_handling(fake_runner, tmp_path):
     source = tmp_path / "project"
     source.mkdir()

@@ -120,7 +120,7 @@ ash scan fs . --sandbox AUTO --phases convert --phases scan
 ash scan fs . --log-level=DEBUG --mode=precommit
 ash scan fs . --only-scanners {SCANNER} --exclude-scanners {SCANNER},{SCANNER}
 ash scan fs . --only-scanners {SCANNER.upper()} --output-formats sarif,junitxml -f html --format text
-ash results merge --results a --results b --output-formats sarif
+ash results merge --results a --results b --output-formats sarif,junitxml
 ash results report --format {REPORTER}
 ash results report --format {REPORTER.upper()}
 ash dependencies install --tool {SCANNER} --tool {REPORTER} -T {CONVERTER}

@@ -3,11 +3,12 @@
 
 """The docs check reads the names a page gives ``ash scan <subject>``, for every subject.
 
-``scripts/docs_checks.py`` holds the value of ``--scanners``, ``--exclude-scanners`` and
-``--output-formats`` to ASH's registries, for the command that owns the option:
+``scripts/docs_checks.py`` holds the value of each option ``REGISTRY_OPTION_NAMES``
+lists to ASH's registries, for the command that owns the option:
 ``REGISTRY_OPTIONS`` is keyed by that command's path. ``ash scan`` has a command for
 each subject, ``fs`` and ``workspace``, and a subject with no row there has every value
-a page gives it passed unchecked, with no error to say so.
+a page gives it passed unchecked, with no error to say so. The ``ash results``
+commands are held to the same registries in test_docs_cli_values_can_fail.py.
 
 The subjects and their options are read here from the real command tree, so a subject
 the CLI gains fails the first test until the table names it. The pages below run the
@@ -101,7 +102,7 @@ def test_every_scan_subject_has_a_row_for_each_registry_option_it_takes():
     }
 
     # Held to literals too, so a read of the tree that came back empty cannot pass:
-    # fs takes the three, and workspace takes them as well.
+    # fs and workspace each take every option REGISTRY_OPTION_NAMES lists.
     assert {
         (("ash", "scan", subject), option)
         for subject in ("fs", "workspace")
@@ -177,38 +178,3 @@ def test_names_the_registry_has_pass_under_every_subject(tmp_path, subject):
         tmp_path, f"ash scan {subject} {TARGETS[subject]} --add-scanners bandit"
     )
     assert findings == []
-
-
-@pytest.mark.parametrize(
-    ("line", "reported"),
-    [
-        pytest.param(
-            "ash results report --format not-a-reporter",
-            "ASH has no reporter named 'not-a-reporter'",
-            id="results-report-format",
-        ),
-        pytest.param(
-            "ash results merge --results a --output-formats sarf",
-            "'sarf' is not an output format",
-            id="results-merge-output-formats",
-        ),
-    ],
-)
-def test_a_name_the_registry_does_not_have_is_reported_under_results(
-    tmp_path, line, reported
-):
-    """``results report`` and ``results merge`` run the functions ``report`` and
-    ``merge`` run, so their values are held to the same registries."""
-    findings = _findings(tmp_path, line)
-
-    assert any(reported in finding for finding in findings), findings
-
-
-def test_names_the_registry_has_pass_under_results(tmp_path):
-    assert _findings(tmp_path, "ash results report --format sarif") == []
-    assert (
-        _findings(
-            tmp_path, "ash results merge --results a --output-formats sarif,junitxml"
-        )
-        == []
-    )

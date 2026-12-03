@@ -190,10 +190,13 @@ def _parse_inner(
     """Parse the scan's words with the real CLI: exit code, output, overrides.
 
     ash's own command tree parses the words with run_ash_scan replaced, so nothing
-    is scanned even when the parse succeeds; the image's /src and /out become
-    directories under *tmp_path*. The overrides are None when no scan was reached.
-    A usage error exits ASH_EXIT_USAGE_ERROR (5) here as from the ``ash`` entry
-    point: cli/main.py maps click's usage errors to it.
+    is scanned even when the parse succeeds. The image's /src and /out become
+    directories under *tmp_path* (``parse-src`` and ``parse-out``): a word that is
+    one of them or starts with one (``/src/doc.json``), and the value of an
+    ``--option=value`` word, are read there, so a file the scan reads at
+    ``/src/doc.json`` is the one a test puts in ``parse-src``. The overrides are
+    None when no scan was reached. A usage error exits ASH_EXIT_USAGE_ERROR (5) here
+    as from the ``ash`` entry point: cli/main.py maps click's usage errors to it.
     """
     from unittest import mock
 
@@ -205,7 +208,24 @@ def _parse_inner(
     paths = {"/src": tmp_path / "parse-src", "/out": tmp_path / "parse-out"}
     for path in paths.values():
         path.mkdir(exist_ok=True)
-    words = [str(paths.get(word, word)) for word in inner]
+
+    def read_under(text: str) -> str:
+        """*text* moved under the stand-in of the /src or /out it starts with."""
+        for image_path, stand_in in paths.items():
+            if text == image_path:
+                return str(stand_in)
+            if text.startswith(image_path + "/"):
+                return str(stand_in / text[len(image_path) + 1 :])
+        return text
+
+    def word_for_the_parse(word: str) -> str:
+        """*word* as the parse reads it: a path, or the value of ``--option=value``."""
+        option, equals, value = word.partition("=")
+        if equals and option.startswith("--"):
+            return option + equals + read_under(value)
+        return read_under(word)
+
+    words = [word_for_the_parse(word) for word in inner]
     captured: Dict[str, object] = {}
     with mock.patch.object(
         scan_module, "run_ash_scan", lambda **kwargs: captured.update(kwargs)
@@ -235,6 +255,18 @@ _SANDBOX_DOCUMENT = {
     "sandbox": "bwrap",
     "config_overrides": ["reporters.markdown.options.compact=true"],
 }
+
+
+def _put_the_sandbox_document_in_the_source(tmp_path: Path) -> Path:
+    """Write _SANDBOX_DOCUMENT as ``doc.json`` in the scanned directory (``src``),
+    which a wrapper hands to the scan as /src/doc.json, and again in ``parse-src``,
+    where _parse_inner reads the image's /src. Returns the first."""
+    for directory in (tmp_path / "src", tmp_path / "parse-src"):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "doc.json").write_text(
+            json.dumps(_SANDBOX_DOCUMENT), encoding="utf-8"
+        )
+    return tmp_path / "src" / "doc.json"
 
 
 def _without(root: Path, text: str) -> str:
@@ -575,11 +607,10 @@ class TestTheBashEntrypoint:
         ``--config-overrides sandbox.mode=off`` lost to the document's
         ``sandbox``, which the scan appends after every override, and set
         config_overrides on the command line, so the document's own were dropped.
-        ``--sandbox off`` ranks above the document and keeps them.
+        ``--sandbox off`` ranks above the document and keeps them. The document is in
+        the scanned directory, so the scan in the image reads it as /src/doc.json.
         """
-        document = tmp_path / "doc.json"
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        document.write_text(json.dumps(_SANDBOX_DOCUMENT), encoding="utf-8")
+        document = _put_the_sandbox_document_in_the_source(tmp_path)
 
         proc, _ = _run_ash(
             tmp_path, "scan", "--cli-json-input", str(document), build_status=0
@@ -589,7 +620,9 @@ class TestTheBashEntrypoint:
         assert [call[0] for call in calls] == ["build", "run"], (
             proc.stdout + proc.stderr
         )
-        overrides = _scan_overrides(_inner_words(calls[1]), tmp_path)
+        inner = _inner_words(calls[1])
+        assert _has_pair(inner, "--cli-json-input", "/src/doc.json"), inner
+        overrides = _scan_overrides(inner, tmp_path)
         assert overrides[-1] == "sandbox.mode=off", overrides
         assert "reporters.markdown.options.compact=true" in overrides, overrides
 
@@ -1229,9 +1262,7 @@ class TestThePowerShellEntrypoint:
     def test_a_cli_json_input_document_cannot_turn_the_sandbox_back_on(
         self, pwsh, tmp_path
     ):
-        document = tmp_path / "doc.json"
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        document.write_text(json.dumps(_SANDBOX_DOCUMENT), encoding="utf-8")
+        document = _put_the_sandbox_document_in_the_source(tmp_path)
 
         result = _invoke_ash(
             pwsh, tmp_path, "scan", "--cli-json-input", f"'{document.as_posix()}'"
@@ -1240,7 +1271,9 @@ class TestThePowerShellEntrypoint:
 
         assert result.how == "returned", result.message
         assert [call[0] for call in calls] == ["build", "run"], calls
-        overrides = _scan_overrides(_inner_words(calls[1]), tmp_path)
+        inner = _inner_words(calls[1])
+        assert _has_pair(inner, "--cli-json-input", "/src/doc.json"), inner
+        overrides = _scan_overrides(inner, tmp_path)
         assert overrides[-1] == "sandbox.mode=off", overrides
         assert "reporters.markdown.options.compact=true" in overrides, overrides
 

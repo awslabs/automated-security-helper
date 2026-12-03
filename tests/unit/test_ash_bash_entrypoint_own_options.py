@@ -724,16 +724,18 @@ def test_only_the_subcommands_that_read_stdin_keep_the_containers_stdin_open(
         str(out),
         *words,
     ]
+    # Started in the source directory: a document named by a relative path is read
+    # from the working directory, and the container is shown only the source directory.
     if stdin_kind == "a-regular-file":
         feed = tmp_path / "dirs.txt"
         feed.write_text("one\ntwo\n", encoding="utf-8")
         with feed.open("rb") as handle:
-            result, calls = _run(runner, arguments, stdin=handle)
+            result, calls = _run(runner, arguments, cwd=source, stdin=handle)
             # The child shares the file's offset; a read by the wrapper moves it.
             consumed = handle.tell()
         assert consumed == 0, "the wrapper read the caller's stdin"
     else:
-        result, calls = _run(runner, arguments, stdin=subprocess.DEVNULL)
+        result, calls = _run(runner, arguments, cwd=source, stdin=subprocess.DEVNULL)
     shown = result.stdout + result.stderr
     assert result.returncode == 0, shown
     options = _runner_options(_only_run(calls, shown))

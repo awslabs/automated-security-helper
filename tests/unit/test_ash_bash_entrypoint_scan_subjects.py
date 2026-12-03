@@ -11,9 +11,12 @@ subject keep the variable: it is the only way they are told the directory, and a
 path is refused by the form with no subject. A scan that names a clone, an image or a
 ``--cli-json-input`` document, in any of those forms, is given neither the path nor the
 variable: the CLI refuses a PATH beside a clone and refuses the variable beside an
-image, so such a scan reads its directory, when it needs one, from the container's
-working directory, which is ``/src``. ``--source-dir`` still names the directory, with
-one deprecation line on stderr.
+image. A path given to ``--image-archive``, ``--image-layout`` or
+``--cli-json-input`` is handed over as its path under ``/src``, and the rest of what
+such a scan reads, its directory when it needs one, comes from the container's working
+directory, which is ``/src``. A path outside the scanned directory is refused with
+exit 3, because the container sees that directory only. ``--source-dir`` still names
+the directory, with one deprecation line on stderr.
 
 ``ash scan workspace <file>`` names no directory: the entrypoint mounts one, so it
 refuses the subject, and the older ``--workspace`` and ``--workspace-config`` spellings
@@ -316,18 +319,23 @@ CLONE = "https://example.com/org/repo.git"
         ),
         pytest.param(
             ["scan", "fs", "--image-archive", "image.tar"],
-            ["ash", "scan", "fs", *SANDBOX_OFF, "--image-archive", "image.tar"],
+            ["ash", "scan", "fs", *SANDBOX_OFF, "--image-archive", "/src/image.tar"],
             id="a-saved-image",
         ),
         pytest.param(
             ["scan", "fs", "--image-layout", "layout"],
-            ["ash", "scan", "fs", *SANDBOX_OFF, "--image-layout", "layout"],
+            ["ash", "scan", "fs", *SANDBOX_OFF, "--image-layout", "/src/layout"],
             id="an-image-layout",
         ),
         pytest.param(
             ["scan", "fs", "--cli-json-input", "scan.json"],
-            ["ash", "scan", "fs", *SANDBOX_OFF, "--cli-json-input", "scan.json"],
+            ["ash", "scan", "fs", *SANDBOX_OFF, "--cli-json-input", "/src/scan.json"],
             id="a-document-that-can-name-either",
+        ),
+        pytest.param(
+            ["scan", "fs", "--cli-json-input", "-"],
+            ["ash", "scan", "fs", *SANDBOX_OFF, "--cli-json-input", "-"],
+            id="a-document-on-stdin",
         ),
         pytest.param(
             ["scan", "--image", "app:1"],
@@ -336,17 +344,17 @@ CLONE = "https://example.com/org/repo.git"
         ),
         pytest.param(
             ["scan", "--image-archive", "image.tar"],
-            ["ash", "scan", *SANDBOX_OFF, "--image-archive", "image.tar"],
+            ["ash", "scan", *SANDBOX_OFF, "--image-archive", "/src/image.tar"],
             id="a-saved-image-with-no-subject",
         ),
         pytest.param(
             ["scan", "--image-layout=layout"],
-            ["ash", "scan", *SANDBOX_OFF, "--image-layout=layout"],
+            ["ash", "scan", *SANDBOX_OFF, "--image-layout=/src/layout"],
             id="an-image-layout-with-no-subject",
         ),
         pytest.param(
             ["scan", "--cli-json-input", "scan.json"],
-            ["ash", "scan", *SANDBOX_OFF, "--cli-json-input", "scan.json"],
+            ["ash", "scan", *SANDBOX_OFF, "--cli-json-input", "/src/scan.json"],
             id="a-document-with-no-subject",
         ),
         pytest.param(
@@ -377,8 +385,10 @@ def test_a_scan_that_names_another_source_gets_no_variable_and_no_path(
     """The CLI inside refuses a PATH beside a clone, and it refuses the variable beside
     an image, in the words of the variable, so a scan that names a clone, an image or a
     document is told its directory by neither: `/src` is not among the scan's words and
-    ASH_SOURCE_DIR is not among the container's variables. What such a scan reads, it
-    reads from the container's working directory, which is `/src`."""
+    ASH_SOURCE_DIR is not among the container's variables. A path given to
+    `--image-archive`, `--image-layout` or `--cli-json-input` is handed over as its
+    path under `/src`, and the rest of what such a scan reads, it reads from the
+    container's working directory, which is `/src`."""
     result = _ash(runner, tmp_path, *words)
     run_argv = _run_argv(result)
 
@@ -387,6 +397,210 @@ def test_a_scan_that_names_another_source_gets_no_variable_and_no_path(
     assert not any(word.startswith("ASH_SOURCE_DIR") for word in run_argv), run_argv
     assert "ASH_OUTPUT_DIR=/out" in run_argv, run_argv
     assert "Deprecated" not in result.stderr, result.stderr
+
+
+def _places(tmp_path):
+    """The directories a case names in its words: the one scanned, one beside it that
+    the container is not shown, and the temporary directory that holds both."""
+    source = tmp_path / "project"
+    elsewhere = tmp_path / "elsewhere"
+    source.mkdir()
+    elsewhere.mkdir()
+    return {
+        "source": str(source),
+        "elsewhere": str(elsewhere),
+        "base": str(tmp_path),
+    }
+
+
+def _make(entries, places):
+    """Make what a case needs on disk. Each entry is a kind (``directory``, ``file`` or
+    ``link``) and a name, and a link also the path it points at; the names are written
+    with the placeholders of *places* (``{source}``, ``{elsewhere}``, ``{base}``)
+    because every test has a temporary directory of its own."""
+    for kind, name, *target in entries:
+        path = Path(name.format(**places))
+        if kind == "directory":
+            path.mkdir(parents=True)
+        elif kind == "file":
+            path.write_bytes(b"")
+        elif kind == "link":
+            path.symlink_to(target[0].format(**places))
+        else:
+            raise ValueError(kind)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "made", "handed_over"),
+    [
+        pytest.param(
+            ["--image-archive", "{source}/app.tar"],
+            [],
+            ["--image-archive", "/src/app.tar"],
+            id="an-absolute-path",
+        ),
+        pytest.param(
+            ["--image-archive={source}/app.tar"],
+            [],
+            ["--image-archive=/src/app.tar"],
+            id="the-attached-form",
+        ),
+        pytest.param(
+            ["--image-archive", "{source}/images/app.tar"],
+            [("directory", "{source}/images")],
+            ["--image-archive", "/src/images/app.tar"],
+            id="a-path-in-a-subdirectory",
+        ),
+        pytest.param(
+            ["--image-layout", "{source}/layout"],
+            [("directory", "{source}/layout")],
+            ["--image-layout", "/src/layout"],
+            id="an-image-layout",
+        ),
+        pytest.param(
+            ["--image-archive", "{source}/link.tar"],
+            [
+                ("file", "{source}/app.tar"),
+                ("link", "{source}/link.tar", "{source}/app.tar"),
+            ],
+            ["--image-archive", "/src/app.tar"],
+            id="a-link-to-a-file-in-the-same-directory",
+        ),
+        pytest.param(
+            ["--cli-json-input", "file://{source}/scan.json"],
+            [],
+            ["--cli-json-input", "/src/scan.json"],
+            id="a-file-uri",
+        ),
+        pytest.param(
+            ["--cli-json-input", "file://localhost{source}/scan.json"],
+            [],
+            ["--cli-json-input", "/src/scan.json"],
+            id="a-file-uri-naming-localhost",
+        ),
+    ],
+)
+def test_a_path_inside_the_scanned_directory_is_handed_over_under_src(
+    runner, tmp_path, words, made, handed_over
+):
+    """The container sees the scanned directory at `/src` and nothing else, so a host
+    path that names a place in that directory, as a path, as a ``file://`` URI or
+    through a link that stays inside it, is handed to the scan as the same place under
+    `/src`."""
+    places = _places(tmp_path)
+    _make(made, places)
+    typed = [word.format(**places) for word in words]
+
+    result = _ash(runner, tmp_path, "scan", "fs", places["source"], *typed)
+    inner = _inner_argv(_run_argv(result))
+
+    assert inner[-len(handed_over) :] == handed_over, inner
+
+
+#: The fixed words of what ./ash refuses a path with, by case: a path or a document
+#: outside the directory it mounts, a directory on the way that does not exist or
+#: cannot be entered, and a ``file://`` URI with a percent escape. Each text also holds
+#: the option and the value as typed, which the test reads from the words it was given.
+OUTSIDE_PATH = (
+    "names a path outside the directory ./ash mounts",
+    "./ash mounts only that directory, at /src.",
+)
+OUTSIDE_DOCUMENT = (
+    "names a file outside the directory ./ash mounts",
+    "./ash mounts only that directory, at /src.",
+)
+MISSING_DIRECTORY = (
+    "names a path in a directory that does not exist or cannot be entered",
+    "./ash mounts only the scanned directory, at /src.",
+)
+PERCENT_ESCAPE = (
+    "is a file:// URI with a percent escape",
+    "Give the document's path instead.",
+)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "made", "refusal"),
+    [
+        pytest.param(
+            ["--image-archive", "{elsewhere}/app.tar"],
+            [],
+            OUTSIDE_PATH,
+            id="an-image-archive-outside",
+        ),
+        pytest.param(
+            ["--image-layout={elsewhere}/layout"],
+            [],
+            OUTSIDE_PATH,
+            id="an-image-layout-outside-in-the-attached-form",
+        ),
+        pytest.param(
+            ["--image-archive", "image.tar"],
+            [],
+            OUTSIDE_PATH,
+            id="a-relative-name-read-from-the-working-directory",
+        ),
+        pytest.param(
+            ["--image-archive", "{source}/out.tar"],
+            [
+                ("file", "{elsewhere}/app.tar"),
+                ("link", "{source}/out.tar", "{elsewhere}/app.tar"),
+            ],
+            OUTSIDE_PATH,
+            id="a-link-in-the-source-to-a-file-outside",
+        ),
+        pytest.param(
+            ["--cli-json-input", "{elsewhere}/scan.json"],
+            [],
+            OUTSIDE_DOCUMENT,
+            id="a-document-outside",
+        ),
+        pytest.param(
+            ["--cli-json-input", "file://{elsewhere}/scan.json"],
+            [],
+            OUTSIDE_DOCUMENT,
+            id="a-file-uri-outside",
+        ),
+        pytest.param(
+            ["--cli-json-input", "file:///x%20y.json"],
+            [],
+            PERCENT_ESCAPE,
+            id="a-file-uri-with-a-percent-escape",
+        ),
+        pytest.param(
+            ["--image-archive", "{base}/no-such-dir/app.tar"],
+            [],
+            MISSING_DIRECTORY,
+            id="a-directory-on-the-way-that-does-not-exist",
+        ),
+    ],
+)
+def test_a_path_the_container_cannot_read_is_refused_and_nothing_runs(
+    runner, tmp_path, words, made, refusal
+):
+    """./ash mounts the scanned directory and nothing else, so an image or a document
+    named outside it is a path the scan inside cannot read: exit 3 before anything is
+    built or run, with one ERROR line that holds the option, the value as typed and the
+    cause. A relative name is read from the directory ./ash was started in, here the
+    repository root, which is not the scanned directory."""
+    places = _places(tmp_path)
+    _make(made, places)
+    typed = [word.format(**places) for word in words]
+    option, _, value = typed[0].partition("=")
+    value = value or typed[1]
+
+    result = _ash(runner, tmp_path, "scan", "fs", places["source"], *typed)
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    errors = [line for line in result.stderr.splitlines() if line.startswith("ERROR: ")]
+    assert len(errors) == 1, result.stderr
+    assert option in errors[0], errors[0]
+    assert value in errors[0], errors[0]
+    for fragment in refusal:
+        assert fragment in errors[0], errors[0]
+    assert "FAKE-RUNNER-INVOKED-WITH" not in result.stdout, result.stdout
 
 
 @pytest.mark.integration
@@ -431,6 +645,72 @@ def test_the_value_of_another_option_spelled_like_an_image_option_is_not_that_op
         "--image",
     ]
     assert "ASH_SOURCE_DIR=/src" not in run_argv, run_argv
+
+
+@pytest.mark.integration
+def test_the_value_of_another_option_spelled_like_an_image_option_is_left_as_typed(
+    runner, tmp_path
+):
+    """The word after a value option is its value, whatever it spells: here
+    ``--image-archive`` is the value of --output-formats, not an image option whose
+    path ./ash would resolve or refuse, so the scan inside is given it as typed."""
+    source = tmp_path / "project"
+    source.mkdir()
+
+    result = _ash(
+        runner,
+        tmp_path,
+        "scan",
+        "fs",
+        str(source),
+        "--output-formats",
+        "--image-archive",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    errors = [line for line in result.stderr.splitlines() if line.startswith("ERROR:")]
+    assert errors == [], result.stderr
+    assert _inner_argv(_run_argv(result))[-2:] == [
+        "--output-formats",
+        "--image-archive",
+    ]
+
+
+@pytest.mark.integration
+def test_an_image_option_after_a_value_spelled_like_one_is_handed_over(
+    runner, tmp_path
+):
+    """The word after a value option is its value, whatever it spells, and the walk
+    goes on after it: here ``--image-layout`` is the value of --output-formats and
+    takes no path, so the ``--image-archive`` after it is the option, and its path
+    inside the scanned directory is handed over under /src. Read as an image option,
+    the value would take that ``--image-archive`` as its path, a name in the working
+    directory, which is outside the scanned directory, and the run would be refused
+    with exit 3."""
+    source = tmp_path / "project"
+    source.mkdir()
+
+    result = _ash(
+        runner,
+        tmp_path,
+        "scan",
+        "fs",
+        str(source),
+        "--output-formats",
+        "--image-layout",
+        "--image-archive",
+        str(source / "app.tar"),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    errors = [line for line in result.stderr.splitlines() if line.startswith("ERROR:")]
+    assert errors == [], result.stderr
+    assert _inner_argv(_run_argv(result))[-4:] == [
+        "--output-formats",
+        "--image-layout",
+        "--image-archive",
+        "/src/app.tar",
+    ]
 
 
 @pytest.mark.integration
@@ -729,6 +1009,214 @@ def test_a_sandbox_beside_a_source_archive_is_still_the_usage_error(runner, tmp_
 
     assert result.returncode == 5, result.stdout + result.stderr
     assert ARCHIVE_REFUSAL not in result.stderr, result.stderr
+
+
+def _write_configs(directory, names):
+    """Write a config file of each name under *directory*, so that a case that names
+    one is not refused for a file that is not there."""
+    for name in names:
+        (directory / name).write_text("project_name: p\n", encoding="utf-8")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "configs", "tail"),
+    [
+        pytest.param(
+            ["scan", "--config", "{base}/my workspace", "fs"],
+            ["my workspace"],
+            ["fs", "/src"],
+            id="a-config-path-holding-workspace",
+        ),
+        pytest.param(
+            ["scan", "--config={base}/my workspace", "fs"],
+            ["my workspace"],
+            ["fs", "/src"],
+            id="an-attached-config-path-holding-workspace",
+        ),
+        pytest.param(
+            ["scan", "--config", "{base}/my --archive", "fs"],
+            ["my --archive"],
+            ["fs", "/src"],
+            id="a-config-path-holding-an-archive-word",
+        ),
+        pytest.param(
+            ["scan", "--config={base}/my --archive", "fs"],
+            ["my --archive"],
+            ["fs", "/src"],
+            id="an-attached-config-path-holding-an-archive-word",
+        ),
+        pytest.param(
+            ["scan", "--config", "{base}/my --archive=src.zip", "fs"],
+            ["my --archive=src.zip"],
+            ["fs", "/src"],
+            id="a-config-path-holding-an-attached-archive",
+        ),
+        pytest.param(
+            ["scan", "--config={base}/my --archive=src.zip", "fs"],
+            ["my --archive=src.zip"],
+            ["fs", "/src"],
+            id="an-attached-config-path-holding-an-attached-archive",
+        ),
+        pytest.param(
+            ["--config", "{base}/a report", "scan", "fs"],
+            ["a report"],
+            ["scan", "fs", "/src", *SANDBOX_OFF],
+            id="a-config-path-holding-a-command-word",
+        ),
+    ],
+)
+def test_a_config_value_holding_a_blank_is_read_whole_by_the_early_refusals(
+    runner, tmp_path, words, configs, tail
+):
+    """A --config value is one word to the subject, archive and command passes,
+    whatever blanks it holds. A config file named `my workspace` or `my --archive` is
+    neither a workspace subject nor an archive option, and one named `a report` is not
+    the `report` command: the scan runs as the scan it is, given the mount as the PATH
+    argument of its subject. The --sandbox and --workspace passes run before the value
+    is put back as one word, so they read it split at its blanks: a value that holds
+    --workspace or --sandbox is read as that option."""
+    _write_configs(tmp_path, configs)
+    typed = [word.format(base=str(tmp_path)) for word in words]
+
+    result = _ash(runner, tmp_path, *typed)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORKSPACE_REFUSAL not in result.stderr, result.stderr
+    assert ARCHIVE_REFUSAL not in result.stderr, result.stderr
+    inner = _inner_argv(_run_argv(result))
+    assert inner[-len(tail) :] == tail, inner
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "configs", "refusal"),
+    [
+        pytest.param(
+            ["scan", "--scanners", "bandit workspace", "fs"],
+            [],
+            WORKSPACE_REFUSAL,
+            id="a-scanner-list-holding-workspace",
+        ),
+        pytest.param(
+            ["scan", "fs", "--archive src.zip"],
+            [],
+            ARCHIVE_REFUSAL,
+            id="an-archive-inside-one-argument",
+        ),
+        pytest.param(
+            [
+                "scan",
+                "--config",
+                "{base}/a workspace",
+                "--config",
+                "{base}/b.yaml",
+                "fs",
+            ],
+            ["a workspace", "b.yaml"],
+            WORKSPACE_REFUSAL,
+            id="only-the-last-config-is-read-whole",
+        ),
+    ],
+)
+def test_the_early_refusals_still_read_every_other_split_value(
+    runner, tmp_path, words, configs, refusal
+):
+    """Only the last --config value is read whole. A forwarded argument that holds a
+    blank is otherwise split into words, so `workspace` inside a scanner list or an
+    earlier --config value is the subject it spells and an `--archive src.zip` inside
+    one argument is the archive option. Each is refused with exit 3, and nothing
+    runs."""
+    _write_configs(tmp_path, configs)
+    typed = [word.format(base=str(tmp_path)) for word in words]
+
+    result = _ash(runner, tmp_path, *typed)
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert refusal in result.stderr, result.stderr
+    assert "FAKE-RUNNER-INVOKED-WITH" not in result.stdout, result.stdout
+
+
+#: What a refusal of a --source-dir inside one quoted argument says: its first words,
+#: and where it points.
+SOURCE_DIR_REFUSAL = "./ash reads --source-dir only as an argument of its own"
+SOURCE_DIR_POINTER = "./ash scan fs <path>"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "words",
+    [
+        pytest.param(
+            ["scan", "fs", "--source-dir {source} --scanners bandit"],
+            id="after-the-subject",
+        ),
+        # A quoted argument that starts with --source-dir= is read whole as the option
+        # itself, so the attached form stands after another word.
+        pytest.param(
+            ["scan", "fs", "--scanners bandit --source-dir={source}"],
+            id="attached-after-the-subject",
+        ),
+        pytest.param(
+            ["scan fs --source-dir {source}"],
+            id="the-whole-command-in-one-argument",
+        ),
+        pytest.param(
+            ["scan", "--source-dir {source} --scanners bandit"],
+            id="with-no-subject",
+        ),
+        pytest.param(
+            ["--source-dir {source} --scanners bandit"],
+            id="with-no-command",
+        ),
+    ],
+)
+def test_a_source_dir_inside_one_quoted_argument_is_refused(runner, tmp_path, words):
+    """./ash reads --source-dir only as an argument of its own. Inside one quoted
+    argument the word names a directory ./ash never mounts, and a host path means
+    nothing in the container, so the run is refused with exit 3 and a pointer to the
+    PATH argument. That holds after a subject, in a scan with no subject and with no
+    command at all, and nothing runs."""
+    places = _places(tmp_path)
+    typed = [word.format(**places) for word in words]
+
+    result = _ash(runner, tmp_path, *typed)
+
+    stderr = " ".join(result.stderr.split())
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert SOURCE_DIR_REFUSAL in stderr, result.stderr
+    assert SOURCE_DIR_POINTER in stderr, result.stderr
+    assert "FAKE-RUNNER-INVOKED-WITH" not in result.stdout, result.stdout
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "tail"),
+    [
+        pytest.param(
+            ["config", "get", "--source-dir sub"],
+            ["--source-dir", "sub"],
+            id="a-command-that-takes-its-own",
+        ),
+        pytest.param(
+            ["scan", "fs", "--output-formats --source-dir"],
+            ["--output-formats", "--source-dir"],
+            id="the-value-of-another-option",
+        ),
+    ],
+)
+def test_a_source_dir_word_that_is_not_the_option_is_forwarded(
+    runner, tmp_path, words, tail
+):
+    """A command other than scan keeps its own --source-dir, and the word after a
+    value option is that option's value, whatever it spells. Neither is the
+    --source-dir option the entrypoint reads, so neither is refused and the words
+    reach the command as typed."""
+    result = _ash(runner, tmp_path, *words)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    inner = _inner_argv(_run_argv(result))
+    assert inner[-len(tail) :] == tail, inner
 
 
 @pytest.mark.unit

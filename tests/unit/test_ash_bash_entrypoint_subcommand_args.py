@@ -542,10 +542,21 @@ def _entries_in(script: str) -> set[tuple[str, ...]]:
 def _drift(listed: set[tuple[str, ...]], derived) -> tuple[set, set]:
     """(commands that read stdin and are not in *listed*, commands in it that do not).
 
-    *listed* is a set of entries, as `_entries_in` reads them from the script, so a
-    control can take an entry out or put one in without writing into the script's
-    text."""
+    *listed* is a set of entries, as `_entries_in` reads them from the script. The
+    controls write their entries into a copy of the script with `_with_entries` and
+    read them back with `_entries_in`."""
     return set(derived) - listed, listed - set(derived)
+
+
+def _with_entries(script: str, entries) -> str:
+    """*script* with ASH_READS_STDIN listing *entries*, sorted as the generator writes
+    them, so a control can take an entry out of the list or put one in."""
+    value = " ".join(":".join(entry) for entry in sorted(entries))
+    rewritten, count = re.subn(
+        r'ASH_READS_STDIN="[^"]*"', lambda _match: f'ASH_READS_STDIN="{value}"', script
+    )
+    assert count == 1, count
+    return rewritten
 
 
 @pytest.fixture(scope="module")
@@ -613,15 +624,15 @@ def test_a_command_that_reads_stdin_and_is_not_listed_fails_the_check(the_cli):
     derived = {words for words, command in the_cli if _reads_stdin(command)}
     listed = _entries_in(script)
     assert _drift(listed, derived) == (set(), set())
-
-    # The entries are taken from the list as a set, so the controls do not depend on
-    # which entry stands beside which in the script's text.
+    # Each control writes its entries into a copy of the script's list and reads
+    # them back with the check's own reader, so it does not depend on which entry
+    # stands beside which in the script's text.
+    assert _entries_in(_with_entries(script, listed)) == listed
     assert ("config", "wizard") in listed
-    without_wizard = listed - {("config", "wizard")}
+    without_wizard = _entries_in(_with_entries(script, listed - {("config", "wizard")}))
     assert _drift(without_wizard, derived) == ({("config", "wizard")}, set())
-
     assert ("config", "get") not in listed
-    with_config_get = listed | {("config", "get")}
+    with_config_get = _entries_in(_with_entries(script, listed | {("config", "get")}))
     assert _drift(with_config_get, derived) == (set(), {("config", "get")})
 
 
@@ -704,6 +715,40 @@ def test_a_command_is_judged_by_the_class_of_an_instance_it_uses(source):
     assert "confirm(" in source
     assert STDIN_READER.search(_text_the_function_acts_on(source, "asks"))
     assert not STDIN_READER.search(_text_the_function_acts_on(source, "tells"))
+
+
+#: A module whose command calls the function that a table at the top of the module maps
+#: a name to: only the table names the function that asks. `tells` uses neither.
+_A_TABLE_AT_THE_TOP = """
+from helpers import confirm
+
+
+def _ask_then_fix():
+    return confirm("Apply these fixes?")
+
+
+_FIXERS = {"fix": _ask_then_fix}
+
+
+def asks(name):
+    return _FIXERS[name]()
+
+
+def tells():
+    return "done"
+"""
+
+
+@pytest.mark.unit
+def test_a_command_is_judged_by_the_function_a_table_at_the_top_names():
+    """`asks` calls `_FIXERS[name]()`, and `_FIXERS` maps a name to `_ask_then_fix`,
+    which prompts; no function of the module names `_ask_then_fix`, the table does. The
+    control is `tells`, in the same module, which names neither."""
+    assert "confirm(" in _A_TABLE_AT_THE_TOP
+    assert STDIN_READER.search(_text_the_function_acts_on(_A_TABLE_AT_THE_TOP, "asks"))
+    assert not STDIN_READER.search(
+        _text_the_function_acts_on(_A_TABLE_AT_THE_TOP, "tells")
+    )
 
 
 @pytest.mark.unit

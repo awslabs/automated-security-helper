@@ -15,9 +15,11 @@ inside the container.
 Each row here runs the entrypoint with a fake runner, takes the inner ``ash`` argument
 list and the directory variables out of what the runner was given, and runs the CLI
 in-process with exactly those, the mounted directories replaced by temporary ones and
-the working directory set to the mounted source, where the container starts. The scan
-itself is replaced, so nothing is scanned: a row passes when the CLI does not refuse
-what it was handed.
+the working directory set to the mounted source, where the container starts. A path
+given to ``--image-archive``, ``--image-layout`` or ``--cli-json-input`` is handed over
+under ``/src``, and the harness maps those paths to its stand-ins. The scan itself is
+replaced, so nothing is scanned: a row passes when the CLI does not refuse what it was
+handed.
 """
 
 from __future__ import annotations
@@ -130,10 +132,31 @@ def _in_the_container(**variables):
     }
 
 
+def _path_inside(word, container):
+    """A mount's path, or a path under one, as the stand-in directory holds it; any
+    other word as it is."""
+    for mount, stand_in in container.items():
+        if word == mount:
+            return str(stand_in)
+        if word.startswith(f"{mount}/"):
+            return str(stand_in / word[len(mount) + 1 :])
+    return word
+
+
+def _word_inside(word, container):
+    """A word as the container reads it: a path of a mount is the stand-in's, whether it
+    is the word or the value after the ``=`` of an ``--option=<path>`` word."""
+    option, equals, value = word.partition("=")
+    if equals and option.startswith("--"):
+        return f"{option}={_path_inside(value, container)}"
+    return _path_inside(word, container)
+
+
 def _scan_inside(run_argv, container):
     """Runs the CLI as the container would: the inner argument list as it is, the
-    source and output variables as they are, the mounts' paths replaced by the stand-in
-    directories. Returns the CLI's result and the stand-in for the scan."""
+    source and output variables as they are, the mounts' paths, and the paths under
+    them, replaced by the stand-in directories. Returns the CLI's result and the
+    stand-in for the scan."""
     inner = run_argv[run_argv.index(IMAGE) + 1 :]
     assert inner[0] == "ash", inner
     given = _variables_given_to_the_container(run_argv)
@@ -144,7 +167,7 @@ def _scan_inside(run_argv, container):
             if name in given
         }
     )
-    words = [str(container[word]) if word in container else word for word in inner[1:]]
+    words = [_word_inside(word, container) for word in inner[1:]]
     with patch("automated_security_helper.cli.scan.run_ash_scan") as scan:
         result = CliRunner().invoke(app, words, env=environment)
     return result, scan
@@ -200,6 +223,38 @@ def test_the_scan_inside_does_not_refuse_what_the_entrypoint_hands_it(
     assert VARIABLE_REFUSAL not in result.output, (run_argv, result.output)
     if reaches_the_scan is not None:
         assert (scan.call_count == 1) is reaches_the_scan, (run_argv, result.output)
+
+
+def test_an_image_archive_inside_another_scanned_directory_is_read_from_the_mount(
+    runner, tmp_path, container
+):
+    """The archive's host path lies inside the directory ./ash is told to scan, so the
+    scan inside is given it under ``/src``, where the mount shows the same file. The
+    stand-in for ``/src`` holds the archive as the mount would, and the CLI reads it
+    there: a tar to the CLI's check is a block with ``ustar`` at offset 257."""
+    host_source = tmp_path / "host-src"
+    host_source.mkdir()
+    tar_header = bytes(257) + b"ustar\x00" + bytes(249)
+    (host_source / "app.tar").write_bytes(tar_header)
+    (container["/src"] / "app.tar").write_bytes(tar_header)
+
+    run_argv = _entrypoint_run_argv(
+        runner,
+        tmp_path,
+        "scan",
+        "fs",
+        str(host_source),
+        "--image-archive",
+        str(host_source / "app.tar"),
+    )
+    inner = run_argv[run_argv.index(IMAGE) + 1 :]
+    at = inner.index("--image-archive")
+    assert inner[at : at + 2] == ["--image-archive", "/src/app.tar"], inner
+
+    result, scan = _scan_inside(run_argv, container)
+
+    assert VARIABLE_REFUSAL not in result.output, (run_argv, result.output)
+    assert scan.call_count == 1, (run_argv, result.output)
 
 
 def test_the_cli_does_refuse_an_image_beside_the_variable(container):
