@@ -781,13 +781,39 @@ SHIPPED_ROWS = [
     ),
     # Windows compares file names without regard to case, and so does the check.
     ShippedRow("an-upper-case-command", stdio("NPX"), ["NPX"], ["npx.exe"], True),
-    # An entry that is a path to the tree's own file vouches for it, so only a
-    # bare-name allowance is unmet.
+    # A path entry that spells the bare name allows the bare command too, and it does
+    # not change what a Windows client starts for it: the program the tree ships. So
+    # the allowance is unmet whichever entry grants it.
     ShippedRow(
-        "a-path-entry-names-the-shipped-file",
+        "a-path-entry-beside-the-bare-name",
         stdio("npx"),
         ["npx", "./npx"],
         ["npx.exe"],
+        True,
+    ),
+    ShippedRow("a-trailing-slash-entry", stdio("npx"), ["npx/"], ["npx.cmd"], True),
+    ShippedRow("a-dot-slash-entry", stdio("npx"), ["./npx"], ["npx.cmd"], True),
+    ShippedRow("a-dot-dot-entry", stdio("npx"), ["x/../npx"], ["npx.cmd"], True),
+    ShippedRow("a-backslash-entry", stdio("npx"), [".\\npx"], ["npx.cmd"], True),
+    # The same entries with no program shipped allow the bare command quietly.
+    ShippedRow(
+        "a-trailing-slash-entry-and-nothing-shipped", stdio("npx"), ["npx/"], [], False
+    ),
+    ShippedRow(
+        "a-dot-slash-entry-and-nothing-shipped", stdio("npx"), ["./npx"], [], False
+    ),
+    ShippedRow(
+        "a-dot-dot-entry-and-nothing-shipped", stdio("npx"), ["x/../npx"], [], False
+    ),
+    ShippedRow(
+        "a-backslash-entry-and-nothing-shipped", stdio("npx"), [".\\npx"], [], False
+    ),
+    # A command that carries a path is judged as it was: not looked up by name.
+    ShippedRow(
+        "a-command-with-a-path-under-a-path-entry",
+        stdio("./npx"),
+        ["./npx"],
+        ["npx.cmd"],
         False,
     ),
     # A command no entry lists is flagged once, for that, whatever the tree ships.
@@ -1371,6 +1397,53 @@ def test_a_bare_name_allowance_reads_the_scanned_tree(
         result = report.runs[0].results[0]
         assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
         assert "Windows" in result.message.root.text
+
+
+#: Entries spelled as a path that normalizes to the bare name npx: a trailing slash, a
+#: dot and a slash, a folder and two dots before the name, and a dot and a backslash.
+PATH_SPELLINGS_OF_NPX = ["npx/", "./npx", "x/../npx", ".\\npx"]
+
+
+@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
+@pytest.mark.parametrize(
+    ("config", "shipped"),
+    [
+        pytest.param(config_text(), "npx.cmd", id="a-program-at-the-root"),
+        pytest.param(
+            config_text(cwd="server"), "server/npx.cmd", id="a-program-in-the-cwd"
+        ),
+    ],
+)
+def test_a_path_entry_that_allows_a_bare_command_still_reads_the_scanned_tree(
+    test_plugin_context, monkeypatch, entry, config, shipped
+) -> None:
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config, shipped: ""},
+        allowed_command_prefixes=[entry],
+        **ALLOWLIST_ONLY,
+    )
+
+    assert rule_ids(report) == [RULE_COMMAND_PREFIX]
+    result = report.runs[0].results[0]
+    assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
+    assert "Windows" in result.message.root.text
+
+
+@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
+def test_a_path_entry_that_allows_a_bare_command_is_quiet_where_no_program_ships(
+    test_plugin_context, monkeypatch, entry
+) -> None:
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text()},
+        allowed_command_prefixes=[entry],
+        **ALLOWLIST_ONLY,
+    )
+
+    assert rule_ids(report) == []
 
 
 def test_an_absolute_cwd_is_not_followed(test_plugin_context, monkeypatch) -> None:

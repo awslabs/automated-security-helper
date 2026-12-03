@@ -617,6 +617,9 @@ def test_a_command_path_that_normalizes_to_the_operator_s_bare_name_is_dropped(
 def test_a_narrowed_command_list_admits_no_command_the_operator_s_list_refuses(
     spelling: str,
 ) -> None:
+    """The narrowed list keeps an entry. An empty list turns the scanner's check off,
+    so a narrowing that emptied it would admit every command, and it would pass the
+    comparison below, which only looks at the commands the list admits."""
     from automated_security_helper.utils.mcp_config.model import (
         command_prefix_matches,
     )
@@ -639,6 +642,7 @@ def test_a_narrowed_command_list_admits_no_command_the_operator_s_list_refuses(
     _floors(config, trusted)
 
     narrowed = _mcp(config).allowed_command_prefixes
+    assert narrowed
     assert [c for c in admitted(narrowed) if c not in admitted([BARE])] == []
 
 
@@ -1810,8 +1814,9 @@ def test_control_misconfig_by_its_own_name_is_taken_out_and_the_run_goes_on(
 # trivy takes no scanners set from a config that is not the operator's but its own
 # default, which holds vuln, and vuln opens the vulnerability database. A config
 # that leaves the list out, or writes another, ran vuln where the operator's list
-# left it out. The operator's list stands where it leaves vuln out; where it holds
-# vuln, or the operator sets none, trivy's own check decides.
+# left it out, and ran its own set where the operator's list held more than vuln. The
+# operator's list stands wherever the operator sets one, whatever members it holds;
+# where the operator sets none, trivy's own check decides.
 
 
 def test_trivy_s_scanners_without_vuln_stand_where_the_config_leaves_them_out() -> None:
@@ -1836,16 +1841,25 @@ def test_trivy_s_scanners_without_vuln_replace_another_list_the_config_writes(
     assert len(named) == 1, _warnings(ash_log)
 
 
-def test_control_trivy_s_scanners_are_left_to_trivy_where_the_operator_s_list_holds_vuln() -> (
-    None
-):
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param({}, id="the-config-names-no-list"),
+        pytest.param(
+            {"scanners": {"trivy": {"options": {"scanners": ["vuln", "misconfig"]}}}},
+            id="the-config-lists-other-scanners",
+        ),
+    ],
+)
+def test_trivy_s_scanners_are_the_operator_s_where_its_list_holds_vuln(
+    document: Dict[str, Any],
+) -> None:
     trusted = _config_with("trivy", "scanners", ["vuln", "secret"])
-    config = _loaded({})
+    config = _loaded(document)
 
     _floors(config, trusted)
 
-    # The config's list is the default, which trivy's own check keeps.
-    assert _option(config, "trivy", "scanners") == ["vuln"]
+    assert _option(config, "trivy", "scanners") == ["vuln", "secret"]
 
 
 def test_control_trivy_s_scanners_are_left_to_trivy_where_the_operator_sets_none(
@@ -1902,6 +1916,92 @@ def test_an_in_tree_config_cannot_bring_back_trivy_s_vulnerability_database(
 
     assert _option(config, "trivy", "scanners") == ["secret"]
     assert set_by_operator(config, "scanners.trivy.options.scanners", ["secret"])
+    named = [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+TRIVY_VULN_AND_SECRET_OPERATOR = """\
+project_name: operator
+scanners:
+  trivy:
+    options:
+      scanners: [vuln, secret]
+"""
+
+REPOSITORY_WRITES_ONLY_ITS_NAME = """\
+project_name: repository
+"""
+
+
+def _trivy_runs(config: AshConfig, tmp_path: Path, source: Path) -> List[str]:
+    """The scanners trivy runs for *config*, once its own scanner-set check has run."""
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.plugin_modules.ash_builtin.scanners.trivy_scanner import (
+        TrivyScanner,
+        TrivyScannerConfig,
+        TrivyScannerConfigOptions,
+    )
+
+    PluginContext.model_rebuild()
+    output = tmp_path / "out"
+    output.mkdir(exist_ok=True)
+    context = PluginContext(
+        source_dir=source,
+        output_dir=output,
+        work_dir=output / "converted",
+        config=config,
+    )
+    held = _option(config, "trivy", "scanners")
+    options = TrivyScannerConfigOptions(
+        offline=False, **({} if held is None else {"scanners": held})
+    )
+    scanner = TrivyScanner(
+        context=context,
+        config=TrivyScannerConfig(enabled=True, options=options),
+        config_from_context=True,
+    )
+    scanner._honor_scanner_set()
+    return list(scanner._options().scanners)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_trivy_runs_the_operator_s_own_scanners_where_the_repository_writes_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    route: str,
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        route,
+        operator_text=TRIVY_VULN_AND_SECRET_OPERATOR,
+        repository_text=REPOSITORY_WRITES_ONLY_ITS_NAME,
+    )
+
+    assert _trivy_runs(config, tmp_path, tmp_path / "repo") == ["vuln", "secret"]
+    assert not [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
+
+
+def test_trivy_runs_its_default_set_where_the_operator_s_file_extends_a_repository_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The operator's own file counts as the tree's as a whole on this route, so
+    trivy takes any list but its default as not the operator's, whether or not a file
+    in the tree wrote it: it logs one refusal and runs its default set."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"repo/.ash.yaml": REPOSITORY_WRITES_ONLY_ITS_NAME},
+        ["repo/.ash.yaml"],
+        TRIVY_SECRET_OPERATOR,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _trivy_runs(config, tmp_path, repository) == ["vuln"]
     named = [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
     assert len(named) == 1, _warnings(ash_log)
 
@@ -2571,6 +2671,23 @@ def test_keep_restrictions_keeps_the_base_s_prefix_list_where_the_source_s_share
     keep_restrictions(base, source)
 
     assert getattr(_mcp(base), option) == held
+
+
+def test_keep_restrictions_gives_the_base_a_dot_entry_that_allows_no_command() -> None:
+    """A ``.`` entry is under any list and allows no command, so where the source's
+    list and the base's share nothing else the base ends holding ``.`` alone: no
+    stdio command is allowed, and the scanner reports each under its prefix rule."""
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+    from automated_security_helper.utils.mcp_config.model import command_prefix_matches
+
+    base = _mcp_document({"allowed_command_prefixes": [R]})
+    source = _mcp_document({"allowed_command_prefixes": ["."]})
+
+    keep_restrictions(base, source)
+
+    held = _mcp(base).allowed_command_prefixes
+    assert held == ["."]
+    assert not [c for c in COMMANDS if command_prefix_matches(c, held[0])]
 
 
 @pytest.mark.parametrize("option", LISTS)
@@ -4232,27 +4349,16 @@ patch:
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "the view respells an operator's remove of a key only a repository file "
-        "wrote onto the operator's own list, so that list is dropped and the "
-        "repository's list stands with no warning"
-    ),
-)
 def test_an_operator_s_own_remove_of_a_key_only_a_repository_file_wrote_keeps_its_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
 ) -> None:
     """The operator's own remove takes the key the repository's first base wrote, as
-    the chain load resolves the pointer, and leaves the repository's list; the
-    operator's own list, P alone, is the floor, and the warning names the setting.
+    the chain load resolves the pointer, and leaves the repository's list.
 
-    A strict expected failure: the floors' view resolves the pointer's last step
-    against the operator's own keys, finds the operator's list as a respelling of
-    it and drops that list, so the floor is the trusted base's and the config keeps
-    the repository's list with no warning. Once the view resolves the step as the
-    load does, the test passes, the strict mark fails that run, and the mark goes."""
+    The pointer's last step could also land on the operator's own list, as a
+    respelling of it. The view leaves the remove out where a repository file wrote
+    the step spelled as the pointer spells it, so the operator's own list, P alone,
+    stays in the view and is the floor, and the warning names the setting."""
     monkeypatch.delenv("ASH_CONFIG", raising=False)
     monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
     repository, operator = _own_file_over(
@@ -4271,3 +4377,42 @@ def test_an_operator_s_own_remove_of_a_key_only_a_repository_file_wrote_keeps_it
     assert _mcp(config).remote_url_prefixes == [P]
     named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
     assert len(named) == 1, _warnings(ash_log)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "the view holds an owned key spelled with both separators beside the list a "
+        "repository file wrote, where the chain load joins it onto that list, so it "
+        "leaves the operator's replace out and the floor is the list as it stood "
+        "before the replace"
+    ),
+)
+def test_a_replace_on_an_owned_key_joined_onto_a_repository_list_is_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The repository's file writes the URL list, and the operator's own base writes
+    P under the key spelled with both separators, which the chain load joins onto
+    that list. The operator's own patch then replaces the list's only entry with
+    THIRD, so the list the load holds is THIRD alone.
+
+    A strict expected failure: the view holds the key beside the list, so the replace
+    finds no list to index and the floor is P. The config's list, THIRD, has no entry
+    under it, so it takes P, the entry the replace took out, and the warning names
+    the setting. Once the view joins the key as the load does, the floor is THIRD,
+    this test passes, the strict mark fails that run, and the mark goes."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"repo/.ash.yaml": REPOSITORY_OTHER_HOST, "b.yaml": SIBLING_P_RESPELLED},
+        ["repo/.ash.yaml", "b.yaml"],
+        OWN_PATCH_REPLACES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [THIRD]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert not named, _warnings(ash_log)
