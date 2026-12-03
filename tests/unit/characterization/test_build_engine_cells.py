@@ -17,6 +17,7 @@ its own, and the refusals starting nothing.
 from __future__ import annotations
 
 import platform
+import sys
 from typing import List, Set, Tuple
 
 import pytest
@@ -467,3 +468,30 @@ def test_a_run_engine_the_usual_order_finds_is_refused_before_anything_starts(ch
     for words in ("docker", "podman", "--no-run"):
         assert words in outcome["stderr"]
     assert _container_launches(char) == []
+
+
+# ---------------------------------------------------------------------------
+# A platform that names its host through a C library
+# ---------------------------------------------------------------------------
+
+
+def test_a_run_on_a_macos_platform_records_its_container_without_a_c_library(
+    char, monkeypatch
+):
+    """The record of the container names a host the cell states, not one read from the
+    machine: a platform that reads as macOS starts the run and loads no C library."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    store: Set[str] = set()
+    _host(
+        char,
+        {
+            "buildah": BuildahDouble(store=store),
+            "podman": RuntimeDouble(store=store),
+        },
+    )
+
+    outcome = _run(char, build=True, run=True, build_engine=BuildEngine.BUILDAH)
+
+    assert outcome["returncode"] == 0, outcome["stderr"]
+    assert outcome["container_was_started"] is True
+    assert store == {IMAGE}
