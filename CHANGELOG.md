@@ -1872,6 +1872,9 @@
   `ash scan fs --source-git <url>`, and each shard option with the other. When no scan
   takes them all, or one of them is an option container mode passes to the scan inside
   the container, the refusal names none.
+- When `--staged` is given before a subcommand that does not take it, with `--mode` set
+  to a mode other than `precommit`, the refusal no longer names an `ash scan fs` command
+  that would itself be refused.
 - `ash scan --archive FILE fs` and `ash --quiet scan --archive FILE fs` now scan the
   archive, as `ash scan fs --archive FILE` does.
 - `ash scan fs --archive` names `ASH_STAGED` or `ASH_CHANGED_FILES_ONLY` when the scope

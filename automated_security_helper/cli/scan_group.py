@@ -241,6 +241,19 @@ def _takes(ctx: Any, command: Any, param: Any) -> bool:
     )
 
 
+def _given_another_value(ctx: Any, option: str, value: str) -> bool:
+    """Whether the reader gave *option* a value other than the one a need names.
+
+    A placeholder (``<url>``) stands for any value of the option's type, so only a
+    fixed value (``precommit``) can differ. An enum option such as ``--mode`` is parsed
+    to a member, so what it holds is compared by its ``value``.
+    """
+    if value.startswith("<"):
+        return False
+    given = ctx.params.get(option)
+    return getattr(given, "value", given) != value
+
+
 def _listed(items: list[str]) -> str:
     """*items* as a sentence lists them: ``a``, ``a and b``, ``a, b and c``."""
     if len(items) < 3:
@@ -371,7 +384,10 @@ class ScanTyperGroup(TyperGroup):
         deprecated one by the spellings that replace it, so the command named takes
         them all and prints no deprecation line. An option the engine refuses without
         another (``_NEEDS``) is sent with that other one, in the command named, unless
-        the reader gave that one too, so the scan named runs. Whether the options may
+        the reader gave that one too, so the scan named runs. A need with a fixed value
+        is met only when the reader gave that value. When the reader gave another
+        value, no command is named, since the scan named would refuse it.
+        Whether the options may
         be given together is the engine's to say: a set it refuses together, such as
         ``--staged`` with ``--source-git``, is still named, and its refusal names the
         two. None when no subject takes them all, or when one of them is hidden:
@@ -413,11 +429,15 @@ class ScanTyperGroup(TyperGroup):
                 else:
                     break
                 need = _NEEDS.get(param.name)
-                if need is not None and need[0] not in named:
+                if need is not None:
                     option, value = need
-                    if option not in declared:
+                    if option not in named:
+                        if option not in declared:
+                            break
+                        needs.setdefault(option, value)
+                    elif _given_another_value(ctx, option, value):
+                        # The scan named would refuse the value the reader gave.
                         break
-                    needs.setdefault(option, value)
             else:
                 argument = next(
                     (
