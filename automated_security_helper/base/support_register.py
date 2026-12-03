@@ -1174,6 +1174,8 @@ if (
 ):
     raise SupportRegisterError("the facts and the match must name the same dimensions")
 
+_PACKAGE = "automated_security_helper"
+
 _STAND_INS: tuple[Polyfill, ...] = (
     Polyfill(
         id="polars-compat-runtime",
@@ -1236,9 +1238,27 @@ _STAND_INS: tuple[Polyfill, ...] = (
         ),
         difference="Its compile cache is not kept between runs.",
     ),
+    Polyfill(
+        id="windows-command-line-bounds",
+        name="Windows command-line bounds",
+        kind=PolyfillKind.SUBSTITUTE,
+        cell="Windows command-line bounds",
+        stands_in_for=(
+            "Starting a tool that is a .bat or .cmd file through cmd.exe, which "
+            "re-reads the command line and can read an argument differently from how "
+            "it is written."
+        ),
+        difference=(
+            "A tool with no .exe beside its file and no Python module of its name is "
+            "not started when the file's own path or an argument holds one of these: "
+            "a double quote or a line break; a percent sign that could pair with "
+            "another; a character cmd.exe acts on, with no double quotes around it. "
+            "The error names the program or the argument's position, never the "
+            "argument. A Python module of the file's name runs on ASH's own Python."
+        ),
+        code_sites=(f"{_PACKAGE}/utils/subprocess_utils.py:_resolve_for_spawn",),
+    ),
 )
-
-_PACKAGE = "automated_security_helper"
 
 _ADAPTATIONS: tuple[Polyfill, ...] = (
     Polyfill(
@@ -1255,22 +1275,6 @@ _ADAPTATIONS: tuple[Polyfill, ...] = (
         code_sites=(
             f"{_PACKAGE}/utils/subprocess_utils.py:_executable_candidate_names",
         ),
-    ),
-    Polyfill(
-        id="windows-command-line-bounds",
-        name="Windows command-line bounds",
-        kind=PolyfillKind.ADAPTATION,
-        cell="Windows command-line bounds",
-        stands_in_for=(
-            "Windows runs a tool that is a .bat or .cmd file through cmd.exe, which "
-            "re-reads the command line and can read an argument differently from how "
-            "it is written, so ASH starts the .exe beside the file, or else runs the "
-            "Python module that has the file's name, with the arguments as they are, "
-            "and when neither exists it refuses to start the tool "
-            "with such an argument."
-        ),
-        difference=None,
-        code_sites=(f"{_PACKAGE}/utils/subprocess_utils.py:_resolve_for_spawn",),
     ),
     Polyfill(
         id="windows-console-rendering",
@@ -1379,7 +1383,6 @@ _ADAPTATIONS: tuple[Polyfill, ...] = (
 #: The operating system whose platform each adaptation belongs to.
 _ADAPTATION_OS: dict[str, str] = {
     "windows-executable-lookup": "windows",
-    "windows-command-line-bounds": "windows",
     "windows-console-rendering": "windows",
     "windows-atomic-replace-retry": "windows",
     "windows-output-decoding": "windows",
@@ -2210,6 +2213,20 @@ _ASH_ROWS: tuple[SupportRow, ...] = (
         text="Containers a cancelled scan leaves behind are not recorded or swept.",
         cell="cancelled scan containers not swept",
         paths=("wsl2",),
+    ),
+    _polyfilled(
+        "host.windows.command-line-bounds",
+        dimension="os",
+        match=Match(os=("windows",)),
+        notify=Notify.MATRIX,
+        reason=(
+            "Windows runs a tool that is a .bat or .cmd file through cmd.exe, which "
+            "re-reads the command line and can read an argument differently from how "
+            "it is written, so ASH starts the .exe beside the file, or else runs the "
+            "Python module that has the file's name, with the arguments as they are."
+        ),
+        cell="Windows command-line bounds",
+        polyfill="windows-command-line-bounds",
     ),
     _polyfilled(
         "host.shell.powershell-5",

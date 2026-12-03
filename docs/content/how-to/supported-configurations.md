@@ -63,11 +63,6 @@ see what ASH does differently on each platform:
 - Windows executable lookup: On Windows the file that carries a tool's name is often not
   one Windows can run, so ASH looks for the .exe, .bat and .cmd wrappers that package
   managers write beside it.
-- Windows command-line bounds: Windows runs a tool that is a .bat or .cmd file through
-  cmd.exe, which re-reads the command line and can read an argument differently from how
-  it is written, so ASH starts the .exe beside the file, or else runs the Python module
-  that has the file's name, with the arguments as they are, and when neither exists it
-  refuses to start the tool with such an argument.
 - Windows console rendering: Some Windows consoles cannot encode every character ASH
   prints, so ASH writes ASCII in place of emoji in log messages and sets its console
   streams to UTF-8.
@@ -266,6 +261,22 @@ Containers a cancelled scan leaves behind are not recorded or swept.
 Level: degraded, a documented limit. This is the limit that
 container mode on a Windows host trades for the missing graceful stop. Way out:
 [use WSL 2](#wsl2).
+
+### A batch tool started on Windows {#host-windows-command-line-bounds}
+
+Windows runs a tool that is a .bat or .cmd file through cmd.exe, which re-reads the command
+line and can read an argument differently from how it is written, so ASH starts the .exe
+beside the file, or else runs the Python module that has the file's name, with the
+arguments as they are.
+
+Level: polyfilled, a documented limit. The stand-in is Windows command-line bounds. It
+stands in for starting a tool that is a .bat or .cmd file through cmd.exe, which re-reads
+the command line and can read an argument differently from how it is written. What you can
+see: a tool with no .exe beside its file and no Python module of its name is not started
+when the file's own path or an argument holds one of these: a double quote or a line break;
+a percent sign that could pair with another; a character cmd.exe acts on, with no double
+quotes around it. The error names the program or the argument's position, never the
+argument. A Python module of the file's name runs on ASH's own Python.
 
 ### The wrapper under PowerShell 5.1 {#host-shell-powershell-5}
 

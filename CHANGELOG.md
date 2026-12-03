@@ -122,6 +122,16 @@
   the only filter the scan keeps from your list: the scan leaves out the
   verification filter in offline mode and a word list it refuses, so the list
   you wrote can be longer than the list the scan uses.
+- **The supported-configurations page and the support register list how Windows
+  starts a `.bat` or `.cmd` tool as a stand-in that refuses some inputs, not as an
+  adaptation.** ASH starts the `.exe` beside the file, or else runs the Python module
+  that has the file's name, with the arguments as they are, so cmd.exe never re-reads
+  them. A tool with neither is not started when the file's own path or an argument
+  holds a double quote or a line break, a percent sign that could pair with another,
+  or a character cmd.exe acts on with no double quotes around it; the error names the
+  program or the argument's position, never the argument. A module runs on the
+  interpreter that runs ASH. The register declares a polyfilled row for it that the
+  matrices list and that raises no notice, and the page has a section for it.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run
