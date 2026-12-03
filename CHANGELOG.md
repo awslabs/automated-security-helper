@@ -145,9 +145,10 @@
   inside the scanned tree or a git checkout writes is ignored with a warning; a
   delivered config that writes one is refused, as before, unless it writes the
   operator's own value. Where the operator's own config extends a file in the scanned
-  tree and a file there replaced the operator's value, the scanner still treats the
-  copied value as not the operator's, as before. Where the operator sets none, the
-  config's value is left to the scanner as before.
+  tree, the whole chain counts as the tree's, so the scanner treats a value of these
+  options as not the operator's whether or not a file there wrote it, as before; the
+  operator sets them there with `--config-overrides`. Where the operator sets none,
+  the config's value is left to the scanner as before.
 - **A config that is not the operator's may turn off the network fetching these
   settings control, never on.** Under a config file inside the scanned tree or a
   git checkout, or one an MCP client delivered: a scanner the operator sets
@@ -156,8 +157,9 @@
   fetch the module sources a `.tf` file names, runs only when the operator's
   `scanners` list holds it; trivy's own `scanners` list is the operator's where it
   leaves `vuln` out, so the vulnerability database is not downloaded (under an
-  operator's own config that extends a file in the scanned tree, where a file there
-  replaced the operator's list, trivy still runs its default set, as before); and
+  operator's own config that extends a file in the scanned tree, trivy treats any
+  list but its default as not the operator's and runs its default set, as before;
+  the operator sets it there with `--config-overrides`); and
   syft's sdist harvest stays off when the operator turns it off, with `max_sdist_mb`
   never above the operator's. A value an in-tree config writes that would turn
   fetching on is ignored with a warning; a delivered config that writes one of these

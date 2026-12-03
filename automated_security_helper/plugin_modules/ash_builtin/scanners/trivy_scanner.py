@@ -41,6 +41,13 @@ the operator's set): a repository could otherwise turn ``vuln`` off
 (``scanners: [license]``) and its vulnerability findings, and the database check,
 would vanish with nothing in the report saying so.
 
+An operator's own config file that extends a file in the scanned tree counts as the
+tree's as a whole (``utils/config_trust``), so there trivy treats any set but the
+default as not the operator's, whether or not a file in the tree wrote it: it logs
+the same warning and runs the default set. ``--config-overrides`` sets it on that
+route, and sets trivy-repo's ``module_dir``, actionlint's programs and cfn-guard's
+``rules_paths``, which are gated the same way, there too.
+
 ``ignore_unfixed`` defaults to False, unlike ``trivy-repo``: a vulnerability with
 no fixed version is still a vulnerability, and grype reports them by default. ASH
 already warns when a grype config withholds unfixed matches; setting
