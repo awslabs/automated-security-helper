@@ -63,9 +63,11 @@ see what ASH does differently on each platform:
 - Windows executable lookup: On Windows the file that carries a tool's name is often not
   one Windows can run, so ASH looks for the .exe, .bat and .cmd wrappers that package
   managers write beside it.
-- Windows command-line bounds: Windows can re-read a command line through cmd.exe, which
-  splits it at characters other platforms pass through, so ASH writes the paths it gives
-  Checkov in a form that survives that.
+- Windows command-line bounds: Windows runs a tool that is a .bat or .cmd file through
+  cmd.exe, which re-reads the command line and can read an argument differently from how
+  it is written, so ASH starts the .exe beside the file, or else runs the Python module
+  that has the file's name, with the arguments as they are, and when neither exists it
+  refuses to start the tool with such an argument.
 - Windows console rendering: Some Windows consoles cannot encode every character ASH
   prints, so ASH writes ASCII in place of emoji in log messages and sets its console
   streams to UTF-8.

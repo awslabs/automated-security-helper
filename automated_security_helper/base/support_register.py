@@ -1262,17 +1262,15 @@ _ADAPTATIONS: tuple[Polyfill, ...] = (
         kind=PolyfillKind.ADAPTATION,
         cell="Windows command-line bounds",
         stands_in_for=(
-            "Windows can re-read a command line through cmd.exe, which splits it at "
-            "characters other platforms pass through, so ASH writes the paths it "
-            "gives Checkov in a form that survives that."
+            "Windows runs a tool that is a .bat or .cmd file through cmd.exe, which "
+            "re-reads the command line and can read an argument differently from how "
+            "it is written, so ASH starts the .exe beside the file, or else runs the "
+            "Python module that has the file's name, with the arguments as they are, "
+            "and when neither exists it refuses to start the tool "
+            "with such an argument."
         ),
         difference=None,
-        code_sites=(
-            (
-                f"{_PACKAGE}/plugin_modules/ash_builtin/scanners/checkov_scanner.py:"
-                "_known_ignore_skip_pattern"
-            ),
-        ),
+        code_sites=(f"{_PACKAGE}/utils/subprocess_utils.py:_resolve_for_spawn",),
     ),
     Polyfill(
         id="windows-console-rendering",
