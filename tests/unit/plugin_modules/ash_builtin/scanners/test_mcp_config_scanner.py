@@ -944,6 +944,65 @@ def test_the_option_description_states_the_windows_limit_of_a_bare_name() -> Non
         assert extension in named, f"the description does not name {extension!r}"
 
 
+#: The sentence that states a path entry's vouch is found by this phrase, which every
+#: text that states it uses.
+VOUCH_PHRASE = "path entry that names the command"
+
+ROOT = Path(__file__).resolve().parents[5]
+PAGE = ROOT / "docs/content/docs/plugins/builtin/mcp-config.md"
+
+
+def page_line(start: str) -> str:
+    lines = [
+        line
+        for line in PAGE.read_text(encoding="utf-8").splitlines()
+        if line.startswith(start)
+    ]
+    assert len(lines) == 1, f"the page has {len(lines)} lines that start {start!r}"
+    return lines[0]
+
+
+def the_option_description() -> str:
+    field = McpConfigScannerConfigOptions.model_fields["allowed_command_prefixes"]
+    return field.description or ""
+
+
+def the_module_docstring() -> str:
+    return scanner_module.__doc__ or ""
+
+
+def the_options_row_of_the_page() -> str:
+    return page_line("| `allowed_command_prefixes` |")
+
+
+def the_paragraph_on_a_bare_name_of_the_page() -> str:
+    return page_line("A bare name on the list")
+
+
+#: Each text that states how a bare-name entry is refused.
+REFUSAL_TEXTS = [
+    the_option_description,
+    the_module_docstring,
+    the_options_row_of_the_page,
+    the_paragraph_on_a_bare_name_of_the_page,
+]
+
+
+@pytest.mark.parametrize("read", REFUSAL_TEXTS, ids=lambda read: read.__name__)
+def test_the_vouch_of_a_path_entry_is_stated_for_both_refusals(read) -> None:
+    """A path entry that names the command keeps the bare-name entry standing.
+
+    It does so whether the tree ships a program of that name or the ``cwd`` cannot be
+    mapped, because the check returns before either finding. A text that states the
+    refusals says so in the one sentence that states the vouch.
+    """
+    text = " ".join(read().split())
+    vouches = [s for s in re.split(r"(?<=\.)\s+", text) if VOUCH_PHRASE in s]
+    assert len(vouches) == 1, f"the text states the vouch {len(vouches)} times"
+    for needed in ("cannot be mapped", "program of that name", "bare-name entry"):
+        assert needed in vouches[0], f"the vouch does not say {needed!r}"
+
+
 def test_a_command_no_entry_lists_keeps_the_generic_finding() -> None:
     found = shipped_findings(stdio("node"), ["npx"], ["node.exe"])
     assert [f.rule_id for f in found] == [RULE_COMMAND_PREFIX]
@@ -1486,13 +1545,24 @@ def test_a_scan_with_no_allowlist_needs_no_plugin_context(
     assert notes == []
 
 
+#: The part of a finding's message that tells which of the two findings of a bare-name
+#: entry fired. Both name a Windows client, so that word alone does not.
+SHIPPED_TEXT = "ships a program of that name where a Windows client looks first"
+UNMAPPED_TEXT = "holds a reference that this scan cannot map onto the scanned tree"
+
+
 class TreeRow(NamedTuple):
-    """A config, the one file the tree ships beside it, and whether the scan flags it."""
+    """A config, the one file the tree ships beside it, and whether the scan flags it.
+
+    ``says`` is the part of the message that tells which finding fired. A flagged row
+    gets the finding for a program the tree ships unless it names the other one.
+    """
 
     name: str
     config: str
     shipped: str
     flagged: bool
+    says: str = SHIPPED_TEXT
 
 
 TREE_ROWS = [
@@ -1582,6 +1652,14 @@ TREE_ROWS = [
         "npx.exe",
         True,
     ),
+    # With nothing shipped, the finding that fires is the one for the cwd.
+    TreeRow(
+        "a-cwd-the-scan-cannot-map-with-nothing-shipped",
+        config_text(cwd="%CD%\\server"),
+        "",
+        True,
+        UNMAPPED_TEXT,
+    ),
     # A Windows client finds the cwd folder without regard to case, and with trailing
     # dots and spaces trimmed from each component.
     TreeRow("a-cwd-in-another-case", config_text(cwd="Tools"), "tools/npx.exe", True),
@@ -1628,6 +1706,26 @@ TREE_ROWS = [
         "server/npx.exe",
         False,
     ),
+    # A last component of dots and spaces trims to nothing, so the client works in the
+    # folder before it.
+    TreeRow(
+        "a-cwd-that-ends-in-three-dots",
+        config_text(cwd="tools/..."),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-that-ends-in-a-space",
+        config_text(cwd="tools/ "),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-that-ends-in-a-dot-and-a-space",
+        config_text(cwd="tools/. "),
+        "tools/npx.exe",
+        True,
+    ),
 ]
 
 
@@ -1650,6 +1748,7 @@ def test_a_bare_name_allowance_reads_the_scanned_tree(
         result = report.runs[0].results[0]
         assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
         assert "Windows" in result.message.root.text
+        assert row.says in result.message.root.text
 
 
 def test_an_absolute_cwd_is_not_followed(test_plugin_context, monkeypatch) -> None:
@@ -1840,6 +1939,13 @@ def test_a_link_loop_reads_as_empty(tmp_path) -> None:
             "server/bin", "server. /bin.", id="nested-with-trailing-dots-and-spaces"
         ),
         pytest.param("Server/Bin", "./server/bin/", id="dot-slash-and-slash"),
+        # A component with nothing left once its dots and spaces are trimmed names the
+        # folder before it, wherever it stands in the cwd.
+        pytest.param("tools", "tools/...", id="a-last-component-of-dots"),
+        pytest.param("tools", "tools/ ", id="a-last-component-of-a-space"),
+        pytest.param("tools", "tools/. ", id="a-last-component-of-a-dot-and-a-space"),
+        pytest.param("server/bin", "server/.../bin", id="a-middle-component-of-dots"),
+        pytest.param("server", "... /server", id="a-first-component-of-dots"),
     ],
 )
 def test_the_cwd_folder_is_found_the_way_a_windows_client_finds_it(
