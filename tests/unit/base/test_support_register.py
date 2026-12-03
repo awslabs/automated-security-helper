@@ -978,6 +978,11 @@ def test_the_worst_row_comes_first_and_ties_keep_declaration_order() -> None:
 
 
 def test_the_raised_rows_are_a_start_or_a_decision_never_a_matrix_row() -> None:
+    """A Windows run raises no row at its start or at a decision. The rows it matches
+    are the matrix-only ones: the two degraded limits, then the stand-in that starts
+    a batch tool without cmd.exe, which is polyfilled and so comes after them.
+
+    Red at b186dcfb: the matrix-only rows are the two degraded limits alone."""
     windows = _facts(os="windows", host_os="windows")
     assert sr.evaluate(windows, "ash", notify=sr.Notify.START) == ()
     assert (
@@ -987,6 +992,7 @@ def test_the_raised_rows_are_a_start_or_a_decision_never_a_matrix_row() -> None:
     assert matrix == [
         "host.windows.no-graceful-stop",
         "host.windows.no-tool-database-lock",
+        "host.windows.command-line-bounds",
     ]
     decision = sr.evaluate(windows, "semgrep", notify=sr.Notify.DECISION)
     assert _ids(decision) == ["scanner.semgrep.windows"]
@@ -1168,10 +1174,16 @@ def test_a_matrix_cell_lists_every_row_worst_first_joined_by_a_semicolon() -> No
 
 
 def test_matrix_only_rows_show_in_a_cell_though_they_raise_nothing() -> None:
+    """A matrix-only row shows in the cell of the configuration it matches, though it
+    raises nothing: the two degraded Windows limits, then the stand-in that starts a
+    batch tool without cmd.exe. A polyfilled row is named by its stand-in's own cell.
+
+    Red at b186dcfb: the cell holds the two degraded limits and no stand-in."""
     row14 = sr.REGISTER.row("host.windows.no-graceful-stop")
     row15 = sr.REGISTER.row("host.windows.no-tool-database-lock")
+    stand_in = sr.REGISTER.polyfill("windows-command-line-bounds")
     assert sr.cells("ash", {"os": "windows", "host_os": "windows"}) == (
-        f"degraded: {row14.cell}; degraded: {row15.cell}"
+        f"degraded: {row14.cell}; degraded: {row15.cell}; polyfill: {stand_in.cell}"
     )
 
 
@@ -1624,11 +1636,72 @@ def test_every_declared_code_site_is_a_definition_in_a_file_of_the_tree() -> Non
 
 
 def test_every_adaptation_is_bound_to_the_code_that_implements_it() -> None:
+    """The register declares eight adaptations, each bound to the code that does it.
+    The ninth entry it declared, the one for starting a batch tool, is a stand-in now
+    (the test below), because a user can see the refusal it ends in.
+
+    Red at b186dcfb: the register declares nine adaptations."""
     adaptations = [
         p for p in sr.REGISTER.polyfills if p.kind is sr.PolyfillKind.ADAPTATION
     ]
-    assert len(adaptations) == 9
+    assert len(adaptations) == 8
     assert [p.id for p in adaptations if not p.code_sites] == []
+
+
+def test_the_windows_command_line_entry_is_a_stand_in_with_a_difference() -> None:
+    """Windows starts a ``.bat`` or ``.cmd`` tool without cmd.exe when it can: the
+    ``.exe`` beside the file, or else the Python module of the file's name. When
+    neither exists, a path or an argument that cmd.exe would read differently is
+    refused, and a user sees the refusal. So the entry is a stand-in that states a
+    difference, not an adaptation, which loses nothing a user can see. The difference
+    gives each reason the code gives for a refusal, in the code's words, says that the
+    error never names the argument, and says that the module runs on ASH's own Python.
+    The entry keeps its code site.
+
+    Red at b186dcfb: the entry is an adaptation, and an adaptation states no
+    difference."""
+    from automated_security_helper.utils.subprocess_utils import (
+        _why_cmd_exe_reads_it_differently,
+    )
+
+    stand_in = sr.REGISTER.polyfill("windows-command-line-bounds")
+    assert stand_in.kind is sr.PolyfillKind.SUBSTITUTE
+    assert stand_in.difference
+    # The reasons the code gives, read from the code that gives them: a double quote or
+    # a line break, a percent sign that could pair with another, and a character
+    # cmd.exe acts on that has no double quotes around it.
+    reasons = {
+        _why_cmd_exe_reads_it_differently(text, percent_signs)
+        for text, percent_signs in (('a"b', 0), ("a\nb", 0), ("a%b", 2), ("a&b", 0))
+    }
+    assert len(reasons) == 3 and None not in reasons, reasons
+    assert [reason for reason in reasons if reason not in stand_in.difference] == []
+    assert "never the argument" in stand_in.difference
+    assert "ASH's own Python" in stand_in.difference
+    assert stand_in.code_sites == (
+        "automated_security_helper/utils/subprocess_utils.py:_resolve_for_spawn",
+    )
+
+
+def test_the_windows_command_line_stand_in_is_named_by_a_polyfilled_row() -> None:
+    """A stand-in is named by a polyfilled row that continues, as the other five are,
+    and no supported row names it. This one is a documented limit: it is listed in the
+    matrices and on the page, raises no notice, and matches every run on Windows, as
+    the adaptation row it replaces did.
+
+    Red at b186dcfb: the supported row of the adaptation is in the register, and the
+    polyfilled row is not."""
+    assert "host.adaptation.windows-command-line-bounds" not in {
+        row.id for row in sr.REGISTER.rows
+    }
+    row = sr.REGISTER.row("host.windows.command-line-bounds")
+    assert row.level is sr.SupportLevel.POLYFILLED
+    assert row.behavior is sr.Behavior.CONTINUES
+    assert row.notify is sr.Notify.MATRIX
+    assert row.polyfill == "windows-command-line-bounds"
+    assert row.dimension == "os"
+    assert row.match == sr.Match(os=("windows",))
+    assert row.paths == ()
 
 
 # ---------------------------------------------------------------------------
@@ -1844,6 +1917,29 @@ def test_the_page_names_each_adaptation_and_each_stand_in() -> None:
     page = _flat(_page())
     missing = [p.id for p in sr.REGISTER.polyfills if p.name not in page]
     assert missing == []
+
+
+def test_the_adaptations_section_names_each_adaptation_and_no_stand_in() -> None:
+    """The page's list of adaptations is the register's adaptations: each is named
+    there, and no stand-in is, because a stand-in has a section of its own that says
+    what a user can see, and the list's lead-in says an adaptation loses nothing. The
+    entry for starting a batch tool on Windows ends in a refusal a user sees, so it
+    is not in the list. The second check holds the page and the register to each
+    other, so a move of one without the other fails.
+
+    Red at b186dcfb: the list names Windows command-line bounds."""
+    text = _page()
+    start = text.index("{#" + sr.ADAPTATIONS_ANCHOR + "}")
+    following = re.search(r"^#{1,3} ", text[start:], re.MULTILINE)
+    assert following, "the page has a section after the adaptations"
+    section = _flat(text[start : start + following.start()])
+    assert "Windows command-line bounds" not in section
+    misplaced = [
+        p.id
+        for p in sr.REGISTER.polyfills
+        if (p.name in section) is not (p.kind is sr.PolyfillKind.ADAPTATION)
+    ]
+    assert misplaced == []
 
 
 def test_the_page_is_prose_with_no_fenced_block_and_no_command() -> None:
