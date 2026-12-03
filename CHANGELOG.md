@@ -1877,6 +1877,13 @@
   must be on `ASH_MCP_IMAGE_ALLOWED_REGISTRIES` where it was read as Docker Hub;
   `index.docker.io` counts as `docker.io` in the list and in a reference; and grype's
   `purl:` and `cpe:` input prefixes are refused like the other source schemes.
+- **`run_ash_scan` refuses the session's image-scan directory in its own spelling, and
+  in any other spelling where the filesystem reports file identities.** The check asks
+  the filesystem whether a `source_dir` names that directory, so on a case-insensitive
+  volume (macOS by default) the directory spelled in other letter case is refused as its
+  own spelling is. On a volume that reports inode 0 for every file (some network and
+  FUSE file systems do), which gives no file an identity, the directory's own spelling
+  is still refused and another spelling is not matched by identity.
 - **trivy's image findings keep their package, and its layer pass needs a digest.** An
   image scan now writes `package_name`, `package_version` and `fix_available` on each
   trivy vulnerability, as grype's does, without reading a lockfile of the scanned

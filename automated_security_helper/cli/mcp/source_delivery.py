@@ -102,6 +102,7 @@ from automated_security_helper.utils.path_containment import (
 from automated_security_helper.utils.git_command import GIT_PROGRAM, git_argv
 from automated_security_helper.utils.image_reference import image_reference_problem
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.output_dir_links import same_by_identity
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.source_archive import (
     MAX_ARCHIVE_BYTES,
@@ -532,12 +533,26 @@ def is_session_image_scan_dir(path: "os.PathLike[str] | str", session_id: str) -
     own output -- so a caller that got it back as ``directory_path`` and sends
     it in again as a ``source_dir`` is not naming a source tree, and the scan
     tool refuses it rather than scanning an empty directory clean.
+
+    The anchor's own spelling names it, even before the directory exists. Any
+    other spelling is asked of the filesystem by file identity
+    (``same_by_identity``): a case-insensitive volume (APFS by default, a
+    case-folding Linux mount) reads a name in other letter case as the same
+    directory, while ``Path.resolve()`` keeps the letters it was given. A
+    spelling the filesystem cannot answer for is not the anchor: a missing
+    path, and any path on a volume that reports inode 0 for every file (some
+    network and FUSE file systems do), which gives no file an identity. On such
+    a volume only the anchor's own spelling names it: that spelling is still
+    refused as a ``source_dir``, and another spelling is not matched by
+    identity.
     """
 
     try:
         candidate = Path(path).resolve()
         anchor = _session_workspace(resolve_workspace_root(), session_id) / "image-scan"
-        return candidate == anchor.resolve()
+        if candidate == anchor.resolve():
+            return True
+        return same_by_identity(candidate, anchor)
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -3901,6 +3916,9 @@ def set_source_image(
             reach that registry -- any host the ref can spell -- with the
             server's network, daemon store and registry credentials, the same
             reach the git channel's host allowlist closes.
+        SessionWorkspaceError: the session's workspace directory could not be
+            created (:func:`ensure_session_workspace`). It is an ``OSError``,
+            not a ``ValueError``.
     """
 
     ref = validate_image_ref(image_ref)
