@@ -602,7 +602,7 @@ def test_a_record_from_another_project_cuts_the_series(tmp_path):
 def test_records_are_named_for_their_report_id_and_hold_only_what_the_page_lists(
     tmp_path,
 ):
-    """A record is <report ID>.json with the listed fields and no snippets or raw output."""
+    """A record is <report ID>.json with the listed fields and none of what it leaves out."""
     assert_on_page(
         OUTPUT_FILES,
         "One compact record per recorded run, named `<report ID>.json`, written while "
@@ -619,10 +619,42 @@ def test_records_are_named_for_their_report_id_and_hold_only_what_the_page_lists
         "rows name their kind, so the warning is there when the newer record has "
         "no rows.",
     )
+    # The results hold each part the page says a record leaves out, where the results
+    # model keeps it, under text found nowhere else in them. The message stays plain:
+    # a record keeps the message its identity was taken from.
+    snippet = "region-snippet-text"
+    raw_output = "scanner-raw-output"
+    config_name = "resolved-config-name"
+    sarif_name = "sarif-driver-full-name"
+    finding = _finding("B101")
+    region = finding["locations"][0]["physicalLocation"]["region"]
+    region["snippet"] = {"text": snippet}
+    raw_report = {"results": [{"code": raw_output}]}
+    payload = _results(finding, second=1)
+    payload["additional_reports"] = {"bandit": raw_report}
+    payload["ash_config"] = {"project_name": config_name}
+    payload["sarif"]["runs"][0]["tool"]["driver"]["fullName"] = sarif_name
+
+    parsed = _parsed(payload)
+    assert parsed.to_flat_vulnerabilities()[0].code_snippet == snippet
+    assert parsed.additional_reports["bandit"] == raw_report
+    assert parsed.ash_config.project_name == config_name
+    assert parsed.sarif.runs[0].tool.driver.fullName == sarif_name
+
     out = tmp_path / "out"
-    (path,) = _record(out, _results(_finding("B101"), second=1))
+    out.mkdir()
+    path = scan_history.write_run_record(parsed, out)
     assert path == out / "history" / _name(1)
-    record = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    parts = {
+        "code snippet": snippet,
+        "scanner raw output": raw_output,
+        "resolved configuration": config_name,
+        "SARIF document": sarif_name,
+    }
+    for part, marker in parts.items():
+        assert marker not in text, f"the record holds the {part}"
+    record = json.loads(text)
     assert set(record) == {
         "record_version",
         "result_kind_recorded",
@@ -762,18 +794,29 @@ def test_a_run_a_comparison_would_refuse_is_not_recorded(tmp_path, caplog):
     control = _results(_finding("B101"), second=2)
     assert scan_history.build_run_record(_model(control)) is not None
 
-    out = tmp_path / "out"
-    out.mkdir()
-    with _ash_warnings(caplog):
-        recorded = scan_history.record_run_if_enabled(
-            AshHistoryConfig(enabled=True), _model(_shard_payload()), out
-        )
-    assert recorded is None
-    assert any(
-        message.startswith("This run is not recorded in the history:")
-        for message in _warnings(caplog)
-    )
-    assert not (out / "history").exists()
+    # The sentence names a shard and the two filtered scans. With the history on,
+    # each is skipped with the warning, and no history directory is made for it.
+    warned_about = {
+        "shard": _shard_payload(),
+        "changed-files": _changed_files_payload(),
+        "baseline": _baseline_payload(),
+    }
+    for name, payload in warned_about.items():
+        out = tmp_path / name
+        out.mkdir()
+        with _ash_warnings(caplog):
+            caplog.clear()
+            recorded = scan_history.record_run_if_enabled(
+                AshHistoryConfig(enabled=True), _model(payload), out
+            )
+        assert recorded is None, name
+        warned = [
+            message
+            for message in _warnings(caplog)
+            if message.startswith("This run is not recorded in the history:")
+        ]
+        assert warned, name
+        assert not (out / "history").exists(), name
 
 
 @pytest.fixture
@@ -831,7 +874,6 @@ def test_a_scan_that_exits_1_for_incomplete_coverage_keeps_its_record(
         patched.setattr(
             ras, "_setup_logger", lambda opts: logging.getLogger("trend-page-claims")
         )
-        patched.setattr(ras, "time", SimpleNamespace(time=lambda: 1_000.0))
         patched.setattr(ras, "_run_local_mode", fake_local_mode)
         with pytest.raises(ras.ScanIncompleteExit) as excinfo:
             ras.run_ash_scan(source_dir=source, output_dir=output, progress=False)
@@ -920,6 +962,10 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
     class _Cancelled(BaseException):
         pass
 
+    # A cancel check made before the scan has run finds nothing to take back, so the
+    # stand-in raises only after execute_scan has recorded the run.
+    scans_run: list[str] = []
+
     class _Orchestrator:
         config = None
 
@@ -929,10 +975,12 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
         def execute_scan(self, phases=None, **kwargs):
             scan_history.write_run_record(earlier, local_out)
             scan_history.write_run_record(this_run, local_out)
+            scans_run.append("execute_scan")
             return this_run
 
     def cancelled():
-        raise _Cancelled
+        if scans_run:
+            raise _Cancelled
 
     with monkeypatch.context() as patched:
         patched.setattr(
@@ -946,6 +994,7 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
                 ScanOptions(source_dir=source, output_dir=local_out),
                 logging.getLogger("ash"),
             )
+    assert scans_run, "the orchestrator's execute_scan did not run"
     assert _names(local_out) == [_name(2)]
 
     # The MCP runner's settle: the cancel lands after the scan returned.
