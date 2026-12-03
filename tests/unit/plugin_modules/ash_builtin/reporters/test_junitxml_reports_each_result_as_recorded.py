@@ -7,8 +7,10 @@
   its rule through a rule reference, were named after nothing.
 * A test name does not carry an empty ``[...]`` when one of its two parts is
   missing.
-* ``below_threshold`` is a flag. The string ``"false"`` is truthy to Python, and
-  negating it marked an actionable finding as below the threshold.
+* ``below_threshold`` is a flag, read for a result that states no finding. The
+  string ``"false"`` is truthy to Python, and negating it marked such a result as
+  below the threshold. A result that states a finding is judged by the gate alone,
+  as the exit code judges it, so no value of the flag sets it aside.
 * ``issue_severity`` with surrounding blanks was not recognized.
 * The ``type`` of an ``<error>`` follows the level, so a ``note`` finding is not
   typed ``error`` because its kind is the default ``fail``.
@@ -113,22 +115,43 @@ class TestTheCaseIsNamedFromWhatTheResultHolds:
         assert case.get("name") == "Test finding"
 
 
+def _passing_result(**extra) -> Result:
+    """A result of kind ``pass`` at level ``none``, which states no finding."""
+    result = _result(level="none", extra=extra)
+    result.kind = "pass"
+    return result
+
+
 class TestBelowThresholdIsAFlag:
-    def test_the_string_false_does_not_set_the_finding_aside(self, tmp_path):
-        case = _render(tmp_path, _result(extra={"below_threshold": "false"}))
-        assert case.find("error") is not None
+    def test_the_string_false_does_not_set_the_result_aside(self, tmp_path):
+        result = _passing_result(below_threshold="false")
+        case = _render(tmp_path, result, threshold="ALL")
+        assert case.find("error") is None
         assert case.find("skipped") is None
 
     def test_the_string_true_sets_it_aside(self, tmp_path):
-        case = _render(tmp_path, _result(extra={"below_threshold": "true"}))
-        assert case.find("skipped") is not None
+        result = _passing_result(below_threshold="true")
+        case = _render(tmp_path, result, threshold="ALL")
+        skipped = case.find("skipped")
+        assert skipped is not None
+        assert skipped.get("type") == "threshold"
         assert case.find("error") is None
 
     def test_a_value_that_states_neither_decides_nothing(self, tmp_path):
-        # The control: the same result without the property is an error, so the
-        # gate decided here.
-        case = _render(tmp_path, _result(extra={"below_threshold": "maybe"}))
+        # The control: the same result without the property is a passing test, so
+        # the gate decided here.
+        result = _passing_result(below_threshold="maybe")
+        case = _render(tmp_path, result, threshold="ALL")
+        assert case.find("error") is None
+        assert case.find("skipped") is None
+
+    @pytest.mark.parametrize("value", [True, "true", "false", "maybe"])
+    def test_a_result_that_states_a_finding_is_judged_by_the_gate_alone(
+        self, tmp_path, value
+    ):
+        case = _render(tmp_path, _result(extra={"below_threshold": value}))
         assert case.find("error") is not None
+        assert case.find("skipped") is None
 
 
 class TestIssueSeverityIsStripped:

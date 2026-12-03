@@ -4,11 +4,13 @@
 """The JUnit report, differentially, against the per-result loop it replaced.
 
 ``_oracle_report`` is ``JunitXmlReporter.report`` as it stood before the per-result
-projection moved onto a frame (comments dropped), with one rule added: with the
+projection moved onto a frame (comments dropped), with two rules added: with the
 severity threshold respected, a result is an error exactly when the exit code's
-gate fails it. The reporter's output over a corpus that crosses every input of the
-grading cascade must be the oracle's, byte for byte: result kind, level, issue
-severity, suppression state, the ``below_threshold`` and ``severity_threshold``
+gate fails it, and a result that states a finding is judged by that gate alone,
+whatever its ``below_threshold`` and ``severity_threshold`` properties say (only a
+result that states no finding reads them). The reporter's output over a corpus
+that crosses every input of the grading cascade must be the oracle's, byte for
+byte: result kind, level, issue severity, suppression state, those two
 properties, the scanner and the workspace project, text a XML 1.0 document cannot
 hold, and every threshold source.
 """
@@ -148,7 +150,8 @@ def _oracle_report(reporter, model) -> str:
                 ]
             else:
                 is_actionable = True
-                if reporter.config.options.respect_severity_threshold and props:
+                own_properties = respect and props and not states_finding
+                if own_properties:
                     below_threshold = jx._as_flag(
                         getattr(props, "below_threshold", None)
                     )
@@ -156,8 +159,12 @@ def _oracle_report(reporter, model) -> str:
                         is_actionable = not below_threshold
                 if is_actionable and reporter.config.options.respect_severity_threshold:
                     threshold = (
-                        jx._normalized_threshold(
-                            getattr(props, "severity_threshold", None)
+                        (
+                            jx._normalized_threshold(
+                                getattr(props, "severity_threshold", None)
+                            )
+                            if own_properties
+                            else None
                         )
                         or (
                             project_scanner_thresholds.get(project, {}).get(

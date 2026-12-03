@@ -97,6 +97,17 @@ def _render_kind(tmp_path, level, threshold, kind):
     return ET.fromstring(output).find(".//testcase")  # nosec B314
 
 
+def _no_finding_outcome(tmp_path, threshold, **properties):
+    """The outcome of the case of a `pass` result at level `none`, which states no
+    finding, with *properties* set on it, under *threshold* from the scan config."""
+    result = _make_result(level="none", scanner_name="bandit", **properties)
+    result.kind = "pass"
+    model = without_scanner_thresholds(_make_model(runs=[_make_run(results=[result])]))
+    model.ash_config.global_settings.severity_threshold = threshold
+    output = _get_reporter(tmp_path).report(model)
+    return _outcome(ET.fromstring(output).find(".//testcase"))  # nosec B314
+
+
 class TestConfigThresholdIsRead:
     """The defect, stated as the two cells CI actually hit."""
 
@@ -190,30 +201,63 @@ class TestIssueSeverityWinsOverLevel:
         assert _outcome(testcase) == "below-threshold"
 
 
-class TestPerResultPropertyStillOverridesConfig:
-    """The config is the default, not the only source."""
+class TestAResultThatStatesAFindingIsJudgedByTheGateAlone:
+    """The exit code reads neither ``below_threshold`` nor a per-result
+    ``severity_threshold``, so the report does not either.
 
-    def test_property_threshold_beats_the_configured_threshold(self, tmp_path):
-        """A result-level ALL keeps a `none` finding actionable under MEDIUM."""
+    A result that states a finding is an error exactly when its severity fails the
+    threshold its scanner is judged against, and a skip below it. The two
+    properties choose between a passing case and a skip only for a result that
+    states no finding, which the exit code counts nowhere.
+    """
+
+    def test_a_threshold_property_does_not_keep_a_finding_the_gate_passes(
+        self, tmp_path
+    ):
+        """A result-level ALL leaves a `none` finding below a MEDIUM gate."""
         result = _make_result(
             level="none", scanner_name="bandit", severity_threshold="ALL"
         )
-        model = _make_model(runs=[_make_run(results=[result])])
+        model = without_scanner_thresholds(
+            _make_model(runs=[_make_run(results=[result])])
+        )
+        model.ash_config.global_settings.severity_threshold = "MEDIUM"
+        output = _get_reporter(tmp_path).report(model)
+        testcase = ET.fromstring(output).find(".//testcase")  # nosec B314
+        assert _outcome(testcase) == "below-threshold"
+
+    def test_below_threshold_does_not_set_aside_a_finding_the_gate_fails(
+        self, tmp_path
+    ):
+        """A `below_threshold` flag leaves a qualifying level an error."""
+        result = _make_result(
+            level="error", scanner_name="bandit", below_threshold=True
+        )
+        model = without_scanner_thresholds(
+            _make_model(runs=[_make_run(results=[result])])
+        )
         model.ash_config.global_settings.severity_threshold = "MEDIUM"
         output = _get_reporter(tmp_path).report(model)
         testcase = ET.fromstring(output).find(".//testcase")  # nosec B314
         assert _outcome(testcase) == "actionable"
 
-    def test_below_threshold_property_beats_a_qualifying_level(self, tmp_path):
-        """An explicit below_threshold still short-circuits the gate."""
-        result = _make_result(
-            level="error", scanner_name="bandit", below_threshold=True
-        )
-        model = _make_model(runs=[_make_run(results=[result])])
-        model.ash_config.global_settings.severity_threshold = "MEDIUM"
-        output = _get_reporter(tmp_path).report(model)
-        testcase = ET.fromstring(output).find(".//testcase")  # nosec B314
-        assert _outcome(testcase) == "below-threshold"
+    def test_a_threshold_property_still_chooses_for_a_result_stating_no_finding(
+        self, tmp_path
+    ):
+        """Kind `pass` at level `none` states no finding, so the exit code counts it
+        nowhere: a result-level ALL makes it a passing case, where it is a skip
+        below the MEDIUM gate without the property."""
+        plain = _no_finding_outcome(tmp_path, "MEDIUM")
+        own = _no_finding_outcome(tmp_path, "MEDIUM", severity_threshold="ALL")
+        assert (plain, own) == ("below-threshold", "silent")
+
+    def test_below_threshold_still_sets_aside_a_result_stating_no_finding(
+        self, tmp_path
+    ):
+        """The same result under ALL is a passing case; the flag makes it a skip."""
+        plain = _no_finding_outcome(tmp_path, "ALL")
+        flagged = _no_finding_outcome(tmp_path, "ALL", below_threshold=True)
+        assert (plain, flagged) == ("silent", "below-threshold")
 
 
 class TestOptOutStillBypassesTheGate:
@@ -331,19 +375,15 @@ class TestConfiguredSeverityThresholdHelper:
         assert _configured_severity_threshold(_Model()) == "ALL"
 
     def test_an_unrecognised_per_result_property_falls_back_to_config(self, tmp_path):
-        """A bad per-result threshold must not gate like CRITICAL either."""
-        result = _make_result(
-            level="note", scanner_name="bandit", severity_threshold="INFO"
-        )
-        model = without_scanner_thresholds(
-            _make_model(runs=[_make_run(results=[result])])
-        )
-        model.ash_config.global_settings.severity_threshold = "ALL"
-        output = _get_reporter(tmp_path).report(model)
-        testcase = ET.fromstring(output).find(".//testcase")  # nosec B314
-        # Under ALL a `note` is actionable. Had "INFO" reached the ladder it would
-        # have gated like CRITICAL and skipped this finding.
-        assert _outcome(testcase) == "actionable"
+        """A bad per-result threshold must not gate like CRITICAL either.
+
+        Only a result that states no finding reads the property, so this one is of
+        kind `pass` at level `none`."""
+        # Under ALL a `none` result is at the threshold, so it is a passing case.
+        # Had "INFO" reached the ladder it would have gated like CRITICAL and
+        # skipped it.
+        outcome = _no_finding_outcome(tmp_path, "ALL", severity_threshold="INFO")
+        assert outcome == "silent"
 
 
 class TestScannerThresholdIsRead:
@@ -750,3 +790,59 @@ def test_a_suppressed_result_stays_a_suppression_case(tmp_path, monkeypatch, kin
     states = _case_states(tmp_path, model)
 
     assert states["suppressed"] == ("skipped", "suppression")
+
+
+# What a result says of its own threshold is no part of the exit code's rule, so it
+# is no part of the report's: each shape is the case the gate decides, with the
+# state the case has under a MEDIUM gate.
+_PROPERTY_SHAPES = {
+    "below-threshold-flag": (
+        ("fail", "error", {"below_threshold": True}),
+        ("error", "error"),
+    ),
+    "stricter-own-threshold": (
+        (
+            "fail",
+            "error",
+            {"issue_severity": "HIGH", "severity_threshold": "CRITICAL"},
+        ),
+        ("error", "error"),
+    ),
+    "looser-own-threshold": (
+        ("fail", "note", {"severity_threshold": "ALL"}),
+        ("skipped", "threshold"),
+    ),
+    "not-applicable-flag": (
+        ("notApplicable", "warning", {"below_threshold": True}),
+        ("error", "warning"),
+    ),
+}
+
+
+@pytest.mark.parametrize("rule", sorted(_PROPERTY_SHAPES))
+def test_a_property_a_result_carries_does_not_move_a_case_the_gate_decides(
+    tmp_path, monkeypatch, rule
+):
+    """A result that states a finding is an error exactly when the gate fails it."""
+    from automated_security_helper.interactions.run_ash_scan import (
+        _result_fails_its_scanner_threshold,
+        _scanner_threshold_lookup,
+    )
+
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    (kind, level, properties), expected = _PROPERTY_SHAPES[rule]
+    shape = {
+        "ruleId": rule,
+        "kind": kind,
+        "level": level,
+        "message": {"text": rule},
+        "properties": properties,
+    }
+    model = _gate_model("MEDIUM", [shape])
+    threshold_for = _scanner_threshold_lookup(model)
+    (result,) = [r for r in model.sarif.runs[0].results if r.ruleId == rule]
+
+    # The gate is the reference: it fails the shapes expected as errors.
+    fails = _result_fails_its_scanner_threshold(result, threshold_for)
+    assert fails is (expected[0] == "error")
+    assert _case_states(tmp_path, model)[rule] == expected
