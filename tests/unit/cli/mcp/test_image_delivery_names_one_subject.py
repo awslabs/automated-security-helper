@@ -25,6 +25,7 @@ import tarfile
 
 import pytest
 
+from automated_security_helper.base.plugin_provisioning import tool_versions
 from automated_security_helper.cli.mcp import source_delivery as sd
 from automated_security_helper.cli.mcp.source_delivery import UploadNotFoundError
 
@@ -248,6 +249,39 @@ class TestTheRegistryAllowlist:
             "reg.example.com:5000"
         )
         assert sd.image_ref_registry("Reg.Example.com:443/app") == "reg.example.com"
+
+    def test_a_localhost_first_segment_is_the_registry_the_tools_reach(
+        self, workspace, monkeypatch
+    ):
+        """``localhost/app:1`` names the registry ``localhost``, as the tools read it.
+
+        syft 1.57.2 and grype 0.122.1 through stereoscope 0.4.2's ``registry:`` source,
+        trivy 0.76.2's remote fetch and crane 0.22.1's digest read all parse a reference
+        with go-containerregistry 0.22.1, whose ``name.NewRepository`` takes a first
+        segment of ``localhost`` as the registry host (``pkg/name/repository.go``). So
+        a list that names only ``localhost`` admits the reference, and a list that
+        names only Docker Hub refuses it. That reading holds for these pins; a pin
+        that moves fails here until the new version's parser is read.
+        """
+        read_at = {
+            "crane": "v0.22.1",
+            "grype": "v0.122.1",
+            "syft": "v1.57.2",
+            "trivy": "v0.76.2",
+        }
+        pins = tool_versions()
+        assert {tool: pins.get(tool) for tool in read_at} == read_at, (
+            "an image tool's pin moved; read how the new version parses a "
+            "'localhost/' first segment before changing read_at"
+        )
+        assert sd.image_ref_registry("localhost/app:1") == "localhost"
+        monkeypatch.setenv("ASH_MCP_IMAGE_ALLOWED_REGISTRIES", "docker.io")
+        with pytest.raises(sd.ImageRegistryRefused, match="'localhost'"):
+            sd.set_source_image("localhost/app:1", session_id=_SESSION)
+        assert sd.get_session_image_locator(_SESSION) is None
+        monkeypatch.setenv("ASH_MCP_IMAGE_ALLOWED_REGISTRIES", "localhost")
+        locator = sd.set_source_image("localhost/app:1", session_id=_SESSION)
+        assert locator.ref == "localhost/app:1"
 
     @pytest.mark.parametrize(
         ("ref", "registry"),
