@@ -55,12 +55,28 @@ def _schema_description() -> str:
     return schema["$defs"]["ReportMetadata"]["properties"][FIELD]["description"]
 
 
+def _entry_in(text: str) -> str:
+    """The parenthesis on the field in ``text``, through the ``)`` that matches its
+    ``(``. A nested parenthesis is counted, so the entry does not end at the first
+    ``)``. ``text`` has every run of whitespace as one space. A parenthesis that
+    never closes raises ``ValueError``."""
+    start = text.index(f"`{FIELD}` (")
+    depth = 0
+    for position, character in enumerate(text[start:], start=start):
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start : position + 1]
+    raise ValueError(f"the parenthesis after `{FIELD}` never closes")
+
+
 def _page_entry() -> str:
     """output-files.md's parenthesis on the field, every run of whitespace one space."""
     page = REPO_ROOT / "docs" / "content" / "reference" / "output-files.md"
     text = " ".join(page.read_text(encoding="utf-8").split())
-    start = text.index(f"`{FIELD}` (")
-    return text[start : text.index(")", start) + 1]
+    return _entry_in(text)
 
 
 SOURCES: Dict[str, Callable[[], str]] = {
@@ -99,3 +115,30 @@ def test_the_committed_schema_carries_the_models_description():
     """The schema is written from the model, so a description that differs is a
     schema that was not generated again."""
     assert _schema_description() == _model_description()
+
+
+def test_a_nested_parenthesis_does_not_end_the_page_entry():
+    """The entry runs to the ``)`` that matches its own ``(``, so a retired spelling
+    after a nested parenthesis is read, and the check for it can find it."""
+    entry = (
+        f"`{FIELD}` (the names in `--only-scanners` or `--add-scanners`, or in the "
+        "deprecated `--scanners` (or `ASH_SCANNERS`), that matched no scanner; "
+        "`ash merge` records the names of all the shards)"
+    )
+    text = f"`expected_scanners`, {entry}, `plugin_load_errors` (plugin groups)"
+
+    found = _entry_in(text)
+
+    assert found == entry, found
+    assert "ASH_SCANNERS" in found, found
+    assert "ash merge" in found, found
+    assert re.search(r"(?<![\w-])ash merge(?![\w-])", found) is not None, found
+
+
+def test_a_page_entry_whose_parenthesis_never_closes_is_refused():
+    """A nested pair that closes is not the entry's own ``)``: an entry left open is
+    refused, not cut at the inner pair."""
+    text = f"`{FIELD}` (the names in `--only-scanners` (or `ASH_SCANNERS`), or `null`"
+
+    with pytest.raises(ValueError, match=f"`{FIELD}` never closes"):
+        _entry_in(text)
