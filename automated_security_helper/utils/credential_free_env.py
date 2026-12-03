@@ -20,8 +20,9 @@ with nothing that names a credential or a place one is kept:
   bundles, the proxy settings, and trivy's own ``TRIVY_`` settings) and drops the
   rest. A name that carries one of the sandbox policy's credential markers is
   dropped even when the allowlist names it, and so is a value with a user name and
-  a password in front of its host. ``HOME`` and ``USERPROFILE`` are a directory the
-  caller made new and empty, so no file of the operator's home is read.
+  a password in front of its host. ``HOME``, ``USERPROFILE``, ``APPDATA`` and
+  ``LOCALAPPDATA`` are a directory the caller made new and empty, so no file of the
+  operator's home or Windows profile is read.
 - :func:`module_fetch_settings` are the settings the child needs besides: git
   reads no system or global configuration, runs no credential helper or askpass
   program, does not prompt and starts ssh with no agent, key or configuration
@@ -116,14 +117,16 @@ def credential_free_environment(
     A name of ``source`` that is on the allowlist (:data:`KEPT_NAMES` and
     :data:`KEPT_PREFIXES`) is kept with its value, unless the name carries a
     credential marker or the value a user name and password in front of a host. Every
-    other name is left out. ``HOME`` and ``USERPROFILE`` are ``home``, a directory
-    the caller made for this child and nobody else uses, and the settings of
-    :func:`module_fetch_settings` come last, so nothing in ``source`` replaces them.
-    ``source`` is not changed.
+    other name is left out. ``HOME``, ``USERPROFILE``, ``APPDATA`` and
+    ``LOCALAPPDATA`` are ``home``, a directory the caller made for this child and
+    nobody else uses, and the settings of :func:`module_fetch_settings` come last, so
+    nothing in ``source`` replaces them. ``source`` is not changed.
     """
     environment = {name: value for name, value in source.items() if _kept(name, value)}
     home_directory = os.fspath(home)
     environment["HOME"] = home_directory
     environment["USERPROFILE"] = home_directory
+    environment["APPDATA"] = home_directory
+    environment["LOCALAPPDATA"] = home_directory
     environment.update(module_fetch_settings())
     return environment
