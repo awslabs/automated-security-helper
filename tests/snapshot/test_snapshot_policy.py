@@ -331,14 +331,21 @@ def test_ci_commands_with_a_runtime_switch_also_pass_run_integration() -> None:
     files = _workflow_and_action_files()
     assert any(p.name == "ash-unified-ci.yml" for p in files), "scanned the wrong tree"
     offenders = {}
-    seen = 0
+    seen: list[str] = []
     for path in files:
         text = path.read_text(encoding="utf-8")
-        seen += len(runtime_commands(text))
+        seen += runtime_commands(text)
         found = commands_lacking_run_integration(text)
         if found:
             offenders[path.relative_to(REPO_ROOT).as_posix()] = found
     assert seen, "no CI command passes a runtime switch: the scan is blind"
+    # The scan finds a command by its switch, so a step that stopped passing its own
+    # would leave nothing to check. The Nix-mode step is required by its switch.
+    passes_nix_switch = re.compile(r"(?<![\w-])--run-nix-snapshots(?![\w-])")
+    assert any(passes_nix_switch.search(command) for command in seen), (
+        "no CI command passes --run-nix-snapshots: the step that runs the Nix-mode "
+        "snapshot module is missing, or the scan no longer finds it"
+    )
     assert offenders == {}, (
         "a command that passes a runtime snapshot switch must pass --run-integration "
         "too: tests/conftest.py skips the integration and e2e modules the switches "
