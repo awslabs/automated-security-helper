@@ -22,7 +22,9 @@ Each template, rendered as the site renders it for a ref of the current release 
 the subjects (3.8.0), names no spelling 3.8 lacks, while it still shows its scan
 commands in 3.8's spelling (the control); rendered for 3.9.0, it names the subject
 spellings. With no install ref set (a pull request's build), the ref falls back to the
-page's ``ash_version``, as the snippet builder's pins do.
+page's ``ash_version``, as the snippet builder's pins do. The checks read the render
+with its character references decoded, so a page of this file's own whose note names a
+scan command as a quoted argument list reads as naming a spelling 3.8 lacks.
 """
 
 from __future__ import annotations
@@ -54,6 +56,15 @@ _MAIN_STUB = (
     "{% block container %}{% endblock %}"
 )
 
+#: A page only this file renders. Its note names a scan command as a quoted argument
+#: list through an expression, as each family note of the snippet builder does, so
+#: autoescape writes the quotes as character references.
+QUOTED_LIST_PAGE = "test-only-quoted-list-note.html"
+_QUOTED_LIST_NOTE = """<p>{{ "as the list ['ash', 'scan', 'fs', '.'] would" }}</p>"""
+
+#: The pages this file supplies itself, ahead of docs/overrides.
+_OWN_PAGES = {"main.html": _MAIN_STUB, QUOTED_LIST_PAGE: _QUOTED_LIST_NOTE}
+
 #: (template, a command it shows in 3.8's spelling, the same in 3.9's)
 TEMPLATES = [
     (
@@ -77,7 +88,7 @@ def _hook():
 def _render(template: str, install_ref: str | None, ash_version: str) -> str:
     loader = jinja2.ChoiceLoader(
         [
-            jinja2.DictLoader({"main.html": _MAIN_STUB}),
+            jinja2.DictLoader(_OWN_PAGES),
             jinja2.FileSystemLoader(str(OVERRIDES)),
         ]
     )
@@ -113,6 +124,15 @@ def test_a_page_that_pins_3_9_names_the_subject_spellings(template, older, newer
 def test_the_snippets_pin_the_ref_they_are_rendered_for():
     """Control: the snippet builder's install commands are the ones that pin."""
     assert "@v3.8.0" in _render(TEMPLATES[0][0], "v3.8.0", "3.8.0")
+
+
+def test_the_3_8_check_reads_a_quoted_list_in_a_note():
+    """Control: autoescape writes the quotes in a note's expression as character
+    references, and the checks read the render decoded, so a scan command that a note
+    names as a quoted argument list still reads as a spelling 3.8 lacks."""
+    html = _render(QUOTED_LIST_PAGE, "v3.8.0", "3.8.0")
+    found = sorted(set(NEWER_SPELLING.findall(html)))
+    assert found, f"the 3.8 check does not read the quoted list in {QUOTED_LIST_PAGE}"
 
 
 def test_the_filter_keeps_markup_markup():
