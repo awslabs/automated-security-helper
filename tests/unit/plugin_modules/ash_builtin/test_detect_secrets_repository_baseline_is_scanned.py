@@ -42,6 +42,7 @@ from automated_security_helper.config.secret_verification_trust import (
     UntrustedDetectSecretsSettings,
 )
 from automated_security_helper.plugin_modules.ash_builtin.scanners.detect_secrets_scanner import (
+    BASELINE_WARNING_MAX_NAME_CHARS,
     HEX_HIGH_ENTROPY_TYPE,
     IS_BASELINE_FILE_FILTER,
     SHOULD_EXCLUDE_FILE_FILTER,
@@ -939,12 +940,14 @@ ADVICE_TO_COPY_EVERY_ENTRY = (
     "listed there, detect-secrets' default filters no longer apply unless you list "
     "them too."
 )
-#: The same sentence with the entry it leaves out of the copy.
+#: The same sentence with the entry it leaves out of the copy, and what that entry
+#: would skip.
 ADVICE_TO_COPY_BUT_THE_NAME_FILTER = (
     "To keep a baseline's exclusions without naming it, copy the entries you rely on "
     "from its filters_used into scan_settings.filters_used, except its "
-    f"{IS_BASELINE_FILE_FILTER} entry, which would skip every file of the "
-    "baseline's name in the scanned tree; once any filter is listed there, "
+    f"{IS_BASELINE_FILE_FILTER} entry, which would skip every file in the scanned "
+    "tree whose base name is the filename it records (no file at all when that "
+    "filename has a directory part); once any filter is listed there, "
     "detect-secrets' default filters no longer apply unless you list them too."
 )
 #: An exclusion a baseline can list that the scan does not run while the operator
@@ -1195,12 +1198,30 @@ def _name_filter_warnings(caplog) -> list[str]:
 
 
 #: What the line adds when the entry is the only filter in the operator's
-#: ``scan_settings.filters_used``: a list that is empty is not handed to the worker
-#: at all, so removing the entry brings detect-secrets' default filters back.
+#: ``scan_settings.filters_used``: while it is, detect-secrets' default filters no
+#: longer apply unless they are listed too. The line does not promise that removing
+#: the entry brings them back, because that is not always so. A list that is empty
+#: is left out of what the worker is handed, and detect-secrets keeps its default
+#: filters; but when the operator's own baseline lists this filter too, its entry
+#: takes the list's place once the operator's is gone, the hand-on leaves it out as
+#: not the operator's, and the worker is handed an empty list, which keeps only the
+#: two filters detect-secrets always runs.
 WHILE_IT_IS_THE_ONLY_FILTER = (
     " While it is the only filter listed in scan_settings.filters_used, "
-    "detect-secrets' default filters no longer apply unless you list them too, "
-    "and removing it brings them back."
+    "detect-secrets' default filters no longer apply unless you list them too."
+)
+#: What removing the last name filter entry makes apply: the entry before it. When
+#: that entry has no filename (missing or null: the scan hands the worker the entry
+#: without one, and detect-secrets reads it with no default, so it cannot run it),
+#: or its filename is empty or not text (which no file's base name equals), the
+#: line says so in place of "the one before it".
+THE_ONE_BEFORE_IT = "the one before it apply instead"
+AN_ENTRY_WITH_NO_FILENAME = (
+    "an entry with no filename apply, which detect-secrets cannot run: it needs "
+    "the filename"
+)
+AN_ENTRY_THAT_NAMES_NO_FILE = (
+    "an entry whose filename is empty or not text apply, which skips no file"
 )
 
 
@@ -1213,37 +1234,61 @@ def _warning_opening(filename: str) -> str:
     )
 
 
-def _this_entry_replaces_the_earlier_ones(earlier: tuple[str, ...]) -> str:
+def _this_entry_replaces_the_earlier_ones(
+    earlier: tuple[str, ...],
+    *,
+    unnamed: int = 0,
+    applies: str = THE_ONE_BEFORE_IT,
+) -> str:
     """What the line says when the operator's settings hold more than one name
     filter entry: detect-secrets applies only the last, which replaces the earlier
-    ones, and removing it makes the one before it apply."""
+    ones, and removing it makes the one before it apply.
+
+    *earlier* holds the filenames of the earlier entries that have one as text,
+    which the line names, and *unnamed* counts the earlier entries that have not.
+    *applies* is what removing the entry makes apply: the entry before it, unless
+    that entry has no filename that is text (``AN_ENTRY_WITH_NO_FILENAME``,
+    ``AN_ENTRY_THAT_NAMES_NO_FILE``).
+    """
+    replaced = f", with filenames {', '.join(earlier)}" if earlier else ""
+    if earlier and unnamed:
+        replaced += f", and {unnamed} without a file name"
     return (
         " detect-secrets applies only the last entry of a filter, and this one "
-        f"replaces the earlier ones, with filenames {', '.join(earlier)}; removing "
-        "it makes the one before it apply instead."
+        f"replaces the earlier ones{replaced}; removing it makes {applies}."
     )
 
 
 def _warning_for_a_file_name(
-    filename: str, *, earlier: tuple[str, ...] = (), only_filter: bool = True
+    filename: str,
+    *,
+    earlier: tuple[str, ...] = (),
+    only_filter: bool = True,
+    unnamed: int = 0,
+    applies: str = THE_ONE_BEFORE_IT,
 ) -> str:
     """The line the scan logs when it hands the worker the operator's own name
     filter and its filename is a file name: the filter skips every file of that
     name in the scanned tree.
 
-    *earlier* holds the filenames of the entries before it, which detect-secrets
-    replaces with it. With none, the line ends with the hint to remove the entry,
-    and, when *only_filter* is true (the entry is the only filter in the operator's
-    settings), with what removing it does to the default filters. With some,
-    *only_filter* is not read: other entries are listed.
+    *earlier* holds the filenames of the entries before it that have one, which
+    detect-secrets replaces with it, and *unnamed* counts the entries before it
+    that have none; *applies* says what removing it makes apply (see
+    ``_this_entry_replaces_the_earlier_ones``). With no entry before it, the line
+    ends with the hint to remove the entry, and, when *only_filter* is true (the
+    entry is the only filter in the operator's settings), with what the entry does
+    to the default filters. With some, *only_filter* is not read: other entries are
+    listed.
     """
     effect = (
         "detect-secrets compares the base name of every scanned file with that "
         f"filename, so the filter skips every file named {filename}, wherever it "
         "sits in the scanned tree"
     )
-    if earlier:
-        ending = f".{_this_entry_replaces_the_earlier_ones(earlier)}"
+    if earlier or unnamed:
+        ending = "." + _this_entry_replaces_the_earlier_ones(
+            earlier, unnamed=unnamed, applies=applies
+        )
     else:
         ending = (
             ". Remove the entry if you do not mean to leave those files out of the "
@@ -1255,18 +1300,26 @@ def _warning_for_a_file_name(
 
 
 def _warning_for_a_path(
-    filename: str, *, earlier: tuple[str, ...] = (), only_filter: bool = True
+    filename: str,
+    *,
+    earlier: tuple[str, ...] = (),
+    only_filter: bool = True,
+    unnamed: int = 0,
+    applies: str = THE_ONE_BEFORE_IT,
 ) -> str:
     """The line the scan logs when the filename of the operator's own name filter
     has a directory part: no base name equals it, so the filter skips no file.
-    *earlier* and *only_filter* are read as ``_warning_for_a_file_name`` reads them."""
+    *earlier*, *only_filter*, *unnamed* and *applies* are read as
+    ``_warning_for_a_file_name`` reads them."""
     effect = (
         "detect-secrets compares only the base name of each scanned file with that "
         "filename, and a base name has no directory part, so this entry skips no "
         "file"
     )
-    if earlier:
-        ending = f".{_this_entry_replaces_the_earlier_ones(earlier)}"
+    if earlier or unnamed:
+        ending = "." + _this_entry_replaces_the_earlier_ones(
+            earlier, unnamed=unnamed, applies=applies
+        )
     else:
         ending = " and can be removed."
         if only_filter:
@@ -1285,6 +1338,29 @@ def _scanner_with_own_name_filters(
                 path=IS_BASELINE_FILE_FILTER, filename=filename
             )
             for filename in filenames
+        ]
+    )
+    return DetectSecretsScanner(
+        context=context,
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(scan_settings=settings)
+        ),
+    )
+
+
+def _name_filter(**parameters) -> dict:
+    """An ``is_baseline_file`` entry as the operator writes it: with a ``filename``,
+    with ``filename=None`` (a null), or with the key left out."""
+    return {"path": IS_BASELINE_FILE_FILTER, **parameters}
+
+
+def _scanner_with_own_filter_entries(
+    context: PluginContext, entries: list[dict]
+) -> DetectSecretsScanner:
+    """A scanner whose own settings hold *entries*, in order, as they are written."""
+    settings = DetectSecretsScanSettings(
+        filters_used=[
+            DetectSecretsScanSettingsFiltersUsed(**entry) for entry in entries
         ]
     )
     return DetectSecretsScanner(
@@ -1321,11 +1397,14 @@ def test_the_operators_own_name_filter_is_handed_on_with_one_warning(
     WARNING that names the filter and the filename and what the filter does with
     it. It warns and does not refuse: the entry is handed on exactly as before. The
     entry is the only filter in the operator's settings, so the line also says that
-    removing it brings detect-secrets' default filters back.
+    detect-secrets' default filters no longer apply while it is, unless they are
+    listed too, and does not promise that removing it brings them back.
 
     Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
     line is expected). Red at a5a3a352: the line ends after the hint to remove the
-    entry, with no sentence on the default filters."""
+    entry, with no sentence on the default filters. Red at e3ced6bf: the line ends
+    "...unless you list them too, and removing it brings them back.", which the
+    expected line does not say."""
     monkeypatch.chdir(tmp_path)
     context = _context(tmp_path)
     source = Path(context.source_dir)
@@ -1348,12 +1427,15 @@ def test_a_name_filter_with_a_directory_part_is_warned_of_as_skipping_nothing(
     filename, and a base name has no directory part, so an entry whose filename
     has one (``.ash/.secrets.baseline``) skips no file. The line says that, and not
     that it skips files of that name. The entry is still handed on as written, and
-    being the only filter in the operator's settings it is also told that removing
-    it brings detect-secrets' default filters back.
+    being the only filter in the operator's settings the line also says that
+    detect-secrets' default filters no longer apply while it is, unless they are
+    listed too.
 
     Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
     line is expected). Red at a5a3a352: the line ends after "can be removed.", with
-    no sentence on the default filters."""
+    no sentence on the default filters. Red at e3ced6bf: the line ends "...unless
+    you list them too, and removing it brings them back.", which the expected line
+    does not say."""
     filename = f".ash/{BASELINE_NAME}"
     monkeypatch.chdir(tmp_path)
     context = _context(tmp_path)
@@ -1450,24 +1532,128 @@ def test_a_name_filter_that_replaces_earlier_ones_says_what_removing_it_does(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        pytest.param(
+            [_name_filter(), _name_filter(filename="second.baseline")],
+            _warning_for_a_file_name(
+                "second.baseline", unnamed=1, applies=AN_ENTRY_WITH_NO_FILENAME
+            ),
+            id="an-entry-with-no-filename-key",
+        ),
+        pytest.param(
+            [_name_filter(filename=None), _name_filter(filename="second.baseline")],
+            _warning_for_a_file_name(
+                "second.baseline", unnamed=1, applies=AN_ENTRY_WITH_NO_FILENAME
+            ),
+            id="an-entry-with-a-null-filename",
+        ),
+        pytest.param(
+            [_name_filter(filename=""), _name_filter(filename="second.baseline")],
+            _warning_for_a_file_name(
+                "second.baseline", unnamed=1, applies=AN_ENTRY_THAT_NAMES_NO_FILE
+            ),
+            id="an-entry-with-an-empty-filename",
+        ),
+        pytest.param(
+            [_name_filter(), _name_filter(filename=f".ash/{BASELINE_NAME}")],
+            _warning_for_a_path(
+                f".ash/{BASELINE_NAME}", unnamed=1, applies=AN_ENTRY_WITH_NO_FILENAME
+            ),
+            id="a-path-after-an-entry-with-no-filename",
+        ),
+        pytest.param(
+            [
+                _name_filter(filename="first.baseline"),
+                _name_filter(),
+                _name_filter(filename="third.baseline"),
+            ],
+            _warning_for_a_file_name(
+                "third.baseline",
+                earlier=("first.baseline",),
+                unnamed=1,
+                applies=AN_ENTRY_WITH_NO_FILENAME,
+            ),
+            id="an-entry-with-no-filename-between-two-names",
+        ),
+        pytest.param(
+            [
+                _name_filter(),
+                _name_filter(filename="second.baseline"),
+                _name_filter(filename="third.baseline"),
+            ],
+            _warning_for_a_file_name(
+                "third.baseline", earlier=("second.baseline",), unnamed=1
+            ),
+            id="an-entry-with-no-filename-before-two-names",
+        ),
+    ],
+)
+def test_a_name_filter_that_replaces_an_entry_with_no_filename_is_not_said_to_be_removable(
+    tmp_path, monkeypatch, capture, entries, expected
+):
+    """An earlier ``is_baseline_file`` entry whose ``filename`` is missing, null or
+    empty is still handed on, and detect-secrets keeps only the last entry of the
+    path, so removing the last makes that earlier entry apply. The line never says
+    the last entry can be removed, or tells the operator to remove it, then. It
+    says that the last replaces the earlier ones, names the earlier entries that
+    have a filename and counts the rest, and says what removing the last makes
+    apply: the entry before it. Where that entry has no ``filename`` (a missing or
+    a null one, which the dump leaves out) detect-secrets cannot run it, because it
+    reads the filename with no default; where the filename is empty the entry
+    applies and skips no file. Every entry is still handed on as written.
+
+    Red at e3ced6bf: an earlier entry with no filename text is left out of the
+    line, so with no other earlier entry the line is the single-entry text and ends
+    "Remove the entry if you do not mean to leave those files out of the scan." (or
+    "and can be removed."), and with another it lists only that one and says the
+    one before applies instead, where the expected line counts the entry without a
+    filename and says what applies."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    scanner = _scanner_with_own_filter_entries(context, entries)
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert _name_filters_handed_on(seen) == [item.get("filename") for item in entries]
+    assert _name_filter_warnings(capture) == [expected]
+
+
+@pytest.mark.unit
 def test_the_earlier_name_filter_entries_are_redacted_as_the_last_one_is(
     tmp_path, monkeypatch, capture
 ):
     """The filenames of the earlier entries are the operator's text too, and the
     line shows them as it shows the last one's: through ``_listed_names``, which
-    redacts the config's environment values before it cuts. An earlier entry whose
-    filename the config read from the environment is named in the line without its
-    value.
+    redacts the config's environment values before it cuts the name for display. An
+    earlier entry whose filename the config read from the environment is named in
+    the line without its value, also when the name is longer than the cut and the
+    value crosses it. Cut first, the head of the value would be left in the line:
+    redaction hides a piece of a value that sits beside the cut marker only when the
+    piece starts at a word boundary, and here four letters come before the value.
 
-    Red at a5a3a352: the line is about the last entry alone and has no sentence on
-    the earlier ones (``replaces the earlier ones`` is not in it)."""
-    canary = "ENVCANARY-7c1d.baseline"
+    The name is 113 characters and the value is the last 109 of them, so the value
+    starts at the fifth character and ends at the last, and the cut falls inside it.
+
+    Pin: green at e3ced6bf and after. It turns red when ``_listed_names`` cuts a
+    name before it redacts it (``text_without_values`` taken of the cut text): the
+    line then holds the first 76 characters of the value."""
+    value = "ENVCANARY-" + "0123456789" * 9 + ".baseline"
+    name = "lead" + value
     monkeypatch.chdir(tmp_path)
     context = _context(tmp_path)
-    context.config._environment_values = [canary]
+    context.config._environment_values = [value]
     source = Path(context.source_dir)
     _write_baseline(source, notes=PLANTED)
-    scanner = _scanner_with_own_name_filters(context, canary, "plain.baseline")
+    # The premises: the cut falls inside the value, which starts before it.
+    start = name.index(value)
+    assert start < BASELINE_WARNING_MAX_NAME_CHARS < start + len(value)
+    scanner = _scanner_with_own_name_filters(context, name, "plain.baseline")
     _recording_worker(scanner, monkeypatch)
     capture.clear()
 
@@ -1476,6 +1662,7 @@ def test_the_earlier_name_filter_entries_are_redacted_as_the_last_one_is(
     warnings = _name_filter_warnings(capture)
     assert len(warnings) == 1, warnings
     assert "replaces the earlier ones, with filenames " in warnings[0], warnings[0]
+    assert value[:12] not in warnings[0], warnings[0]
     assert "ENVCANARY" not in warnings[0], warnings[0]
 
 
@@ -1483,11 +1670,11 @@ def test_the_earlier_name_filter_entries_are_redacted_as_the_last_one_is(
 def test_a_name_filter_beside_other_filters_is_not_told_the_defaults_come_back(
     tmp_path, monkeypatch, capture
 ):
-    """Removing the entry brings detect-secrets' default filters back only when it
-    is the only filter in the operator's settings: with another one listed (here
-    the UUID filter) the list is not empty without it, and a list drops the
-    defaults whatever else it holds. The line gives the hint to remove the entry
-    and says nothing of the default filters.
+    """The sentence on the default filters is about the entry while it is the only
+    filter in the operator's settings. With another one listed (here the UUID
+    filter) the list holds a filter whether or not the entry is there, and a list
+    drops the defaults whatever else it holds. The line gives the hint to remove
+    the entry and says nothing of the default filters.
 
     Control: green at a5a3a352 and after. It turns red when the sentence on the
     default filters is given whatever else the operator lists."""
@@ -1521,6 +1708,96 @@ def test_a_name_filter_beside_other_filters_is_not_told_the_defaults_come_back(
     ]
 
 
+def _recording_handed_settings(scanner, monkeypatch) -> dict:
+    """Replace the worker with one that returns nothing and records the settings the
+    scan handed it as they were handed: ``seen["settings"]`` is the
+    ``scan_settings_dict``, with its ``filters_used`` present or left out."""
+    seen: dict = {}
+
+    def scanned(self, *, baseline, scan_paths, scan_settings_dict, **kwargs):
+        seen["settings"] = dict(scan_settings_dict)
+        collection_cls, _, _ = _detect_secrets_api()
+        collection = collection_cls()
+        collection.root = self._secrets_collection.root
+        return collection
+
+    monkeypatch.setattr(type(scanner), "_scan_in_worker", scanned)
+    return seen
+
+
+@pytest.mark.unit
+def test_the_line_does_not_promise_the_defaults_back_when_a_trusted_baseline_lists_the_name_filter(
+    tmp_path, monkeypatch, capture
+):
+    """The operator's own baseline, outside the tree, lists the name filter and no
+    other filter, and the operator lists the filter in their own settings too, for
+    a file of their own. The baseline's entry yields to the operator's, so the
+    operator's entry is the only filter in the list, and the line says that
+    detect-secrets' default filters no longer apply while it is, unless they are
+    listed too. It does not say that removing the entry brings them back, because
+    it would not: without it the baseline's own entry takes its place in the list,
+    the hand-on leaves that entry out as not the operator's, and the worker is
+    handed an empty ``filters_used``, which keeps only the two filters
+    detect-secrets always runs and drops its default ones.
+
+    Red at e3ced6bf: the line ends "...unless you list them too, and removing it
+    brings them back.", which the expected line does not say."""
+    monkeypatch.chdir(tmp_path)
+    context = _context(tmp_path)
+    source = Path(context.source_dir)
+    _write_baseline(source, notes=PLANTED)
+    operator = tmp_path / "operator.baseline"
+    _write_baseline(source, filters_used=[SKIP_BY_NAME], path=operator)
+    scanner = DetectSecretsScanner(
+        context=context,
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(
+                baseline_file=str(operator),
+                scan_settings=DetectSecretsScanSettings(
+                    filters_used=[
+                        DetectSecretsScanSettingsFiltersUsed(
+                            path=IS_BASELINE_FILE_FILTER, filename="vendored.baseline"
+                        )
+                    ]
+                ),
+            )
+        ),
+    )
+    assert scanner._baseline_entries_trusted() is True
+    seen = _recording_worker(scanner, monkeypatch)
+    capture.clear()
+
+    scanner.scan(target=source, target_type="source")
+
+    assert _name_filters_handed_on(seen) == ["vendored.baseline"]
+    assert _name_filter_warnings(capture) == [
+        _warning_for_a_file_name("vendored.baseline")
+    ]
+
+    # The same baseline without the operator's entry: the baseline's own takes its
+    # place in the list, is left out of what the worker is handed, and the worker
+    # is handed an empty list, not no list.
+    without_the_entry = DetectSecretsScanner(
+        context=PluginContext(
+            source_dir=tmp_path / "src",
+            output_dir=tmp_path / "out",
+            work_dir=tmp_path / "out" / "converted",
+            config=get_default_config(),
+        ),
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(baseline_file=str(operator))
+        ),
+    )
+    assert without_the_entry._baseline_entries_trusted() is True
+    handed = _recording_handed_settings(without_the_entry, monkeypatch)
+    capture.clear()
+
+    without_the_entry.scan(target=source, target_type="source")
+
+    assert handed["settings"]["filters_used"] == []
+    assert _name_filter_warnings(capture) == []
+
+
 @pytest.mark.unit
 def test_the_name_filter_warning_is_one_line_of_text_that_markup_does_not_read(
     tmp_path, monkeypatch, capture
@@ -1532,7 +1809,9 @@ def test_the_name_filter_warning_is_one_line_of_text_that_markup_does_not_read(
 
     Red at 10eacc7b: no WARNING is logged for the entry (an empty list where one
     line is expected). Red at a5a3a352: the line ends after the hint to remove the
-    entry, with no sentence on the default filters."""
+    entry, with no sentence on the default filters. Red at e3ced6bf: the line ends
+    "...unless you list them too, and removing it brings them back.", which the
+    expected line does not say."""
     monkeypatch.chdir(tmp_path)
     context = _context(tmp_path)
     source = Path(context.source_dir)

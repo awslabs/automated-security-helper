@@ -27,9 +27,10 @@ reported at INFO as well: nothing it excludes is lost.
 
 The warning's advice for keeping a baseline's exclusions is to copy the entries
 of its ``filters_used`` into ``scan_settings.filters_used``, except its
-``is_baseline_file`` entry, which would skip every file of the baseline's name in
-the scanned tree, and it is given only when a filter other than the verification
-filter differs. It does not point at
+``is_baseline_file`` entry, which would skip every file in the scanned tree whose
+base name is the filename it records (no file at all when that filename has a
+directory part). The advice is given only when a filter other than the
+verification filter differs. It does not point at
 ``global_settings.ignore_paths``, whose entries are globs with a reason that drop
 every scanner's findings under their path. For a baseline the scan reads from the
 directory of an enclosing checkout, the text also says where its patterns are
@@ -121,14 +122,16 @@ REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY = (
     "rewrite a pattern you copy so that it is relative to the scanned directory"
 )
 # The warning's advice for keeping a baseline's exclusions: a copy of its filters
-# but the one that skips files by name, and what listing a filter does to the
-# defaults.
+# but the one that skips files by name, what that entry would skip (every file
+# whose base name is the filename it records, and no file when that filename has a
+# directory part), and what listing a filter does to the defaults.
 HOW_TO_KEEP_EXCLUSIONS = (
     "copy the entries you rely on from its filters_used into "
     f"scan_settings.filters_used, except its {IS_BASELINE_FILE_FILTER} entry, "
-    "which would skip every file of the baseline's name in the scanned tree; "
-    "once any filter is listed there, detect-secrets' default filters no longer "
-    "apply unless you list them too"
+    "which would skip every file in the scanned tree whose base name is the "
+    "filename it records (no file at all when that filename has a directory "
+    "part); once any filter is listed there, detect-secrets' default filters no "
+    "longer apply unless you list them too"
 )
 VERIFICATION_FILTER = (
     "detect_secrets.filters.common.is_ignored_due_to_verification_policies"
@@ -1142,7 +1145,11 @@ def test_the_warning_advises_copying_filters_used_and_not_global_ignore_paths(
     scanner under its path, which is more than the baseline's regular expressions
     did for detect-secrets alone.
 
-    Red at a5a3a352: the sentence names no entry to leave out of the copy."""
+    Red at a5a3a352: the sentence names no entry to leave out of the copy.
+    Red at e3ced6bf: the sentence says the entry would skip "every file of the
+    baseline's name in the scanned tree", where the advice now says every file
+    whose base name is the filename the entry records, and no file when that
+    filename has a directory part."""
     (tmp_path / ".secrets.baseline").write_text(
         json.dumps(_baseline_document()), encoding="utf-8"
     )
@@ -1342,7 +1349,9 @@ def test_the_advice_to_copy_filters_never_names_the_verification_filter(
     it, so the text gives ASH's policy for that filter instead.
 
     Red at a5a3a352: the sentence that holds the advice reads as it did before it
-    named the one entry to leave out of the copy."""
+    named the one entry to leave out of the copy. Red at e3ced6bf: it names that
+    entry but says it would skip "every file of the baseline's name in the scanned
+    tree", where the advice now gives the base name rule and the directory part."""
     document = _standard_baseline()
     document["filters_used"].append(
         {"path": EXCLUDE_VALUE_FILTER, "pattern": ["PLANTED-FILTER-PATTERN"]}
@@ -1369,15 +1378,20 @@ def test_the_advice_to_copy_filters_leaves_the_name_filter_out_of_the_copy(
     """An updated baseline lists ``is_baseline_file`` naming itself, and the advice
     for keeping its exclusions is to copy the entries of its ``filters_used`` into
     the operator's own ``scan_settings.filters_used``. A copy of that entry is
-    handed to the worker as the operator's own and skips every file of its name in
-    the scanned tree, the repository's own baseline among them. The warning never
-    lists that filter among the ones that differ (the baseline file is scanned like
-    any file), so the sentence has to name it as the one entry not to copy. It is
-    pinned here whole, for a baseline that lists the name filter and two exclusions
-    the scan does not run.
+    handed to the worker as the operator's own and skips every file in the scanned
+    tree whose base name is its filename, the repository's own baseline among them
+    when the filename is its name, and no file when the filename has a directory
+    part. The warning never lists that filter among the ones that differ (the
+    baseline file is scanned like any file), so the sentence has to name it as the
+    one entry not to copy, and say what it would skip in both of those shapes. It
+    is pinned here whole, for a baseline that lists the name filter and two
+    exclusions the scan does not run.
 
     Red at a5a3a352: the sentence says to copy the entries the operator relies on
-    and names no entry to leave out."""
+    and names no entry to leave out. Red at e3ced6bf: the sentence names the entry
+    but ends its clause on "every file of the baseline's name in the scanned
+    tree", with no base name rule and no word on a filename with a directory
+    part."""
     document = _baseline_document()
     document["filters_used"].append(
         {"path": IS_BASELINE_FILE_FILTER, "filename": ".secrets.baseline"}
