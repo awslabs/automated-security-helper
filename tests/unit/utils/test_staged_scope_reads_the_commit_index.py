@@ -6,22 +6,20 @@
 ``get_staged_files`` documents the staged scope as "what a commit made now would
 contain". ``git commit -a`` and ``git commit <paths>`` make the commit from an index
 of their own and name it to the pre-commit hook in ``GIT_INDEX_FILE``
-(``<repository>/.git/index.lock`` for ``commit -a``). The staged list is read with
-the environment ``_layout_environ`` builds, which leaves that variable out, so under
-such a hook the list comes from the repository's own index: a file the commit
-carries is outside the scope, and with nothing staged beforehand the scope is empty
-and ``--staged`` exits clean with no scanner run.
+(``<repository>/.git/index.lock`` for ``commit -a``). Read with the environment
+``_layout_environ`` builds, which leaves that variable out, the staged list under
+such a hook would come from the repository's own index: a file the commit carries
+would be outside the scope, and with nothing staged beforehand the scope would be
+empty and ``--staged`` would exit clean with no scanner run.
 
-Each test names row (d) and says which kind it is. A RED test fails while the staged
-list is read from the repository's own index and passes once ``git diff --cached``
-reads the index ``GIT_INDEX_FILE`` names, a relative value passed on as written: git
-reads it against the top of the work tree, which is where a commit hook starts and
-where the staged read starts git. A GUARD test passes on both sides: with no
-variable the scope is the staged names, a relative value names the index it names
-from the top of the work tree, and the other git lookups still leave the variable
-out. The plain-commit hook test and the relative-value test run from the project
-directory also fail while a relative value is read against the directory ASH runs
-in, which is not the top once a hook has changed directory.
+The tests check that the staged read, ``git diff --cached``, reads the index
+``GIT_INDEX_FILE`` names, a relative value passed on as written: git reads it
+against the top of the work tree, which is where a commit hook starts and where
+the staged read starts git. With no variable the scope is the staged names, and no
+other git lookup reads the variable. The plain-commit hook test and the
+relative-value test run from the project directory also check that a relative
+value is not read against the directory ASH runs in, which is not the top once a
+hook has changed directory.
 
 The hook tests give ``git commit -a``, and a plain ``git commit`` whose hook changes
 into a subdirectory first, a pre-commit hook that runs a small Python entry with
@@ -399,8 +397,8 @@ def _scope_held(seen: dict[str, Any]) -> object:
 
 
 def test_commit_all_with_nothing_staged_scopes_the_file_it_commits(tmp_path):
-    """Row (d), RED: fails while the staged list is read from the repository's own
-    index, passes once it is read from the index the commit is made from.
+    """The staged scope inside a commit hook is read from the index the commit is
+    made from, not from the repository's own index.
 
     Nothing is staged and a.py is modified; ``git commit -a`` commits a.py, and the
     scope ``staged_files_for_source`` returns inside the hook holds it. Read from
@@ -412,14 +410,14 @@ def test_commit_all_with_nothing_staged_scopes_the_file_it_commits(tmp_path):
     seen = _check_the_hook_saw_the_commits_index(commit, committed, seen, ["a.py"])
     scope = _scope_held(seen)
     assert scope == committed, (
-        f"row (d): inside the hook the staged scope held {scope!r}; "
+        f"inside the hook the staged scope held {scope!r}; "
         f"the commit holds {committed!r}"
     )
 
 
 def test_commit_all_after_a_partial_stage_scopes_every_file_it_commits(tmp_path):
-    """Row (d), RED: fails while the staged list is read from the repository's own
-    index, passes once it is read from the index the commit is made from.
+    """The staged scope inside a commit hook is read from the index the commit is
+    made from, not from the repository's own index.
 
     b.py is staged and a.py is modified without being staged; ``git commit -a``
     commits both, and the scope inside the hook holds both. Read from the
@@ -431,7 +429,7 @@ def test_commit_all_after_a_partial_stage_scopes_every_file_it_commits(tmp_path)
     )
     scope = _scope_held(seen)
     assert scope == committed, (
-        f"row (d): inside the hook the staged scope held {scope!r}; "
+        f"inside the hook the staged scope held {scope!r}; "
         f"the commit holds {committed!r}"
     )
 
@@ -440,8 +438,8 @@ def test_commit_all_after_a_partial_stage_scopes_every_file_it_commits(tmp_path)
     not _HAS_PRE_COMMIT, reason="the pre-commit package is not installed here"
 )
 def test_commit_all_under_the_pre_commit_framework_scopes_its_file(tmp_path):
-    """Row (d), RED: fails while the staged list is read from the repository's own
-    index, passes once it is read from the index the commit is made from.
+    """The staged scope inside a commit hook is read from the index the commit is
+    made from, not from the repository's own index.
 
     The first case with the hook run by the pre-commit framework, the way ASH's own
     ``--staged`` hook runs: the framework passes git's GIT_INDEX_FILE through to
@@ -450,7 +448,7 @@ def test_commit_all_under_the_pre_commit_framework_scopes_its_file(tmp_path):
     seen = _check_the_hook_saw_the_commits_index(commit, committed, seen, ["a.py"])
     scope = _scope_held(seen)
     assert scope == committed, (
-        f"row (d): inside the framework's hook the staged scope held {scope!r}; "
+        f"inside the framework's hook the staged scope held {scope!r}; "
         f"the commit holds {committed!r}"
     )
 
@@ -458,10 +456,9 @@ def test_commit_all_under_the_pre_commit_framework_scopes_its_file(tmp_path):
 def test_a_plain_commit_whose_hook_enters_a_subdirectory_scopes_its_file(
     tmp_path, record_property
 ):
-    """Row (d), GUARD: passes while the staged list is read from the repository's own
-    index, and once it is read from the index GIT_INDEX_FILE names, a relative value
-    passed on as written; fails while a relative value is read against the
-    directory ASH runs in.
+    """The scope of a plain ``git commit`` whose hook changes directory first is
+    what the commit holds: the relative GIT_INDEX_FILE git hands the hook is read
+    against the top of the work tree, not against the directory ASH runs in.
 
     proj/app.py is staged with ``git add`` and a plain ``git commit`` commits it.
     git hands the pre-commit hook the index the commit is made from, the
@@ -498,16 +495,13 @@ def test_a_plain_commit_whose_hook_enters_a_subdirectory_scopes_its_file(
     scopes = {source: _scope_held(record) for source, record in checked.items()}
     expected = {".": ["app.py"], "..": ["proj/app.py"]}
     assert scopes == expected, (
-        f"row (d): inside the hook, run in proj with GIT_INDEX_FILE={handed!r}, "
+        f"inside the hook, run in proj with GIT_INDEX_FILE={handed!r}, "
         f"the staged scope held {scopes!r}; the commit holds {committed!r}"
     )
 
 
 def test_outside_a_hook_the_scope_is_the_staged_names(tmp_path):
-    """Row (d), GUARD: passes while the staged list is read from the repository's own
-    index, and once it is read from the index GIT_INDEX_FILE names.
-
-    With no GIT_INDEX_FILE (a ``git add``, then the scope read outside any hook) the
+    """With no GIT_INDEX_FILE (a ``git add``, then the scope read outside any hook) the
     scope is what the repository's index stages: the modified and the added file,
     not the file modified after staging, nor the untracked one."""
     env = _child_env(tmp_path)
@@ -526,8 +520,8 @@ def test_outside_a_hook_the_scope_is_the_staged_names(tmp_path):
     assert seen.get("git_lists") == staged, f"CONTROL: the index stages {seen!r}"
     scope = _scope_held(seen)
     assert scope == staged, (
-        f"row (d): outside a hook the staged scope held {scope!r}; "
-        f"the index stages {staged!r}"
+        f"outside a hook the staged scope held {scope!r}; "
+        f"the repository's index stages {staged!r}"
     )
 
 
@@ -535,10 +529,8 @@ def test_outside_a_hook_the_scope_is_the_staged_names(tmp_path):
 def test_a_relative_index_file_names_its_index_from_the_work_tree_top(
     tmp_path, runs_in
 ):
-    """Row (d), GUARD: passes while the staged list is read from the repository's own
-    index, and once it is read from the index GIT_INDEX_FILE names, a relative value
-    passed on as written; fails while a relative value is read against the
-    directory ASH runs in.
+    """With GIT_INDEX_FILE the relative ``.git/index``, the project's staged scope
+    is its staged names whether ASH runs in the project directory or at the root.
 
     git reads a relative GIT_INDEX_FILE against the top of the work tree, and a
     plain ``git commit`` hands its hook the repository's own index that way, as
@@ -576,7 +568,7 @@ def test_a_relative_index_file_names_its_index_from_the_work_tree_top(
     assert seen.get("git_index_file") == value, f"CONTROL: {seen!r}"
     scope = _scope_held(seen)
     assert scope == ["app.py"], (
-        f"row (d): with GIT_INDEX_FILE={value!r} and ASH run in {reader}, the "
+        f"with GIT_INDEX_FILE={value!r} and ASH run in {reader}, the "
         f"project's staged scope held {scope!r}; the repository's index stages "
         "['app.py'] in the project"
     )
@@ -599,8 +591,7 @@ def _exported_index(tmp_path: Path, env: dict[str, str], shape: str) -> Path:
 def test_the_other_git_lookups_answer_the_same_under_an_exported_index(
     tmp_path, monkeypatch, shape
 ):
-    """Row (d), GUARD: passes while every git lookup leaves GIT_INDEX_FILE out, and
-    once only the staged list reads it.
+    """No git lookup other than the staged list reads GIT_INDEX_FILE.
 
     The root lookup, the nesting lookups and the commit-to-commit diff answer for
     the repository's own state. With GIT_INDEX_FILE naming another repository's
@@ -647,6 +638,6 @@ def test_the_other_git_lookups_answer_the_same_under_an_exported_index(
         if under[name] != without[name]
     }
     assert moved == {}, (
-        f"row (d): with GIT_INDEX_FILE naming a {shape} index these lookups "
+        f"with GIT_INDEX_FILE naming a {shape} index these lookups "
         f"answered otherwise, as (without, with): {moved!r}"
     )

@@ -10,9 +10,10 @@ inside a repository's own ``.git``: a file there named ``*.template.json``, a
 branch named so (git keeps its ref and its reflog as files of that name), and the
 same in the ``.git`` of a nested repository were all kept in the scan set.
 
-Row (c). A RED test fails at the base, where the forced pass keeps such a name,
-and passes once the forced pass keeps no name with a ``.git`` component below the
-scan root. A GUARD test passes on both sides.
+The tests check that no name with a ``.git`` component below the scan root is
+kept: not in a repository's own ``.git`` nor a nested one's, not by the name test
+that restates the scan set, and not in the count of what an ignore file removes.
+They also check that a template outside ``.git`` is still listed and counted.
 """
 
 from __future__ import annotations
@@ -158,12 +159,13 @@ def repository(tmp_path) -> Path:
 
 
 class TestNoNameUnderGitIsKept:
-    """Names under a ``.git`` directory that the forced pass kept at the base."""
+    """Names under a ``.git`` directory that the forced pass matches are left out."""
 
     @needs_git
     def test_names_under_the_repository_git_are_left_out(self, repository):
-        """Row (c), RED: at the base the scan set held ``.git/notes.template.json``
-        and the branch's ``.git/refs/heads/x.template.json`` and
+        """A repository's scan set holds no name under its ``.git``, not even
+        those the forced pass matches: ``.git/notes.template.json``, and the
+        branch's ``.git/refs/heads/x.template.json`` and
         ``.git/logs/refs/heads/x.template.json``."""
         heads = repository / ".git" / "refs" / "heads" / BRANCH
         reflog = repository / ".git" / "logs" / "refs" / "heads" / BRANCH
@@ -178,9 +180,9 @@ class TestNoNameUnderGitIsKept:
 
     @needs_git
     def test_names_under_a_nested_repository_git_are_left_out(self, tmp_path):
-        """Row (c), RED: at the base the scan set held
-        ``sub/.git/nested.template.json``, from the ``.git`` of a repository nested
-        in the scanned one."""
+        """The scan set holds no name under the ``.git`` of a repository nested in
+        the scanned one, not even ``sub/.git/nested.template.json``, and lists the
+        nested repository's ``sub/lib.py``."""
         repo = _repository(tmp_path / "repo", {"app.py": "x = 1\n"})
         _repository(repo / "sub", {"lib.py": "y = 2\n"})
         (repo / "sub" / ".git" / "nested.template.json").write_text(
@@ -194,9 +196,9 @@ class TestNoNameUnderGitIsKept:
         assert under_git == [], f"the scan set held names under .git: {under_git}"
 
     def test_the_name_test_leaves_names_under_git_out(self, tmp_path):
-        """Row (c), RED: at the base ``_excluded_by_ash_itself``, which restates the
-        scan set from names for the counts, kept each of these as the forced pass
-        did."""
+        """``_excluded_by_ash_itself``, which restates the scan set from names for
+        the counts, leaves out each of these names under a ``.git`` directory, as
+        the scan set does."""
         root = tmp_path / "src"
         names = (
             ".git/x.template.json",
@@ -209,10 +211,10 @@ class TestNoNameUnderGitIsKept:
         assert kept == [], f"the name test keeps these names under .git: {kept}"
 
     def test_the_pruned_count_takes_no_template_under_git(self, tmp_path):
-        """Row (c), RED: at the base a ``.git`` directory below one the root
-        ``.gitignore`` prunes gave its template to the count of what that file
-        removed, and turning the ignore files off put the template in the scan
-        set. The count stays what turning them off adds back."""
+        """A ``.git`` directory below one the root ``.gitignore`` prunes gives its
+        template neither to the count of what that file removes nor to the scan
+        set when the ignore files are turned off. The count stays what turning
+        them off adds back."""
         root = _build(
             tmp_path / "src",
             {
@@ -240,9 +242,8 @@ class TestTemplatesOutsideGitKeepTheirAnswer:
 
     @needs_git
     def test_templates_outside_git_are_still_listed(self, repository):
-        """Row (c), GUARD: a template in the tree and one in the ignored
-        ``cdk.out`` are listed, and the name test keeps both, before the fix and
-        after it."""
+        """A template in the tree and one in the ignored ``cdk.out`` are listed,
+        and the name test keeps both."""
         listed = _listed(repository)
 
         for name in ("src/stack.template.json", "cdk.out/Stack.template.json"):
@@ -252,10 +253,9 @@ class TestTemplatesOutsideGitKeepTheirAnswer:
             )
 
     def test_a_file_below_a_template_named_directory_keeps_its_answer(self, tmp_path):
-        """Row (c), GUARD: the forced pass forces in no file below a directory that
-        is itself named ``*.template.json`` (``_forced_in``). A file there that an
-        ignore file leaves out stays out, and one no rule names is listed, before
-        the fix and after it."""
+        """The forced pass forces in no file below a directory that is itself
+        named ``*.template.json`` (``_forced_in``). A file there that an ignore
+        file leaves out stays out, and one no rule names is listed."""
         root = _build(
             tmp_path / "src",
             {
@@ -273,10 +273,10 @@ class TestTemplatesOutsideGitKeepTheirAnswer:
         assert listed == expected, f"the scan set held {sorted(listed)}"
 
     def test_the_template_count_still_skips_a_template_named_directory(self, tmp_path):
-        """Row (c), GUARD: ``_count_templates`` counts the template in a CDK asset
-        directory and does not enter a directory named ``*.template.json`` there,
-        before the fix and after it. A count of a ``.git`` directory is 0 once
-        the fix is in, so this is what keeps both rules of the count measured."""
+        """``_count_templates`` counts the template in a CDK asset directory and
+        does not enter a directory named ``*.template.json`` there. A count of a
+        ``.git`` directory is 0, so this is what keeps both rules of the count
+        measured."""
         root = tmp_path / "src"
         asset = _build(
             root / "build" / "cdk.out" / "asset.1",
