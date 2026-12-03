@@ -678,6 +678,138 @@ def test_the_local_scan_takes_the_record_back_when_the_last_cancel_check_fires(
     assert list(scan_history.record_names(output_dir)) == [f"{report_id(2)}.json"]
 
 
+def _output_dir_in_a_repository(tmp_path):
+    """An output directory below a ``.git`` directory, as a checkout's is.
+
+    Git is never started: the tests that use this replace the listing of the index.
+    """
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    output_dir = checkout / "out"
+    output_dir.mkdir()
+    return output_dir
+
+
+def _lists_nothing(root, relative, *, values=()):
+    """Stands in for git's listing of the index when it tracks nothing there.
+
+    Returns what ``scan_output_dirs._index_listing`` returns: the names, an error
+    and whether git could not be run. A spawn reads the cancel before it starts
+    git, so this does too.
+    """
+    from automated_security_helper.core.cancellation import raise_if_cancelled
+
+    raise_if_cancelled()
+    return [], None, False
+
+
+def test_a_record_is_taken_back_while_its_scans_cancel_is_set(tmp_path, monkeypatch):
+    # The take-back runs while the cancel that set it off is still set. Its
+    # listing of git's index is a spawn, and a spawn raises a set cancel instead
+    # of starting git, so the take-back lists outside the scan's cancel scope.
+    from automated_security_helper.core.cancellation import CancelEvent, cancel_scope
+    from automated_security_helper.utils import scan_output_dirs
+
+    out = _output_dir_in_a_repository(tmp_path)
+    scan_history.write_run_record(
+        results(finding("B101"), rid=report_id(1)), out, keep_runs=50
+    )
+    monkeypatch.setattr(scan_output_dirs, "_index_listing", _lists_nothing)
+
+    event = CancelEvent()
+    with cancel_scope(event):
+        event.set()
+        assert scan_history.discard_run_record(out, report_id(1)) is True
+
+    assert list(scan_history.record_names(out)) == []
+
+
+def test_a_listing_the_server_stop_refuses_keeps_the_record_and_raises_nothing(
+    tmp_path, monkeypatch, caplog
+):
+    # Once the server is stopping, a spawn raises ScanCancelled instead of
+    # starting git. Without the listing the take-back cannot tell a committed
+    # record from a disposable one, so it keeps the record, raises nothing, and
+    # says so at debug.
+    from automated_security_helper.core.cancellation import ScanCancelled
+    from automated_security_helper.utils import scan_output_dirs
+
+    out = _output_dir_in_a_repository(tmp_path)
+    scan_history.write_run_record(
+        results(finding("B101"), rid=report_id(1)), out, keep_runs=50
+    )
+
+    def refused(root, relative, *, values=()):
+        raise ScanCancelled("the server is stopping, so git was not started")
+
+    monkeypatch.setattr(scan_output_dirs, "_index_listing", refused)
+
+    # ASH_LOGGER does not propagate, so caplog is attached to it by name.
+    with caplog.at_level(logging.DEBUG, logger="ash"):
+        assert scan_history.discard_run_record(out, report_id(1)) is False
+
+    assert (out / "history" / f"{report_id(1)}.json").exists()
+    assert any(
+        record.levelname == "DEBUG" and f"{report_id(1)}.json" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_the_local_scan_takes_the_record_back_in_a_repository_while_cancelled(
+    tmp_path, monkeypatch
+):
+    # Drives the path the earlier local-scan test in this module drives, with the
+    # cancel a real scope's instead of a patched check and the output directory in
+    # a git checkout. The cancel lands after the scan returned, so the check
+    # before the final rewrite raises while the event is still set, and the
+    # take-back it runs lists git's index.
+    from automated_security_helper.core.cancellation import (
+        CancelEvent,
+        ScanCancelled,
+        cancel_scope,
+    )
+    from automated_security_helper.core.orchestrator import ASHScanOrchestrator
+    from automated_security_helper.interactions.run_ash_scan import (
+        ScanOptions,
+        _run_local_mode,
+    )
+    from automated_security_helper.utils import scan_output_dirs
+
+    (tmp_path / "src").mkdir()
+    output_dir = _output_dir_in_a_repository(tmp_path)
+    run = results(finding("B101"), rid=report_id(1))
+    earlier = results(finding("B102"), rid=report_id(2))
+    event = CancelEvent()
+
+    class _Orchestrator:
+        config = None
+
+        def add_metadata(self, **values):
+            pass
+
+        def execute_scan(self, phases=None, **kwargs):
+            scan_history.write_run_record(earlier, output_dir, keep_runs=50)
+            scan_history.write_run_record(run, output_dir, keep_runs=50)
+            # A cancel that lands after the scan returned.
+            event.set()
+            return run
+
+    monkeypatch.setattr(
+        ASHScanOrchestrator, "create", staticmethod(lambda **kwargs: _Orchestrator())
+    )
+    monkeypatch.setattr(scan_output_dirs, "_index_listing", _lists_nothing)
+
+    with cancel_scope(event):
+        with pytest.raises(ScanCancelled):
+            _run_local_mode(
+                ScanOptions(source_dir=tmp_path / "src", output_dir=output_dir),
+                logging.getLogger("ash"),
+            )
+
+    # The stopped run's record went; an earlier run's stays.
+    assert list(scan_history.record_names(output_dir)) == [f"{report_id(2)}.json"]
+
+
 def test_a_scan_the_history_leaves_out_is_said_at_warning(tmp_path, caplog):
     run = results(finding("B101"), changed_files_only=True)
     with caplog.at_level(logging.WARNING, logger="ash"):

@@ -18,6 +18,13 @@ The scan is a stub standing in for ``run_ash_scan``; the cancel is injected by
 setting the entry's cancel event inside the stub, after every check the real
 function would have run.
 
+The settle removes the record after it puts the previous results back, in a
+``try`` of its own. The removal runs git to list the tracked records, and a
+server that is stopping refuses that spawn with a ``ScanCancelled``; the
+refusal must not leave the previous results set aside. A record is removed
+only for results the run returned or that ``ScanIncompleteExit`` carries: an
+ending that merely has a ``results`` attribute names no record.
+
 Each test states the assertion that fails at the base.
 """
 
@@ -35,6 +42,7 @@ pytestmark = pytest.mark.unit
 SESSION = "client-one"
 RESULTS = "ash_aggregated_results.json"
 RECORD_ID = "ASH-20260101120000-abcdefabcdef"
+OTHER_ID = "ASH-20251231120000-0123456789ab"
 
 
 @pytest.fixture(autouse=True)
@@ -153,3 +161,59 @@ def test_a_run_that_completed_keeps_its_record(
 
     assert (output / "history" / f"{RECORD_ID}.json").exists()
     assert not (output / HELD_DIR_NAME).exists()
+
+
+def test_a_discard_that_raises_still_puts_the_previous_results_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from automated_security_helper.core.cancellation import ScanCancelled
+    from automated_security_helper.core.previous_results import holds_restored_results
+    from automated_security_helper.interactions import run_ash_scan as run_module
+
+    registry, scan_id, source, output = _scan_with_a_recorded_run(tmp_path)
+    _stub_run_ash_scan(monkeypatch, registry, scan_id, cancel_after=True)
+
+    def refused(*_args: Any, **_kwargs: Any) -> None:
+        # What the removal raises once the server is stopping: the spawn that
+        # lists git's index is refused with a ScanCancelled, which is not an
+        # Exception.
+        raise ScanCancelled("the server is stopping, for the test")
+
+    monkeypatch.setattr(run_module, "discard_history_record", refused)
+
+    _run(registry, scan_id, source, output)
+
+    # Red at the base: the removal ran before the restore, in the same ``try``,
+    # and its ScanCancelled passed ``except Exception``, so the restore never
+    # ran and the previous results stayed in the held directory.
+    assert (output / RESULTS).is_file()
+    assert (output / RESULTS).read_text(encoding="utf-8") == "previous results"
+    assert holds_restored_results(output)
+
+
+def test_an_ending_other_than_the_incomplete_exit_names_no_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from automated_security_helper.interactions import run_ash_scan as run_module
+
+    registry, scan_id, source, output = _scan_with_a_recorded_run(tmp_path)
+    other_record = output / "history" / f"{OTHER_ID}.json"
+    other_record.write_text("{}", encoding="utf-8")
+
+    class EndedWithResults(Exception):
+        """An ordinary failure that happens to carry a ``results`` attribute."""
+
+        results = {"metadata": {"report_id": OTHER_ID}}
+
+    def fails(**_kwargs: Any) -> None:
+        raise EndedWithResults("the scan failed, for the test")
+
+    monkeypatch.setattr(run_module, "run_ash_scan", fails)
+
+    _run(registry, scan_id, source, output)
+
+    # The settle ran: it put the previous results back.
+    assert (output / RESULTS).read_text(encoding="utf-8") == "previous results"
+    # Red at the base: the settle took the record id from the ``results``
+    # attribute of any ending that had one, and removed another run's record.
+    assert other_record.exists()
