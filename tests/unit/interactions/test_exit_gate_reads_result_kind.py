@@ -17,11 +17,18 @@ as any other result is.
 Every test with a non-finding kind has a control that changes the kind and nothing
 else. A failing result (the default kind), and the two kinds that assert a finding a
 reader still has to judge, ``open`` and ``review``, keep the grade they had.
+
+A report's results that are not a list of result objects are counted, not read as
+clean. A results list entry that is not a JSON object, and a results member that is
+a string or an object, each count as one actionable finding at every
+``--min-severity``, and a warning names the first. A list of result objects is judged
+result by result.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -207,8 +214,12 @@ def _scan_results(
     return results
 
 
-def _opts(tmp_path) -> ras.ScanOptions:
-    return ras.ScanOptions(source_dir=tmp_path / "src", output_dir=tmp_path / "out")
+def _opts(tmp_path, min_severity: str = "low") -> ras.ScanOptions:
+    return ras.ScanOptions(
+        source_dir=tmp_path / "src",
+        output_dir=tmp_path / "out",
+        min_severity=min_severity,
+    )
 
 
 def _no_scanner_counts(monkeypatch) -> None:
@@ -260,3 +271,191 @@ def test_a_scan_whose_only_result_is_such_a_pair_exits_2_at_medium(
     assert (
         ras._compute_exit_code(results, opts, report_sarif_written_this_run=True) == 2
     )
+
+
+# ---------------------------------------------------------------------------
+# The count over a report whose results are not a list of result objects
+#
+# An entry of a results list that is not a JSON object, and a results member that
+# is a string or an object, hold nothing the gate can grade. Each counts as one
+# actionable finding at every --min-severity: it is not graded as a result, so no
+# minimum clears it.
+# ---------------------------------------------------------------------------
+
+# Every value --min-severity accepts, laxest first.
+MINIMUMS = ["none", "low", "medium", "high", "critical"]
+
+# Text that names a severity and is not a result object.
+NOT_A_RESULT = "CRITICAL finding"
+
+# What the warning for such an entry says it did with it.
+COUNTED_AS_A_FINDING = "counted as one actionable finding"
+
+
+def _scan_results_with_report_results(
+    tmp_path, report_results: Any, threshold: str = "ALL"
+) -> AshAggregatedResults:
+    """Results gated at *threshold*, and the report this run wrote, whose one run
+    holds *report_results* as its ``results`` member, in whatever shape it is given.
+
+    The model's own SARIF holds no result, so only the written report decides the
+    count. The report is recorded the way the report phase records it, as
+    _scan_results does.
+    """
+    results = AshAggregatedResults()
+    results.ash_config = AshConfig.model_validate(
+        {
+            "project_name": "report-results-shapes",
+            "global_settings": {"severity_threshold": threshold},
+        }
+    )
+    results.sarif = SarifReport(
+        version="2.1.0",
+        runs=[
+            Run(
+                tool=Tool(driver=ToolComponent(name="ASH", version="1.0")),
+                results=[],
+            )
+        ],
+    )
+    record_reports_written(results, [("ash.sarif", "sarif")])
+    report = tmp_path / "out" / "reports" / "ash.sarif"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(
+        json.dumps(
+            {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "tool": {"driver": {"name": "ASH", "version": "1.0"}},
+                        "results": report_results,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return results
+
+
+def _gate_at(
+    tmp_path, results: AshAggregatedResults, min_severity: str
+) -> tuple[int, int]:
+    """The gating count and the exit code at *min_severity*."""
+    opts = _opts(tmp_path, min_severity)
+    count = ras._gating_actionable_count(results, opts, True)
+    exit_code = ras._compute_exit_code(
+        results, opts, report_sarif_written_this_run=True
+    )
+    return count, exit_code
+
+
+@pytest.mark.parametrize("min_severity", MINIMUMS)
+def test_a_results_list_element_that_is_not_an_object_counts_at_every_minimum(
+    tmp_path, monkeypatch, min_severity
+):
+    _no_scanner_counts(monkeypatch)
+    results = _scan_results_with_report_results(tmp_path, [NOT_A_RESULT])
+
+    count, exit_code = _gate_at(tmp_path, results, min_severity)
+
+    assert (count, exit_code) == (1, 2), (
+        f"(count, exit)=({count}, {exit_code}) at --min-severity {min_severity}"
+    )
+
+
+@pytest.mark.parametrize("min_severity", MINIMUMS)
+def test_a_results_member_that_is_a_string_counts_as_one_finding_at_every_minimum(
+    tmp_path, monkeypatch, min_severity
+):
+    _no_scanner_counts(monkeypatch)
+    results = _scan_results_with_report_results(tmp_path, NOT_A_RESULT)
+
+    count, exit_code = _gate_at(tmp_path, results, min_severity)
+
+    assert (count, exit_code) == (1, 2), (
+        f"(count, exit)=({count}, {exit_code}) at --min-severity {min_severity}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("min_severity", "expected"),
+    [("none", 2), ("low", 2), ("medium", 2), ("high", 0), ("critical", 0)],
+)
+def test_a_results_list_of_objects_is_judged_result_by_result_at_every_minimum(
+    tmp_path, monkeypatch, min_severity, expected
+):
+    """A MEDIUM and a LOW finding are each counted under the ALL threshold, and a
+    minimum above both clears the count."""
+    _no_scanner_counts(monkeypatch)
+    results = _scan_results_with_report_results(
+        tmp_path, [_note("fail", level="warning"), _note("fail", level="note")]
+    )
+
+    count, exit_code = _gate_at(tmp_path, results, min_severity)
+
+    assert (count, exit_code) == (expected, 2 if expected else 0), (
+        f"(count, exit)=({count}, {exit_code}) at --min-severity {min_severity}"
+    )
+
+
+@pytest.fixture
+def scan_log(caplog, monkeypatch):
+    """ASH's logger, where the count's warnings go, into caplog only."""
+    from automated_security_helper.utils.log import ASH_LOGGER
+
+    monkeypatch.setattr(ASH_LOGGER, "handlers", [caplog.handler])
+    caplog.set_level(logging.WARNING, logger=ASH_LOGGER.name)
+    return caplog
+
+
+def _entries_counted_without_grading(scan_log) -> list[str]:
+    """The warnings that say a report entry was counted without being graded."""
+    return [
+        record.getMessage()
+        for record in scan_log.records
+        if record.levelno == logging.WARNING
+        and COUNTED_AS_A_FINDING in record.getMessage()
+    ]
+
+
+def test_a_results_list_element_that_is_not_an_object_is_named_in_a_warning(
+    tmp_path, monkeypatch, scan_log
+):
+    _no_scanner_counts(monkeypatch)
+    results = _scan_results_with_report_results(tmp_path, [NOT_A_RESULT])
+
+    ras._gating_actionable_count(results, _opts(tmp_path, "high"), True)
+
+    warnings = _entries_counted_without_grading(scan_log)
+    assert len(warnings) == 1, f"warnings={warnings}"
+    assert "ash.sarif" in warnings[0]
+    assert "runs[0].results[0] is not a JSON object" in warnings[0]
+
+
+def test_a_results_member_that_is_a_string_is_named_in_a_warning(
+    tmp_path, monkeypatch, scan_log
+):
+    _no_scanner_counts(monkeypatch)
+    results = _scan_results_with_report_results(tmp_path, NOT_A_RESULT)
+
+    ras._gating_actionable_count(results, _opts(tmp_path, "high"), True)
+
+    warnings = _entries_counted_without_grading(scan_log)
+    assert len(warnings) == 1, f"warnings={warnings}"
+    assert "ash.sarif" in warnings[0]
+    assert "runs[0].results is not a list of results" in warnings[0]
+
+
+def test_a_results_list_of_objects_is_counted_without_such_a_warning(
+    tmp_path, monkeypatch, scan_log
+):
+    _no_scanner_counts(monkeypatch)
+    results = _scan_results_with_report_results(
+        tmp_path, [_note("fail", level="warning")]
+    )
+
+    count = ras._gating_actionable_count(results, _opts(tmp_path, "none"), True)
+
+    assert count == 1
+    assert _entries_counted_without_grading(scan_log) == []
