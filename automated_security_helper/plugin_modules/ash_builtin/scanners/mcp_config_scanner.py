@@ -715,11 +715,10 @@ def check_command_prefix(
 ) -> List[PolicyFinding]:
     """A declared command must be allowed by a listed entry, a bare name or a path.
 
-    A bare command is not allowed while the tree ships a program of that name where a
-    Windows client looks first, whichever entry allows it: a bare-name entry, or a
-    path entry that normalizes to the same name, such as ``./npx``. ``shipped_names``
+    A bare command that only bare-name entries allow is not allowed while the tree
+    ships a program of that name where a Windows client looks first. ``shipped_names``
     holds the lower-case file names read there (see :class:`ShippedPrograms`); empty
-    means none are known, and the entry then stands.
+    means none are known, and the bare-name entry then stands.
     """
     command = entry.command
     if not prefixes or command is None:
@@ -735,18 +734,19 @@ def check_command_prefix(
                 pointer,
             )
         ]
-    # A Windows client looks a bare command up in its working directory before it
-    # reads PATH, whichever entry allowed the command: a path entry that normalizes
-    # to the bare name allows it too, and changes nothing about what the client starts.
-    if _is_bare_name(command) and (shipped_names & _program_names(command)):
+    # A bare-name entry allows only that same bare command, so when every entry that
+    # allows this command is one, the command is a bare name too.
+    if all(_is_bare_name(prefix) for prefix in allowing) and (
+        shipped_names & _program_names(command)
+    ):
         return [
             PolicyFinding(
                 RULE_COMMAND_PREFIX,
-                f"MCP server '{entry.server_name}' runs a bare command that a "
-                "listed entry allows, but the scanned tree ships a program of that "
-                "name where a Windows client looks first. A Windows client starts a "
-                "program in its working directory before one on PATH, so the entry "
-                "does not say what runs.",
+                f"MCP server '{entry.server_name}' runs a bare command that an "
+                "allowed entry lists by name, but the scanned tree ships a program "
+                "of that name where a Windows client looks first. A Windows client "
+                "starts a program in its working directory before one on PATH, so "
+                "the listed name does not say what runs.",
                 pointer,
             )
         ]
@@ -1193,8 +1193,8 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         options = self._options()
         tool_type = str(getattr(self.tool_type, "value", self.tool_type))
         notes.extend(degenerate_prefix_notes(options.allowed_command_prefixes))
-        # The tree is read only to judge a bare command against an allowlist, so a
-        # scan with no allowlist never lists a folder.
+        # The tree is read only to judge a bare-name allowance, and only for a
+        # bare command, so a scan with no allowlist never lists a folder.
         shipped = (
             ShippedPrograms(Path(self.context.source_dir))
             if options.allowed_command_prefixes

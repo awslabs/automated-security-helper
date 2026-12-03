@@ -163,15 +163,19 @@ def command_prefix_matches(command: str, prefix: str) -> bool:
     PATH. It allows exactly that bare command and no command that carries a path,
     and the two are compared as written. A command that carries a path is a file
     the scanned repository can ship, and normalizing it first would turn ``./npx``
-    and ``x/../npx`` into ``npx``. Any other prefix is a path: the command is
-    normalized, then it must equal the prefix or lie under it, on a path boundary.
-    A prefix of ``.`` allows nothing.
+    and ``x/../npx`` into ``npx``. Any other prefix is a path, and a path names a
+    file: ``./npx`` is that file, and ``npx`` is the program on PATH, so a path
+    allows no bare command. A command that carries a path is normalized, then it
+    must equal the prefix or lie under it, on a path boundary. A prefix of ``.``
+    allows nothing.
     """
     normalized_prefix = posixpath.normpath(prefix.replace("\\", "/"))
     if normalized_prefix == ".":
         return False
     if is_bare_name(prefix):
         return command == prefix
+    if is_bare_name(command):
+        return False
     path = normalized_command_path(command)
     if path == normalized_prefix:
         return True
