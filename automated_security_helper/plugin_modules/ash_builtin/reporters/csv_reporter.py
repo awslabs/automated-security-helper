@@ -33,7 +33,8 @@ from automated_security_helper.utils.terminal_text import (
 )
 
 #: The columns whose text is JSON: ``tags``, ``properties``, ``references`` and
-#: ``raw_data`` hold ``json.dumps`` of the finding's own value, and the optional
+#: ``raw_data`` hold the JSON of the finding's own value (``json.dumps``, and the
+#: result's ``model_dump_json`` for ``raw_data``), and the optional
 #: ``duplicate_sources`` annotation holds one too. A cell of one of them breaks a CI
 #: command form as JSON, so it still parses.
 JSON_COLUMNS = frozenset(
@@ -44,6 +45,16 @@ JSON_COLUMNS = frozenset(
 #: two parts so that no source file holds the escape itself.
 _JSON_NUMBER_SIGN = "\\" + "u0023"
 
+#: JSON's unicode escapes for the three characters beyond ASCII that end a line for
+#: ``str.splitlines`` and that a JSON serializer may leave raw: NEL (U+0085), the line
+#: separator (U+2028) and the paragraph separator (U+2029). Each is a backslash and
+#: "u" with four hex digits, built from parts like the number-sign escape.
+_JSON_LINE_END_ESCAPES = {
+    0x85: chr(92) + "u0085",
+    0x2028: chr(92) + "u2028",
+    0x2029: chr(92) + "u2029",
+}
+
 
 def _json_commands_broken(text: str) -> str:
     """*text*, which is JSON text, with each CI command form broken as JSON.
@@ -52,12 +63,21 @@ def _json_commands_broken(text: str) -> str:
     unicode escape, so the text still parses, to the value it had, and holds no
     "##name[" form. The backslashes before it stay as they are: in JSON text they
     are pairs, each an escaped backslash, and the escape put in after them reads
-    as an escape of its own. A line-start "::" is not looked for: JSON text
-    written by ``json.dumps`` holds no line break, so no line starts in it.
+    as an escape of its own.
+
+    JSON text can still hold a line end: ``model_dump_json``, which writes
+    ``raw_data``, leaves NEL, the line separator and the paragraph separator raw,
+    and a "::" after one starts a line for a reader that splits lines at them. Each
+    is written as JSON's own unicode escape as well, so no line start is left in
+    the text and it still parses to the value it had. :func:`commands_broken` then
+    runs on the result. It leaves JSON text as it is, and breaks a value of a JSON
+    column that is not JSON text as it breaks any other cell.
     """
-    return NAMED_HASH_COMMAND.sub(
+    text = text.translate(_JSON_LINE_END_ESCAPES)
+    text = NAMED_HASH_COMMAND.sub(
         lambda match: match.group(1) + _JSON_NUMBER_SIGN, text
     )
+    return commands_broken(text)
 
 
 #: The verdict column, written after the model's own fields: whether the row
@@ -133,7 +153,8 @@ def cell_frame(
     every cell the text :func:`spreadsheet_safe` and ``csv`` would have written
     (held through :func:`~automated_security_helper.utils.frame_text.wire`, which
     ``unwire`` undoes, so a path with a lone surrogate comes back as it went in),
-    except that a cell of a JSON column has its CI command forms broken as JSON.
+    except that a cell of a JSON column has its CI command forms broken as JSON, and
+    the line ends JSON leaves raw written as JSON escapes.
 
     What is a projection and is one here: picking each column out of each finding
     by name (a key a finding lacks is an empty cell), the workspace row-type
@@ -159,8 +180,9 @@ def cell_frame(
     for index, field in enumerate(fields):
         if field == ROW_TYPE_COLUMN:
             continue
-        # A cell that holds JSON breaks a CI command form as JSON, so it still
-        # parses to the value it had; every other cell is broken as it always was.
+        # A cell that holds JSON breaks a CI command form as JSON and writes its
+        # line ends as JSON escapes, so it still parses to the value it had; every
+        # other cell is broken as it always was.
         broken = _json_commands_broken if field in JSON_COLUMNS else commands_broken
         text_cells: list[str | None] = []
         other_cells: list[str | None] = []
