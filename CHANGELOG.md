@@ -1884,6 +1884,10 @@
   own spelling is. On a volume that reports inode 0 for every file (some network and
   FUSE file systems do), which gives no file an identity, the directory's own spelling
   is still refused and another spelling is not matched by identity.
+- **An I/O error while an uploaded zip is opened keeps the upload.** When reading
+  the file fails as `set_source_zip_finalize` opens the archive, the error is raised
+  as an I/O error, not refused as a file that is not a zip, so the uploaded zip
+  stays and the same call can be sent again.
 - **trivy's image findings keep their package, and its layer pass needs a digest.** An
   image scan now writes `package_name`, `package_version` and `fix_available` on each
   trivy vulnerability, as grype's does, without reading a lockfile of the scanned

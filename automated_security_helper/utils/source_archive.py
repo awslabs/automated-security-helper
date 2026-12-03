@@ -1391,11 +1391,25 @@ def open_zip(handle: IO[bytes]) -> zipfile.ZipFile:
     """
     # The try below classifies what zipfile raises, and this check is our own code.
     _refuse_a_misplaced_zip64_record(handle)
+    # What the caller is handling as open_zip runs, if anything. Python makes it the
+    # context of every exception zipfile raises outside a handler of its own.
+    callers_error = sys.exc_info()[1]
     try:
         return zipfile.ZipFile(handle)
     except _NOT_THE_ARCHIVES:
         raise
     except (zipfile.BadZipFile, EOFError, ValueError) as error:
+        handle_error = error.__context__
+        if (
+            isinstance(error, zipfile.BadZipFile)
+            and isinstance(handle_error, OSError)
+            and handle_error is not callers_error
+        ):
+            # zipfile answers an OSError of the handle, while it looks for the end
+            # record, with "File is not a zip file". That error is the disk's, not
+            # the archive's, so it is raised as it is. An OSError the caller was
+            # already handling is not the handle's.
+            raise handle_error from None
         raise _not_a_zip(str(error)) from error
     except Exception as error:
         # "zip file version 6.4": a central directory entry that needs a newer
