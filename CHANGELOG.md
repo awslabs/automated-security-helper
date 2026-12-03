@@ -1811,9 +1811,14 @@
   removed on every path a cancel takes the run's results back: a cancel that lands
   during the final results rewrite or before the MCP server's own check now has the
   record discarded when the server puts the previous results back, and a cancel that
-  escapes the orchestrator's write step after the record was appended is discarded by
-  the orchestrator itself. A discard that fails leaves a debug-level line saying why
-  the stale record stayed, instead of nothing.
+  escapes the orchestrator's write step once the record is written, including one that
+  lands while the history is pruned, is discarded by the orchestrator itself. The record
+  is removed when the output directory is inside a git repository too: the removal
+  reads git's index outside the scan's cancel, which used to refuse that read and leave
+  the record behind. When the MCP server is stopping and git cannot be started, the
+  record stays, and the server still puts the previous results back. A discard that
+  fails leaves a debug-level line saying why the stale record stayed, instead of
+  nothing.
 - **`./ash` keeps the container's stdin open for the commands that read it, not for
   whole command groups.** `./ash results inspect findings` now gets its keyboard
   input, as `./ash inspect findings` does. `config wizard`, `inspect findings`,

@@ -75,6 +75,10 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
+from automated_security_helper.core.cancellation import (
+    ScanCancelled,
+    outside_cancel_scope,
+)
 from automated_security_helper.utils.finding_diff import (
     ComparabilityRefusal,
     _evaluated_scanners,
@@ -624,6 +628,9 @@ def discard_run_record(output_dir: str | os.PathLike[str], report_id: Any) -> bo
     (these paths run while a cancel or a failure is propagating), never follows a
     link (the history directory included), never removes a record git tracks, and
     an id that is not a record's name (:func:`record_file_name`) names nothing.
+    Git's index is listed outside the cancel scope (the cancel being cleaned up
+    after would refuse that spawn), and a listing refused as the server stops
+    removes nothing.
     """
     name = record_file_name(report_id)
     if name is None:
@@ -639,7 +646,19 @@ def discard_run_record(output_dir: str | os.PathLike[str], report_id: Any) -> bo
         return False
     # A committed record is never removed, as prune_history never removes one;
     # a repository whose index could not be listed tells nothing, so nothing goes.
-    tracked = _tracked_record_names(directory)
+    # Listed outside the cancel scope: this removal is the cleanup of a cancelled
+    # run, and inside the scope that cancel refused the git spawn the listing
+    # needs, so the record stayed. A listing refused because the server is
+    # stopping tells nothing, so nothing goes.
+    try:
+        with outside_cancel_scope():
+            tracked = _tracked_record_names(directory)
+    except ScanCancelled as exc:
+        ASH_LOGGER.debug(
+            f"Kept the taken-back run's record {path}: git could not be asked "
+            f"what it tracks there: {exc}"
+        )
+        return False
     if tracked is None or name in tracked:
         return False
     try:

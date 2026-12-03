@@ -3138,18 +3138,6 @@ async def _run_scan(
             if has_results:
                 previous_results.discard()
             else:
-                # A run taken back here may have recorded itself in history/
-                # before the cancel landed (after run_ash_scan's last check, or
-                # during its final rewrite): a scan settled as one without
-                # results keeps no record either, or ``ash trend`` shows the
-                # cancelled run as a completed one. The results carry the
-                # record's id; ``ScanIncompleteExit`` carries them on the exit,
-                # and an ending with neither names no record, so nothing is
-                # removed. Never raises (discard_history_record).
-                discard_history_record(
-                    results if results is not None else getattr(ended, "results", None),
-                    Path(output_dir),
-                )
                 previous_results.restore()
                 entry.output_holds_previous_results = holds_restored_results(
                     Path(output_dir)
@@ -3162,6 +3150,33 @@ async def _run_scan(
                 f"Scan {scan_id}: could not settle the previous results in "
                 f"{output_dir}: {error_text(settle_error, environment_values)}"
             )
+        if not has_results:
+            # A run taken back here may have recorded itself in history/ before
+            # the cancel landed (after run_ash_scan's last check, or during its
+            # final rewrite): a scan settled as one without results keeps no
+            # record either, or ``ash results trend`` shows the cancelled run as
+            # a completed one. The results carry the record's id, and
+            # ``ScanIncompleteExit`` carries them on the exit. No other ending
+            # names a record: an exit 0 carries no results, because a local scan
+            # returns its results on exit 0 and its one exit 0 is the
+            # nothing-staged exit of --staged (interactions/run_ash_scan.py),
+            # which this runner never passes and which ends before anything is
+            # recorded. The removal runs after the restore and in a try of its
+            # own, so a removal that fails never keeps the previous results set
+            # aside. ScanCancelled is not an Exception: a server that is
+            # stopping raises it from the git call that lists the tracked
+            # records.
+            try:
+                record_results = results
+                if record_results is None and isinstance(ended, ScanIncompleteExit):
+                    record_results = ended.results
+                discard_history_record(record_results, Path(output_dir))
+            except (Exception, ScanCancelled) as discard_error:
+                _logger.debug(
+                    f"Scan {scan_id}: could not remove the taken-back run's "
+                    f"history record in {output_dir}: "
+                    f"{error_text(discard_error, environment_values)}"
+                )
 
     def _close_after_the_runner_failed(
         reason: str, *, exit_code: Optional[int] = None, stop_the_scan: bool = False

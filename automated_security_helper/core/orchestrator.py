@@ -596,11 +596,11 @@ class ASHScanOrchestrator(BaseModel):
     # that scan's state, so a second scan takes a new instance.
     _scan_executed: bool = PrivateAttr(default=False)
 
-    # The report id of the history record this scan appended, None until
-    # _record_history appends one. Read by _discard_recorded_history when a
-    # cancel escapes the write step after the record: the record says the run
-    # completed, and a run a cancel takes back must not stay a point in
-    # ``ash trend``.
+    # The report id of the history record this scan wrote. Set by _record_history
+    # before it writes the record and cleared again when nothing was recorded;
+    # None before that. Read by _discard_recorded_history when a cancel escapes
+    # the write step with the record written: the record says the run completed,
+    # and a run a cancel takes back must not stay a point in ``ash results trend``.
     _recorded_history_id: Optional[str] = PrivateAttr(default=None)
 
     @model_validator(mode="after")
@@ -1742,11 +1742,13 @@ class ASHScanOrchestrator(BaseModel):
         try:
             self._write_results_file(phases, results)
         except BaseException:
-            # A cancel can escape the write step after _record_history appended
-            # the run's record (an interrupt in its tail; a check added after
-            # the record later): the caller's ``results`` is never bound when
-            # this frame raises, so the record is taken back here. A write that
-            # ended before the record recorded nothing, and this is a no-op.
+            # A cancel can escape the write step with the run's record written:
+            # from the history prune inside _record_history (it lists git's
+            # index, a spawn the cancel refuses) or after the record. The
+            # caller's ``results`` is never bound when this frame raises, so the
+            # record is taken back here, by the id _record_history kept before
+            # it wrote the record. A write that ended before the record recorded
+            # nothing, and this is a no-op.
             self._discard_recorded_history()
             if settle_on_success:
                 self.settle_previous_results(restore=True)
@@ -1821,29 +1823,34 @@ class ASHScanOrchestrator(BaseModel):
     def _record_history(self, results: AshAggregatedResults) -> None:
         """Append the run to the output directory's history when the config asks.
 
-        Off unless ``global_settings.history.enabled``. Never raises: recording
-        logs its own failures (utils/scan_history). The record's id is kept on
-        the instance, so a cancel that escapes the write step after this point
-        can take the record back (``_discard_recorded_history``).
+        Off unless ``global_settings.history.enabled``. A failure to record is
+        logged and never raised (utils/scan_history); a cancel is raised. The
+        record's id is kept on the instance before the record is written, so a
+        cancel that escapes the write step once the record is on disk (from the
+        prune that follows the write, or after it) takes the record back
+        (``_discard_recorded_history``).
         """
         from automated_security_helper.utils.scan_history import record_run_if_enabled
 
         global_settings = getattr(self.config, "global_settings", None)
+        # The call writes the record and then prunes the history. A cancel that
+        # lands in the prune leaves the call with the record written and no path
+        # returned. The record is named "<report_id>.json" (utils/scan_history),
+        # so execute_scan's arm takes it back by this id.
+        self._recorded_history_id = results.metadata.report_id
         recorded = record_run_if_enabled(
             getattr(global_settings, "history", None), results, self._output_path
         )
-        if recorded is not None:
-            # The record is named "<report_id>.json" (utils/scan_history).
-            self._recorded_history_id = recorded.stem
+        self._recorded_history_id = recorded.stem if recorded is not None else None
 
     def _discard_recorded_history(self) -> None:
-        """Remove the history record this scan appended, if any. Never raises.
+        """Remove the history record this scan wrote, if any. Never raises.
 
-        For a cancel that lands after ``_record_history``: the record says the
-        run completed, and ``ash trend`` would show the taken-back run as a
-        point. A scan that recorded nothing (history off, a shard) has nothing
-        to remove, and the id is cleared so the record of one run is never
-        removed twice.
+        For a cancel that lands once ``_record_history`` has written the record,
+        in its prune or after it: the record says the run completed, and
+        ``ash results trend`` would show the taken-back run as a point. A scan
+        that recorded nothing (history off, a shard) has nothing to remove, and
+        the id is cleared so the record of one run is never removed twice.
         """
         report_id, self._recorded_history_id = self._recorded_history_id, None
         if report_id is None:

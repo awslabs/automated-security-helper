@@ -44,7 +44,10 @@ Outside a scope (a CLI command that is not ``ash scan``, or a scan the MCP
 server did not start) the variable is unset, every check is a no-op, and
 subprocesses run with no cancel event. The CLI's ``ash scan`` enters a scope of
 its own (cli/scan.py) so that a SIGTERM to the ASH process stops the scan the
-way a timeout stops an MCP one; see the next section.
+way a timeout stops an MCP one; see the next section. Cleanup that a cancel
+sets off, and that has to finish while the cancel propagates, runs in an
+:func:`outside_cancel_scope` block, where the variable is unset for the
+block's duration.
 
 SIGTERM on the CLI
 ------------------
@@ -376,6 +379,28 @@ def cancel_scope(event: threading.Event) -> Iterator[None]:
         if ambient is not None:
             _link_if_unlinked(event, ambient)
     token = _CANCEL_EVENT.set(event)
+    try:
+        yield
+    finally:
+        _CANCEL_EVENT.reset(token)
+
+
+@contextlib.contextmanager
+def outside_cancel_scope() -> Iterator[None]:
+    """Run the enclosed code as code outside every scan's cancel scope.
+
+    For the cleanup a cancel itself sets off, which has to finish while that
+    cancel propagates. Inside the cancelled scope every spawn is refused
+    (``utils/subprocess_utils.spawn_run`` reads the cancel before it starts a
+    child), so a cleanup that has to ask git something first could never run
+    there: ``utils/scan_history.discard_run_record`` lists git's index before it
+    removes a cancelled run's record. In this block :func:`raise_if_cancelled` is
+    a no-op and a spawn runs as one outside any scope does, bounded by its own
+    timeout and still refused once the server is stopping
+    (``subprocess_utils._begin_spawn``). The enclosing scope, if any, is in force
+    again when the block ends, however it ends.
+    """
+    token = _CANCEL_EVENT.set(None)
     try:
         yield
     finally:
