@@ -1723,15 +1723,15 @@ global_settings:
         with a made-up id. A header name and fixture ids, not credentials.
     - path: tests/unit/cli/mcp/test_image_delivery_names_one_subject.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 33
-      line_end: 33
+      line_start: 34
+      line_end: 34
       reason: >-
         False positive. The module constant naming the made-up MCP session the image
         delivery tests use; a fixture id, not a credential.
     - path: tests/unit/cli/mcp/test_run_ash_scan_anchors_an_image_scan_in_its_own_directory.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 29
-      line_end: 29
+      line_start: 45
+      line_end: 45
       reason: >-
         False positive. The module constant naming the made-up MCP session the image
         scan anchoring tests use; a fixture id, not a credential.
