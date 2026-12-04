@@ -118,7 +118,7 @@ def _first_repeated(order: list[Any], names: Any) -> str | None:
     seen: set[str] = set()
     for param in order:
         name = getattr(param, "name", None)
-        if name not in names:
+        if name not in names or not isinstance(name, str):
             continue
         if name in seen:
             return name
