@@ -1365,6 +1365,29 @@ def _denied_at_or_below(pointer: str, denied: List[str]) -> bool:
     return False
 
 
+def _denied_whole_section(scanner: str, denied: List[str]) -> bool:
+    """Whether a default ``denied_paths`` entry denies ``scanner``'s whole section.
+
+    That is an entry ``/scanners/<name>/**`` whose name segment matches the
+    scanner, a glob segment read as in ``_denied_at_or_below``. ``**`` also
+    matches the section itself, so every option of the scanner is denied, whatever
+    it is called. ``_denied_at_or_below`` does not count such an entry: it has
+    fewer segments than an option's pointer.
+    """
+    from fnmatch import fnmatchcase
+
+    for entry in denied:
+        segments = entry.split("/")
+        if (
+            len(segments) == 4
+            and segments[:2] == ["", "scanners"]
+            and segments[3] == "**"
+            and fnmatchcase(scanner, segments[2])
+        ):
+            return True
+    return False
+
+
 def test_a_delivered_config_may_turn_on_more_cdk_nag_packs() -> None:
     """Only turning off the pack that is on by default drops findings."""
     from automated_security_helper.config.ash_config import AshConfig
@@ -1498,9 +1521,6 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("syft", "additional_outputs"): (
         "extra output files; components come from the CycloneDX report"
     ),
-    ("detect-secrets", "skip_generated_lockfiles"): "on by default; off reports more",
-    ("trivy-repo", "ignore_unfixed"): "on by default; off reports more",
-    ("trivy-repo", "disable_telemetry"): "telemetry, not findings",
     ("cdk-nag", "include_compliant_checks"): "adds passing checks to the output",
     ("ferret-scan", "fail_on_incomplete"): "decides the verdict, hides nothing",
     ("ferret-scan", "skip_version_check"): "tool installation, not findings",
@@ -1509,11 +1529,6 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("ferret-scan", "ferret_debug"): "ferret-scan's own log level",
     ("ferret-scan", "ferret_verbose"): "ferret-scan's own log level",
     ("cfn-lint", "include_checks"): "enables rules beyond the defaults; reports more",
-    ("trivy", "license_full"): "off by default; on reports more license findings",
-    ("trivy", "disable_telemetry"): "telemetry, not findings",
-    ("zizmor", "persona"): (
-        "regular, the default, reports the fewest; pedantic and auditor report more"
-    ),
     ("guarddog", "include_capabilities"): (
         "adds capability matches to the output at INFO; reports more"
     ),
@@ -1616,6 +1631,9 @@ def _scanner_option_models() -> Dict[str, Any]:
 def test_every_scanner_option_is_classified() -> None:
     """Each option of each shipped scanner is denied, marked, operator-only, or reviewed.
 
+    An option is denied when a default ``denied_paths`` entry names it or a key
+    inside it, or when its scanner's whole section is denied.
+
     An explicit table rather than a guess from the option's name, so an option
     whose name says nothing about findings is classified too. An operator-only
     option (``config/operator_only_options.OPERATOR_ONLY_SCANNER_OPTIONS``) is
@@ -1641,6 +1659,7 @@ def test_every_scanner_option_is_classified() -> None:
             if (
                 (scanner, option) in marked
                 or _denied_at_or_below(f"/scanners/{scanner}/options/{option}", denied)
+                or _denied_whole_section(scanner, denied)
                 or option in OPERATOR_ONLY_SCANNER_OPTIONS.get(scanner, ())
                 or (scanner, option) in _REVIEWED_OPTIONS
                 or ("*", option) in _REVIEWED_OPTIONS
@@ -1655,17 +1674,22 @@ def _stale_reviewed_options(
 ) -> List[str]:
     """The ``reviewed`` entries that are stale, each named ``scanner.option``.
 
-    An entry is stale when no scanner it names has the option, or when a default
+    An entry is stale when no scanner it names has the option, when a default
     ``denied_paths`` entry names the option, or a key inside it, for one of the
-    scanners that have it. ``"*"`` names every scanner.
+    scanners that have it, or when every scanner that has it has its whole
+    section denied (``_denied_whole_section``). ``"*"`` names every scanner.
     """
     stale = []
     for scanner, option in reviewed:
         owners = list(models) if scanner == "*" else [scanner]
         having = [name for name in owners if option in models[name].model_fields]
-        if not having or any(
-            _denied_at_or_below(f"/scanners/{name}/options/{option}", denied)
-            for name in having
+        if (
+            not having
+            or any(
+                _denied_at_or_below(f"/scanners/{name}/options/{option}", denied)
+                for name in having
+            )
+            or all(_denied_whole_section(name, denied) for name in having)
         ):
             stale.append(f"{scanner}.{option}")
     return stale
