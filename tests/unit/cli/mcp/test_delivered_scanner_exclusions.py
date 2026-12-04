@@ -1414,17 +1414,18 @@ def test_a_delivered_allowlist_does_not_hide_an_unpinned_runner() -> None:
     """The planted control for the two reviewed mcp-config lists.
 
     ``_REVIEWED_OPTIONS`` lets a delivered config set ``allowed_command_prefixes`` and
-    ``remote_url_prefixes`` because, against their default (empty, which turns the
-    check off), a list only reports more. That is no claim about a list the operator
-    set: a delivered config replaces the operator's config instead of merging with
-    it, and this control has the operator set none. The claim holds only if no
-    check but the list's own reads it: one that took a listed command or URL as
-    trusted would let a client hide an unpinned ``npx`` behind an allowlist that
-    names it, with no denied option touched. The scanner reads each list in one
-    place (``evaluate_entry``), and this holds it end to end: the config a client
-    delivers lists the very command and URL its fixture uses and resolves, and the
-    findings of the checks that are on by default come out as they do under the
-    defaults.
+    ``remote_url_prefixes`` because a delivered list flags no fewer entries than the
+    operator's. Against a list the operator set, the operator's floor
+    (``config/restrictions_kept.keep_operator_floors``) keeps only the delivered
+    entries under the operator's; against their default (empty, which turns the
+    check off), a list only reports more, and this control has the operator set
+    none. The claim holds only if no check but the list's own reads it: one that
+    took a listed command or URL as trusted would let a client hide an unpinned
+    ``npx`` behind an allowlist that names it, with no denied option touched. The
+    scanner reads each list in one place (``evaluate_entry``), and this holds it end
+    to end: the config a client delivers lists the very command and URL its fixture
+    uses and resolves, and the findings of the checks that are on by default come
+    out as they do under the defaults.
     """
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.plugin_modules.ash_builtin.scanners.mcp_config_scanner import (
@@ -1472,6 +1473,22 @@ def test_a_delivered_allowlist_does_not_hide_an_unpinned_runner() -> None:
     )
     assert found(delivered) == flagged
 
+
+#: Why changing mcp-config's ``require_local``, or one of its two prefix lists,
+#: leaves no finding out: each is a floor
+#: (``config/restrictions_kept.keep_operator_floors``). Its other four checks are
+#: denied to a delivered config (``NON_PATH_EXCLUSIONS``), so they are not reviewed.
+_MCP_CONFIG_CHECK_FLOOR = (
+    "a floor: a config that is not the operator's may turn it on, never off the "
+    "operator's on, so changing it reports no fewer findings than the operator's "
+    "config; it is off by default, and on reports more"
+)
+_MCP_CONFIG_LIST_FLOOR = (
+    "a floor: such a config's list keeps only prefixes under the operator's, and an "
+    "empty list keeps the operator's, so it flags no fewer entries than the "
+    "operator's; with no operator list the default is empty, which turns the check "
+    "off, and against that default a list reports more"
+)
 
 #: Every scanner option a delivered config may change that is neither denied
 #: by default nor re-applied as a marked suppression, and why changing it leaves
@@ -1528,22 +1545,17 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("guarddog", "verify_parallelism"): (
         "how many dependencies verify downloads at once; throughput, not findings"
     ),
-    ("mcp-config", "require_local"): "off by default; on reports more",
-    # The next two rows claim that, against the default (an empty list), a list
-    # reports more, and that no check but its own reads it. They claim nothing about
-    # a list the operator set: a delivered config replaces the operator's config
-    # instead of merging with it, so a delivered list replaces the operator's.
-    # test_a_delivered_allowlist_does_not_hide_an_unpinned_runner holds the claim
-    # through a delivered config, and the list rows of test_mcp_config_scanner.py
-    # hold it check by check.
-    ("mcp-config", "remote_url_prefixes"): (
-        "empty by default, which turns the check off; against that default a "
-        "list reports more"
-    ),
-    ("mcp-config", "allowed_command_prefixes"): (
-        "empty by default, which turns the check off; against that default a "
-        "list reports more"
-    ),
+    ("mcp-config", "require_local"): _MCP_CONFIG_CHECK_FLOOR,
+    # The next two rows claim that a delivered list flags no fewer entries than the
+    # operator's, and that no check but its own reads it. A delivered config replaces
+    # the operator's config instead of merging with it, so the first claim rests on
+    # the operator's floor, which keeps only the delivered entries under the
+    # operator's; against the default (an empty list) a list reports more.
+    # test_a_delivered_allowlist_does_not_hide_an_unpinned_runner holds the second
+    # claim through a delivered config, and the list rows of
+    # test_mcp_config_scanner.py hold it check by check.
+    ("mcp-config", "remote_url_prefixes"): _MCP_CONFIG_LIST_FLOOR,
+    ("mcp-config", "allowed_command_prefixes"): _MCP_CONFIG_LIST_FLOOR,
 }
 
 

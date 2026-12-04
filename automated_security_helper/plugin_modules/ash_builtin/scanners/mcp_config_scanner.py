@@ -120,7 +120,6 @@ from typing import (
     Optional,
     Tuple,
 )
-from urllib.parse import urlsplit
 
 from pydantic import AnyUrl, Field
 
@@ -165,6 +164,15 @@ from automated_security_helper.utils.mcp_config import (
     Span,
     detect_format,
     parse_mcp_config_text,
+)
+from automated_security_helper.utils.mcp_config.model import (
+    command_prefix_matches as _path_prefix_matches,
+    is_bare_name as _is_bare_name,
+    # No check here calls it since command_prefix_matches normalizes the command
+    # itself; it is kept importable from here under the scanner's old name.
+    normalized_command_path as _normalized_command_path,  # noqa: F401
+    split_url as _split_url,
+    url_prefix_matches as _prefix_matches,
 )
 from automated_security_helper.utils.mcp_config.readers import MAX_CONFIG_BYTES
 from automated_security_helper.utils.sandbox.fs_guard import open_for_write
@@ -557,31 +565,6 @@ def host_is_loopback(host: Optional[str]) -> bool:
     return address.is_loopback or bool(mapped is not None and mapped.is_loopback)
 
 
-def _split_url(url: str) -> Optional[Tuple[str, Optional[str], str]]:
-    """(scheme, hostname, normalized url) of an absolute URL, or None."""
-    try:
-        parts = urlsplit(url.strip())
-        host = parts.hostname
-        # Read so that a malformed port raises ValueError here.
-        _ = parts.port
-    except ValueError:
-        return None
-    if not parts.scheme or not parts.netloc:
-        return None
-    netloc = parts.netloc.lower()
-    rest = url.strip()[len(parts.scheme) + 3 + len(parts.netloc) :]
-    return parts.scheme.lower(), host, f"{parts.scheme.lower()}://{netloc}{rest}"
-
-
-def _prefix_matches(url: str, prefix: str) -> bool:
-    """Whether ``url`` starts with ``prefix``, on a URL boundary."""
-    if not url.startswith(prefix):
-        return False
-    if prefix.endswith(("/", "?", "#")) or len(url) == len(prefix):
-        return True
-    return url[len(prefix)] in "/?#"
-
-
 def check_remote(
     entry: McpServerEntry,
     require_local: bool,
@@ -625,43 +608,6 @@ def check_remote(
                 )
             )
     return found
-
-
-def _normalized_command_path(command: str) -> str:
-    text = command.replace("\\", "/")
-    return posixpath.normpath(text) if "/" in text else text
-
-
-def _is_bare_name(text: str) -> bool:
-    """Whether ``text`` has no directory part. A backslash separates like a slash."""
-    return "/" not in text.replace("\\", "/")
-
-
-def _path_prefix_matches(command: str, prefix: str) -> bool:
-    """Whether the listed ``prefix`` allows ``command``, as the config wrote it.
-
-    A prefix that is a bare name (``npx``) names the program a client finds on
-    PATH. It allows exactly that bare command and no command that carries a path,
-    and the two are compared as written. A command that carries a path is a file
-    the scanned repository can ship, and normalizing it first would turn ``./npx``
-    and ``x/../npx`` into ``npx``. Any other prefix is a path: the command is
-    normalized, then it must equal the prefix or lie under it, on a path boundary.
-    A prefix of ``.`` allows nothing.
-    """
-    normalized_prefix = posixpath.normpath(prefix.replace("\\", "/"))
-    if normalized_prefix == ".":
-        return False
-    if _is_bare_name(prefix):
-        return command == prefix
-    path = _normalized_command_path(command)
-    if path == normalized_prefix:
-        return True
-    root = (
-        normalized_prefix
-        if normalized_prefix.endswith("/")
-        else normalized_prefix + "/"
-    )
-    return path.startswith(root)
 
 
 #: What a Windows client may start for the bare command name ``npx``: ``npx.exe`` and

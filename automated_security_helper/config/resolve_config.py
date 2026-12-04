@@ -8,6 +8,7 @@ import re
 import stat
 import threading
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from types import UnionType
 from typing import (
@@ -95,6 +96,7 @@ from automated_security_helper.config.confinement_remedy import (
 from automated_security_helper.config.operator_paths import (
     SCANNER_RULES_OPTIONS,
     anchor_override_paths,
+    anchor_patch_operations,
     anchor_relative_paths as anchor_document_paths,
     the_operators_files,
 )
@@ -106,7 +108,10 @@ from automated_security_helper.config.path_trust import (
 from automated_security_helper.config.reporter_trust import (
     confine_reporter_destinations,
 )
-from automated_security_helper.config.restrictions_kept import keep_restrictions
+from automated_security_helper.config.restrictions_kept import (
+    keep_operator_floors,
+    keep_restrictions,
+)
 from automated_security_helper.config.secret_verification_trust import (
     confine_detect_secrets_settings,
 )
@@ -2943,7 +2948,12 @@ def resolve_config(
     # the scanners' own config files and tool versions, then the content
     # database staleness settings, detect-secrets' scan settings,
     # honor_ignore_files and the archive extraction limits. Each replays its
-    # own overrides onto the trusted base itself.
+    # own overrides onto the trusted base itself. The operator's floors
+    # (restrictions_kept.keep_operator_floors) follow the tool versions;
+    # confine_to_trusted_base does not run them, since a merge runs no scanner.
+    # They read the trusted base with what the operator's own chain files wrote
+    # for scanners and converters merged over it (_with_operator_chain_plugins),
+    # for the reason the reporters view below gives.
     tier_two_documents = _cached_documents(in_tree, reads)
     tier_two_overrides = list(operator_overrides)
     # The source is recorded on config beside the record, for
@@ -2995,6 +3005,27 @@ def resolve_config(
     )
     confine_tool_versions(
         config, trusted, tier_two_overrides, list(in_tree), source=tier_two_source
+    )
+    # The floors read the trusted base with the scanners and converters sections
+    # the operator's own chain files wrote, their own patch operations applied,
+    # merged over it, for the reason the reporters view above gives: where those
+    # files extend a repository file the trusted base is the defaults, or
+    # ASH_CONFIG's config, and the floors replaced what the operator's own files
+    # wrote and named it as the repository's; and where the trusted base is the
+    # operator's resolved chain, a section read without its patch would undo the
+    # operator's own patch. Only the floors read it; the steps around them, the
+    # provenance record and the operator-paths record keep the trusted base.
+    floors_base = _with_operator_chain_plugins(
+        trusted,
+        view_chain,
+        in_tree,
+        reads,
+        environment_paths,
+        roots=view_roots,
+        environment_values=config_environment_values(config),
+    )
+    keep_operator_floors(
+        config, floors_base, tier_two_overrides, list(in_tree), source=tier_two_source
     )
     confine_content_db_staleness(
         config, trusted, tier_two_overrides, list(in_tree), source=tier_two_source
@@ -3492,6 +3523,87 @@ def _extends_forest(
     return stack, None
 
 
+def _operator_chain_owned(
+    chain: Sequence[Path],
+    repository_files: Sequence[Path],
+    reads: Dict[Path, Any],
+    environment_paths: Collection[Path],
+    warn: bool = True,
+    roots: int = 1,
+) -> Tuple[List[_ExtendsNode], Set[int]]:
+    """The ``extends`` trees *chain* rebuilds, and the indexes into *chain* of the
+    files the operator reached; ``([], set())`` when the trees do not rebuild.
+
+    The rule, *roots* and the warning are those of
+    :func:`_operator_chain_occurrences`, which lists the same files in chain order. A
+    walk that resolves each owned file over its own bases, as the chain load does
+    (``_operator_chain_sections`` with *patches*), reads the trees from here, so it
+    takes the same files, and none where the reporter view's walk warns that the
+    chain does not rebuild.
+    """
+    from automated_security_helper.config.config_sources import describe_config_path
+    from automated_security_helper.config.environment_record import (
+        ENVIRONMENT_VALUE_SHOWN,
+    )
+
+    repository = {Path(file) for file in repository_files} | {
+        Path(file).resolve() for file in repository_files
+    }
+
+    def not_rebuilt(file: Path) -> Tuple[List[_ExtendsNode], Set[int]]:
+        # By construction the chain rebuilds: *reads* holds each file's one
+        # read, and the counts come from the documents the resolution walked.
+        # A mismatch means this walk has drifted from the resolution's, and
+        # taking nothing as the operator's own without a word would hide
+        # that. The message names a file, never a value: a path an extends
+        # entry read from the environment is the environment's value, so
+        # such a file is named <value>. The sandbox-mode floor's walk over
+        # the same chain passes ``warn=False`` and says its own word at
+        # debug level, so a path where only the floor's walk runs is not
+        # silent, while a load that runs both walks warns once, from the
+        # reporter view's.
+        hidden = file in environment_paths or file.resolve() in environment_paths
+        shown = ENVIRONMENT_VALUE_SHOWN if hidden else describe_config_path(file)
+        if not warn:
+            ASH_LOGGER.debug(
+                "The configuration's extends chain could not be rebuilt at "
+                f"{shown}: no file of it is taken as the operator's own, so "
+                "the sandbox-mode floor keeps the trusted base's own mode",
+                extra=NO_MARKUP,
+            )
+            return [], set()
+        ASH_LOGGER.warning(
+            "The configuration's extends chain could not be rebuilt at "
+            f"{shown}: no file of it is taken as the operator's own, so an "
+            "off-host reporter keeps the trusted base's settings",
+            extra=NO_MARKUP,
+        )
+        return [], set()
+
+    forest, failed_at = _extends_forest(chain, reads)
+    if failed_at is not None:
+        return not_rebuilt(failed_at)
+    if len(forest) != roots:
+        return not_rebuilt(Path(chain[-1])) if chain else ([], set())
+
+    owned: Set[int] = set()
+
+    def walk(node: _ExtendsNode, above_is_repository: bool) -> None:
+        index, bases = node
+        file = Path(chain[index])
+        is_repository = (
+            above_is_repository or file in repository or file.resolve() in repository
+        )
+        if not is_repository:
+            owned.add(index)
+        for base in bases:
+            walk(base, is_repository)
+
+    for tree in forest:
+        walk(tree, False)
+    return forest, owned
+
+
 def _operator_chain_occurrences(
     chain: Sequence[Path],
     repository_files: Sequence[Path],
@@ -3525,68 +3637,12 @@ def _operator_chain_occurrences(
     chose with a value read from the environment (*environment_paths*, by the
     path or its resolved form) is named ``<value>`` instead, since the drift
     the warning exists for is likeliest exactly on such a file, and its real
-    path is the environment's value.
+    path is the environment's value. The trees and the files are
+    :func:`_operator_chain_owned`'s.
     """
-    from automated_security_helper.config.config_sources import describe_config_path
-    from automated_security_helper.config.environment_record import (
-        ENVIRONMENT_VALUE_SHOWN,
+    _forest, owned = _operator_chain_owned(
+        chain, repository_files, reads, environment_paths, warn=warn, roots=roots
     )
-
-    repository = {Path(file) for file in repository_files} | {
-        Path(file).resolve() for file in repository_files
-    }
-
-    def not_rebuilt(file: Path) -> List[Path]:
-        # By construction the chain rebuilds: *reads* holds each file's one
-        # read, and the counts come from the documents the resolution walked.
-        # A mismatch means this walk has drifted from the resolution's, and
-        # taking nothing as the operator's own without a word would hide
-        # that. The message names a file, never a value: a path an extends
-        # entry read from the environment is the environment's value, so
-        # such a file is named <value>. The sandbox-mode floor's walk over
-        # the same chain passes ``warn=False`` and says its own word at
-        # debug level, so a path where only the floor's walk runs is not
-        # silent, while a load that runs both walks warns once, from the
-        # reporter view's.
-        hidden = file in environment_paths or file.resolve() in environment_paths
-        shown = ENVIRONMENT_VALUE_SHOWN if hidden else describe_config_path(file)
-        if not warn:
-            ASH_LOGGER.debug(
-                "The configuration's extends chain could not be rebuilt at "
-                f"{shown}: no file of it is taken as the operator's own, so "
-                "the sandbox-mode floor keeps the trusted base's own mode",
-                extra=NO_MARKUP,
-            )
-            return []
-        ASH_LOGGER.warning(
-            "The configuration's extends chain could not be rebuilt at "
-            f"{shown}: no file of it is taken as the operator's own, so an "
-            "off-host reporter keeps the trusted base's settings",
-            extra=NO_MARKUP,
-        )
-        return []
-
-    forest, failed_at = _extends_forest(chain, reads)
-    if failed_at is not None:
-        return not_rebuilt(failed_at)
-    if len(forest) != roots:
-        return not_rebuilt(Path(chain[-1])) if chain else []
-
-    owned: Set[int] = set()
-
-    def walk(node: _ExtendsNode, above_is_repository: bool) -> None:
-        index, bases = node
-        file = Path(chain[index])
-        is_repository = (
-            above_is_repository or file in repository or file.resolve() in repository
-        )
-        if not is_repository:
-            owned.add(index)
-        for base in bases:
-            walk(base, is_repository)
-
-    for tree in forest:
-        walk(tree, False)
     return [Path(chain[index]) for index in sorted(owned)]
 
 
@@ -3913,6 +3969,7 @@ def _operator_patch_reporters(
     settle: Callable[[str], str],
     fold_value: Callable[[Dict[str, Any]], Dict[str, Any]],
     section: str = "reporters",
+    repository_wrote: Optional[Callable[[Tuple[str, ...]], bool]] = None,
 ) -> Dict[str, Any]:
     """*merged*, the owned chain files' ``reporters`` view, with one owned
     file's ``patch`` operations that target ``/reporters`` applied. The
@@ -3933,7 +3990,12 @@ def _operator_patch_reporters(
     on the way made a mapping, since the place can exist only on the full
     merged document, which holds the repository's values this view must not;
     a ``remove`` of a place the view holds removes it, one of a place it
-    does not is dropped, and a ``test`` sets nothing. An op with an array
+    does not is dropped, and a ``test`` sets nothing. A ``remove`` whose last step
+    the view holds only under a respelling (the step with every ``-`` as ``_`` or
+    every ``_`` as ``-``) is dropped as well where *repository_wrote*, given the
+    pointer's steps after the section, says a repository file wrote the step spelled
+    as the pointer spells it: the chain load resolves a step as written first, so it
+    takes that key and leaves the one the view holds. An op with an array
     pointer anywhere past the section (a ``-``, or an ASCII-digit index,
     which also covers a step through a list) is applied to the view with
     jsonpatch where the view holds the place: the list there is the
@@ -4054,7 +4116,14 @@ def _operator_patch_reporters(
                     else None
                 )
             if isinstance(holder, dict):
-                holder.pop(_resolve_dict_key(holder, inside[-1]), None)
+                key = _resolve_dict_key(holder, inside[-1])
+                if (
+                    key != inside[-1]
+                    and repository_wrote is not None
+                    and repository_wrote(tuple(inside))
+                ):
+                    continue
+                holder.pop(key, None)
     return merged
 
 
@@ -4451,6 +4520,400 @@ def _disables_a_reporter(override: str) -> bool:
     return isinstance(parsed, str) and parsed.strip().lower() in _FALSE_SPELLINGS
 
 
+def _operator_chain_sections(
+    segment: str,
+    existing: Iterable[Any],
+    chain: Sequence[Path],
+    repository_files: Sequence[Path],
+    reads: Dict[Path, Any],
+    environment_paths: Collection[Path],
+    roots: int = 1,
+    *,
+    patches: bool = False,
+) -> Dict[str, Any]:
+    """The *segment* sections (``scanners`` or ``converters``) the operator's own
+    chain files wrote, merged as the chain load merges them; empty when those files
+    wrote none.
+
+    The walk behind :func:`_with_operator_chain_scanners` and
+    :func:`_with_operator_chain_plugins`: the files are the ones the operator
+    reached (:func:`_operator_chain_occurrences`, under *roots*), each read from
+    its own document in *reads*. A section a file spells another way is folded
+    onto the spelling *existing* (the keys of the base the sections are merged
+    over) holds for it (``section_fold_key``), so it lands on the section the
+    plugin reads instead of beside it.
+
+    With *patches*, each owned file is resolved over its own bases, as the chain
+    load resolves it, from the ``extends`` trees the owned files come from
+    (:func:`_operator_chain_owned`): its owned bases' results merged in entry order
+    (a repository base adds nothing), then its own sections, then its own ``patch``
+    operations applied to that alone (:func:`_sections_after_owned_patch`), each
+    value anchored from the file's own directory
+    (``operator_paths.anchor_patch_operations``); the trees' results are merged in
+    their order. So a file's patch reaches nothing a sibling base wrote. Without
+    it, for the scanner files view, the sections are read as written and merged in
+    chain order.
+    """
+    from automated_security_helper.config.ash_config import section_fold_key
+    from automated_security_helper.config.config_sources import deep_merge
+
+    by_fold: Dict[Tuple[str, str], str] = {}
+    for key in existing:
+        if isinstance(key, str):
+            by_fold.setdefault(section_fold_key(key), key)
+
+    def settle(key: str) -> str:
+        return by_fold.get(section_fold_key(key), key)
+
+    def fold(sections: Dict[str, Any]) -> Dict[str, Any]:
+        folded: Dict[str, Any] = {}
+        for name, section in copy.deepcopy(sections).items():
+            target = settle(name) if isinstance(name, str) else name
+            folded[target] = (
+                deep_merge(folded[target], section) if target in folded else section
+            )
+        return folded
+
+    merged: Dict[str, Any] = {}
+    if not patches:
+        # warn=False: the reporters pass over the same chain already named a tree
+        # that does not rebuild.
+        for file in _operator_chain_occurrences(
+            chain, repository_files, reads, environment_paths, warn=False, roots=roots
+        ):
+            document = reads.get(Path(file).resolve())
+            if not isinstance(document, dict):
+                continue
+            directory = Path(file).resolve().parent
+            # As the chain walk read the file for the configuration: each
+            # operator file's relative tool paths taken from its own directory
+            # (config/operator_paths.py). The raw parse held the path as
+            # written, which never equaled the anchored value the scanner
+            # passes, so an operator's relative tool path read as unnamed.
+            sections = anchor_document_paths(document, directory).get(segment)
+            if isinstance(sections, dict):
+                merged = deep_merge(merged, fold(sections))
+        return merged
+
+    # warn=False, as above.
+    forest, owned = _operator_chain_owned(
+        chain, repository_files, reads, environment_paths, warn=False, roots=roots
+    )
+
+    def document_of(index: int) -> Any:
+        return reads.get(Path(chain[index]).resolve())
+
+    def last_writer(
+        node: _ExtendsNode,
+        place: Tuple[str, ...],
+        operations: Optional[List[Any]] = None,
+        exact: bool = False,
+    ) -> Optional[bool]:
+        # Whose value the chain load holds at *place* once it has resolved the
+        # file at *node*: True for a repository file's, False for an owned file's,
+        # None where nothing in the subtree at *node* leaves a value there. The
+        # load merges each base's document over the ones before it in entry
+        # order, then the file's own sections, then applies its own patch, and a
+        # list replaces the one before it whole, so the last of those writes
+        # decides. *operations*, where given, stands for the file's own patch.
+        # Each file is read from its own document. A key a repository file wrote
+        # counts where it reads as the place's step with every ``-`` as ``_``,
+        # which takes in every key the load can join there. An owned file's counts
+        # only where it matches as a pointer's step resolves: the load lands an
+        # owned key spelled with both separators on that same spelling where an
+        # earlier file wrote it, beside the list, and read wide it would count as
+        # the list's. Where an owned key so spelled is joined onto the list after a
+        # repository file's write, or a repository key so spelled is kept beside
+        # the list after an owned write, the answer is therefore the repository's,
+        # and the view holds the owned list as it stood before the operation
+        # (``_sections_hold``). With *exact*, a key counts only where it is spelled
+        # as the place's step is, whichever file wrote it: the key a pointer's
+        # step names first, before the load respells the step.
+        index, bases = node
+        writer: Optional[bool] = None
+        for base in bases:
+            below = last_writer(base, place, None, exact)
+            if below is not None:
+                writer = below
+        document = document_of(index)
+        if not isinstance(document, dict):
+            return writer
+        by_repository = index not in owned
+        sections = document.get(segment)
+        if isinstance(sections, dict) and _sections_hold(
+            fold(sections), place, by_repository, exact
+        ):
+            writer = by_repository
+        if operations is None:
+            operations = document.get(PATCH_KEY)
+        for operation in operations if isinstance(operations, list) else ():
+            left = _place_after(
+                operation, place, segment, settle, fold, by_repository, exact
+            )
+            if left is not None:
+                writer = by_repository if left else None
+        return writer
+
+    def resolved(node: _ExtendsNode) -> Dict[str, Any]:
+        # What the owned file at *node* resolves to in *segment*, as the chain
+        # load resolves it: its owned bases' results merged in entry order (a
+        # repository base adds nothing), its own sections over them, and its own
+        # patch applied to that alone.
+        index, bases = node
+        results = [
+            (base, resolved(base) if base[0] in owned else None) for base in bases
+        ]
+        merged: Dict[str, Any] = {}
+        for _base, result in results:
+            if result is not None:
+                merged = deep_merge(merged, result)
+        document = document_of(index)
+        if not isinstance(document, dict):
+            return merged
+        directory = Path(chain[index]).resolve().parent
+        sections = anchor_document_paths(document, directory).get(segment)
+        own = fold(sections) if isinstance(sections, dict) else {}
+        merged = deep_merge(merged, own)
+
+        def replaced(place: Tuple[str, ...], earlier: List[Any]) -> bool:
+            # An index operation indexes the list the chain load holds at *place*
+            # just before it: the one the last write of that place left among the
+            # bases' subtrees, the file's own sections and its own operations before
+            # it (*earlier*). Where that write is a repository file's, the view holds
+            # another list at that place.
+            return last_writer(node, place, earlier) is True
+
+        def repository_wrote(earlier: List[Any], steps: Tuple[str, ...]) -> bool:
+            # A ``remove`` resolves its pointer's last step as written before it
+            # respells it, so it takes the key a repository file wrote spelled as
+            # the pointer spells it, where the last write of that exact place before
+            # the operation (*earlier*) is a repository file's.
+            return last_writer(node, steps, earlier, True) is True
+
+        return _sections_after_owned_patch(
+            merged,
+            segment,
+            anchor_patch_operations(document.get(PATCH_KEY), directory),
+            settle,
+            fold,
+            replaced,
+            repository_wrote,
+        )
+
+    for tree in forest:
+        if tree[0] in owned:
+            merged = deep_merge(merged, resolved(tree))
+    return merged
+
+
+def _sections_hold(
+    sections: Any,
+    steps: Sequence[str],
+    by_repository: bool = False,
+    exact: bool = False,
+) -> bool:
+    """Whether *sections* hold a value at *steps*. A key matches a step as a patch
+    pointer's step resolves to it (``config_sources._resolve_dict_key``: the step as
+    written, or with every ``-`` as ``_``, or with every ``_`` as ``-``). With
+    *by_repository*, for what a repository file wrote, a key also matches a step
+    wherever the two read the same with every ``-`` as ``_``. The chain load joins
+    a merged file's key by respelling that key, not the step (``deep_merge``): the
+    key can land only on a key already merged that is the key itself, or the key
+    with every ``-`` as ``_``, or with every ``_`` as ``-``, so a key spelled with
+    both separators reaches a prefix list's own key only where that key is already
+    merged. The match with *by_repository* takes in every key the load can join to
+    the place. With *exact*, a key matches a step only when it is spelled the same:
+    the key a pointer's step names before the chain load respells the step."""
+    from automated_security_helper.config.config_sources import _resolve_dict_key
+
+    if not steps:
+        return True
+    if not isinstance(sections, dict):
+        return False
+    step, rest = steps[0], steps[1:]
+    keys = [step] if exact else [_resolve_dict_key(sections, step)]
+    if by_repository and not exact:
+        wanted = step.replace("-", "_")
+        keys += [
+            key
+            for key in sections
+            if isinstance(key, str) and key.replace("-", "_") == wanted
+        ]
+    return any(
+        key in sections and _sections_hold(sections[key], rest, by_repository, exact)
+        for key in keys
+    )
+
+
+def _pointer_steps(
+    operation: Any, segment: str, settle: Callable[[str], str]
+) -> Optional[List[str]]:
+    """The steps under ``/<segment>`` of *operation*'s pointer, its section key
+    respelled by *settle*; None for an operation whose pointer is not under it."""
+    pointer = operation.get("path") if isinstance(operation, dict) else None
+    if not isinstance(pointer, str) or not pointer.startswith("/"):
+        return None
+    steps = [
+        part.replace("~1", "/").replace("~0", "~") for part in pointer[1:].split("/")
+    ]
+    if steps[0] != segment:
+        return None
+    inside = steps[1:]
+    if inside:
+        inside[0] = settle(inside[0])
+    return inside
+
+
+def _indexed_list(steps: Sequence[str]) -> Optional[Tuple[str, ...]]:
+    """The place of the list an index step of *steps* indexes: the steps before the
+    first ASCII-digit step after the section key; None when there is none."""
+    for position, step in enumerate(steps):
+        if position and step.isascii() and step.isdigit():
+            return tuple(steps[:position])
+    return None
+
+
+def _step_key(step: str, exact: bool) -> str:
+    """*step* as a pointer's step is compared with a place's: as written with
+    *exact*, otherwise with every ``-`` read as ``_``."""
+    return step if exact else step.replace("-", "_")
+
+
+def _place_after(
+    operation: Any,
+    place: Sequence[str],
+    segment: str,
+    settle: Callable[[str], str],
+    fold: Callable[[Dict[str, Any]], Dict[str, Any]],
+    by_repository: bool = False,
+    exact: bool = False,
+) -> Optional[bool]:
+    """What one ``patch`` *operation* leaves at *place* under ``/<segment>``: True
+    where it writes a value there (an ``add`` or ``replace`` at *place*, at a place
+    above it or at the whole document, whose value holds the rest of *place*), False
+    where it leaves none (a ``remove`` at or above *place*, or such an ``add`` or
+    ``replace`` whose value does not hold it), and None where it leaves *place* as
+    it was (a ``test``, an operation at another place, or one inside the list
+    there). The operation's pointer steps are compared with *place*'s with every
+    ``-`` read as ``_``, which is wider than the chain load's own step match, the
+    step as written or with one uniform respelling (``_resolve_dict_key``). For the
+    ``remove`` of a repository file that is too wide: the load resolves a pointer's
+    step as written before it respells it, so a ``remove`` that spells a step below
+    the section key otherwise than *place* does may take a key beside the list and
+    not the list. It is read as leaving the earlier write as it was (None), the
+    reading that holds the floor. A key of an operation's value matches as
+    ``_sections_hold`` matches it, with *by_repository* where the operation is a
+    repository file's. With *exact*, the pointer's steps and a key of the value
+    match *place* only when they are spelled the same."""
+    if not isinstance(operation, dict):
+        return None
+    name = operation.get("op")
+    value = operation.get("value")
+    if operation.get("path") == "":
+        if name not in VALUE_WRITING_OPS:
+            return None
+        sections = value.get(segment) if isinstance(value, dict) else None
+        return isinstance(sections, dict) and _sections_hold(
+            fold(sections), place, by_repository, exact
+        )
+    steps = _pointer_steps(operation, segment, settle)
+    if (
+        steps is None
+        or len(steps) > len(place)
+        or any(
+            _step_key(step, exact) != _step_key(other, exact)
+            for step, other in zip(steps, place)
+        )
+    ):
+        return None
+    if name == "remove":
+        if by_repository and tuple(steps[1:]) != tuple(place[1 : len(steps)]):
+            return None
+        return False
+    if name not in VALUE_WRITING_OPS:
+        return None
+    if not steps:
+        return isinstance(value, dict) and _sections_hold(
+            fold(value), place, by_repository, exact
+        )
+    return _sections_hold(value, place[len(steps) :], by_repository, exact)
+
+
+def _sections_after_owned_patch(
+    merged: Dict[str, Any],
+    segment: str,
+    operations: Any,
+    settle: Callable[[str], str],
+    fold: Callable[[Dict[str, Any]], Dict[str, Any]],
+    replaced: Optional[Callable[[Tuple[str, ...], List[Any]], bool]] = None,
+    repository_wrote: Optional[Callable[[List[Any], Tuple[str, ...]], bool]] = None,
+) -> Dict[str, Any]:
+    """*merged*, the *segment* sections one owned file and its owned bases wrote,
+    with that file's own ``patch`` *operations* applied in order.
+
+    The chain load applies a file's patch to the document that file and its bases
+    made, and only then merges that document over the bases listed before the file
+    in the ``extends`` of the file that extends it, so *merged* holds nothing a
+    sibling base wrote. An operation at the whole document replaces that document:
+    an ``add`` or ``replace`` whose value is a mapping leaves *merged* holding that
+    value's *segment* (folded as a file's own sections are, and nothing when the
+    value has none), and any other value, or a ``remove``, sets nothing, since a
+    patch cannot remove the whole document. An index operation, one whose pointer
+    has an ASCII-digit step after the section key, is left out where *replaced*,
+    given the place of the list it indexes and the operations before it, names
+    that list: where, in the chain load, the last write of that place before the
+    operation is a repository file's, a key a repository file wrote counting
+    wherever it reads as the list's with every ``-`` as ``_``, and an owned file's
+    key only where it is the list's key or one uniform respelling of it (the
+    pointers of its operations are matched with every ``-`` as ``_``, wider than
+    the load matches them). The list the owned files wrote then stands. The same
+    reading leaves the operation out where
+    an owned key spelled with both separators is joined onto the list after a
+    repository file's write, or a repository key so spelled, written after the
+    owned files' last write of the list, is kept beside it; the owned list then
+    stands as it was before the operation. Every other operation, an append at
+    ``-`` included, goes through ``_operator_patch_reporters`` with *segment* as
+    its section, which sets an ``add`` or ``replace`` at its place, making the
+    missing mappings on the way, removes a place *merged* holds, and leaves out a
+    ``remove`` of a place it does not hold and an index operation or an append
+    into a list it does not hold, where the trusted base's value then stands. It
+    also leaves out a ``remove`` whose last step *merged* holds only under a
+    respelling of it, where *repository_wrote*, given the operations before it and
+    the pointer's steps, says the last write of that place spelled as the pointer
+    spells it, in the chain load, is a repository file's: the load resolves a step
+    as written first, so it takes that key, and the key *merged* holds is left in
+    place. The operations are the file's own, their values
+    anchored from its directory; the load applied them before, so none refuses
+    here.
+    """
+    written = operations if isinstance(operations, list) else []
+    for position, operation in enumerate(written):
+        if not isinstance(operation, dict):
+            continue
+        if operation.get("path") == "":
+            value = operation.get("value")
+            if operation.get("op") in VALUE_WRITING_OPS and isinstance(value, dict):
+                replaced_sections = value.get(segment)
+                merged = (
+                    fold(replaced_sections)
+                    if isinstance(replaced_sections, dict)
+                    else {}
+                )
+            continue
+        if replaced is not None:
+            steps = _pointer_steps(operation, segment, settle)
+            listed = _indexed_list(steps) if steps is not None else None
+            if listed is not None and replaced(listed, written[:position]):
+                continue
+        kept: Optional[Callable[[Tuple[str, ...]], bool]] = None
+        if repository_wrote is not None:
+            kept = partial(repository_wrote, written[:position])
+        merged = _operator_patch_reporters(
+            merged, [operation], settle, fold, section=segment, repository_wrote=kept
+        )
+    return merged
+
+
 def _with_operator_chain_scanners(
     view: AshConfig,
     chain: Sequence[Path],
@@ -4465,9 +4928,12 @@ def _with_operator_chain_scanners(
 
     The scanner half of :func:`_with_operator_chain_reporters`: the same files
     (the ones the operator reached, from each file's own document in *reads*,
-    under the same *roots*), merged in chain order. A section a file spells another way is folded onto
-    the view's own spelling first (``section_fold_key``), so it lands on the
-    section the scanner reads instead of beside it. What is not taken: an
+    under the same *roots*), merged in chain order by ``_operator_chain_sections``,
+    which the operator's floors' view (:func:`_with_operator_chain_plugins`) calls
+    with *patches* to resolve each file over its own bases instead. A section a
+    file spells another way is folded onto the view's own
+    spelling first (``section_fold_key``), so it lands on the section the scanner
+    reads instead of beside it. What is not taken: an
     owned file's ``patch`` operations. The view then holds less than the
     operator wrote, so a value only such an operation wrote is judged not the
     operator's: the refusal gate errs toward refusing. The merged dump is not
@@ -4475,41 +4941,18 @@ def _with_operator_chain_scanners(
     the files' own, and a dump that failed to round-trip through validation
     would silently empty the view.
     """
-    from automated_security_helper.config.ash_config import section_fold_key
     from automated_security_helper.config.config_sources import deep_merge
 
     base = view.scanners.model_dump(by_alias=True)
-    by_fold: Dict[Tuple[str, str], str] = {}
-    for existing in base:
-        if isinstance(existing, str):
-            by_fold.setdefault(section_fold_key(existing), existing)
-
-    merged: Dict[str, Any] = {}
-    # warn=False: the reporters pass over the same chain already named a tree
-    # that does not rebuild.
-    for file in _operator_chain_occurrences(
-        chain, repository_files, reads, environment_paths, warn=False, roots=roots
-    ):
-        own = reads.get(Path(file).resolve())
-        if isinstance(own, dict):
-            # As the chain walk read the file for the configuration: each
-            # operator file's relative tool paths taken from its own directory
-            # (config/operator_paths.py). The raw parse held the path as
-            # written, which never equaled the anchored value the scanner
-            # passes, so an operator's relative tool path read as unnamed.
-            own = anchor_document_paths(own, Path(file).resolve().parent)
-        scanners = own.get("scanners") if isinstance(own, dict) else None
-        if not isinstance(scanners, dict):
-            continue
-        folded: Dict[str, Any] = {}
-        for key, section in copy.deepcopy(scanners).items():
-            target = key
-            if isinstance(key, str):
-                target = by_fold.get(section_fold_key(key), key)
-            folded[target] = (
-                deep_merge(folded[target], section) if target in folded else section
-            )
-        merged = deep_merge(merged, folded)
+    merged = _operator_chain_sections(
+        "scanners",
+        base,
+        chain,
+        repository_files,
+        reads,
+        environment_paths,
+        roots=roots,
+    )
     if not merged:
         return None
     # The union of the trusted view's values and the caller's
@@ -4568,6 +5011,146 @@ class _ScannerFileView:
             plugin_name,
             self._environment_values,
         )
+
+
+def _with_operator_chain_plugins(
+    trusted: AshConfig,
+    chain: Sequence[Path],
+    repository_files: Sequence[Path],
+    reads: Dict[Path, Any],
+    environment_paths: Collection[Path],
+    roots: int = 1,
+    environment_values: Sequence[str] = (),
+) -> AshConfig:
+    """*trusted* with the ``scanners`` and ``converters`` sections the operator's
+    own chain files wrote, their own ``patch`` operations applied, merged over it,
+    for the operator's floors.
+
+    The floors (``restrictions_kept.keep_operator_floors``) hold a config that
+    is not the operator's to what the operator set. The trusted base is the
+    defaults, or the config of ASH_CONFIG's file outside every checkout, whenever
+    the operator's own chain extends a repository file (``trusted_base_config``),
+    so it holds nothing the operator's own files wrote, and the floors took the
+    defaults for the operator's values: they replaced what those files wrote and
+    named it as the repository's. This view holds it. The files are the ones the
+    operator reached, as for the reporter view
+    (:func:`_with_operator_chain_reporters`), each resolved over its own bases as
+    the chain load resolves it, and their sections are merged over the base's
+    (``_operator_chain_sections`` with *patches*). What only a repository file
+    writes is not in it, so that is held as before.
+
+    It is *trusted* itself when those files wrote or patched no such section,
+    which is every chain with no file of the operator's in it. Otherwise it is a
+    copy, a model and not a dump as ``_ScannerFileView`` is, because the floors
+    replay the operator's overrides onto it and read it with ``get_plugin_config``.
+    Each section is merged by itself, so one that fails never empties the view:
+    a built-in plugin's typed section is rebuilt with its own class from the
+    merge of its dump and the file's section, and one that does not load keeps
+    the base's; a plugin's section is merged into the segment's extras, where one
+    the base lacks is added. Each owned file's own ``patch`` operations under the
+    segment, and one at the whole document, are applied to what that file and its
+    own bases wrote, as the chain load applies them, anchored as the file's own
+    values are, so where the trusted base is the operator's resolved chain (a
+    workspace overlay, or an MCP client's overrides over the operator's own chain)
+    the view holds the patched value the base holds. A ``remove`` of a place only a
+    repository file wrote is left out, and so is one whose last step the view holds
+    only under a respelling of it (``_resolve_dict_key``: the step with every ``-``
+    as ``_``, or every ``_`` as ``-``) where a repository file wrote that step
+    spelled as the pointer spells it: the chain load resolves the step as written
+    first and takes that key, so the owned list under the respelling stays. An
+    index operation is left out where, in the chain load, the last write of the
+    list's place before it is a repository file's, in any base's subtree, a key a
+    repository file wrote counting wherever it reads as the list's with every ``-``
+    as ``_``, and an owned file's key only where it is the list's key or one uniform
+    respelling of it (the pointers of its operations are matched with every ``-`` as
+    ``_``, wider than the load matches them); the base's value, or the owned files'
+    list, then stands there. That reading also leaves an index operation out
+    where an owned key spelled with both separators is joined onto the list after a
+    repository file's write, or a repository key so spelled, written after the
+    owned files' last write of the list, is kept beside it; the owned files' list
+    then stands as it was before the operation. An append at ``-`` is not an index
+    operation and applies to the owned list, and a non-index ``add`` or ``replace``
+    there sets the operation's own value.
+
+    *environment_values* (the resolved configuration's) join the base's, as for
+    ``_with_operator_chain_scanners``: a value only an outer chain file's
+    section read from the environment is recorded on the resolved
+    configuration, never on the base, and the view's debug lines must hide it
+    too.
+    """
+    owned: Dict[str, Dict[str, Any]] = {}
+    for name in ("scanners", "converters"):
+        written = _operator_chain_sections(
+            name,
+            getattr(trusted, name).model_dump(by_alias=True),
+            chain,
+            repository_files,
+            reads,
+            environment_paths,
+            roots=roots,
+            patches=True,
+        )
+        if written:
+            owned[name] = written
+    if not owned:
+        return trusted
+    values = tuple(
+        dict.fromkeys((*config_environment_values(trusted), *environment_values))
+    )
+    view = trusted.model_copy(deep=True)
+    for name, written in owned.items():
+        _merge_operator_sections(getattr(view, name), name, written, values)
+    # Last, so every section the merge put in the view carries the values.
+    view._environment_values = list(values)
+    return view
+
+
+def _merge_operator_sections(
+    segment: Any, name: str, written: Dict[str, Any], environment_values: Sequence[str]
+) -> None:
+    """Merge *written*, the sections the operator's own chain files wrote under
+    *name* (``scanners`` or ``converters``), into *segment*, changed in place.
+
+    A built-in plugin's section is a typed field of the segment. It is rebuilt
+    with its own class from the merge of its dump and the written section, and
+    kept as it is, with a debug line that names the section and never a value,
+    when that does not load. Any other section is in the segment's extras, as a
+    plain mapping or value: the written section is merged into it, and one the
+    segment lacks is added. A key that is not a string names no plugin.
+    """
+    from automated_security_helper.config.config_sources import deep_merge
+
+    declared = {
+        (field.alias or field_name): field_name
+        for field_name, field in type(segment).model_fields.items()
+    }
+    extra = getattr(segment, "__pydantic_extra__", None)
+    for key, section in written.items():
+        if not isinstance(key, str):
+            continue
+        if key in declared:
+            current = getattr(segment, declared[key])
+            try:
+                rebuilt = type(current).model_validate(
+                    deep_merge(current.model_dump(by_alias=True), section)
+                )
+            except ValueError:
+                ASH_LOGGER.debug(
+                    redact_values(
+                        f"The operator's own {name} section '{key}' does not load "
+                        "over the trusted base's, so the operator's floors read "
+                        "the base's own section for it",
+                        environment_values,
+                    ),
+                    extra=NO_MARKUP,
+                )
+                continue
+            setattr(segment, declared[key], rebuilt)
+        elif isinstance(extra, dict):
+            held = extra.get(key)
+            if hasattr(held, "model_dump"):
+                held = held.model_dump(by_alias=True)
+            extra[key] = deep_merge(held, section)
 
 
 def _with_scanner_overrides(
@@ -4741,8 +5324,11 @@ def trusted_base_config(
     that config was the base. A file in a checkout other than the scanned one
     also keeps what it sets that only restricts (``keep_restrictions``: a
     lowered archive limit, a no-usage-data scanner option, a network list as a
-    limit); a file an MCP client delivered keeps nothing, so its base is the
-    defaults and the mode. *default_outside* says the same of ASH_CONFIG's
+    limit, each operator floor it narrows, a prefix list only to what both lists
+    admit, trivy-repo's ``scanners`` never to a ``misconfig`` or ``vuln`` the base
+    lacks); a file an MCP client delivered keeps nothing, so its base is the
+    defaults and the
+    mode. *default_outside* says the same of ASH_CONFIG's
     file, which *default_in_tree* counts although the trees hold none of it
     (it is in a checkout, or delivered): the base is the defaults with the
     mode ASH_CONFIG's config set, and with its restrictions unless

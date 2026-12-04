@@ -394,7 +394,8 @@ def test_a_client_override_that_changes_the_operators_value_is_not_the_operators
     repo, tmp_path, monkeypatch
 ):
     """A client's override of a value the operator's trusted base sets is the
-    client's; the operator's own value stays the operator's."""
+    client's, so it is not the operator's, and the operator's own value stays the
+    operator's: the resolved config holds it (``config/restrictions_kept.py``)."""
     monkeypatch.delenv("ASH_CONFIG", raising=False)
     operator = tmp_path / "operator.yaml"
     operator.write_text(_config_text())
@@ -407,9 +408,61 @@ def test_a_client_override_that_changes_the_operators_value_is_not_the_operators
         client_overrides=True,
     )
 
-    assert config.scanners.actionlint.options.shellcheck == "client-sh"
+    assert config.scanners.actionlint.options.shellcheck == "sh"
     assert set_by_operator(config, KEY, "client-sh") is False
     assert set_by_operator(config, KEY, "sh") is True
+
+
+@pytest.mark.parametrize("entry", ["trusted-config-path", "ash-config"])
+def test_a_client_override_is_held_to_the_operator_s_patched_value(
+    repo, tmp_path, monkeypatch, entry
+):
+    """The operator's file extends a base that sets one program, and its own patch
+    replaces it with ``sh``. A client's override of that option is not the operator's,
+    and what is held is the patched value, never the base file's.
+
+    The operator's file is the configuration's own chain, reached through
+    ``trusted_config_path`` and through ``ASH_CONFIG``. The floors read that chain's
+    files and put back the value the file's patch left (``config/restrictions_kept.py``).
+    """
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    base = tmp_path / "operator" / "base.yaml"
+    base.parent.mkdir()
+    base.write_text(_config_text("dash"))
+    operator = base.parent / "ash.yaml"
+    operator.write_text(
+        f"extends: {base.as_posix()}\n"
+        + yaml.safe_dump(
+            {
+                "patch": [
+                    {
+                        "op": "replace",
+                        "path": "/scanners/actionlint/options/shellcheck",
+                        "value": "sh",
+                    }
+                ]
+            }
+        )
+    )
+    overrides = [f"{KEY}=client-sh"]
+
+    if entry == "trusted-config-path":
+        config = resolve_config(
+            config_path=operator,
+            trusted_config_path=operator,
+            source_dir=repo,
+            config_overrides=overrides,
+            client_overrides=True,
+        )
+    else:
+        monkeypatch.setenv("ASH_CONFIG", str(operator))
+        config = resolve_config(
+            source_dir=repo, config_overrides=overrides, client_overrides=True
+        )
+
+    assert config.scanners.actionlint.options.shellcheck == "sh"
+    assert set_by_operator(config, KEY, "sh") is True
+    assert set_by_operator(config, KEY, "client-sh") is False
 
 
 def test_the_scanners_context_carries_a_clients_overrides_as_the_clients(

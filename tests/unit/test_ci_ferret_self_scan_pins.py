@@ -20,8 +20,10 @@ in the config as one that works.
 ``SECRET-SECRET-KEYWORD`` and ``SECRET-HEX-HIGH-ENTROPY-STRING`` are detect-secrets rule
 ids, and detect-secrets is off in that config (``scanners.detect-secrets.enabled:
 false``), so no scan of that config could read an entry for them. The entries were
-removed, and ``_PIN_MARKERS`` is empty until one returns with detect-secrets. This
-test reads only the alpha-plugins config; ``.ash/.ash.yaml`` has no pin of this kind.
+removed, and ``_PIN_MARKERS`` is empty until one returns with detect-secrets. That
+check reads only the alpha-plugins config; ``.ash/.ash.yaml`` has no pin of this
+kind. ``.ash.yaml`` has one: the entry for the MCP config scanner's severity table,
+and ``_ASH_YAML_PIN_MARKERS`` names the line it was written for.
 
 What this checks
 ----------------
@@ -63,6 +65,7 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALPHA_CONFIG = REPO_ROOT / ".ash" / ".ash_alpha_plugins.yaml"
+ASH_CONFIG = REPO_ROOT / ".ash.yaml"
 RULE = "SECRET-SECRET-KEYWORD"
 
 PLUGIN_DIR = "automated_security_helper/plugin_modules/ash_ferret_plugins"
@@ -203,6 +206,16 @@ _RANGED_PIN_MARKERS: dict[tuple[str, str], list[_Marker]] = {
     ],
 }
 
+#: The same for the entries of ``.ash.yaml`` that pin a detect-secrets hit by line. The
+#: MCP config scanner's severity table maps the env-value rule id to its severity
+#: label, one line of the module. The pattern names the row by its rule id's prefix and
+#: its label, so this file does not hold the flagged line.
+_ASH_YAML_PIN_MARKERS: dict[tuple[str, str], list[_Marker]] = {
+    (RULE, MCP_CONFIG_SCANNER): [
+        _Marker((r'^    RULE_ENV_\w+: "LOW",',)),
+    ],
+}
+
 
 def _ranged_keyword_pins(config_path: Path = ALPHA_CONFIG) -> list[dict[str, Any]]:
     config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
@@ -324,6 +337,7 @@ def _lines_of(path: str) -> list[str]:
 
 _PINS = _ranged_keyword_pins()
 _ROW_PINS = _ranged_pins_with_rows()
+_ASH_YAML_ROW_PINS = _ranged_pins_with_rows(ASH_CONFIG, _ASH_YAML_PIN_MARKERS)
 
 
 def _pin_id(entry: dict[str, Any]) -> str:
@@ -422,6 +436,52 @@ def test_every_ranged_pin_marker_is_covered_by_exactly_one_pin():
         ]
 
     assert problems == [], f"{ALPHA_CONFIG.name}: {'; '.join(problems)}"
+
+
+@pytest.mark.parametrize("entry", _ASH_YAML_ROW_PINS, ids=_row_pin_id)
+def test_every_ranged_ash_yaml_pin_with_a_marker_row_names_the_lines_it_was_written_for(
+    entry,
+):
+    where = f"{ASH_CONFIG.name}: {entry['rule_id']} {entry['path']}"
+    range_problem = _range_problem(entry)
+    assert range_problem is None, f"{where}: {range_problem}"
+
+    start, end = entry["line_start"], entry["line_end"]
+    markers = _ASH_YAML_PIN_MARKERS[(entry["rule_id"], entry["path"])]
+
+    problem = _pin_problem(_lines_of(entry["path"]), start, end, markers)
+
+    assert problem is None, (
+        f"{where}:{start}-{end}: {problem}. The file moved under the pin; set "
+        "line_start and line_end to cover the lines it was written for."
+    )
+
+
+def test_every_ash_yaml_marker_row_still_has_an_entry():
+    # Without this a deleted entry leaves its row behind, and an empty pin list
+    # collects zero cases above and passes.
+    pinned = {(entry["rule_id"], entry["path"]) for entry in _ASH_YAML_ROW_PINS}
+    assert sorted(set(_ASH_YAML_PIN_MARKERS) - pinned) == [], (
+        f"{ASH_CONFIG.name} has no line-pinned entry for these (rule, path) "
+        "pairs, so drop their rows from _ASH_YAML_PIN_MARKERS"
+    )
+
+
+def test_every_ash_yaml_marker_is_covered_by_exactly_one_pin():
+    problems = []
+    for (rule_id, path), markers in _ASH_YAML_PIN_MARKERS.items():
+        ranges = [
+            (entry["line_start"], entry["line_end"])
+            for entry in _ASH_YAML_ROW_PINS
+            if (entry["rule_id"], entry["path"]) == (rule_id, path)
+            and _range_problem(entry) is None
+        ]
+        problems += [
+            f"{rule_id} {path}: {problem}"
+            for problem in _cover_problems(_lines_of(path), ranges, markers)
+        ]
+
+    assert problems == [], f"{ASH_CONFIG.name}: {'; '.join(problems)}"
 
 
 # Controls: the predicates above, fed input whose verdict is known.
@@ -704,6 +764,20 @@ def test_an_every_line_pattern_that_matches_nothing_is_reported():
 )
 def test_a_row_pattern_matches_its_line_and_not_a_near_miss(key, hit, miss):
     patterns = [p for marker in _RANGED_PIN_MARKERS[key] for p in marker.patterns]
+
+    assert any(re.search(pattern, hit) for pattern in patterns)
+    assert not any(re.search(pattern, miss) for pattern in patterns)
+
+
+def test_the_ash_yaml_row_pattern_matches_its_line_and_not_a_near_miss():
+    # Built from halves so that this file does not hold the flagged row.
+    hit = "    RULE_ENV_" + "SEC" + 'RET: "LOW",'
+    miss = '    RULE_COMMAND_PREFIX: "MEDIUM",'
+    patterns = [
+        pattern
+        for marker in _ASH_YAML_PIN_MARKERS[(RULE, MCP_CONFIG_SCANNER)]
+        for pattern in marker.patterns
+    ]
 
     assert any(re.search(pattern, hit) for pattern in patterns)
     assert not any(re.search(pattern, miss) for pattern in patterns)

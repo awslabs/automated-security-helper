@@ -21,7 +21,9 @@ Span conventions
   parent that has one through :meth:`McpServerEntry.span`.
 """
 
-from typing import Any, Dict, List, Literal, Optional
+import posixpath
+from typing import Any, Dict, List, Literal, Optional, Tuple
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -111,3 +113,75 @@ class McpServerEntry(BaseModel):
         if found is not None:
             return found
         return self.span(relative)
+
+
+# The MCP config scanner's URL and command-path prefix checks and the operator's floors
+# for those two lists (config/restrictions_kept.py) use these functions, so the two
+# cannot drift apart.
+
+
+def split_url(url: str) -> Optional[Tuple[str, Optional[str], str]]:
+    """(scheme, hostname, normalized url) of an absolute URL, or None."""
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname
+        # Read so that a malformed port raises ValueError here.
+        _ = parts.port
+    except ValueError:
+        return None
+    if not parts.scheme or not parts.netloc:
+        return None
+    netloc = parts.netloc.lower()
+    rest = url.strip()[len(parts.scheme) + 3 + len(parts.netloc) :]
+    return parts.scheme.lower(), host, f"{parts.scheme.lower()}://{netloc}{rest}"
+
+
+def url_prefix_matches(url: str, prefix: str) -> bool:
+    """Whether ``url`` starts with ``prefix``, on a URL boundary."""
+    if not url.startswith(prefix):
+        return False
+    if prefix.endswith(("/", "?", "#")) or len(url) == len(prefix):
+        return True
+    return url[len(prefix)] in "/?#"
+
+
+def normalized_command_path(command: str) -> str:
+    """A command with its backslashes read as slashes, and a path made canonical."""
+    text = command.replace("\\", "/")
+    return posixpath.normpath(text) if "/" in text else text
+
+
+def is_bare_name(text: str) -> bool:
+    """Whether ``text`` has no directory part. A backslash separates like a slash."""
+    return "/" not in text.replace("\\", "/")
+
+
+def command_prefix_matches(command: str, prefix: str) -> bool:
+    """Whether the listed ``prefix`` allows ``command``, as the config wrote it.
+
+    A prefix that is a bare name (``npx``) names the program a client finds on
+    PATH. It allows exactly that bare command and no command that carries a path,
+    and the two are compared as written. A command that carries a path is a file
+    the scanned repository can ship, and normalizing it first would turn ``./npx``
+    and ``x/../npx`` into ``npx``. Any other prefix is a path, and a path names a
+    file: ``./npx`` is that file, and ``npx`` is the program on PATH, so a path
+    allows no bare command. A command that carries a path is normalized, then it
+    must equal the prefix or lie under it, on a path boundary. A prefix of ``.``
+    allows nothing.
+    """
+    normalized_prefix = posixpath.normpath(prefix.replace("\\", "/"))
+    if normalized_prefix == ".":
+        return False
+    if is_bare_name(prefix):
+        return command == prefix
+    if is_bare_name(command):
+        return False
+    path = normalized_command_path(command)
+    if path == normalized_prefix:
+        return True
+    root = (
+        normalized_prefix
+        if normalized_prefix.endswith("/")
+        else normalized_prefix + "/"
+    )
+    return path.startswith(root)
