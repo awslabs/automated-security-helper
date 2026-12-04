@@ -1246,7 +1246,8 @@ ARCHIVE_LIMIT_RUNTIME_PATHS: Tuple[str, ...] = tuple(
 #: them its denied_paths leaves out. A client override that gets past the gate is
 #: replayed as the operator's own setting (resolve_config, the session's profile), so
 #: these are the settings that trust depends on. The scanner sandbox. Plugin modules,
-#: imported into ASH's own process. The detect-secrets settings that turn on secret
+#: imported into ASH's own process. The default_scanners section, the operator's
+#: default scanner selection. The detect-secrets settings that turn on secret
 #: verification (each candidate secret is sent to its issuer) or import a plugin or
 #: filter from a file, and the baseline that can carry both. The archive extraction
 #: limits. And every plugin that sends data off the host, each a whole section, so a
@@ -1335,7 +1336,8 @@ class RuntimeOverridesConfig(RedactedSection):
                 "leaves others out still gets them, and a warning names the ones it "
                 "leaves out. Whatever the list, and with replace_default_denied_paths "
                 "too, the entries ASH always denies (the scanner sandbox, "
-                "ash_plugin_modules, the detect-secrets verification, plugin and "
+                "ash_plugin_modules, default_scanners, "
+                "the detect-secrets verification, plugin and "
                 "baseline settings, the archive converter's extraction limits, and the "
                 "sections of the plugins that send data off the host: the s3, "
                 "aws-security-hub, cloudwatch-logs and bedrock-summary-reporter "
