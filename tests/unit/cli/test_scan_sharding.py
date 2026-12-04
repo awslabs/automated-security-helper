@@ -334,7 +334,7 @@ class TestEnvironmentVariables:
         ) as mock_run_ash_scan:
             result = CliRunner().invoke(
                 app,
-                ["scan", "--source-dir", str(source), "--output-dir", str(output)],
+                ["scan", "fs", str(source), "--output-dir", str(output)],
             )
 
         assert result.exit_code == 0, result.output
@@ -358,7 +358,7 @@ class TestEnvironmentVariables:
         ) as mock_run_ash_scan:
             result = CliRunner().invoke(
                 app,
-                ["scan", "--source-dir", str(source), "--output-dir", str(output)],
+                ["scan", "fs", str(source), "--output-dir", str(output)],
             )
 
         assert result.exit_code == ASH_EXIT_USAGE_ERROR
@@ -399,7 +399,7 @@ class TestWorkspaceModeRefusesSharding:
         assert "cannot be combined with --workspace" in message
         # The refusal has to say what to do instead, or an operator's only move is
         # to drop the flag and lose the parallelism they came for.
-        assert "--source-dir" in message
+        assert "ash scan fs <project>" in message
 
     def test_the_refusal_happens_before_the_workspace_is_resolved(
         self, cli_context, scan_dirs

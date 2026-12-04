@@ -3206,6 +3206,9 @@ class CliCommand:
     #: True when click is told to pass unknown options through (scan and
     #: build-image forward them to the ASH inside the container).
     forwards_unknown: bool = False
+    #: The subject a group runs when none is named (``ash scan`` runs ``fs``); its
+    #: options are this command's own, and it takes no positional argument that way.
+    legacy_default: str | None = None
 
     @property
     def display(self) -> str:
@@ -3243,12 +3246,31 @@ def _command_from_click(cmd: Any, path: tuple[str, ...]) -> CliCommand:
     subcommands = {}
     for name, sub in sorted(getattr(cmd, "commands", {}).items()):
         subcommands[name] = _command_from_click(sub, path + (name,))
+    forwards_unknown = bool(cmd.context_settings.get("ignore_unknown_options"))
+    legacy_default = getattr(cmd, "legacy_default_subject", None)
+    if legacy_default in subcommands:
+        # `ash scan [options]` with no subject runs the default subject, so its
+        # options are the group's too, and it takes no positional argument that way.
+        # The form with no subject takes every option of the scan, the workspace ones
+        # included, which the subject itself no longer takes: a group that has such a
+        # command says which it is.
+        default = subcommands[legacy_default]
+        legacy_command = getattr(cmd, "legacy_command", None)
+        if legacy_command is not None:
+            default = _command_from_click(legacy_command(), path + (legacy_default,))
+        for name, option in default.options.items():
+            options.setdefault(name, option)
+        forwards_unknown = forwards_unknown or default.forwards_unknown
+        max_args = 0
+    else:
+        legacy_default = None
     return CliCommand(
         path=path,
         options=options,
         max_args=max_args,
         subcommands=subcommands,
-        forwards_unknown=bool(cmd.context_settings.get("ignore_unknown_options")),
+        forwards_unknown=forwards_unknown,
+        legacy_default=legacy_default,
     )
 
 
@@ -3338,7 +3360,9 @@ def ash_args_problems(
                     used = 2
             index += used
             continue
-        if command.subcommands:
+        if command.subcommands and not (
+            command.legacy_default is not None and word not in command.subcommands
+        ):
             sub = command.subcommands.get(word)
             if sub is None:
                 close = difflib.get_close_matches(word, list(command.subcommands), n=1)
@@ -3416,8 +3440,24 @@ REGISTRY_OPTIONS = {
     (("ash", "scan"), "--scanners"): "scanner",
     (("ash", "scan"), "--exclude-scanners"): "scanner",
     (("ash", "scan"), "--output-formats"): "output format",
+    (("ash", "scan", "fs"), "--scanners"): "scanner",
+    (("ash", "scan", "fs"), "--exclude-scanners"): "scanner",
+    (("ash", "scan", "fs"), "--output-formats"): "output format",
+    (("ash", "scan", "workspace"), "--scanners"): "scanner",
+    (("ash", "scan", "workspace"), "--exclude-scanners"): "scanner",
+    (("ash", "scan", "workspace"), "--output-formats"): "output format",
+    (("ash",), "--only-scanners"): "scanner",
+    (("ash",), "--add-scanners"): "scanner",
+    (("ash", "scan"), "--only-scanners"): "scanner",
+    (("ash", "scan"), "--add-scanners"): "scanner",
+    (("ash", "scan", "fs"), "--only-scanners"): "scanner",
+    (("ash", "scan", "fs"), "--add-scanners"): "scanner",
+    (("ash", "scan", "workspace"), "--only-scanners"): "scanner",
+    (("ash", "scan", "workspace"), "--add-scanners"): "scanner",
     (("ash", "merge"), "--output-formats"): "output format",
+    (("ash", "results", "merge"), "--output-formats"): "output format",
     (("ash", "report"), "--format"): "reporter",
+    (("ash", "results", "report"), "--format"): "reporter",
     (("ash", "dependencies", "install"), "--tool"): "tool",
 }
 PLUGIN_KINDS = ("converter", "scanner", "reporter")
@@ -6683,7 +6723,11 @@ def _outside_module_problems(
             return None
         # The page's code runs here, so it gets a private HOME and none of the
         # caller's credentials or tokens: only what an import needs, and what a
-        # Windows Python needs to start (_CHILD_ENVIRONMENT_NAMES).
+        # Windows Python needs to start (_CHILD_ENVIRONMENT_NAMES). The home is set
+        # as HOME and as USERPROFILE: on Windows ``Path.home()`` and
+        # ``os.path.expanduser`` read USERPROFILE and ignore HOME, and with neither
+        # set ``Path.home()`` raises. USERPROFILE is not in _CHILD_ENVIRONMENT_NAMES,
+        # which would carry the caller's own profile into the child.
         home = Path(scratch) / "home"
         home.mkdir()
         environment = {
@@ -6692,7 +6736,12 @@ def _outside_module_problems(
             if name in os.environ
         }
         environment.update(
-            {"HOME": str(home), "TMPDIR": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+            {
+                "HOME": str(home),
+                "USERPROFILE": str(home),
+                "TMPDIR": str(home),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
         )
         request = {
             "checks": str(Path(__file__).resolve()),
@@ -8338,7 +8387,21 @@ def cli_section(of: str) -> tuple[Section | None, str | None]:
             return None, f"of={of}: ash {' '.join(words)} is not a command"
         command = sub
     keys: dict[str, KeySpec] = {}
-    for param in command.params:
+    params = list(command.params)
+    default_subject = getattr(command, "legacy_default_subject", None)
+    if default_subject is not None:
+        # `ash scan [options]` with no subject runs the default subject, so its
+        # options are the group's; its positional PATH is not. The form with no
+        # subject takes every option of the scan, the workspace ones included, so the
+        # group names that command where it has one.
+        legacy_command = getattr(command, "legacy_command", None)
+        default = (
+            legacy_command()
+            if legacy_command is not None
+            else command.commands[default_subject]
+        )
+        params.extend(p for p in default.params if p.param_type_name == "option")
+    for param in params:
         if param.param_type_name == "option":
             names = tuple(param.opts) + tuple(param.secondary_opts)
         else:

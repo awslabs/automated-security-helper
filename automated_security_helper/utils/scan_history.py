@@ -1,7 +1,8 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""A compact record of each completed scan, kept beside its output for ``ash trend``.
+"""A compact record of each completed scan, kept beside its output for
+``ash results trend``.
 
 Why this exists
 ---------------
@@ -22,10 +23,12 @@ scanner payloads and the whole resolved configuration, and fifty of them are a
 disk and privacy cost a trend never reads. A record holds one row per finding
 with what ``utils.finding_diff.match_findings`` needs to pair it with the same
 finding in the next run (its id, scanner, rule, severity, suppression state, place,
-and the identity ingredients ``fallback_key`` reads), the kind of its SARIF result,
-which the trend reads to leave out a row that states no finding, plus the run's
-metadata and the coverage markers ``coverage_warnings`` compares. ``record_version``
-is 1, and a row with no kind, from before it was stored, reads as a finding.
+and the identity ingredients ``fallback_key`` reads), ``is_finding``, whether its
+SARIF result states a finding (the verdict the trend counts the row by), and the
+result's kind, plus the run's metadata and the coverage markers
+``coverage_warnings`` compares. ``record_version`` is 1. A row with no
+``is_finding``, from before it was stored, is judged by its kind and severity, and
+a row with no kind either reads as a finding.
 ``result_kind_recorded`` says that the rows name their kind, so a record with no
 rows still tells the trend it was not written before the kind was stored.
 
@@ -39,11 +42,13 @@ record is named by it, and the name is what orders the series and what pruning
 reads. ``ash merge`` records the merged run the same way
 (``cli/merge._record_merge_history``): its history configuration is the merge's
 config of record (the shards' recorded configuration with ``--config-overrides``
-applied), its owning output directory is the merge's own ``--output-dir``, and
-the merged results are one run under their own ``report_id``, so a re-merge of
-the same shards replaces its record. A sharded CI's history therefore comes
-from the merge; a lone shard is still never recorded, which :func:`record_run`
-says at warning.
+applied, and a retention never below the operator's own unless the overrides
+name ``keep_runs``, since what pruning deletes from the operator's directory is
+not a scanned tree's choice), its owning output directory is the merge's own
+``--output-dir``, and the merged results are one run under their own
+``report_id``, so a re-merge of the same shards replaces its record. A sharded
+CI's history therefore comes from the merge; a lone shard is still never
+recorded, which :func:`record_run` says at warning.
 
 Retention never deletes what is not ASH's to delete: a record git tracks, and
 the record a write just made, are kept (:func:`prune_history`), and every
@@ -72,6 +77,10 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
+from automated_security_helper.utils.cancel_context import (
+    ScanCancelled,
+    outside_cancel_scope,
+)
 from automated_security_helper.utils.finding_diff import (
     ComparabilityRefusal,
     _evaluated_scanners,
@@ -152,7 +161,7 @@ def run_order_key(report_id: Any) -> tuple[str, str, str] | None:
     None for an id that is not ``new_report_id``'s shape: ordering such ids as
     raw strings sorts by prefix first and puts a hand-written id anywhere, so a
     caller with one keeps its given order instead. The key is the one the
-    history is ordered by (:func:`record_names`), so ``ash trend`` over
+    history is ordered by (:func:`record_names`), so ``ash results trend`` over
     explicit files and over ``--history`` order the same runs the same way.
     """
     name = record_file_name(report_id)
@@ -209,8 +218,8 @@ def run_record_body(results: "AshAggregatedResults") -> dict[str, Any]:
     """The run record's content for *results*, with no check that it is recordable.
 
     :func:`build_run_record` adds the checks the history needs (a usable ``report_id``,
-    a comparable scan); ``ash trend`` over explicit files reads the same content from
-    a results file without them.
+    a comparable scan); ``ash results trend`` over explicit files reads the same
+    content from a results file without them.
     """
     metadata = results.metadata
     return {
@@ -228,16 +237,31 @@ def run_record_body(results: "AshAggregatedResults") -> dict[str, Any]:
     }
 
 
+def run_record_refusal(results: "AshAggregatedResults") -> str | None:
+    """Why the history leaves *results* out, or None when it records them.
+
+    See the module docstring for which scans are left out. The text is the
+    comparison's own refusal (``finding_diff.check_comparable``), or says that the
+    ``report_id`` cannot name a record; :func:`record_run` logs it at warning.
+    """
+    if record_file_name(results.metadata.report_id) is None:
+        return (
+            "its report_id is not in the shape ASH writes, and a run record is "
+            "named by it"
+        )
+    try:
+        check_comparable(results)
+    except ComparabilityRefusal as exc:
+        return str(exc)
+    return None
+
+
 def build_run_record(results: "AshAggregatedResults") -> dict[str, Any] | None:
     """The run record for *results*, or None when this scan is not recorded.
 
-    See the module docstring for which scans are left out.
+    :func:`run_record_refusal` says why a scan is left out.
     """
-    if record_file_name(results.metadata.report_id) is None:
-        return None
-    try:
-        check_comparable(results)
-    except ComparabilityRefusal:
+    if run_record_refusal(results) is not None:
         return None
     return run_record_body(results)
 
@@ -419,6 +443,8 @@ def record_run(
 
     try:
         path = write_run_record(results, output_dir, keep_runs)
+        # Only a run the write left out has a refusal to name.
+        refusal = run_record_refusal(results) if path is None else None
     except Exception as exc:  # noqa: BLE001 - recording must not fail a scan
         ASH_LOGGER.warning(
             f"Could not record this scan in the history: {own_error_text(exc)}"
@@ -428,11 +454,10 @@ def record_run(
         # Warning, not info: the operator turned the history on, and a CI whose
         # every run is a shard or filtered builds no history at all in silence.
         ASH_LOGGER.warning(
-            "This run is not recorded in the history: it is a shard, a workspace "
-            "aggregate, or filtered by --changed-files-only or --baseline. "
-            "``ash merge`` records the merged run under the same rules, so a "
-            "sharded CI's history comes from the merge; a filtered run is not "
-            "recorded, merged or not."
+            f"This run is not recorded in the history: {refusal}. ``ash merge`` "
+            "records the merged run under the same rules, so a sharded CI's "
+            "history comes from the merge; a filtered run is not recorded, merged "
+            "or not."
         )
     return path
 
@@ -474,7 +499,7 @@ def _valid_row(row: Any) -> bool:
     # The trend upper-cases the severity, groups by the scanner name and sorts
     # on the rule, file, id and line (finding_trend._severity, wire, the sorts;
     # cli/trend's text formatter), so a value of another type where one of these
-    # belongs crashed ``ash trend`` instead of the record being skipped.
+    # belongs crashed ``ash results trend`` instead of the record being skipped.
     if not all(
         value is None or isinstance(value, str)
         for value in (
@@ -513,7 +538,7 @@ def _valid_record(data: Any) -> bool:
 
     ``build_trend`` indexes the coverage keys and parses each row's
     ``identity_base`` with no fallback, so any shape this admits beyond what
-    the consumer handles crashes ``ash trend`` instead of being skipped;
+    the consumer handles crashes ``ash results trend`` instead of being skipped;
     keep it as strict as the consumer.
     """
     return (
@@ -543,7 +568,7 @@ def read_run_record(path: str | os.PathLike[str]) -> dict[str, Any] | None:
         data = json.loads(record_path.read_text(encoding="utf-8"))
     # RecursionError too: json.loads raises it for nesting past the interpreter's
     # limit, and the module's promise is that a bad record is skipped, never an
-    # error into ``ash trend``.
+    # error into ``ash results trend``.
     except (OSError, ValueError, RecursionError):
         return None
     if not _valid_record(data) or data["report_id"] != match["id"]:
@@ -588,6 +613,18 @@ def history_enabled(history_config: Any) -> bool:
     return getattr(history_config, "enabled", False) is True
 
 
+def history_keep_runs(history_config: Any) -> int:
+    """How many run records a ``global_settings.history`` section keeps.
+
+    Its ``keep_runs``, or ``DEFAULT_KEEP_RUNS`` when the section holds none or holds
+    a value that is not a whole number of at least 1 (a bool is not one).
+    """
+    keep = getattr(history_config, "keep_runs", DEFAULT_KEEP_RUNS)
+    if not isinstance(keep, int) or isinstance(keep, bool) or keep < 1:
+        return DEFAULT_KEEP_RUNS
+    return keep
+
+
 def record_run_if_enabled(
     history_config: Any,
     results: "AshAggregatedResults",
@@ -596,10 +633,7 @@ def record_run_if_enabled(
     """Record the run when the config section enables it; otherwise do nothing."""
     if not history_enabled(history_config):
         return None
-    keep = getattr(history_config, "keep_runs", DEFAULT_KEEP_RUNS)
-    if not isinstance(keep, int) or isinstance(keep, bool) or keep < 1:
-        keep = DEFAULT_KEEP_RUNS
-    return record_run(results, output_dir, keep)
+    return record_run(results, output_dir, history_keep_runs(history_config))
 
 
 def discard_run_record(output_dir: str | os.PathLike[str], report_id: Any) -> bool:
@@ -608,10 +642,13 @@ def discard_run_record(output_dir: str | os.PathLike[str], report_id: Any) -> bo
     For the paths that take a finished run's output back: a cancel that lands
     after the orchestrator recorded the run, and a workspace project abandoned
     after its scan returned. The record says the run completed, and leaving it
-    made the taken-back run a point in ``ash trend``. Never raises (these paths
-    run while a cancel or a failure is propagating), never follows a link (the
-    history directory included), never removes a record git tracks, and an id
-    that is not a record's name (:func:`record_file_name`) names nothing.
+    made the taken-back run a point in ``ash results trend``. Never raises
+    (these paths run while a cancel or a failure is propagating), never follows a
+    link (the history directory included), never removes a record git tracks, and
+    an id that is not a record's name (:func:`record_file_name`) names nothing.
+    Git's index is listed outside the cancel scope (the cancel being cleaned up
+    after would refuse that spawn), and a listing refused as the server stops
+    removes nothing.
     """
     name = record_file_name(report_id)
     if name is None:
@@ -627,7 +664,19 @@ def discard_run_record(output_dir: str | os.PathLike[str], report_id: Any) -> bo
         return False
     # A committed record is never removed, as prune_history never removes one;
     # a repository whose index could not be listed tells nothing, so nothing goes.
-    tracked = _tracked_record_names(directory)
+    # Listed outside the cancel scope: this removal is the cleanup of a cancelled
+    # run, and inside the scope that cancel refused the git spawn the listing
+    # needs, so the record stayed. A listing refused because the server is
+    # stopping tells nothing, so nothing goes.
+    try:
+        with outside_cancel_scope():
+            tracked = _tracked_record_names(directory)
+    except ScanCancelled as exc:
+        ASH_LOGGER.debug(
+            f"Kept the taken-back run's record {path}: git could not be asked "
+            f"what it tracks there: {exc}"
+        )
+        return False
     if tracked is None or name in tracked:
         return False
     try:

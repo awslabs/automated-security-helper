@@ -114,10 +114,11 @@ new ASHScanStep('SecurityScan', {
 `shardCount: 4` produces five actions: four shards that run in parallel, and one
 merge action that runs after them.
 
-Sharding needs `ash scan --shard-index <i> --shard-count <n>` and `ash merge`,
-which no ASH release up to v3.7.1 has. Set `version` to a tag or commit whose ASH
-has both (or, with `PREINSTALLED`, use an image built from one); otherwise every
-shard action fails and the merge never runs.
+Sharding needs the `--shard-index` and `--shard-count` options of `ash scan`, and
+the merge command `ash results merge` (`ash merge` before ASH 3.9). No ASH release
+up to v3.7.1 has either. Set `version` to a tag or commit whose ASH has both (or,
+with `PREINSTALLED`, use an image built from one); otherwise every shard action
+fails and the merge never runs.
 
 A `shardCount` above 5 fails at synthesis. The merge action takes one input
 artifact per shard, and CodePipeline allows a CodeBuild action at most five input
@@ -153,8 +154,9 @@ ignore its exit code, so an ASH exit for an incomplete scanner (which ASH checks
 by default), an invalid configuration or an unknown option fails that shard, and
 the merge action does not run.
 
-Because the merge action's exit code *is* the pipeline's verdict, `ash merge`
-must exit non-zero when the merged findings breach the configured threshold.
+Because the merge action's exit code *is* the pipeline's verdict,
+`ash results merge` (`ash merge` before ASH 3.9) must exit non-zero when the
+merged findings breach the configured threshold.
 
 Each shard also writes to its own output directory (`<outputDirectory>/shard-N`).
 ASH clears its output directory before scanning, so shards sharing a directory
@@ -220,7 +222,7 @@ Windows for a file nobody edited.
 | `buildImage` | `IBuildImage` | `LinuxBuildImage.STANDARD_7_0` | |
 | `computeType` | `ComputeType` | `SMALL` | |
 | `environmentVariables` | `map<string, string>` | none | |
-| `extraScanArguments` | `string[]` | none | verdict and shard flags rejected; an option ASH does not accept fails the scan with exit 5 (ASH releases after 3.7.1) |
+| `extraScanArguments` | `string[]` | none | verdict and shard flags rejected, and so are arguments that, joined with spaces as the command line joins them, leave a quote or a backtick open or hold `$'` outside quotes; `--source-dir DIR` names the directory scanned, relative to the input, written as two elements, as `--source-dir=DIR`, or as one element when `DIR` is one plain word (no quote, `$`, backtick or backslash, and no leading dash); `DIR` is read as the shell reads it, with its line continuations removed and its quotes and backslashes taken out, and one that then starts with a dash (`-x/`, `"-x"`, `\-x`) is written `./DIR`; refused at synthesis: a `--source-dir` with no directory, a `DIR` that holds a second `--source-dir`, a `DIR` that reads as a long option or `--` (`--verbose`, `--log-level=INFO`, `"--verbose"`, `\--verbose`), a `DIR` that leaves a quote or a backtick open (`"svc`, `'svc`, `\"svc"`) or holds `$'` outside quotes, a `DIR` that ends in an odd number of backslashes, and a single element that holds `--source-dir` with other words unless it starts with `--source-dir=` or is `--source-dir` and one plain word; an option ASH does not accept fails the scan with exit 5 (ASH releases after 3.7.1) |
 | `rolePolicyStatements` | `PolicyStatement[]` | none | added to each project role |
 
 `CRITICAL` and `HIGH` are equivalent: SARIF does not distinguish the two levels,
@@ -234,16 +236,16 @@ look like it was set while having no effect on anything.
 
 ### Triaging a failed merge
 
-`ash merge` refuses results whose `metadata.shard` provenance is missing, which is
-how it distinguishes one shard of several from a whole unsharded scan. Provenance
-is recorded only when a scan runs with both `--shard-index` and `--shard-count`,
-and it is skipped when the scan registered no scanners at all. So a merge action
+`ash results merge` (`ash merge` before ASH 3.9) refuses results whose
+`metadata.shard` provenance is missing, which is how it distinguishes one shard of
+several from a whole unsharded scan. Provenance is recorded only when a scan runs
+with both `--shard-index` and `--shard-count`, and it is skipped when the scan registered no scanners at all. So a merge action
 failing with "no shard provenance found" usually means the fault is upstream in a
 shard, not in the merge: either a shard ran `ash scan` without both flags, or a
 shard's container registered zero scanners, for instance because a scanner plugin
 failed to load. The merge action is where it surfaces, not where it broke.
 
-For `ash merge`, a shard count higher than the number of enabled scanners is
+For the merge, a shard count higher than the number of enabled scanners is
 wasteful rather than broken. The surplus shards are assigned no scanners, still
 record provenance and still merge; each costs a CodeBuild start. That was
 measured with `ash merge` at 50 shards over a 5-scanner tree (45 empty
@@ -265,6 +267,17 @@ an argument that starts with `-` as an option. A literal `version` that breaks t
 rule fails synthesis. A `version` of `$NAME` is read from that build environment
 variable, so the install phase checks its value first and stops the build on one
 that breaks the rule, before pip or uvx runs.
+
+The ASH a step runs can be older than 3.9 (`version` may name an older ref, and a
+`PREINSTALLED` image may hold one), so each scan and merge action asks it first, by
+reading its help for `ash scan fs` or `ash results merge`, and runs the older
+spelling (`ash scan --source-dir DIR`, `ash merge`) only when the answer comes from an
+older ASH: a help that does not name the command, or the usage error that refuses
+`fs` or `results`. A probe that fails any other way (a crash, an import error, a
+`uvx` that could not fetch ASH) ends the action with exit status 70 and the last 20
+lines of what the probe printed, and neither spelling runs; 70 is not one of ASH's
+own exit statuses, so it says no scan or merge ran. Every run says on stderr which
+spelling it chose and why.
 
 ## How ASH gets installed
 

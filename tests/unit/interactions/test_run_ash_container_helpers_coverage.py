@@ -1539,11 +1539,18 @@ class TestTheInnerArgvIsAcceptedByTheInnerCli:
     def _parse(self, argv: List[str]):
         import typer.main
 
-        from automated_security_helper.cli.scan import run_ash_scan_cli_command
+        from automated_security_helper.cli.scan_group import (
+            run_ash_scan_fs_cli_command,
+        )
 
+        # The container runs `ash scan fs /src ...`: the words after `scan fs` are
+        # what the `fs` command parses.
+        words = list(argv)
+        if words[:2] == ["scan", "fs"]:
+            words = words[2:]
         app = typer.Typer()
-        app.command()(run_ash_scan_cli_command)
-        return typer.main.get_command(app).make_context("ash", list(argv))
+        app.command()(run_ash_scan_fs_cli_command)
+        return typer.main.get_command(app).make_context("ash", words)
 
     def test_every_flag_a_fully_populated_invocation_emits_is_declared(self, tmp_path):
         out = tmp_path / "out"
@@ -1578,6 +1585,7 @@ class TestTheInnerArgvIsAcceptedByTheInnerCli:
         with self._parse(argv) as ctx:
             # The value, not the flag's presence: the defect this replaces was a flag
             # that was present and meant nothing.
+            assert ctx.params["path"] == "/src"
             assert ctx.params["use_existing"] is True
             assert ctx.params["fail_on_findings"] is False
             assert ctx.params["fail_on_incomplete_scanners"] is True
@@ -1599,6 +1607,88 @@ class TestTheInnerArgvIsAcceptedByTheInnerCli:
             self._parse(["--existing-results", "/host/path/results.json"])
 
         assert "--existing-results" in str(refusal.value)
+        assert refusal.value.exit_code == 2
+
+    def _parse_workspace(self, argv: List[str]):
+        import typer.main
+
+        from automated_security_helper.cli.scan_group import (
+            run_ash_scan_workspace_cli_command,
+        )
+
+        # The container runs `ash scan workspace /src/<file> ...`: the words after
+        # `scan workspace` are what the `workspace` command parses.
+        words = list(argv)
+        if words[:2] == ["scan", "workspace"]:
+            words = words[2:]
+        app = typer.Typer()
+        app.command()(run_ash_scan_workspace_cli_command)
+        return typer.main.get_command(app).make_context("ash", words)
+
+    def test_a_workspace_invocation_is_read_by_the_workspace_subject(self, tmp_path):
+        """The workspace file is the subject's argument, and every other flag the
+        workspace scan emits is one the subject declares."""
+        argv = self._inner_argv(
+            tmp_path,
+            workspace_relative_file="team/dev.code-workspace",
+            allow_missing_projects=True,
+            quiet=True,
+            progress=False,
+            color=False,
+            debug=True,
+            simple=True,
+            fail_on_findings=False,
+            fail_on_incomplete_scanners=True,
+            phases=[ExecutionPhase.SCAN],
+            scanners=["bandit"],
+            output_formats=[ExportFormat.HTML],
+            config_overrides=["a=1"],
+            strategy=ExecutionStrategy.PARALLEL,
+            ignore_suppressions=True,
+        )
+
+        assert argv[:3] == ["scan", "workspace", "/src/team/dev.code-workspace"]
+        assert "--workspace" not in argv
+        assert "--source-dir" not in argv
+        with self._parse_workspace(argv) as ctx:
+            assert ctx.params["file"] == "/src/team/dev.code-workspace"
+            assert ctx.params["allow_missing_projects"] is True
+            assert ctx.params["output_dir"] == "/out"
+            assert ctx.params["fail_on_findings"] is False
+            assert ctx.params["fail_on_incomplete_scanners"] is True
+            assert ctx.params["ignore_suppressions"] is True
+            assert "source_dir" not in ctx.params
+
+    def test_a_workspace_invocation_that_asked_for_saved_results_is_still_read(
+        self, tmp_path
+    ):
+        """The legacy spellings of a workspace scan take ``--use-existing``, and the host
+        hands the container the results file it resolved. The scan inside is the
+        ``workspace`` subject, which declares no such option, so the flag would end it
+        with a usage error; its executor scans every project afresh, so nothing is lost
+        by leaving the flag out of the command."""
+        out = tmp_path / "out"
+        argv = self._inner_argv(
+            tmp_path,
+            workspace_relative_file="team/dev.code-workspace",
+            existing_results=(out / "ash_aggregated_results.json").as_posix(),
+        )
+
+        assert "--use-existing" not in argv
+        with self._parse_workspace(argv) as ctx:
+            assert ctx.params["file"] == "/src/team/dev.code-workspace"
+
+    def test_the_workspace_subject_declares_no_use_existing_option(self):
+        """Guards the premise of the row above: were the option declared, leaving it
+        out of the command would be a silent behavior change rather than the fix. Parsed
+        with a bare command, as the undeclared flag above is, so the code is click's own
+        and not the one ``ash`` maps it to."""
+        from typer.exceptions import TyperException
+
+        with pytest.raises(TyperException) as refusal:
+            self._parse_workspace(["/src/dev.code-workspace", "--use-existing"])
+
+        assert "--use-existing" in str(refusal.value)
         assert refusal.value.exit_code == 2
 
 

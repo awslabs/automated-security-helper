@@ -6,7 +6,7 @@ for each run after the first, how many findings per scanner and severity are new
 over, fixed, and unobserved; which findings have been open longest; and where a carried
 finding's severity or suppression changed. It runs no scan and writes nothing.
 
-The top-level spelling `ash trend` still works and prints a deprecation warning; see
+`ash results trend` is the command's only spelling; see
 [The `ash results` command group](read-results.md#results-group).
 
 ASH keeps one run in its output directory: the next scan replaces it. A series therefore
@@ -75,9 +75,9 @@ These runs add none:
   SIGTERM to `ash scan`. A record already written for it is removed, unless git tracks
   it or `history/` is in a git repository whose index git cannot list;
 - a scan that fails after its scan phase, which leaves its results file but no record;
-- `ash scan --use-existing`, which runs only the report phase;
+- `ash scan fs --use-existing`, which runs only the report phase;
 - the runs a comparison would refuse: an un-merged shard, the combined results of an
-  `ash --workspace` scan, a `--changed-files-only` run, and a run filtered by `--baseline`.
+  `ash scan workspace` scan, a `--changed-files-only` run, and a run filtered by `--baseline`.
   With the history on, a shard or a filtered scan logs a warning that starts
   `This run is not recorded in the history:`.
 
@@ -89,6 +89,15 @@ Merging the same shards again replaces that record rather than adding a run. To 
 recording on at the merge alone, pass
 `--config-overrides global_settings.history.enabled=true`. A sharded CI therefore keeps
 its history in the merge job's output directory.
+
+The merge keeps at least as many records as its own configuration asks for. It prunes to
+the larger of the shards' `keep_runs` and its own, which is the `keep_runs` that `--config`
+sets, or 50 when it sets none, so a configuration committed to a scanned repository cannot
+shorten the history in the merge job's output directory. To keep fewer, pass
+`--config-overrides global_settings.history.keep_runs=10`: an override that names
+`keep_runs` decides it alone. A history setting in `--config` that the merge does not
+apply is named in a warning, with the `--config-overrides` that applies it. A retention
+above the one the shards recorded is named too, with the override that gives theirs.
 
 ### How long records are kept {#retention}
 

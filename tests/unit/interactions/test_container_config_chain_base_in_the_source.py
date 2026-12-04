@@ -78,7 +78,7 @@ def _run(config: Path, build: bool):
         source_dir="repo/src",
         output_dir="out",
         config=str(config),
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=build,
         run=True,
     )

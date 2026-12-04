@@ -84,7 +84,7 @@ def _host(char, doubles) -> None:
 
 def _run(char, **kwargs):
     """``run_ash_container`` on the pinned revision, whose Dockerfile ASH ships."""
-    return _container(char, ash_revision_to_install="v3.7.0", **kwargs)
+    return _container(char, ash_revision_to_install="v3.9.0", **kwargs)
 
 
 def _container_launches(char) -> List[LaunchRecord]:
@@ -131,7 +131,7 @@ def _build(*, tag: str = IMAGE, target: str = "non-root") -> List[str]:
         "--file",
         DOCKERFILE,
         "--build-arg",
-        "INSTALL_ASH_REVISION=v3.7.0",
+        "INSTALL_ASH_REVISION=v3.9.0",
         "--build-arg",
         "OFFLINE=NO",
         "--build-arg",

@@ -32,6 +32,7 @@ from automated_security_helper.core.cancellation import (
 )
 from automated_security_helper.core.constants import ASH_REPO_URL
 from automated_security_helper.core.enums import RunMode
+from automated_security_helper.core.scanner_selection import OUTER_SELECTION_FLAG_ENV
 from automated_security_helper.interactions.support_notice_handoff import (
     SUPPORT_NOTICE_HANDOFF_ENV,
 )
@@ -407,12 +408,18 @@ def run_ash_nix(
     flake_ref: Optional[str] = None,
     debug: bool = False,
     outer_run_id: Optional[str] = None,
+    outer_selection_flag: Optional[str] = None,
     support_notice_handoff: Optional[str] = None,
 ) -> subprocess.CompletedProcess:
     """Re-execute this scan inside a Nix shell holding the pinned scanners.
 
     ``outer_run_id`` is handed to the inner run, which writes it into its results
     file when it completes (utils/inner_run_outcome.py).
+
+    ``outer_selection_flag`` is the flag the host's selection was given as, set for
+    the inner run when the argv hands its names over under another flag, so the
+    inner run names that one (scanner_selection.OUTER_SELECTION_FLAG_ENV). A value
+    of that variable in this process's environment never reaches the shell.
 
     ``support_notice_handoff`` is what this run raised and showed of the support
     register, handed to the inner run so it records those rows for its results and
@@ -443,6 +450,11 @@ def run_ash_nix(
     env["ASH_OFFLINE"] = "YES"
     if outer_run_id is not None:
         env[OUTER_RUN_ID_ENV] = outer_run_id
+    # Set for this run alone: a value this process inherited would rename a
+    # selection the inner scan already names right.
+    env.pop(OUTER_SELECTION_FLAG_ENV, None)
+    if outer_selection_flag is not None:
+        env[OUTER_SELECTION_FLAG_ENV] = outer_selection_flag
     if support_notice_handoff is not None:
         env[SUPPORT_NOTICE_HANDOFF_ENV] = support_notice_handoff
     # The operator's own PYTHONPATH, for the inner command to put back on sys.path

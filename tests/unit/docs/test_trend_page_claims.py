@@ -26,6 +26,7 @@ from typer.testing import CliRunner
 
 from automated_security_helper.cli.main import DEPRECATED_RESULTS_SPELLINGS, app
 from automated_security_helper.config.ash_config import AshConfig, AshHistoryConfig
+from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 from automated_security_helper.models.asharp_model import AshAggregatedResults
 from automated_security_helper.utils import finding_trend, scan_history
 from automated_security_helper.utils.scan_results_file import parse_full_scan_results
@@ -213,7 +214,7 @@ _REFUSED_FILES = {
     ),
     "unmerged-shard": (
         lambda: [_results(second=1), _shard_payload()],
-        "use ash merge before comparing sharded results",
+        "use ash results merge before comparing sharded results",
     ),
     "changed-files-only": (
         lambda: [_results(second=1), _changed_files_payload()],
@@ -230,12 +231,9 @@ _REFUSED_FILES = {
 }
 
 
-def test_the_command_is_ash_results_trend_and_the_old_spelling_still_works(tmp_path):
-    """The old top-level spelling still runs and warns; the new one is quiet."""
-    assert_on_page(
-        PAGE,
-        "The top-level spelling `ash trend` still works and prints a deprecation warning",
-    )
+def test_the_command_is_ash_results_trend_and_there_is_no_top_level_spelling(tmp_path):
+    """``ash results trend`` is the one spelling; the top-level word is no command."""
+    assert_on_page(PAGE, "`ash results trend` is the command's only spelling")
     files = _files(
         tmp_path,
         _results(_finding("B101"), second=1),
@@ -244,12 +242,10 @@ def test_the_command_is_ash_results_trend_and_the_old_spelling_still_works(tmp_p
     new = _trend(*files, "--format", "json")
     old = CliRunner().invoke(app, ["trend", *files, "--format", "json"])
     assert new.exit_code == 0, new.output
-    assert old.exit_code == 0, old.output
-    assert json.loads(new.stdout) == json.loads(old.stdout)
     assert new.stderr == ""
-    assert "DeprecationWarning: 'ash trend' is deprecated" in old.stderr
-    assert "Use 'ash results trend' instead" in old.stderr
-    assert "trend" in DEPRECATED_RESULTS_SPELLINGS
+    assert old.exit_code == ASH_EXIT_USAGE_ERROR, old.output
+    assert "No such command 'trend'" in old.output
+    assert "trend" not in DEPRECATED_RESULTS_SPELLINGS
 
 
 def test_files_are_put_in_order_by_their_report_ids(tmp_path):
@@ -462,7 +458,14 @@ def test_the_text_output_lists_up_to_ten_carried_findings_and_the_json_lists_all
         _results(*findings, second=1),
         _results(*findings, second=2),
     )
-    assert "Longest carried findings (top 10 of 12):" in _trend(*files).stdout
+    text = _trend(*files).stdout
+    header = "Longest carried findings (top 10 of 12):"
+    assert header in text
+    # The header and the rows are computed apart, so the rows are counted too: the
+    # table under the header shows ten of the twelve rules.
+    table = text.split(header, 1)[1]
+    shown = [n for n in range(101, 113) if re.search(rf"\bB{n}\b", table)]
+    assert len(shown) == 10, shown
     payload = _json(_trend(*files, "--format", "json"))
     assert len(payload["streaks"]) == 12
 
@@ -584,7 +587,7 @@ def test_each_refusal_of_a_history_says_why_and_prints_nothing_on_stdout(
 
 
 def test_a_record_from_another_project_cuts_the_series(tmp_path):
-    """Older records of another project are left out and named, and the rest read."""
+    """A record of another project, and every record before it, are cut and named."""
     assert_on_page(
         PAGE,
         "A record from another project cuts the series: `ash results trend` keeps the "
@@ -602,11 +605,25 @@ def test_a_record_from_another_project_cuts_the_series(tmp_path):
     assert payload["history_cut"] == [_rid(1)]
     assert len(payload["runs"]) == 2
 
+    # The cut is where the foreign record sits, not a filter on the project: a record
+    # of this project older than the foreign one is left out with it.
+    older = tmp_path / "older"
+    _record(
+        older,
+        _results(second=1),
+        _results(second=2, project="elsewhere"),
+        _results(second=3),
+        _results(_finding("B101"), second=4),
+    )
+    payload = _json(_trend("--history", older, "--format", "json"))
+    assert payload["history_cut"] == [_rid(1), _rid(2)]
+    assert [run["report_id"] for run in payload["runs"]] == [_rid(3), _rid(4)]
+
 
 def test_records_are_named_for_their_report_id_and_hold_only_what_the_page_lists(
     tmp_path,
 ):
-    """A record is <report ID>.json with the listed fields and no snippets or raw output."""
+    """A record is <report ID>.json with the listed fields and none of what it leaves out."""
     assert_on_page(
         OUTPUT_FILES,
         "One compact record per recorded run, named `<report ID>.json`, written while "
@@ -623,10 +640,56 @@ def test_records_are_named_for_their_report_id_and_hold_only_what_the_page_lists
         "rows name their kind, so the warning is there when the newer record has "
         "no rows.",
     )
+    # The page's two lists of what a record holds, which the key sets below spell out.
+    assert_on_page(
+        PAGE,
+        "It holds its format version, the run's metadata (report ID, `generated_at`, "
+        "project, and ASH version), the coverage markers a comparison checks, and one "
+        "row per finding: its ID, scanner, rule, severity, suppression state, and "
+        "location, plus the fields ASH pairs it by with the same finding in the next "
+        "run, which can include the finding's message.",
+    )
+    assert_on_page(
+        PAGE,
+        "Each row also holds `result_kind`, the SARIF kind of its result, and "
+        "`is_finding`, whether that result states a finding.",
+    )
+    # The results hold each part the page says a record leaves out, where the results
+    # model keeps it, under text found nowhere else in them. The message stays plain:
+    # a record keeps the message its identity was taken from.
+    snippet = "region-snippet-text"
+    raw_output = "scanner-raw-output"
+    config_name = "resolved-config-name"
+    sarif_name = "sarif-driver-full-name"
+    finding = _finding("B101")
+    region = finding["locations"][0]["physicalLocation"]["region"]
+    region["snippet"] = {"text": snippet}
+    raw_report = {"results": [{"code": raw_output}]}
+    payload = _results(finding, second=1)
+    payload["additional_reports"] = {"bandit": raw_report}
+    payload["ash_config"] = {"project_name": config_name}
+    payload["sarif"]["runs"][0]["tool"]["driver"]["fullName"] = sarif_name
+
+    parsed = _parsed(payload)
+    assert parsed.to_flat_vulnerabilities()[0].code_snippet == snippet
+    assert parsed.additional_reports["bandit"] == raw_report
+    assert parsed.ash_config.project_name == config_name
+    assert parsed.sarif.runs[0].tool.driver.fullName == sarif_name
+
     out = tmp_path / "out"
-    (path,) = _record(out, _results(_finding("B101"), second=1))
+    out.mkdir()
+    path = scan_history.write_run_record(parsed, out)
     assert path == out / "history" / _name(1)
-    record = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    parts = {
+        "code snippet": snippet,
+        "scanner raw output": raw_output,
+        "resolved configuration": config_name,
+        "SARIF document": sarif_name,
+    }
+    for part, marker in parts.items():
+        assert marker not in text, f"the record holds the {part}"
+    record = json.loads(text)
     assert set(record) == {
         "record_version",
         "result_kind_recorded",
@@ -745,7 +808,7 @@ def test_a_run_a_comparison_would_refuse_is_not_recorded(tmp_path, caplog):
     assert_on_page(
         PAGE,
         "the runs a comparison would refuse: an un-merged shard, the combined results "
-        "of an `ash --workspace` scan, a `--changed-files-only` run, and a run filtered "
+        "of an `ash scan workspace` scan, a `--changed-files-only` run, and a run filtered "
         "by `--baseline`.",
     )
     assert_on_page(
@@ -766,18 +829,29 @@ def test_a_run_a_comparison_would_refuse_is_not_recorded(tmp_path, caplog):
     control = _results(_finding("B101"), second=2)
     assert scan_history.build_run_record(_model(control)) is not None
 
-    out = tmp_path / "out"
-    out.mkdir()
-    with _ash_warnings(caplog):
-        recorded = scan_history.record_run_if_enabled(
-            AshHistoryConfig(enabled=True), _model(_shard_payload()), out
-        )
-    assert recorded is None
-    assert any(
-        message.startswith("This run is not recorded in the history:")
-        for message in _warnings(caplog)
-    )
-    assert not (out / "history").exists()
+    # The sentence names a shard and the two filtered scans. With the history on,
+    # each is skipped with the warning, and no history directory is made for it.
+    warned_about = {
+        "shard": _shard_payload(),
+        "changed-files": _changed_files_payload(),
+        "baseline": _baseline_payload(),
+    }
+    for name, payload in warned_about.items():
+        out = tmp_path / name
+        out.mkdir()
+        with _ash_warnings(caplog):
+            caplog.clear()
+            recorded = scan_history.record_run_if_enabled(
+                AshHistoryConfig(enabled=True), _model(payload), out
+            )
+        assert recorded is None, name
+        warned = [
+            message
+            for message in _warnings(caplog)
+            if message.startswith("This run is not recorded in the history:")
+        ]
+        assert warned, name
+        assert not (out / "history").exists(), name
 
 
 @pytest.fixture
@@ -814,6 +888,7 @@ def test_a_scan_that_exits_1_for_incomplete_coverage_keeps_its_record(
         "exits 1 because `fail_on_incomplete_scanners` is on, and its record notes the "
         "gap, so the boundaries on either side of it are marked as not like for like",
     )
+    from automated_security_helper.core.orchestrator import ASHScanOrchestrator
     from automated_security_helper.interactions import run_ash_scan as ras
     from tests.unit.cli.mcp.test_a_cancelled_mcp_scan_leaves_no_history_record import (
         RECORD_ID,
@@ -821,26 +896,36 @@ def test_a_scan_that_exits_1_for_incomplete_coverage_keeps_its_record(
         _scan_with_a_recorded_run,
     )
 
-    # The CLI ending: run_ash_scan itself, with the orchestrator's recording standing in.
+    # The CLI ending: run_ash_scan itself. The stand-in for the scan records the run
+    # through the orchestrator's own recording step, with the history on, which is the
+    # step a scan records through.
     model = _model(_results(second=1, bandit="MISSING"))
     source = tmp_path / "repo"
     output = source / ".ash" / "ash_output"
     output.mkdir(parents=True)
+    orchestrator = SimpleNamespace(
+        config=SimpleNamespace(
+            global_settings=SimpleNamespace(history=AshHistoryConfig(enabled=True))
+        ),
+        _output_path=output,
+        output_dir=str(output),
+        _recorded_history_id=None,
+    )
 
     def fake_local_mode(opts, logger):
-        scan_history.write_run_record(model, output)
+        ASHScanOrchestrator._record_history(orchestrator, model)
         return model, None
 
     with monkeypatch.context() as patched:
         patched.setattr(
             ras, "_setup_logger", lambda opts: logging.getLogger("trend-page-claims")
         )
-        patched.setattr(ras, "time", SimpleNamespace(time=lambda: 1_000.0))
         patched.setattr(ras, "_run_local_mode", fake_local_mode)
         with pytest.raises(ras.ScanIncompleteExit) as excinfo:
             ras.run_ash_scan(source_dir=source, output_dir=output, progress=False)
     assert excinfo.value.code == 1
     assert _names(output) == [_name(1)]
+    assert orchestrator._recorded_history_id == _rid(1)
 
     # The MCP ending: the runner settles a scan that ended in the same exit.
     from automated_security_helper.interactions import run_ash_scan as run_module
@@ -924,6 +1009,10 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
     class _Cancelled(BaseException):
         pass
 
+    # A cancel check made before the scan has run finds nothing to take back, so the
+    # stand-in raises only after execute_scan has recorded the run.
+    scans_run: list[str] = []
+
     class _Orchestrator:
         config = None
 
@@ -933,10 +1022,12 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
         def execute_scan(self, phases=None, **kwargs):
             scan_history.write_run_record(earlier, local_out)
             scan_history.write_run_record(this_run, local_out)
+            scans_run.append("execute_scan")
             return this_run
 
     def cancelled():
-        raise _Cancelled
+        if scans_run:
+            raise _Cancelled
 
     with monkeypatch.context() as patched:
         patched.setattr(
@@ -950,6 +1041,7 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
                 ScanOptions(source_dir=source, output_dir=local_out),
                 logging.getLogger("ash"),
             )
+    assert scans_run, "the orchestrator's execute_scan did not run"
     assert _names(local_out) == [_name(2)]
 
     # The MCP runner's settle: the cancel lands after the scan returned.
@@ -971,6 +1063,47 @@ def test_a_taken_back_run_leaves_no_record(tmp_path, monkeypatch, _mcp_server):
     assert (mcp_out / "history" / f"{RECORD_ID}.json").exists()
     _run(registry, scan_id, project, mcp_out)
     assert not (mcp_out / "history" / f"{RECORD_ID}.json").exists()
+
+
+def test_a_taken_back_run_keeps_its_record_when_git_cannot_list_the_index(
+    tmp_path, monkeypatch
+):
+    """A taken-back run's record stays when git cannot list the index around history/.
+
+    With ``git_index_below`` standing in for git, the CLI's helper removes the
+    record of such a run in no repository, and keeps it in a repository whose index git
+    could not list: nothing then tells a record git tracks from one ASH wrote.
+    """
+    assert_on_page(
+        PAGE,
+        "A record already written for it is removed, unless git tracks it or "
+        "`history/` is in a git repository whose index git cannot list;",
+    )
+    from automated_security_helper.interactions import run_ash_scan
+    from automated_security_helper.utils import scan_output_dirs
+
+    out = tmp_path / "out"
+    first = _results(_finding("B101"), second=1)
+    second = _results(_finding("B101"), second=2)
+    _record(out, first, second)
+
+    def no_repository(directory, *, values=()):
+        return scan_output_dirs.GitIndexAnswer(Path(directory))
+
+    def unlisted(directory, *, values=()):
+        return scan_output_dirs.GitIndexAnswer(
+            Path(directory), repository=tmp_path, error="index is corrupt"
+        )
+
+    # In no repository, the record of a taken-back run goes.
+    monkeypatch.setattr(scan_output_dirs, "git_index_below", no_repository)
+    run_ash_scan.discard_history_record(_parsed(second), out)
+    assert _names(out) == [_name(1)]
+
+    # In a repository whose index git could not list, it stays.
+    monkeypatch.setattr(scan_output_dirs, "git_index_below", unlisted)
+    run_ash_scan.discard_history_record(_parsed(first), out)
+    assert _names(out) == [_name(1)]
 
 
 def test_a_merge_records_the_merged_run_in_its_own_output_directory(tmp_path):
@@ -1002,6 +1135,69 @@ def test_a_merge_records_the_merged_run_in_its_own_output_directory(tmp_path):
     second = _invoke(_merge_args(shard_paths, output_dir))
     assert second.exit_code == 2, second.output
     assert _names(output_dir) == [f"{report_id}.json"]
+
+
+def test_a_merge_does_not_let_the_shards_shorten_its_history(tmp_path, monkeypatch):
+    """The merge prunes to the larger of the shards' keep_runs and its own."""
+    assert_on_page(
+        PAGE,
+        "It prunes to the larger of the shards' `keep_runs` and its own, which is the "
+        "`keep_runs` that `--config` sets, or 50 when it sets none,",
+    )
+    assert_on_page(
+        PAGE,
+        "To keep fewer, pass `--config-overrides global_settings.history.keep_runs=10`: "
+        "an override that names `keep_runs` decides it alone.",
+    )
+    assert_on_page(
+        PAGE,
+        "A history setting in `--config` that the merge does not apply is named in a "
+        "warning, with the `--config-overrides` that applies it. A retention above the "
+        "one the shards recorded is named too, with the override that gives theirs.",
+    )
+    from automated_security_helper.utils.log import ASH_LOGGER
+    from tests.unit.cli.merge_shard_support import write_shards
+    from tests.unit.cli.test_merge_records_scan_history import (
+        _invoke,
+        _merge_args,
+        _operator_config,
+        _seed_older_records,
+        _shards_with_history,
+    )
+
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    warned: list[str] = []
+    monkeypatch.setattr(
+        ASH_LOGGER,
+        "warning",
+        lambda message, *args, **kwargs: warned.append(str(message)),
+    )
+    shard_paths = write_shards(tmp_path / "artifacts", _shards_with_history(True, 1))
+
+    # The shards ask for one record and --config turns recording off. Neither applies:
+    # the earlier records stay, and each setting is named with the override that applies
+    # the other value.
+    kept = tmp_path / "kept"
+    seeded = _seed_older_records(kept)
+    operator = _operator_config(tmp_path, {"enabled": False})
+    first = _invoke([*_merge_args(shard_paths, kept), "--config", operator])
+    assert first.exit_code == 2, first.output
+    assert set(seeded) <= set(_names(kept))
+    named = " ".join(warned)
+    assert "--config-overrides global_settings.history.enabled=false" in named
+    assert "--config-overrides global_settings.history.keep_runs=1" in named
+
+    # An override that names keep_runs decides it alone.
+    decided = tmp_path / "decided"
+    _seed_older_records(decided)
+    args = [
+        *_merge_args(shard_paths, decided),
+        "--config-overrides",
+        "global_settings.history.keep_runs=1",
+    ]
+    second = _invoke(args)
+    assert second.exit_code == 2, second.output
+    assert len(_names(decided)) == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")

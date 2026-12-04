@@ -411,6 +411,21 @@ _EXEMPT.update(
             "fake_run",
             "cwd",
         ): _NPM_AUDIT_CWD,
+        **{
+            ("tests/unit/cli/test_scan_fs_archive_option.py", function, "source_dir"): (
+                "The tree ash scan fs --archive extracts the zip into: a directory "
+                "tempfile.mkdtemp made under the scratch fixture's tmp_path. The "
+                "stand-in reads it before the command removes it."
+            )
+            for function in ("__call__", "_record")
+        },
+        ("tests/unit/utils/test_source_archive.py", "_tree", "root"): (
+            "Trees under this test's own tmp_path: the archive extracted into "
+            "tmp_path / 'tree', the files _nested_tree wrote under "
+            "tmp_path / 'source', and the source set_source_zip_finalize delivered "
+            "into the session directory mark_session_workspace made under the "
+            "tmp_path / 'workspace' root."
+        ),
     }
 )
 

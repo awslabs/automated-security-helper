@@ -60,7 +60,7 @@ class TestNonexistentSourceDir:
                 app,
                 [
                     "scan",
-                    "--source-dir",
+                    "fs",
                     str(missing),
                     "--output-dir",
                     str(tmp_path / "o"),
@@ -73,7 +73,9 @@ class TestNonexistentSourceDir:
         missing = tmp_path / "also-missing"
         monkeypatch.setenv("ASH_SOURCE_DIR", str(missing))
         with patch(RUN_ASH_SCAN) as mock_run:
-            result = runner.invoke(app, ["scan", "--output-dir", str(tmp_path / "o")])
+            result = runner.invoke(
+                app, ["scan", "fs", "--output-dir", str(tmp_path / "o")]
+            )
         # The same text as for --source-dir: it names the case and the path, and no
         # option, so every surface can give it (utils/directory_refusals.py).
         _assert_refused(result, f"Source directory does not exist: {missing}")
@@ -87,7 +89,7 @@ class TestNonexistentSourceDir:
                 app,
                 [
                     "scan",
-                    "--source-dir",
+                    "fs",
                     str(a_file),
                     "--output-dir",
                     str(tmp_path / "o"),
@@ -104,7 +106,7 @@ class TestNonexistentSourceDir:
                 app,
                 [
                     "scan",
-                    "--source-dir",
+                    "fs",
                     str(source),
                     "--output-dir",
                     str(tmp_path / "o"),
@@ -124,7 +126,7 @@ class TestUseExistingWithoutResults:
                 app,
                 [
                     "scan",
-                    "--source-dir",
+                    "fs",
                     str(source),
                     "--output-dir",
                     str(output),
@@ -151,7 +153,7 @@ class TestUseExistingWithoutResults:
                 app,
                 [
                     "scan",
-                    "--source-dir",
+                    "fs",
                     str(source),
                     "--output-dir",
                     str(output),
@@ -180,7 +182,7 @@ class TestIgnoreSuppressionsWithUseExisting:
                 app,
                 [
                     "scan",
-                    "--source-dir",
+                    "fs",
                     str(source),
                     "--output-dir",
                     str(output),
@@ -212,7 +214,7 @@ class TestBaseRef:
                 app,
                 [
                     "scan",
-                    "--source-dir",
+                    "fs",
                     str(source),
                     "--output-dir",
                     str(tmp_path / "o"),

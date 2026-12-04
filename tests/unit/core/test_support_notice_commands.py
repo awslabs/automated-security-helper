@@ -140,13 +140,13 @@ class TestEveryBuilder:
         }
 
         assert [line.split()[1:] for line in by_builder["container-image"]] == [
-            ["scan", "--mode", "container"]
+            ["scan", "fs", "--mode", "container"]
         ]
         assert [line.split()[1:] for line in by_builder["mode-local"]] == [
-            ["scan", "--mode", "local"]
+            ["scan", "fs", "--mode", "local"]
         ]
         assert [line.split()[1:] for line in by_builder["mode-local-sandboxed"]] == [
-            ["scan", "--mode", "local", "--sandbox", "auto"]
+            ["scan", "fs", "--mode", "local", "--sandbox", "auto"]
         ]
         assert [line.split()[1:] for line in by_builder["native-image"]] == [
             ["container", "build"]
@@ -158,15 +158,19 @@ class TestTheParserUsedHereCanFail:
 
     def test_an_option_the_app_does_not_have_is_refused(self):
         with pytest.raises(UsageError):
-            parse(the_root(), "ash scan --mode local --sandbox-mode auto")
+            parse(the_root(), "ash scan fs --mode local --sandbox-mode auto")
 
     def test_a_command_the_app_does_not_have_is_refused(self):
         with pytest.raises(UsageError):
             parse(the_root(), "ash scann --mode local")
 
+    def test_a_subject_the_scan_group_does_not_have_is_refused(self):
+        with pytest.raises(UsageError):
+            parse(the_root(), "ash scan files --mode local")
+
     def test_a_value_the_option_does_not_take_is_refused(self):
         with pytest.raises(UsageError):
-            parse(the_root(), "ash scan --mode orbital")
+            parse(the_root(), "ash scan fs --mode orbital")
 
 
 class TestTheBuildersReadTheApp:
@@ -175,8 +179,8 @@ class TestTheBuildersReadTheApp:
     ):
         n = notices()
         planted = the_root()
-        scan = planted.commands.get("scan")
-        (sandbox,) = [param for param in scan.params if param.name == "sandbox"]
+        fs = planted.commands.get("scan").commands.get("fs")
+        (sandbox,) = [param for param in fs.params if param.name == "sandbox"]
         sandbox.opts = ["--sandbox-mode"]
         monkeypatch.setattr(n, "_cli_root", lambda: planted)
         path = sr.REGISTER.path("mode-local-sandboxed")
@@ -187,28 +191,45 @@ class TestTheBuildersReadTheApp:
         assert "--sandbox auto" not in line
         parse(planted, line)
         with pytest.raises(UsageError):
-            parse(planted, "ash scan --mode local --sandbox auto")
+            parse(planted, "ash scan fs --mode local --sandbox auto")
 
     def test_a_renamed_command_is_followed(self, monkeypatch):
         n = notices()
         planted = the_root()
-        scan = planted.commands.pop("scan")
-        planted.commands["inspect-scan"] = scan
+        scan = planted.commands.get("scan")
+        scan.commands["files"] = scan.commands.pop("fs")
         monkeypatch.setattr(n, "_cli_root", lambda: planted)
         path = sr.REGISTER.path("mode-local")
 
         (line,) = n.command_lines(path, facts_for_path(path))
 
-        assert line.split()[:2] == ["ash", "inspect-scan"]
+        assert line.split()[:3] == ["ash", "scan", "files"]
         parse(planted, line)
+        with pytest.raises(UsageError):
+            parse(planted, "ash scan fs --mode local")
+
+    def test_a_renamed_group_is_followed(self, monkeypatch):
+        n = notices()
+        planted = the_root()
+        planted.commands["inspect-scan"] = planted.commands.pop("scan")
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local")
+
+        (line,) = n.command_lines(path, facts_for_path(path))
+
+        assert line.split()[:3] == ["ash", "inspect-scan", "fs"]
+        parse(planted, line)
+        with pytest.raises(UsageError):
+            parse(planted, "ash scan fs --mode local")
 
     def test_an_option_the_app_lost_gives_no_command(self, monkeypatch):
         n = notices()
         planted = the_root()
-        scan = planted.commands.get("scan")
-        scan.params = [param for param in scan.params if param.name != "sandbox"]
+        fs = planted.commands.get("scan").commands.get("fs")
         monkeypatch.setattr(n, "_cli_root", lambda: planted)
         path = sr.REGISTER.path("mode-local-sandboxed")
+        assert n.command_lines(path, facts_for_path(path)), path.id
+        fs.params = [param for param in fs.params if param.name != "sandbox"]
 
         assert n.command_lines(path, facts_for_path(path)) == ()
 
@@ -217,13 +238,14 @@ class TestTheBuildersReadTheApp:
         notice prints no line rather than one the CLI would refuse."""
         n = notices()
         planted = the_root()
-        scan = planted.commands.get("scan")
-        (sandbox,) = [param for param in scan.params if param.name == "sandbox"]
+        fs = planted.commands.get("scan").commands.get("fs")
+        (sandbox,) = [param for param in fs.params if param.name == "sandbox"]
         before = [str(name) for name in sandbox.type.choices]
         assert "auto" in before, before
-        sandbox.type.choices = [name for name in before if name != "auto"]
         monkeypatch.setattr(n, "_cli_root", lambda: planted)
         path = sr.REGISTER.path("mode-local-sandboxed")
+        assert n.command_lines(path, facts_for_path(path)), path.id
+        sandbox.type.choices = [name for name in before if name != "auto"]
 
         assert n.command_lines(path, facts_for_path(path)) == ()
 
@@ -236,7 +258,34 @@ class TestTheBuildersReadTheApp:
 
         (line,) = n.command_lines(path, facts_for_path(path))
 
-        assert line.startswith("ash-renamed scan ")
+        assert line.startswith("ash-renamed scan fs ")
+
+    @pytest.mark.parametrize("hidden", ["group", "subject"])
+    def test_a_hidden_command_is_never_named(self, hidden, monkeypatch):
+        n = notices()
+        planted = the_root()
+        scan = planted.commands.get("scan")
+        command = scan if hidden == "group" else scan.commands.get("fs")
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local")
+        assert n.command_lines(path, facts_for_path(path)), path.id
+        command.hidden = True
+
+        assert n.command_lines(path, facts_for_path(path)) == ()
+
+    def test_a_group_without_the_subject_gives_no_command(self, monkeypatch):
+        """The ``workspace`` subject takes ``--mode`` too. The notice does not name it
+        in the place of the subject it looks for, nor the group alone."""
+        n = notices()
+        planted = the_root()
+        commands = planted.commands.get("scan").commands
+        assert any(param.name == "mode" for param in commands["workspace"].params)
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local")
+        assert n.command_lines(path, facts_for_path(path)), path.id
+        commands.pop("fs")
+
+        assert n.command_lines(path, facts_for_path(path)) == ()
 
 
 class TestTheCliHandsItsDeclarationsOver:
@@ -245,11 +294,11 @@ class TestTheCliHandsItsDeclarationsOver:
     builders read from the app comes through ``register_cli_declarations``."""
 
     def test_importing_the_app_registers_them(self):
-        from automated_security_helper.cli.scan import run_ash_scan_cli_command
+        from automated_security_helper.cli import scan_group
 
         declarations = notices()._cli()
 
-        assert declarations.scan_function is run_ash_scan_cli_command
+        assert declarations.scan_function is scan_group.run_ash_scan_fs_cli_command
         assert declarations.container_group_name == "container"
         assert declarations.root().name == ASH
 

@@ -13,8 +13,9 @@ relative ``OCI_RUNNER`` would be run from the working directory with no test fai
 These run the commands through the click parser, with ``OCI_RUNNER`` in the
 environment, and watch what the command hands ``run_ash_scan``:
 
-* ``ash scan --mode container`` and ``ash build-image`` refuse a relative
-  ``OCI_RUNNER`` with exit 3, name the variable, and start nothing;
+* ``ash scan --mode container``, ``ash container build`` and its 3.8 spelling
+  ``ash build-image`` refuse a relative ``OCI_RUNNER`` with exit 3, name the
+  variable, and start nothing;
 * the same relative path typed after ``--oci-runner`` is read against the working
   directory and handed on;
 * ``ash scan`` in its default local mode never reads the variable: no refusal, and
@@ -34,6 +35,16 @@ pytestmark = pytest.mark.unit
 
 #: The refusal's exit code, the one ./ash and Invoke-ASH refuse the same input with.
 REFUSED = 3
+
+#: The two spellings that run the image build: ``ash container build``, and its 3.8
+#: spelling ``ash build-image``, which is deprecated and runs the same command.
+BUILD_SPELLINGS = pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param(("container", "build"), id="container-build"),
+        pytest.param(("build-image",), id="build-image"),
+    ],
+)
 
 
 @pytest.fixture(autouse=True)
@@ -56,15 +67,17 @@ def scan_reads_the_runner(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return reader
 
 
-def _scan(*arguments: str, **environment: str):
-    """``ash scan`` through the parser with ``run_ash_scan`` stubbed: (result, stub)."""
+def _scan(
+    *arguments: str, subject: tuple[str, ...] = ("fs", "source"), **environment: str
+):
+    """``ash scan <subject>`` through the parser with ``run_ash_scan`` stubbed:
+    (result, stub). The subject is the ``source`` directory unless one is given."""
     with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
         result = CliRunner().invoke(
             app,
             [
                 "scan",
-                "--source-dir",
-                "source",
+                *subject,
                 "--output-dir",
                 "output",
                 *arguments,
@@ -74,11 +87,17 @@ def _scan(*arguments: str, **environment: str):
     return result, run
 
 
-def _build_image(*arguments: str, **environment: str):
-    """``ash build-image --no-run`` through the parser: (result, stub)."""
+def _build_image(
+    *arguments: str,
+    spelling: tuple[str, ...] = ("container", "build"),
+    **environment: str,
+):
+    """``ash <spelling> --no-run`` through the parser with ``run_ash_scan`` stubbed:
+    (result, stub). The spelling is ``container build`` unless one is given;
+    ``build-image`` is the 3.8 spelling of the same command."""
     with patch("automated_security_helper.cli.image.run_ash_scan") as run:
         result = CliRunner().invoke(
-            app, ["build-image", "--no-run", *arguments], env=environment
+            app, [*spelling, "--no-run", *arguments], env=environment
         )
     return result, run
 
@@ -126,9 +145,8 @@ def test_a_workspace_dry_run_refuses_what_the_run_refuses():
     result, run = _scan(
         "--mode",
         "container",
-        "--workspace",
-        "auto",
         "--dry-run",
+        subject=("workspace", "auto"),
         OCI_RUNNER="bin/docker",
     )
 
@@ -157,8 +175,9 @@ def test_scan_in_local_mode_never_reads_oci_runner_wrapper():
     assert "OCI_RUNNER_WRAPPER" not in result.output, result.output
 
 
-def test_build_image_refuses_a_relative_oci_runner_wrapper():
-    result, run = _build_image(OCI_RUNNER_WRAPPER="bin/sudo")
+@BUILD_SPELLINGS
+def test_build_image_refuses_a_relative_oci_runner_wrapper(spelling):
+    result, run = _build_image(spelling=spelling, OCI_RUNNER_WRAPPER="bin/sudo")
 
     assert result.exit_code == REFUSED, result.output
     assert "OCI_RUNNER_WRAPPER" in result.output, result.output
@@ -198,8 +217,9 @@ def test_scan_in_container_mode_reads_oci_runner_as_from_the_environment(
     scan_reads_the_runner.assert_called_once_with("podman", from_environment=True)
 
 
-def test_build_image_refuses_a_relative_oci_runner_from_the_environment():
-    result, run = _build_image(OCI_RUNNER="bin/docker")
+@BUILD_SPELLINGS
+def test_build_image_refuses_a_relative_oci_runner_from_the_environment(spelling):
+    result, run = _build_image(spelling=spelling, OCI_RUNNER="bin/docker")
 
     assert result.exit_code == REFUSED, result.output
     assert "OCI_RUNNER" in result.output, result.output
@@ -207,15 +227,17 @@ def test_build_image_refuses_a_relative_oci_runner_from_the_environment():
     run.assert_not_called()
 
 
-def test_build_image_reads_the_same_path_typed_against_the_working_directory():
-    result, run = _build_image("--oci-runner", "bin/docker")
+@BUILD_SPELLINGS
+def test_build_image_reads_the_same_path_typed_against_the_working_directory(spelling):
+    result, run = _build_image("--oci-runner", "bin/docker", spelling=spelling)
 
     assert result.exit_code == 0, result.output
     assert _handed_on(run) == os.path.abspath(os.path.join("bin", "docker"))
 
 
-def test_build_image_hands_on_a_command_name_from_the_environment():
-    result, run = _build_image(OCI_RUNNER="podman")
+@BUILD_SPELLINGS
+def test_build_image_hands_on_a_command_name_from_the_environment(spelling):
+    result, run = _build_image(spelling=spelling, OCI_RUNNER="podman")
 
     assert result.exit_code == 0, result.output
     assert _handed_on(run) == "podman"

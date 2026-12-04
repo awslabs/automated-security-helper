@@ -500,7 +500,7 @@ def test_podman_is_the_run_engine_when_none_is_named(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 0, result.stderr
@@ -525,7 +525,7 @@ def test_a_podman_that_is_named_runs_it_too(commands, installed, packaged, looku
         run=True,
         oci_runner="podman",
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 0, result.stderr
@@ -549,7 +549,7 @@ def test_the_build_is_buildahs_whichever_program_runs_the_scan(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert commands[0][:3] == [f"{PROGRAMS}/buildah", "build", "--layers"]
@@ -569,7 +569,7 @@ def test_podman_is_asked_for_the_image_the_scan_will_run(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         custom_containerfile=str(tmp_path / "Containerfile"),
     )
 
@@ -591,7 +591,7 @@ def test_podman_is_asked_for_an_image_the_environment_names(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert commands[1][-3:] == ["image", "exists", "registry.example/ash:test"]
@@ -611,7 +611,7 @@ def test_the_wrapper_is_on_every_buildah_and_podman_call(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         custom_containerfile=str(tmp_path / "Containerfile"),
     )
 
@@ -643,7 +643,7 @@ def test_every_call_inherits_the_environment(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         custom_containerfile=str(tmp_path / "Containerfile"),
     )
 
@@ -665,7 +665,7 @@ def test_a_podman_that_does_not_hold_the_image_stops_the_run(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 1
@@ -692,7 +692,7 @@ def test_any_answer_but_zero_stops_the_run(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 1
@@ -728,7 +728,7 @@ def test_the_runner_engine_has_no_handoff(commands, installed, packaged):
         output_dir="out",
         build=True,
         run=True,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     podman = f"{PROGRAMS}/podman"
@@ -815,7 +815,7 @@ def test_buildah_missing_from_path_exits_1_and_starts_nothing(
         build=True,
         run=run,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 1
@@ -954,7 +954,7 @@ def test_a_missing_buildah_is_the_error_when_no_run_engine_is_named(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 1
@@ -977,7 +977,7 @@ def test_a_run_engine_the_usual_order_finds_is_refused_before_anything_is_built(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 3, result.stderr
@@ -1000,7 +1000,7 @@ def test_no_run_engine_at_all_is_the_error_a_host_with_no_runner_gets(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 1
@@ -1020,7 +1020,7 @@ def test_a_named_podman_that_is_not_installed_is_not_replaced(
         run=True,
         oci_runner="podman",
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 1
@@ -1060,7 +1060,7 @@ def test_the_library_reads_no_runner_from_the_environment(
         build=True,
         run=True,
         build_engine=BuildEngine.BUILDAH,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert result.returncode == 0, result.stderr

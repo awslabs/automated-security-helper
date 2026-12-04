@@ -214,6 +214,7 @@ def test_offline_export_matches_the_live_import(tmp_path, monkeypatch):
     exported = CliRunner().invoke(
         app,
         [
+            "results",
             "report",
             "--format",
             "asff",
@@ -1012,8 +1013,9 @@ def test_validation_looks_the_account_up_when_it_is_not_configured(tmp_path):
 def test_the_send_path_refuses_an_account_id_that_is_not_the_callers(tmp_path):
     """With the default product ARN, only the finding's own account may import it.
 
-    Checked in report(), before GetFindings or BatchImportFindings, so it holds
-    for ``ash report`` too, which skips the dependency check.
+    Checked in report(), before GetFindings or BatchImportFindings. The dependency
+    check, which a scan and ``ash report`` both run first, does not compare a
+    configured account_id with the caller's, so this refusal is what holds in both.
     """
     securityhub, stub = _stubbed_client("securityhub")
     imports = _Capture(securityhub)
@@ -5482,7 +5484,7 @@ def test_a_wrapper_runs_results_say_once_on_stderr_that_nothing_is_archived(
     assert "./ash" in notice and "Invoke-ASH" in notice
     # The wrapper's own reason, not the list of every possible one.
     assert "without ASH_SCAN_SOURCE" in notice
-    assert "ash --mode container" in notice
+    assert "ash scan fs --mode container" in notice
     # One reason was given, so the advice points at the documented list rather
     # than at "these".
     assert "none of these" not in notice
@@ -5532,7 +5534,7 @@ def test_results_from_elsewhere_with_no_directory_give_the_possible_reasons(
     ):
         assert case in notice, case
         assert case in document["archive_skipped"], case
-    assert "ash --mode container" in notice
+    assert "ash scan fs --mode container" in notice
     # Advice that fits every case, a merge included.
     assert "not inside another one" not in notice
 

@@ -20,7 +20,9 @@ from automated_security_helper.cli.json_input import (
     usage_error_text,
 )
 from automated_security_helper.cli.deprecation import deprecated_command_message
+from automated_security_helper.cli.help_text import BUILD_HELP
 from automated_security_helper.cli.scan import run_ash_scan_cli_command
+from automated_security_helper.cli.scan_group import ScanTyperGroup, build_scan_app
 from automated_security_helper.cli.support_notice_commands import (
     register as _register_the_commands_of_the_support_notices,
 )
@@ -222,8 +224,6 @@ _LAZY_SUBCOMMANDS: dict[str, tuple[str, str]] = {
     ),
     "container": ("automated_security_helper.cli.container", "container_app"),
     "report": ("automated_security_helper.cli.report", "report_command"),
-    "diff": ("automated_security_helper.cli.diff", "diff_command"),
-    "trend": ("automated_security_helper.cli.trend", "trend_command"),
     "merge": ("automated_security_helper.cli.merge", "merge_command"),
     "results": ("automated_security_helper.cli.results", "results_app"),
     "config": ("automated_security_helper.cli.config", "config_app"),
@@ -242,10 +242,10 @@ _LAZY_SUBCOMMANDS: dict[str, tuple[str, str]] = {
 #: prints one DeprecationWarning on stderr (3.9) and is removed in 4.0. They are
 #: hidden from the root ``--help`` so the listing shows the new tree, but stay in
 #: the command mapping, so the docs generator, the wrapper tables and the help
-#: snapshots still walk them.
-DEPRECATED_RESULTS_SPELLINGS: frozenset[str] = frozenset(
-    {"report", "diff", "trend", "merge", "inspect"}
-)
+#: snapshots still walk them. ``ash results diff`` and ``ash results trend`` are not
+#: here: no release had a top-level ``ash diff`` or ``ash trend``, so they have no
+#: old spelling to keep or to remove.
+DEPRECATED_RESULTS_SPELLINGS: frozenset[str] = frozenset({"report", "merge", "inspect"})
 
 #: Every top-level spelling deprecated in 3.9, mapped to the spelling that replaces
 #: it: the results commands that moved under ``ash results``, and ``ash build-image``,
@@ -268,16 +268,12 @@ Pass one --results per shard. The command refuses to merge a set of shards that 
 _LAZY_COMMAND_KWARGS: dict[str, dict[str, Any]] = {
     "build-image": {
         "no_args_is_help": False,
-        "help": """Deprecated: use `ash container build`, which takes the same options.
-
-Builds the ASH container image, then scans the current directory with it unless --no-run is given.
-
-It takes only the options below. To scan with scan options, run `ash scan --mode container`, which builds the image the same way and accepts every scan option.
-""",
+        "help": (
+            "Deprecated: use `ash container build`, which takes the same options.\n\n"
+            + BUILD_HELP
+        ),
     },
     "report": {},
-    "diff": {},
-    "trend": {},
     "merge": {"help": MERGE_COMMAND_HELP},
 }
 
@@ -288,8 +284,6 @@ _COMMAND_ORDER: tuple[str, ...] = (
     "scan",
     "build-image",
     "report",
-    "diff",
-    "trend",
     "merge",
     "results",
     "mcp",
@@ -553,6 +547,17 @@ class AshTyperGroup(TyperGroup):
         if _asks_for_help(command, ctx, leaf_args):
             # The subcommand prints its help and exits; nothing given here is used.
             return []
+        if isinstance(command, ScanTyperGroup):
+            # `scan` takes the scan's options on its subject (`fs`), or on the
+            # subject-less form, which runs as `fs`; the group parses them again.
+            # The refusal below names the subject they are judged against, as the
+            # leaf lookup above does when the subject comes first. The group says
+            # which subject the words name: with no legacy command registered, the
+            # form with no subject runs the `fs` command itself, so comparing the
+            # two commands would name `ash scan --mode local fs` as `ash scan`.
+            command, subject = command.forwarding_target(ctx, ctx.args)
+            if subject is not None:
+                name = f"{name} {subject}"
         subcommand_params = [
             param for param in command.get_params(ctx) if param.name is not None
         ]
@@ -606,16 +611,30 @@ class AshTyperGroup(TyperGroup):
             root_params = list(self.get_params(ctx))
             clauses = []
             if not_taken:
-                spellings = ", ".join(
+                spellings = [
                     _typed_spelling(param, before, root_params) for param in not_taken
-                )
+                ]
                 them = "it" if len(not_taken) == 1 else "them"
+                # Only a scan that takes every one of them, in a spelling that prints
+                # no deprecation line, is named, with any option one of them needs
+                # beside it (ScanTyperGroup.command_taking).
+                scan = self.get_command(ctx, "scan")
+                run = (
+                    scan.command_taking(ctx, not_taken, spellings, refused_by=command)
+                    if isinstance(scan, ScanTyperGroup)
+                    else None
+                )
+                where = (
+                    f"drop {them}, give {them} after a subcommand that takes {them}, "
+                    f"or run {run}."
+                    if run is not None
+                    else f"drop {them} or give {them} after a subcommand that takes "
+                    f"{them}."
+                )
                 clauses.append(
-                    f"'ash {name}' does not take {spellings}, given before it (see "
-                    f"'ash {name} --help'). Options given before a subcommand are "
-                    f"passed to it only when it takes them: drop {them}, give {them} "
-                    f"after a subcommand that takes {them}, or leave out '{name}' to "
-                    f"scan with {them}."
+                    f"'ash {name}' does not take {', '.join(spellings)}, given before "
+                    f"it (see 'ash {name} --help'). Options given before a subcommand "
+                    f"are passed to it only when it takes them: {where}"
                 )
             for param, target in taken_differently:
                 typed = _typed_spelling(param, before, root_params)
@@ -702,11 +721,9 @@ app = typer.Typer(
 # misspelled option or a stray argument would be collected into ctx.args and
 # dropped, and the command would run as though it had not been given.
 app.callback(invoke_without_command=True)(run_ash_scan_cli_command)
-app.command(
-    name="scan",
-    cls=CliJsonInputCommand,
-    no_args_is_help=False,
-)(run_ash_scan_cli_command)
+# `scan` is a group of subjects (`ash scan fs <path>`); with no subject it still
+# runs the scan, as `fs`, and prints a deprecation line (cli/scan_group.py).
+app.add_typer(build_scan_app(), name="scan")
 
 # build-image, report, merge, config, dependencies, inspect and plugin are
 # registered lazily: see _LAZY_SUBCOMMANDS above. Their registration kwargs

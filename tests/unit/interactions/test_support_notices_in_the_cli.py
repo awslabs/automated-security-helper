@@ -387,7 +387,7 @@ class TestTheDroppedSandboxOfContainerMode:
             "operator's config)" in found
         )
         assert "  Upgrade paths on this machine:" in lines
-        assert "        ash scan --mode local --sandbox auto" in lines
+        assert "        ash scan fs --mode local --sandbox auto" in lines
         assert lines[-1] == "  The scan continues."
         assert "Run with --mode local to sandbox each scanner." not in text
 

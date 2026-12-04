@@ -70,7 +70,10 @@ from automated_security_helper.core.constants import (
 from automated_security_helper.core.scanner_selection import (
     SelectionLayers,
     SelectionOrigin,
+    cli_selection_origin,
+    outer_selection_flag,
     refuse_unmet_selection_marker,
+    scan_selection_origin,
     selection_marker,
 )
 from automated_security_helper.core.enums import (
@@ -130,6 +133,7 @@ from automated_security_helper.interactions.run_ash_container import (
     container_build_refusal,
     container_input_refusal,
     container_output_dir_refusal,
+    container_revision_refusal,
     container_was_started,
     named_run_engine_refusal,
     oci_wrapper_refusal,
@@ -332,7 +336,8 @@ class ScanOptions(BaseModel):
     required_scanner_selection: Optional[str] = None
     # Who gave the two lists above: "mcp" only from the MCP workspace tool, whose
     # SKIPPED rows and selection refusals then name its scanners and
-    # excluded_scanners parameters instead of the CLI's flags.
+    # excluded_scanners parameters instead of the CLI's flags. A CLI run leaves
+    # "cli" here, and _selection_origin names the flag it was given.
     selection_origin: SelectionOrigin = "cli"
     progress: bool = True
     output_formats: Optional[List[ExportFormat]] = Field(default_factory=list)
@@ -3411,7 +3416,8 @@ def _log_files_the_nix_host_opened() -> Tuple[str, ...]:
 
     Inside Nix mode (``ASH_IN_NIX``) this run is the inner scan, in the output
     directory the host CLI checked in full before its own logger opened the log
-    files there, so on disk they are that logger's and not a previous run's.
+    files there, so on disk they are that logger's and not a previous run's. That
+    holds for the scan of a workspace as for the scan of a directory.
     Committed log files are still refused whenever git answers.
     """
     if os.environ.get(ASH_IN_NIX_ENV_VAR, "NO").upper() in ("YES", "1", "TRUE"):
@@ -3433,7 +3439,9 @@ def _committed_entries_this_run_writes(opts: ScanOptions) -> List[Path]:
     * container mode, for a workspace too, clears the output directory on the
       host before the container starts (``_discard_prior_run_artifacts``), and
       the scan inside it cannot ask the host's git, so everything it writes is
-      checked here;
+      checked here; Nix mode clears it on the host before the shell starts, in
+      full for a workspace whether or not ``--use-existing`` is given, so a
+      workspace's root is checked the same way;
     * any other scan starts fresh and writes every results path.
 
     See core/committed_output.py.
@@ -3462,7 +3470,9 @@ def _committed_entries_this_run_writes(opts: ScanOptions) -> List[Path]:
         opts.output_dir,
         _workspace_project_outputs(opts),
         root_files=(*WORKSPACE_ROOT_FILES, *LOG_FILE_NAMES),
-        every_results_path_at_the_root=opts.mode == RunMode.container,
+        every_results_path_at_the_root=opts.mode in (RunMode.container, RunMode.nix),
+        # The inner scan a Nix shell runs for a workspace, as for a directory.
+        not_on_disk=_log_files_the_nix_host_opened(),
     )
 
 
@@ -3610,6 +3620,26 @@ def _workspace_relative_file(opts: ScanOptions) -> Optional[str]:
     )
 
 
+def _inner_scan_reads_saved_results(opts: ScanOptions) -> bool:
+    """Whether the scan a container or a shell runs is asked to read the saved results.
+
+    ``--use-existing`` is forwarded to it (``_nix_inner_argv``, and
+    ``_assemble_run_command``, which asks the same question of its own parameters),
+    and ``_discard_prior_run_artifacts`` keeps the results file for it, only when
+    this is true. The two have to agree: a file kept for a scan that was never asked
+    to read it is read back as this run's own.
+
+    A workspace scan reads none. Its executor scans every project afresh (each
+    project's orchestrator runs with ``existing_results_path=None``,
+    workspace/execution.py), and the ``workspace`` subject has no such option, so
+    the flag would end the scan inside with a usage error. The host still accepts
+    ``--use-existing`` with a workspace, as it did in 3.8 (``_settle_output_dir``).
+    Truthiness, as everywhere ``existing_results`` is read: an empty value reads
+    nothing.
+    """
+    return bool(opts.existing_results) and opts.workspace_plan is None
+
+
 # The output-directory entries a local scan clears before it starts: the working
 # directories the orchestrator's ``ensure_directories`` rmtrees and the files its
 # ``initialize`` unlinks, read from the shared constants both sides keep (one list
@@ -3691,7 +3721,7 @@ def _discard_prior_run_artifacts(opts: ScanOptions, logger) -> None:
         (opts.output_dir / INNER_RUN_OUTCOME_FILE).unlink(missing_ok=True)
     except OSError as error:
         logger.debug(f"Could not remove {INNER_RUN_OUTCOME_FILE}: {error}")
-    if opts.existing_results:
+    if _inner_scan_reads_saved_results(opts):
         # The one shape that legitimately consumes a file from before this invocation.
         # --use-existing resolves to a path in this directory and the inner scan is asked
         # to read it, so removing it would delete the run's only input. --phases report
@@ -3704,6 +3734,10 @@ def _discard_prior_run_artifacts(opts: ScanOptions, logger) -> None:
         # inner scan to read nothing. Exempting it here on `is not None` would keep the
         # stale file AND leave it unread by the container -- the read-back then answers
         # from it, which is the exact failure this function closes.
+        #
+        # The same gap opens for a workspace scan, which is asked to read nothing
+        # (_inner_scan_reads_saved_results), so it takes the clearing below like a
+        # scan with no saved results: the scan inside writes its own.
         #
         # The restore marker stays with them for now. It says the results here
         # were put back by a scan that ended without its own; this scan reads
@@ -4570,6 +4604,18 @@ def _run_container_mode(
             if build_refusal is not None:
                 secho(build_refusal[1], fg=typer.colors.RED)
                 sys.exit(build_refusal[0])
+        # A release tag before v3.9.0 installs an ASH that cannot run the command
+        # the scan inside is given, so the scan is refused here, before the image
+        # is built and whether or not the host IDs could be read. A build with
+        # --no-run takes any revision.
+        revision_refusal = container_revision_refusal(
+            build=opts.build,
+            run=opts.run,
+            ash_revision_to_install=opts.ash_revision_to_install,
+        )
+        if revision_refusal is not None:
+            secho(revision_refusal[1], fg=typer.colors.RED)
+            sys.exit(revision_refusal[0])
         # An OCI_RUNNER_WRAPPER ASH will not run (a relative path, or a ~ with no
         # usable home) is refused here too, before the previous run's output is
         # cleared below; run_ash_container refuses it for a caller that reaches it
@@ -4640,6 +4686,17 @@ def _run_container_mode(
         only_scanners=container_selection.only_scanners,
         add_scanners=container_selection.add_scanners,
         require_scanner_selection=container_selection.marker,
+        # The flag the operator gave, for the scan inside to name its selection by
+        # when the lists above reach it under another one. An image older than this
+        # ASH does not read it and names --scanners for every folded name.
+        outer_selection_flag=_outer_selection_flag(
+            opts,
+            cli_selection_origin(
+                container_selection.only_scanners or None,
+                container_selection.scanners,
+                container_selection.add_scanners,
+            ),
+        ),
         exclude_scanners=opts.excluded_scanners,
         progress=opts.progress,
         output_formats=opts.output_formats,
@@ -4819,7 +4876,11 @@ def _run_container_mode(
     if container_returncode == 2 and not output_file.exists():
         # The scan inside exits 2 for findings only after writing the results file,
         # and for a usage error without one: an image built from an older ASH
-        # rejects an option this ASH passes it, such as the repository mark.
+        # rejects a command or an option this ASH passes it, such as `ash scan fs`,
+        # which an ASH before 3.9 does not have, or the repository mark. A release
+        # tag before v3.9.0 is refused before the build (container_revision_refusal);
+        # a branch or a commit id is not, so the advice names the revision that
+        # built the image.
         passed = [str(arg) for arg in (getattr(container_result, "args", None) or [])]
         marks = [
             flag
@@ -4836,14 +4897,27 @@ def _run_container_mode(
             f"the image was built from an older ASH that does not accept "
             f"{' or '.join(marks)}, which this ASH passes it"
             if marks
-            else "the image may be from an older ASH that does not accept an option "
-            "this ASH passes it"
+            else "the image may be from an older ASH that does not accept a command "
+            "or option this ASH passes it"
         )
+        # Only a build installs the revision, and LOCAL is this ASH's own source
+        # tree, so only a build from another revision names one.
+        pin = opts.ash_revision_to_install if opts.build else None
+        if pin is not None and pin != "LOCAL":
+            remedy = (
+                f"Rebuild the image from this ASH: --ash-revision-to-install {pin} "
+                "built it, so leave the option out, or pin a revision from this "
+                "ASH's release line."
+            )
+        else:
+            remedy = (
+                "Rebuild the image from this ASH (run without --no-build, or rebuild "
+                "the image ASH_IMAGE_NAME names)."
+            )
         logger.error(
             "The scan inside the container exited 2 without writing a results file, "
             f"which is how the ASH command line rejects its arguments: {cause}. "
-            "Rebuild the image from this ASH (run without --no-build, or rebuild the "
-            "image ASH_IMAGE_NAME names)."
+            f"{remedy}"
         )
         sys.exit(AshExitCode.INVALID_CONFIG)
     results = _read_back_inner_results(output_file, logger)
@@ -4934,16 +5008,20 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
       ``--config`` is forwarded unless it is the file ``ASH_CONFIG`` names: the
       scan CLI reads the option from that variable when none is typed, and the
       shell keeps the variable, so the inner CLI reads it the same way.
+      ``scanners``, the legacy list, is spelled ``--add-scanners``: the scan CLI
+      reads that as it reads ``--scanners`` and does not deprecate it.
+      ``existing_results`` is given as ``--use-existing`` to a directory scan only:
+      a workspace scan reads no saved results (``_inner_scan_reads_saved_results``).
     * REFUSED before this point, in ``run_ash_scan``, because the scan CLI has
       no flag for them and the scan inside the shell cannot be given them:
       ``config_base_gate``, ``untrusted_config``, ``client_config_policy``,
       ``remote_client``, ``severity_threshold_restriction``,
       ``keep_previous_results`` and ``trusted_config_path``.
     * NOT FORWARDED on purpose: ``mode`` (rewritten), ``workspace_plan`` (its
-      definition and policy are forwarded as ``--workspace`` and
-      ``--workspace-config``), ``workspace_config_as_named`` (container mode's
-      hand-over spelling; the shell shares this filesystem and gets the
-      resolved path), ``client_overrides`` and ``selection_origin`` (who gave
+      definition is the argument of the ``workspace`` subject and its policy is
+      forwarded as ``--workspace-config``), ``workspace_config_as_named``
+      (container mode's hand-over spelling; the shell shares this filesystem and
+      gets the resolved path), ``client_overrides`` and ``selection_origin`` (who gave
       the options on this side; the inner scan's own are the CLI's), and the
       container-only fields (``build``, ``run``, ``force``, ``oci_runner``,
       ``build_engine``, ``build_target``, ``container_uid``, ``container_gid``,
@@ -4963,15 +5041,26 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
     if plan is not None:
         # The workspace scan runs inside the shell, as it runs inside the
         # container: the definition and the policy the plan applied are named to
-        # it, on this same filesystem. --source-dir is mutually exclusive with
-        # --workspace; the workspace root is the plan's.
-        argv.extend(["--workspace", str(plan.workspace_file)])
+        # it, on this same filesystem. The definition is the argument of the
+        # `workspace` subject, and the workspace root is the plan's, so no
+        # directory is named. A relative name that starts with a dash is given as
+        # ./name so it is read as a path, not an option.
+        workspace_file = str(plan.workspace_file)
+        if workspace_file.startswith("-"):
+            workspace_file = f"./{workspace_file}"
+        argv.extend(["workspace", workspace_file])
         if plan.workspace_config_source is not None:
             argv.extend(["--workspace-config", str(plan.workspace_config_source)])
         if opts.allow_missing_projects:
             argv.append("--allow-missing-projects")
     else:
-        argv.extend(["--source-dir", str(opts.source_dir)])
+        # The directory is the argument of the `fs` subject, `scan fs <path>`; a
+        # relative name that starts with a dash is given as ./name so it is read
+        # as a path, not an option.
+        source_dir = str(opts.source_dir)
+        argv.extend(
+            ["fs", f"./{source_dir}" if source_dir.startswith("-") else source_dir]
+        )
     argv.extend(["--output-dir", str(opts.output_dir)])
     # The scan CLI fills --config from ASH_CONFIG when none is typed (the
     # option's envvar), and run_ash_nix keeps that variable for the shell, so
@@ -4983,8 +5072,16 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
         argv.extend(["--config", str(opts.config)])
     for override in opts.config_overrides or []:
         argv.extend(["--config-overrides", override])
+    # The legacy list crosses as --add-scanners, not --scanners. The scan CLI folds
+    # the two into one additive layer (_selection_layers), so the inner scan selects
+    # what this process would. --scanners also prints a deprecation line: the host
+    # prints its own for the flag or ASH_SCANNERS that named the list, and the scan
+    # inside the shell shares its stderr, so the line would print twice.
+    # --only-scanners is no stand-in: it replaces the operator's default_scanners
+    # where --scanners adds to them, and the CLI refuses it beside --add-scanners.
+    # These names come before opts.add_scanners, the order this process folds them in.
     for scanner in opts.scanners or []:
-        argv.extend(["--scanners", scanner])
+        argv.extend(["--add-scanners", scanner])
     for scanner in opts.excluded_scanners or []:
         argv.extend(["--exclude-scanners", scanner])
     # None means not given (ScanOptions); an entry per name, as the other scanner
@@ -5040,17 +5137,21 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
         argv.extend(["--min-severity", opts.min_severity])
     if opts.changed_files_only:
         argv.extend(["--changed-files-only", "--base-ref", opts.base_ref])
-    if opts.existing_results:
+    if _inner_scan_reads_saved_results(opts):
         # The CLI resolves --use-existing to the output directory's own results
         # file. _refuse_a_results_file_the_shell_cannot_be_handed, run before
         # this, has checked that the file this option names IS that file; the
         # shell shares this filesystem, so the inner scan resolves the same one.
+        # Not for a workspace: its scan reads no saved results, and the `workspace`
+        # subject has no such option.
         argv.append("--use-existing")
     # Each value on its own: ScanPhase is the one place that refuses an unusable
     # pair (see the ScanOptions comment on shard_index), and it can refuse only
     # what reaches it. Forwarding the pair only when both were set turned a
     # caller's half pair into an unsharded whole scan that came back as a
-    # normal result.
+    # normal result. A workspace plan never reaches here with one: run_ash_scan
+    # refuses the pair first (_refuse_a_shard_with_a_workspace), because the
+    # `workspace` subject takes neither option.
     if opts.shard_index is not None:
         argv.extend(["--shard-index", str(opts.shard_index)])
     if opts.shard_count is not None:
@@ -5124,6 +5225,16 @@ def _run_nix_mode(
             argv=_nix_inner_argv(opts),
             debug=opts.debug,
             outer_run_id=outer_run_id,
+            # The legacy names cross as --add-scanners (_nix_inner_argv), so the scan
+            # inside is told the flag the operator gave, to name its selection by.
+            outer_selection_flag=_outer_selection_flag(
+                opts,
+                cli_selection_origin(
+                    opts.only_scanners or None,
+                    [],
+                    [*(opts.scanners or []), *(opts.add_scanners or [])],
+                ),
+            ),
             **_notices_for_the_inner_run(),
         )
     except NixModeRefused as e:
@@ -5373,6 +5484,32 @@ def _selection_layers(opts: ScanOptions, logger) -> SelectionLayers:
         precommit_only=only,
         precommit_add=add,
         cli_additive=additive,
+    )
+
+
+def _selection_origin(opts: ScanOptions) -> SelectionOrigin:
+    """Who made the selection, so a SKIPPED row and a selection refusal name it.
+
+    The MCP workspace tool sets its own origin; a CLI run is named for the inclusion
+    flag it was given, and the scan a container or a Nix shell runs for a host is
+    named for the flag the host was given (scanner_selection.scan_selection_origin).
+    """
+    if opts.selection_origin != "cli":
+        return opts.selection_origin
+    return scan_selection_origin(opts.only_scanners, opts.scanners, opts.add_scanners)
+
+
+def _outer_selection_flag(opts: ScanOptions, inner: SelectionOrigin) -> Optional[str]:
+    """The flag to hand the scan a container or a Nix shell runs for this one.
+
+    *inner* is the origin that scan reads from the lists it is handed. None when it is
+    this run's own, and for the MCP workspace tool's selection, which no flag names.
+    """
+    if opts.selection_origin != "cli":
+        return None
+    return outer_selection_flag(
+        cli_selection_origin(opts.only_scanners, opts.scanners, opts.add_scanners),
+        inner,
     )
 
 
@@ -5769,6 +5906,7 @@ def _run_local_mode(
             staged_files=staged_files,
             enabled_scanners=final_scanners,
             selection_layers=selection_layers,
+            selection_origin=_selection_origin(opts),
             excluded_scanners=list(opts.excluded_scanners or []),
             config_path=config,
             config_overrides=opts.config_overrides or [],
@@ -6122,6 +6260,41 @@ def resolve_workspace_execution_config(
     raise ASHConfigSourceError(unparsed)
 
 
+#: What a workspace scan that is given a shard is refused with.
+_SHARD_WITH_A_WORKSPACE = (
+    "Sharding is not supported in workspace mode, and workspace mode "
+    "cannot silently ignore it: every shard would scan every project in "
+    "full and the merged report would count each finding once per shard. "
+    "Scan the workspace whole, or scan one project per job with "
+    "source_dir and shard that."
+)
+
+
+def _refuse_a_shard_with_a_workspace(opts: ScanOptions) -> None:
+    """Refuse a shard option on a workspace scan, in every mode.
+
+    The CLI refuses this combination with an operator-facing message (see
+    ``cli.scan._validate_shard_options``), so reaching here means a programmatic
+    caller passed both. Raised rather than ignored because ProjectScanSettings has
+    no shard fields, so ignoring is not a degraded mode -- it is every shard
+    scanning every project with every scanner, and a merge multiplying each
+    finding by the shard count. Nor is it handed on: the ``workspace`` subject that
+    a container or a Nix shell runs for a workspace scan leaves out the directory
+    options (``cli.scan_group.DIRECTORY_OPTIONS``), the shard pair among them, so
+    the scan inside would end in a usage error after the image was built or the
+    shell entered. RuntimeError rather than ShardSelectionError, which would
+    report a caller bug as though the operator's shard arguments were at fault;
+    theirs are fine, the combination is not.
+
+    ``run_ash_scan`` asks this before any mode starts, so a refused scan makes no
+    output directory and starts no container, shell or project.
+    :func:`build_project_scan_settings` asks it again for the MCP workspace tool,
+    which does not come through ``run_ash_scan``.
+    """
+    if opts.shard_index is not None or opts.shard_count is not None:
+        raise RuntimeError(_SHARD_WITH_A_WORKSPACE)
+
+
 def build_project_scan_settings(opts: ScanOptions) -> "ProjectScanSettings":
     """Build the per-project settings record a workspace run scans from.
 
@@ -6165,24 +6338,7 @@ def build_project_scan_settings(opts: ScanOptions) -> "ProjectScanSettings":
     """
     from automated_security_helper.workspace.execution import ProjectScanSettings
 
-    if opts.shard_index is not None or opts.shard_count is not None:
-        # Same reasoning as the missing-plan check above: the CLI refuses this
-        # combination with an operator-facing message (see
-        # cli.scan._validate_shard_options), so reaching here means a programmatic
-        # caller passed both. Raised rather than ignored because ProjectScanSettings
-        # has no shard fields, so ignoring is not a degraded mode -- it is every
-        # shard scanning every project with every scanner, and a merge multiplying
-        # each finding by the shard count. RuntimeError rather than
-        # ShardSelectionError, which would report a caller bug as though the
-        # operator's shard arguments were at fault; theirs are fine, the
-        # combination is not.
-        raise RuntimeError(
-            "Sharding is not supported in workspace mode, and workspace mode "
-            "cannot silently ignore it: every shard would scan every project in "
-            "full and the merged report would count each finding once per shard. "
-            "Scan the workspace whole, or scan one project per job with "
-            "source_dir and shard that."
-        )
+    _refuse_a_shard_with_a_workspace(opts)
 
     workspace_config = _resolve_workspace_execution_config(opts)
 
@@ -6204,7 +6360,7 @@ def build_project_scan_settings(opts: ScanOptions) -> "ProjectScanSettings":
         # concatenate otherwise (_folded_scanner_allowlist).
         enabled_scanners=tuple(_folded_scanner_allowlist(opts)),
         excluded_scanners=tuple(opts.excluded_scanners or []),
-        selection_origin=opts.selection_origin,
+        selection_origin=_selection_origin(opts),
         selection_layers=workspace_selection_layers(opts),
         required_scanner_selection=opts.required_scanner_selection,
         output_formats=tuple(
@@ -7265,10 +7421,10 @@ def _print_summary(
         _print_text(f"    - Markdown summary: '{out_dir_alias}/reports/ash.summary.md'")
         _print_text(f"    - Text summary: '{out_dir_alias}/reports/ash.summary.txt'")
         print(
-            "  2. Use [magenta]ash report[/magenta] to view a short text summary of the scan in your terminal"
+            "  2. Use [magenta]ash results report[/magenta] to view a short text summary of the scan in your terminal"
         )
         print(
-            "  3. Use [magenta]ash inspect findings[/magenta] to explore the findings interactively"
+            "  3. Use [magenta]ash results inspect findings[/magenta] to explore the findings interactively"
         )
         _print_text(
             f"  4. Review scanner-specific reports and outputs in the '{out_dir_alias}/scanners' directory"
@@ -7791,6 +7947,13 @@ def run_ash_scan(
     ):
         raise ValueError("baseline is not supported with this scan scope")
 
+    if opts.workspace_plan is not None:
+        # In every mode, before one starts: the local mode's own check comes after
+        # the logger has made the output directory, container mode would read it as
+        # a selection it could not resolve, and a Nix shell would be handed options
+        # the workspace subject does not take.
+        _refuse_a_shard_with_a_workspace(opts)
+
     # Only the local orchestrator resolves with these. Container and nix mode run
     # a separate ASH that is handed the config path alone, and workspace mode
     # resolves each project's own config, so in any of them the restriction would
@@ -8196,7 +8359,7 @@ def _run_scan_from_the_logger_on(
             config_fail_on_findings = _local_config_fof
 
     if opts.workspace_plan is not None:
-        # Container mode ran `ash --workspace` inside the container, so the
+        # Container mode ran `ash scan workspace` inside the container, so the
         # verdict was already computed there by the same code. Re-deriving it on
         # the host from a merged model would answer a different question.
         workspace_payload = getattr(results, "workspace", None)

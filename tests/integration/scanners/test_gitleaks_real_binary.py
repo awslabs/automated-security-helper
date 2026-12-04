@@ -17,7 +17,7 @@ What is covered here and nowhere else:
 * the fixture repo's own ``.gitleaks.toml`` allowlist and ``.gitleaksignore``
   fingerprint hide nothing from ASH, though gitleaks run on its own honors both
   (the positive control), and an operator's config file still applies;
-* a full ``ash scan --scanners gitleaks`` -- CRITICAL findings, no secret value
+* a full ``ash scan fs --add-scanners gitleaks`` -- CRITICAL findings, no secret value
   in any file ASH writes, ASH's output directory excluded, line-pinned and
   symbol-scoped suppressions, a broken config failing the run, and an
   enabled-but-missing binary failing the completeness gate;
@@ -629,19 +629,20 @@ def _ash() -> str:
 def _run_ash(source: Path, output: Path, config: dict, env: dict, *extra: str):
     config_path = source.parent / "ash.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    child_env = checkout_env(env)
     proc = subprocess.run(  # nosec B603 - starts the real ash CLI under test, fixed argv
         [
             _ash(),
             "scan",
+            "fs",
+            str(source),
             "--mode",
             "local",
-            "--source-dir",
-            str(source),
             "--output-dir",
             str(output),
             "--config",
             str(config_path),
-            "--scanners",
+            "--add-scanners",
             "gitleaks",
             "--no-progress",
             *extra,
@@ -654,7 +655,7 @@ def _run_ash(source: Path, output: Path, config: dict, env: dict, *extra: str):
         encoding="utf-8",
         errors="replace",
         timeout=600,
-        env=checkout_env(env),
+        env=child_env,
     )
     log = f"exit {proc.returncode}\nSTDOUT:\n{proc.stdout[-4000:]}\nSTDERR:\n{proc.stderr[-4000:]}"
     return proc, log

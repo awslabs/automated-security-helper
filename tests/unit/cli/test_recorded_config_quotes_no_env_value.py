@@ -118,12 +118,12 @@ def runs(tmp_path_factory: pytest.TempPathFactory):
             app,
             [
                 "scan",
+                "fs",
                 "--no-progress",
-                "--source-dir",
                 "src",
                 "--output-dir",
                 "shard",
-                "--scanners",
+                "--add-scanners",
                 "detect-secrets",
                 "--no-fail-on-incomplete-scanners",
                 "--no-fail-on-findings",
@@ -138,6 +138,7 @@ def runs(tmp_path_factory: pytest.TempPathFactory):
         merge = runner.invoke(
             app,
             [
+                "results",
                 "merge",
                 "--results",
                 str(shard_results),
@@ -151,6 +152,7 @@ def runs(tmp_path_factory: pytest.TempPathFactory):
         report = runner.invoke(
             app,
             [
+                "results",
                 "report",
                 "--format",
                 "gitlab-cyclonedx",

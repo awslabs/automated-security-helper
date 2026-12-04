@@ -144,9 +144,10 @@ class ScanExecutionEngine:
                 across several executors. Requires shard_count. Carried verbatim to
                 ScanPhase, which validates the pair and computes the partition.
             shard_count: Total number of shards. Requires shard_index.
-            selection_origin: Who made the scanner selection, "cli" or "mcp".
-                The selection refusals made here, and ScanPhase's SKIPPED rows, name
-                the flags or the MCP tool's parameters accordingly.
+            selection_origin: Who made the scanner selection, one of
+                scanner_selection.SelectionOrigin: the CLI flag the run was given, or
+                "mcp". The selection refusals made here, and ScanPhase's SKIPPED
+                rows, name that flag or the MCP tool's parameters accordingly.
             changed_files: Resolved paths changed against the base ref, from
                 --changed-files-only. Findings located outside them are dropped
                 from the results before the summary counts and the reports are

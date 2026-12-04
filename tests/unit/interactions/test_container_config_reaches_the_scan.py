@@ -370,7 +370,7 @@ class TestAnUnreadableConfigRefusesTheScan:
         result = rac.run_ash_container(
             source_dir="src",
             output_dir="out",
-            ash_revision_to_install="v3.7.0",
+            ash_revision_to_install="v3.9.0",
             config=config,
             build=build,
             run=True,
@@ -388,12 +388,12 @@ class TestAnUnreadableConfigRefusesTheScan:
             app,
             [
                 "scan",
+                "fs",
+                "src",
                 "--mode",
                 "container",
                 "--no-progress",
                 "--no-build",
-                "--source-dir",
-                "src",
                 "--output-dir",
                 "out",
                 "--config",
@@ -417,12 +417,12 @@ class TestAnUnreadableConfigRefusesTheScan:
             app,
             [
                 "scan",
+                "fs",
+                "src",
                 "--mode",
                 "container",
                 "--no-progress",
                 "--no-build",
-                "--source-dir",
-                "src",
                 "--output-dir",
                 "out",
             ],
@@ -437,7 +437,7 @@ class TestAnUnreadableConfigRefusesTheScan:
     def test_a_build_without_a_run_does_not_need_the_config(self, commands):
         """Control: ``--no-run`` scans nothing, so the config is not read."""
         result = rac.run_ash_container(
-            ash_revision_to_install="v3.7.0",
+            ash_revision_to_install="v3.9.0",
             config="missing.yaml",
             build=True,
             run=False,

@@ -7,9 +7,9 @@ Why this file exists
 --------------------
 Container mode has exactly one bind mount. A workspace therefore mounts its
 *root* at ``/src`` and every project is ``/src/<relative-path>``, which means the
-in-container invocation cannot use ``--source-dir`` -- that flag is mutually
-exclusive with ``--workspace``, and the container has to resolve the workspace
-itself to reach the projects below the mount.
+in-container invocation is ``ash scan workspace /src/<file>``, which takes no
+directory (the workspace root is the mount), and the container has to resolve the
+workspace itself to reach the projects below the mount.
 
 That arrangement re-enters a heuristic ASH already carries. ``sarif_utils``
 strips the source directory's basename from a finding URI, because offline
@@ -41,7 +41,12 @@ import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
-from automated_security_helper.core.enums import ExecutionPhase, ExecutionStrategy
+from automated_security_helper.core.enums import (
+    AshLogLevel,
+    ExecutionPhase,
+    ExecutionStrategy,
+    ExportFormat,
+)
 from automated_security_helper.interactions.run_ash_container import (
     _assemble_run_command,
 )
@@ -124,20 +129,30 @@ class TestWorkspaceRelativeFile:
 
 
 class TestRunCommandAssembly:
-    def test_single_directory_mode_still_passes_source_dir(self, tmp_path):
+    def test_single_directory_mode_passes_the_directory_to_the_fs_subject(
+        self, tmp_path
+    ):
         command = _run_command(tmp_path, tmp_path / "out")
-        assert "--source-dir" in command
+        index = command.index("fs")
+        assert command[index - 1 : index + 2] == ["scan", "fs", "/src"]
+        assert "--source-dir" not in command
         assert "--workspace" not in command
 
-    def test_workspace_mode_passes_the_workspace_flag(self, tmp_path):
+    def test_workspace_mode_passes_the_file_to_the_workspace_subject(self, tmp_path):
         command = _run_command(
             tmp_path, tmp_path / "out", workspace_relative_file="dev.code-workspace"
         )
-        index = command.index("--workspace")
-        assert command[index + 1] == "/src/dev.code-workspace"
+        index = command.index("workspace")
+        assert command[index - 1 : index + 2] == [
+            "scan",
+            "workspace",
+            "/src/dev.code-workspace",
+        ]
+        assert "--workspace" not in command
 
     def test_workspace_mode_omits_source_dir(self, tmp_path):
-        """The two flags are mutually exclusive; passing both exits 2."""
+        """The workspace subject takes no directory, so passing one exits with a
+        usage error; the workspace root is the mount."""
         command = _run_command(
             tmp_path, tmp_path / "out", workspace_relative_file="dev.code-workspace"
         )
@@ -179,6 +194,151 @@ class TestRunCommandAssembly:
             for index, arg in enumerate(command)
             if arg == "--mount"
         )
+
+    @pytest.mark.parametrize(
+        "workspace_relative_file",
+        [
+            pytest.param("dev.code-workspace", id="workspace"),
+            pytest.param(None, id="directory"),
+        ],
+    )
+    def test_the_scan_inside_is_given_no_changed_files_scope(
+        self, tmp_path, workspace_relative_file
+    ):
+        """The host refuses ``--changed-files-only`` with ``--mode container`` before
+        anything is built (cli/scan.py), because this command forwards no such scope:
+        the scan inside would report every finding for a scan that asked for the
+        changed files. The command line carries neither the option nor its ref."""
+        command = _run_command(
+            tmp_path,
+            tmp_path / "out",
+            workspace_relative_file=workspace_relative_file,
+        )
+        assert "--changed-files-only" not in command
+        assert "--base-ref" not in command
+
+    def test_the_scan_inside_a_workspace_is_asked_to_read_no_saved_results(
+        self, tmp_path
+    ):
+        """``ash --workspace FILE --use-existing --mode container`` is taken by the host,
+        and the scan it runs reads no saved results: the workspace executor scans every
+        project afresh. ``ash scan workspace`` declares no ``--use-existing``, so the
+        option in the command would end the scan inside with a usage error."""
+        out = tmp_path / "out"
+        command = _run_command(
+            tmp_path,
+            out,
+            workspace_relative_file="dev.code-workspace",
+            existing_results=(out / "ash_aggregated_results.json").as_posix(),
+        )
+        index = command.index("workspace")
+        assert command[index - 1 : index + 2] == [
+            "scan",
+            "workspace",
+            "/src/dev.code-workspace",
+        ]
+        assert "--use-existing" not in command
+        assert "--existing-results" not in command
+
+    def test_the_scan_inside_a_directory_is_still_asked_to_read_them(self, tmp_path):
+        """The control for the row above: a directory scan reads the output
+        directory's results file, and the command says so after the subject."""
+        out = tmp_path / "out"
+        command = _run_command(
+            tmp_path,
+            out,
+            existing_results=(out / "ash_aggregated_results.json").as_posix(),
+        )
+        assert "--use-existing" in command[command.index("fs") :]
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            pytest.param(
+                {"scanners": ["bandit"], "add_scanners": ["semgrep"]},
+                id="legacy-and-added-names",
+            ),
+            pytest.param({"only_scanners": ["checkov"]}, id="only-names"),
+        ],
+    )
+    def test_the_workspace_subject_reads_every_option_the_container_is_given(
+        self, tmp_path, monkeypatch, selection
+    ):
+        """The tests above spell the command out; this one hands it to the command that
+        runs inside the container, so an option the subject does not take is an error
+        here and not a container that ends in a usage error after the image was built.
+        Every option the command can carry is set, no shard among them: the host
+        refuses a shard for a workspace before it builds a command
+        (test_a_workspace_scan_refuses_a_shard_in_every_mode.py), and the subject has
+        no such option. The saved results, which are set, are left out of the command
+        by the builder."""
+        import typer
+
+        from automated_security_helper.cli.main import app
+
+        monkeypatch.delenv("ASH_CONFIG", raising=False)
+        out = tmp_path / "out"
+        policy = tmp_path / "policy.yaml"
+        policy.write_text("{}\n", encoding="utf-8")
+        operator = tmp_path.parent / f"{tmp_path.name}-operator"
+        operator.mkdir()
+        config = operator / "ash.yaml"
+        config.write_text("project_name: t\n", encoding="utf-8")
+        command = _run_command(
+            tmp_path,
+            out,
+            workspace_relative_file="dev.code-workspace",
+            workspace_config=policy.as_posix(),
+            allow_missing_projects=True,
+            config=config.as_posix(),
+            config_overrides=["a=1", "b=2"],
+            existing_results=(out / "ash_aggregated_results.json").as_posix(),
+            ash_plugin_modules=["a_plugin.module"],
+            exclude_scanners=["grype"],
+            output_formats=[ExportFormat.SARIF],
+            phases=[ExecutionPhase.SCAN, ExecutionPhase.REPORT],
+            strategy=ExecutionStrategy.SEQUENTIAL,
+            quiet=True,
+            verbose=True,
+            debug=True,
+            simple=True,
+            log_level=AshLogLevel.ERROR,
+            python_based_plugins_only=True,
+            cleanup=True,
+            inspect=True,
+            fail_on_findings=True,
+            fail_on_incomplete_scanners=True,
+            ignore_suppressions=True,
+            min_severity="HIGH",
+            require_scanner_selection="a-config-file",
+            **selection,
+        )
+
+        index = command.index("workspace")
+        assert command[index - 1 : index + 2] == [
+            "scan",
+            "workspace",
+            "/src/dev.code-workspace",
+        ]
+        assert "--use-existing" not in command
+        assert "--shard-index" not in command and "--shard-count" not in command
+        subject = typer.main.get_command(app).commands["scan"].commands["workspace"]
+        parsed = subject.make_context(
+            "workspace", command[index + 1 :], resilient_parsing=False
+        ).params
+
+        assert parsed["file"] == "/src/dev.code-workspace"
+        assert parsed["output_dir"] == "/out"
+        assert parsed["allow_missing_projects"] is True
+        assert (
+            parsed["workspace_config"]
+            == command[command.index("--workspace-config") + 1]
+        )
+        assert list(parsed["config_overrides"]) == ["a=1", "b=2"]
+        assert list(parsed["exclude_scanners"]) == ["grype"]
+        assert parsed["quiet"] is True
+        assert parsed["fail_on_incomplete_scanners"] is True
+        assert "shard_index" not in parsed and "shard_count" not in parsed
 
 
 class TestOutsideRootIsRefusedBeforeAnyContainerStarts:
@@ -259,7 +419,7 @@ class TestOutsideRootIsRefusedBeforeAnyContainerStarts:
         (root / "api").mkdir(parents=True)
         workspace = self._workspace(root, ["api"])
 
-        self._scan("--workspace", str(workspace), "--mode", "container", "--no-run")
+        self._scan("workspace", str(workspace), "--mode", "container", "--no-run")
 
         assert len(container_calls) == 1
         assert Path(container_calls[0]["source_dir"]).resolve() == root.resolve()
@@ -275,7 +435,7 @@ class TestOutsideRootIsRefusedBeforeAnyContainerStarts:
         workspace = self._workspace(root, ["../outside"])
 
         result = self._scan(
-            "--workspace", str(workspace), "--mode", "container", "--no-run"
+            "workspace", str(workspace), "--mode", "container", "--no-run"
         )
 
         assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
@@ -297,7 +457,7 @@ class TestOutsideRootIsRefusedBeforeAnyContainerStarts:
         workspace = self._workspace(root, [outside.as_posix()])
 
         result = self._scan(
-            "--workspace", str(workspace), "--mode", "container", "--no-run"
+            "workspace", str(workspace), "--mode", "container", "--no-run"
         )
 
         assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
@@ -326,7 +486,7 @@ class TestOutsideRootIsRefusedBeforeAnyContainerStarts:
         workspace = self._workspace(root, ["aliased"])
 
         result = self._scan(
-            "--workspace", str(workspace), "--mode", "container", "--no-run"
+            "workspace", str(workspace), "--mode", "container", "--no-run"
         )
 
         assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
@@ -341,7 +501,7 @@ class TestOutsideRootIsRefusedBeforeAnyContainerStarts:
         (root / "api").mkdir()
 
         result = self._scan(
-            "--workspace", str(workspace), "--mode", "container", "--no-run"
+            "workspace", str(workspace), "--mode", "container", "--no-run"
         )
 
         assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR

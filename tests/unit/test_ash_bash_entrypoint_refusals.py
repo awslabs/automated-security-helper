@@ -873,6 +873,29 @@ def test_a_comma_in_a_mounted_path_is_refused(
     assert calls == []
 
 
+def test_a_comma_in_the_path_argument_of_scan_fs_is_refused_naming_that_argument(
+    tmp_path, run_ash, bare_path
+):
+    """`./ash scan fs PATH` mounts PATH as it mounts a --source-dir, so a comma in it
+    is refused the same way. The refusal names the PATH argument, which was typed,
+    and not --source-dir, which was not."""
+    (tmp_path / "s,c").mkdir()
+
+    result, calls = run_ash(
+        "--no-build",
+        "scan",
+        "fs",
+        "s,c",
+        OCI_RUNNER=str(bare_path / "recording-runner"),
+    )
+
+    assert result.returncode == WRAPPER_REFUSAL_EXIT, result.stdout + result.stderr
+    assert "The PATH argument of scan fs s,c " in result.stderr, result.stderr
+    assert "--source-dir" not in result.stderr, result.stderr
+    assert "comma" in result.stderr, result.stderr
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     "option, value, made, held, shown",
     [
@@ -1447,7 +1470,7 @@ def test_quoting_text_and_the_value_it_quotes_are_shown_apart(
     """The ASH_CONFIG warning and two refusals, each given both values.
 
     The warning fires for a command the config handling does not cover
-    (report); for a scan, an ASH_CONFIG that names no file is the config
+    (results report); for a scan, an ASH_CONFIG that names no file is the config
     refusal, with the value shown the same way.
     """
     lines = []
@@ -1457,6 +1480,7 @@ def test_quoting_text_and_the_value_it_quotes_are_shown_apart(
                 "--no-build",
                 "--source-dir",
                 "src",
+                "results",
                 "report",
                 OCI_RUNNER=str(bare_path / "recording-runner"),
                 ASH_CONFIG=value,
@@ -1666,7 +1690,9 @@ def test_an_output_dir_that_is_a_file(tmp_path, run_ash, bare_path):
 #: errors (USAGE_ERROR_EXIT), since ASH in a container refuses it as a usage error.
 SANDBOX_REFUSAL_EXIT = 5
 
+#: What a refusal of a workspace scan says: its first words, and where it points.
 _WORKSPACE_MESSAGE = "./ash scans one directory and cannot run a workspace scan"
+_WORKSPACE_POINTER = "ash scan workspace <file> --mode container"
 
 #: Every refusal site in ./ash, with the code it exits with. Each cell: the arguments,
 #: what the test directory needs first, the environment (a name of a runner in
@@ -1865,6 +1891,38 @@ _ASH_SITES = {
         {},
         3,
         _WORKSPACE_MESSAGE,
+    ),
+    # The workspace subject is refused as its older options are, and points at the
+    # command that scans a workspace in a container.
+    "workspace-subject": (
+        ["scan", "workspace", "w.code-workspace"],
+        {},
+        {},
+        3,
+        _WORKSPACE_POINTER,
+    ),
+    "workspace-subject-alone": (
+        ["scan", "workspace"],
+        {},
+        {},
+        3,
+        _WORKSPACE_POINTER,
+    ),
+    "workspace-subject-in-a-quoted-argument": (
+        ["scan workspace w.code-workspace"],
+        {},
+        {},
+        3,
+        _WORKSPACE_POINTER,
+    ),
+    # The Python CLI checks and extracts a source archive, and this script runs no
+    # Python, so it refuses `scan fs --archive` and names the command that does.
+    "scan-fs-archive": (
+        ["scan", "fs", "--archive", "src.zip"],
+        {},
+        {},
+        3,
+        "Run ash scan fs --archive <file> instead, with --mode container",
     ),
     # Accepted, for contrast: the guard runner is called, so the exit is its 99.
     "sandbox-off": (["--sandbox", "off"], {}, {}, 99, None),

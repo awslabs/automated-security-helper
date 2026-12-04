@@ -3,8 +3,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: Invalid value: 'pdf' is not a valid format. Valid formats are: aggregated, text, flat-json, yaml, csv, html, dict, junitxml, markdown, sarif, asff, ocsf, cyclonedx, spdx, custom, github-ghas, gitlab-sast, gitlab-cyclonedx, unused-suppressions, aws-security-hub, bedrock-summary-reporter, cloudwatch-logs, s3
   
     ''',
@@ -15,8 +15,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: No such option: --sourc-dir (Possible options: --output-dir, --source-dir, --source-git)
   
     ''',
@@ -27,6 +27,7 @@
   dict({
     'exit_code': 5,
     'stderr': '''
+      Deprecated: `--source-dir` is deprecated and will be removed in ASH v4.0. Give the directory as the argument: `ash scan fs <path>`.
       Source directory does not exist: does-not-exist
   
     ''',
@@ -40,7 +41,7 @@
       DeprecationWarning: 'ash report' is deprecated and is removed in 4.0. Use 'ash results report' instead; 'ash report' keeps its current behavior until then.
       Usage: ash [OPTIONS] COMMAND [ARGS]...
       Try 'ash --help' for help.
-      Error: 'ash report' does not take --source-dir, given before it (see 'ash report --help'). Options given before a subcommand are passed to it only when it takes them: drop it, give it after a subcommand that takes it, or leave out 'report' to scan with it.
+      Error: 'ash report' does not take --source-dir, given before it (see 'ash report --help'). Options given before a subcommand are passed to it only when it takes them: drop it, give it after a subcommand that takes it, or run 'ash scan fs <path>'.
   
     ''',
     'stdout': '',
@@ -50,6 +51,7 @@
   dict({
     'exit_code': 5,
     'stderr': '''
+      Deprecated: `--source-dir` is deprecated and will be removed in ASH v4.0. Give the directory as the argument: `ash scan fs <path>`.
       Source directory does not exist: does-not-exist
   
     ''',
@@ -82,8 +84,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: params.json is not valid JSON: key 'output_dir' appears more than once
   
     ''',
@@ -94,8 +96,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: params.json is not valid JSON: Expecting ',' delimiter: line 1 column 22 (char 21)
   
     ''',
@@ -106,8 +108,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: cannot read nowhere.json: [Errno 2] No such file or directory
   
     ''',
@@ -118,8 +120,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: invalid value for key 'min_severity' in params.json: a JSON boolean is only accepted for a true/false parameter
   
     ''',
@@ -130,8 +132,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: params.json must contain a JSON object whose keys are parameter names, not a list
   
     ''',
@@ -142,8 +144,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: invalid value for key 'shard_index' in params.json: Invalid value for '--shard-index' (env var: 'ASH_SHARD_INDEX'): 'first' is not a valid int.
   
     ''',
@@ -154,8 +156,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: invalid value for key 'scanners' in params.json: expected a JSON array, because this parameter takes a list
   
     ''',
@@ -166,8 +168,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: invalid value for key 'source_dir' in params.json: expected a string, number or boolean
   
     ''',
@@ -178,8 +180,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: keys 'output_dir' and '--output-dir' in params.json both set the parameter 'output_dir'.
   
     ''',
@@ -190,8 +192,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
       Error: --cli-json-input: invalid value for key 'output_dir' in params.json: expected a single value, not a JSON array
   
     ''',
@@ -202,9 +204,9 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      Usage: ash scan [OPTIONS]
-      Try 'ash scan --help' for help.
-      Error: --cli-json-input: unknown key 'output_dirr' in params.json. Valid keys are the parameter names source_dir, output_dir, scanners, exclude_scanners, only_scanners, add_scanners, ash_plugin_modules, config_overrides, offline, sandbox, offline_semgrep_rulesets, strategy, progress, output_formats, cleanup, phases, inspect, use_existing, version, mode, python_based_plugins_only, show_summary, quiet, log_level, config, verbose, debug, color, fail_on_findings, fail_on_incomplete_scanners, allow_stale_content_db, simple, ignore_suppressions, honor_ignore_files, min_severity, compact_report, annotate_duplicates, fold_duplicates, changed_files_only, base_ref, staged, allow_in_tree_tools, shard_index, shard_count, workspace, workspace_config, allow_missing_projects, dry_run, build, run, force, oci_runner, build_target, container_uid, container_gid, ash_revision_to_install, custom_containerfile, custom_build_arg, baseline, image, image_archive, image_layout, source_git, git_ref, git_depth; each option's long flag spelling is accepted as well. Run with --generate-cli-skeleton for a template.
+      Usage: ash scan fs [OPTIONS] [PATH]
+      Try 'ash scan fs --help' for help.
+      Error: --cli-json-input: unknown key 'output_dirr' in params.json. Valid keys are the parameter names path, archive, output_dir, exclude_scanners, only_scanners, add_scanners, ash_plugin_modules, config_overrides, offline, sandbox, offline_semgrep_rulesets, strategy, progress, output_formats, cleanup, phases, inspect, use_existing, version, mode, python_based_plugins_only, show_summary, quiet, log_level, config, verbose, debug, color, fail_on_findings, fail_on_incomplete_scanners, allow_stale_content_db, simple, ignore_suppressions, honor_ignore_files, min_severity, compact_report, annotate_duplicates, fold_duplicates, changed_files_only, base_ref, staged, allow_in_tree_tools, shard_index, shard_count, build, run, force, oci_runner, build_target, container_uid, container_gid, ash_revision_to_install, custom_containerfile, custom_build_arg, baseline, image, image_archive, image_layout, source_git, git_ref, git_depth; each option's long flag spelling is accepted as well. Run with --generate-cli-skeleton for a template.
   
     ''',
     'stdout': '',
@@ -326,7 +328,7 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. Use --only-scanners to state the whole scanner selection, or --add-scanners to add scanners to the mode's default set. --scanners keeps its current behavior.
+      DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. Use --only-scanners to state the whole scanner selection, or --add-scanners, which adds scanners to the default set of --mode precommit, or to the operator's default_scanners.only; with neither, the scanners it names are the whole selection. --scanners keeps its current behavior.
   
     ''',
     'stdout': '''
@@ -355,7 +357,7 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. Use --only-scanners to state the whole scanner selection, or --add-scanners to add scanners to the mode's default set. --scanners keeps its current behavior.
+      DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. Use --only-scanners to state the whole scanner selection, or --add-scanners, which adds scanners to the default set of --mode precommit, or to the operator's default_scanners.only; with neither, the scanners it names are the whole selection. --scanners keeps its current behavior.
   
     ''',
     'stdout': '''
@@ -370,7 +372,8 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      --shard-index/--shard-count cannot be combined with --workspace. Both spread one scan over more compute, but along different axes, and only sharding is recombinable: it partitions the scanners and stamps the partition onto the results so 'ash merge' can prove the shards reconstruct exactly one whole scan. Workspace mode's unified results file is assembled from the per-project payloads and carries none of each project's scan metadata, so a sharded workspace run would write results that merge has no provenance to verify coverage from -- and an unverifiable partial scan reads as a clean one. Either scan the workspace whole on one executor, or give each CI job one project via --source-dir and shard that.
+      Deprecated: A workspace scan without the `workspace` subject is deprecated and will be removed in ASH v4.0. Use `ash scan workspace <file>`.
+      --shard-index/--shard-count cannot be combined with --workspace. Both spread one scan over more compute, but along different axes, and only sharding is recombinable: it partitions the scanners and stamps the partition onto the results so 'ash results merge' can prove the shards reconstruct exactly one whole scan. Workspace mode's unified results file is assembled from the per-project payloads and carries none of each project's scan metadata, so a sharded workspace run would write results that merge has no provenance to verify coverage from -- and an unverifiable partial scan reads as a clean one. Either scan the workspace whole on one executor, or give each CI job one project with `ash scan fs <project>` and shard that.
   
     ''',
     'stdout': '',
@@ -442,7 +445,7 @@
   dict({
     'exit_code': 4,
     'stderr': '''
-      No '*.code-workspace' file found in '<TMP>'. Pass '--workspace <file>' to name one explicitly, or drop '--workspace' to scan a single directory.
+      No '*.code-workspace' file found in '<TMP>'. Name one with `ash scan workspace <file>`, or scan a single directory with `ash scan fs <path>`.
   
     ''',
     'stdout': '',
@@ -452,7 +455,8 @@
   dict({
     'exit_code': 4,
     'stderr': '''
-      --dry-run only applies in workspace mode; pass '--workspace <file>' or '--workspace auto' as well.
+      Deprecated: A workspace scan without the `workspace` subject is deprecated and will be removed in ASH v4.0. Use `ash scan workspace <file>`.
+      --dry-run only applies in workspace mode; run `ash scan workspace <file>` (or `ash scan workspace auto`) to scan a workspace.
   
     ''',
     'stdout': '',
@@ -462,7 +466,8 @@
   dict({
     'exit_code': 4,
     'stderr': '''
-      --allow-missing-projects and --workspace-config only applies in workspace mode; pass '--workspace <file>' or '--workspace auto' as well.
+      Deprecated: A workspace scan without the `workspace` subject is deprecated and will be removed in ASH v4.0. Use `ash scan workspace <file>`.
+      --allow-missing-projects and --workspace-config only apply in workspace mode; run `ash scan workspace <file>` (or `ash scan workspace auto`) to scan a workspace.
   
     ''',
     'stdout': '',
@@ -482,6 +487,7 @@
   dict({
     'exit_code': 4,
     'stderr': '''
+      Deprecated: A workspace scan without the `workspace` subject is deprecated and will be removed in ASH v4.0. Use `ash scan workspace <file>`.
       --workspace and --source-dir are mutually exclusive. In workspace mode the directory holding the workspace file is the scan root, so honouring both would leave it ambiguous which tree was scanned. Note that --source-dir is also set by the ASH_SOURCE_DIR environment variable, which counts as setting it.
   
     ''',

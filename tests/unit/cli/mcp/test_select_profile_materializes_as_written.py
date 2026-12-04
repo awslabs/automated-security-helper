@@ -162,6 +162,7 @@ def test_a_scan_under_the_bound_profile_shows_no_value(bound, tmp_path):
     (source / "app.py").write_text("print('hello')\n", encoding="utf-8")
     output = tmp_path / "out"
     started = ChildToolStarts(tmp_path)
+    inherited = dict(os.environ)
     scan = subprocess.run(
         [
             sys.executable,
@@ -170,14 +171,14 @@ def test_a_scan_under_the_bound_profile_shows_no_value(bound, tmp_path):
                 "from automated_security_helper.cli.main import app; app()"
             ),
             "scan",
+            "fs",
             "--no-progress",
-            "--source-dir",
             str(source),
             "--output-dir",
             str(output),
             "--config",
             str(bound),
-            "--scanners",
+            "--add-scanners",
             "detect-secrets",
             "--sandbox",
             "off",
@@ -201,7 +202,7 @@ def test_a_scan_under_the_bound_profile_shows_no_value(bound, tmp_path):
         env=checkout_env(
             started.child_env(
                 {
-                    **os.environ,
+                    **inherited,
                     "COLUMNS": "300",
                 }
             )

@@ -115,93 +115,93 @@ CONVERTER = "jupyter"
 CLEAN_VALUES = f"""# Values
 
 {FENCE}bash
-ash --mode local --log-level QUIET --strategy sequential --build-target ci
-ash --sandbox AUTO --phases convert --phases scan
-ash --log-level=DEBUG --mode=precommit
-ash scan --scanners {SCANNER} --exclude-scanners {SCANNER},{SCANNER}
-ash --scanners {SCANNER.upper()} --output-formats sarif,junitxml -f html --format text
-ash merge --results a --results b --output-formats sarif
-ash report --format {REPORTER}
-ash report --format {REPORTER.upper()}
+ash scan fs . --mode local --log-level QUIET --strategy sequential --build-target ci
+ash scan fs . --sandbox AUTO --phases convert --phases scan
+ash scan fs . --log-level=DEBUG --mode=precommit
+ash scan fs . --only-scanners {SCANNER} --exclude-scanners {SCANNER},{SCANNER}
+ash scan fs . --only-scanners {SCANNER.upper()} --output-formats sarif,junitxml -f html --format text
+ash results merge --results a --results b --output-formats sarif,junitxml
+ash results report --format {REPORTER}
+ash results report --format {REPORTER.upper()}
 ash dependencies install --tool {SCANNER} --tool {REPORTER} -T {CONVERTER}
-ash --mode "$MODE" --scanners "${{SCANNERS}}"
-ash scan --ash-plugin-modules acme_plugins --scanners acme-scanner
-ash report --format acme-format --config-overrides 'ash_plugin_modules+=[acme_plugins]'
-ash scan --ash-plugin-modules automated_security_helper.plugin_modules.x --scanners {SCANNER}
+ash scan fs . --mode "$MODE" --only-scanners "${{SCANNERS}}"
+ash scan fs . --ash-plugin-modules acme_plugins --only-scanners acme-scanner
+ash results report --format acme-format --config-overrides 'ash_plugin_modules+=[acme_plugins]'
+ash scan fs . --ash-plugin-modules automated_security_helper.plugin_modules.x --only-scanners {SCANNER}
 {FENCE}
 
 <!-- doctest: illustrative reason="shows the synopsis with placeholders" -->
 {FENCE}bash
-ash --log-level <level> --mode <mode>
+ash scan fs . --log-level <level> --mode <mode>
 {FENCE}
 
-Run `ash --mode container` or `ash --mode <mode>`, and `ash report --format {REPORTER}`.
+Run `ash scan fs . --mode container` or `ash scan fs . --mode <mode>`, and `ash results report --format {REPORTER}`.
 """
 
 VALUE_DEFECTS = [
     (
         "choice",
-        f"{FENCE}bash\nash --mode containr\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --mode containr\n{FENCE}\n",
         "--mode takes precommit, container, local, or nix, not 'containr'",
         2,
     ),
     (
         "choice after =",
-        f"{FENCE}bash\nash scan --log-level=LOUD\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --log-level=LOUD\n{FENCE}\n",
         "--log-level takes",
         2,
     ),
     (
         "choice hint",
-        f"{FENCE}bash\nash --mode containr\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --mode containr\n{FENCE}\n",
         "did you mean 'container'?",
         2,
     ),
     (
         "case-sensitive choice",
-        f"{FENCE}bash\nash --log-level debug\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --log-level debug\n{FENCE}\n",
         "not 'debug'",
         2,
     ),
     (
         "repeated choice",
-        f"{FENCE}bash\nash --phases scan --phases reprot\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --phases scan --phases reprot\n{FENCE}\n",
         "not 'reprot'",
         2,
     ),
     (
         "output format",
-        f"{FENCE}bash\nash --output-formats sarf\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --output-formats sarf\n{FENCE}\n",
         "'sarf' is not an output format",
         2,
     ),
     (
         "output format alias in a list",
-        f"{FENCE}bash\nash scan -f sarif,htm\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . -f sarif,htm\n{FENCE}\n",
         "'htm' is not an output format",
         2,
     ),
     (
         "merge output format",
-        f"{FENCE}bash\nash merge --results a --output-formats sarf\n{FENCE}\n",
+        f"{FENCE}bash\nash results merge --results a --output-formats sarf\n{FENCE}\n",
         "'sarf' is not an output format",
         2,
     ),
     (
         "scanner",
-        f"{FENCE}bash\nash --scanners not-a-scanner\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --only-scanners not-a-scanner\n{FENCE}\n",
         "ASH has no scanner named 'not-a-scanner'",
         2,
     ),
     (
         "scanner in a list",
-        f"{FENCE}bash\nash scan --exclude-scanners {SCANNER},not-a-scanner\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --exclude-scanners {SCANNER},not-a-scanner\n{FENCE}\n",
         "ASH has no scanner named 'not-a-scanner'",
         2,
     ),
     (
         "reporter",
-        f"{FENCE}bash\nash report --format not-a-reporter\n{FENCE}\n",
+        f"{FENCE}bash\nash results report --format not-a-reporter\n{FENCE}\n",
         "ASH has no reporter named 'not-a-reporter'",
         2,
     ),
@@ -219,25 +219,25 @@ VALUE_DEFECTS = [
     ),
     (
         "a misspelled built-in next to a plugin module",
-        f"{FENCE}bash\nash scan --ash-plugin-modules acme_plugins --scanners {SCANNER}x\n{FENCE}\n",
+        f"{FENCE}bash\nash scan fs . --ash-plugin-modules acme_plugins --only-scanners {SCANNER}x\n{FENCE}\n",
         f"ASH has no scanner named '{SCANNER}x'",
         2,
     ),
     (
         "inline span",
-        "Run `ash --mode containr` to scan.\n",
+        "Run `ash scan fs . --mode containr` to scan.\n",
         "not 'containr'",
         1,
     ),
     (
         "illustrative block",
-        f'<!-- doctest: illustrative reason="needs Docker" -->\n{FENCE}bash\nash --mode containr\n{FENCE}\n',
+        f'<!-- doctest: illustrative reason="needs Docker" -->\n{FENCE}bash\nash scan fs . --mode containr\n{FENCE}\n',
         "not 'containr'",
         3,
     ),
     (
         "run block that expects a different failure",
-        f"<!-- doctest: run expect-exit=1 -->\n{FENCE}bash\nash --mode containr\n{FENCE}\n",
+        f"<!-- doctest: run expect-exit=1 -->\n{FENCE}bash\nash scan fs . --mode containr\n{FENCE}\n",
         "not 'containr'",
         3,
     ),
@@ -266,7 +266,7 @@ def test_the_cli_model_records_click_choices():
 
     click_root = typer.main.get_command(app)
     scan = dc.load_cli().subcommands["scan"]
-    for param in click_root.commands["scan"].params:
+    for param in click_root.commands["scan"].commands["fs"].params:
         choices = getattr(param.type, "choices", None)
         if param.param_type_name != "option" or choices is None:
             continue
@@ -308,7 +308,14 @@ def test_the_registries_match_the_inventories_the_reference_checks_read():
 def test_output_formats_are_the_export_formats():
     from automated_security_helper.core.enums import ExportFormat
 
-    for command in (("ash",), ("ash", "scan"), ("ash", "merge")):
+    for command in (
+        ("ash",),
+        ("ash", "scan"),
+        ("ash", "scan", "fs"),
+        ("ash", "scan", "workspace"),
+        ("ash", "merge"),
+        ("ash", "results", "merge"),
+    ):
         values = dc.option_value_set(command, "--output-formats")
         assert values is not None, command
         assert values.names == frozenset(f.value for f in ExportFormat)
@@ -349,7 +356,7 @@ def test_a_run_block_that_expects_the_usage_error_may_show_a_refused_value(
     # ... and on a command whose exit 2 is the findings code, it is still reported.
     scan_text = (
         f"<!-- doctest: run expect-exit=2 -->\n{FENCE}bash\n"
-        f"ash --source-dir . --scanners banditt --offline\n{FENCE}\n"
+        f"ash scan fs . --only-scanners banditt --offline\n{FENCE}\n"
     )
     _assert_reports(_check(cli_root, scan_text), "named 'banditt'", 3)
 
@@ -360,12 +367,12 @@ def test_a_run_block_that_expects_the_usage_error_may_show_a_refused_value(
     [
         (
             "ash dependencies install --tool gryp",
-            "ash --mode containr --version",
+            "ash scan fs . --mode containr --version",
             "not 'containr'",
             4,
         ),
         (
-            "ash --log-level LOUD --version",
+            "ash scan fs . --log-level LOUD --version",
             "ash dependencies install --tool gryp",
             "named 'gryp'",
             4,
@@ -404,13 +411,13 @@ def test_a_subshell_paren_ends_the_word_before_it():
 # Commands outside shell blocks
 # ---------------------------------------------------------------------------
 
-BAD = "ash scan --no-such-option"
-NOT_AN_OPTION = "--no-such-option is not an option of 'ash scan'"
+BAD = "ash scan fs . --no-such-option"
+NOT_AN_OPTION = "--no-such-option is not an option of 'ash scan fs'"
 
 CLEAN_FORMS = f"""# Commands in other forms
 
 {FENCE}text
-ash scan --offline
+ash scan fs . --offline
   ash --version
 ASH is a scanner; ash-like words such as ashtray are not commands.
 ash [OPTIONS] COMMAND [ARGS]...
@@ -424,11 +431,11 @@ pipeline {{
       steps {{
         sh '''
           (cd "$WORKSPACE_TMP" && ash dependencies install --tool {SCANNER})
-          ash scan --mode local \\\\
+          ash scan fs . --mode local \\\\
             --fail-on-findings
         '''
         sh "ash --version"
-        sh(script: 'ash report --format {REPORTER}', returnStatus: true)
+        sh(script: 'ash results report --format {REPORTER}', returnStatus: true)
       }}
     }}
   }}
@@ -436,8 +443,8 @@ pipeline {{
 {FENCE}
 
 {FENCE}diff
-- ash scan --a-removed-option
-+ ash scan --offline
+- ash scan fs . --a-removed-option
++ ash scan fs . --offline
   ash --version
 {FENCE}
 
@@ -447,12 +454,12 @@ ash --this-is-output
 {FENCE}
 
 {FENCE}bash-session
-$ ash scan --offline
+$ ash scan fs . --offline
 {FENCE}
 
 ````markdown
 {FENCE}bash
-ash --mode container --source-dir .
+ash scan fs . --mode container
 {FENCE}
 ````
 
@@ -462,12 +469,12 @@ echo the output sample below is this block's
 
 <!-- doctest: output -->
 {FENCE}text
-ash scan default                        -> exit 0
+ash scan fs default                     -> exit 0
 {FENCE}
 
 Run this:
 
-    ash scan --offline \\
+    ash scan fs . --offline \\
       --fail-on-findings
 
 > {FENCE}bash
@@ -477,7 +484,7 @@ Run this:
 > ash is quoted prose here, not a command.
 
 {FENCE}json5
-{{command: "ash scan --no-such-option inside a string is not a line"}}
+{{command: "ash scan fs . --no-such-option inside a string is not a line"}}
 {FENCE}
 
 {FENCE}ini
@@ -490,13 +497,13 @@ FORM_DEFECTS = [
     ("text", f"{FENCE}text\n{BAD}\n{FENCE}\n", 2),
     (
         "synopsis with a bad option",
-        f"{FENCE}text\nash scan [OPTIONS] --no-such-option\n{FENCE}\n",
+        f"{FENCE}text\nash scan fs [OPTIONS] --no-such-option\n{FENCE}\n",
         2,
     ),
     ("text with a prompt", f"{FENCE}text\n$ {BAD}\n{FENCE}\n", 2),
     (
         "text continued",
-        f"{FENCE}text\nash scan --offline \\\n  --no-such-option\n{FENCE}\n",
+        f"{FENCE}text\nash scan fs . --offline \\\n  --no-such-option\n{FENCE}\n",
         2,
     ),
     (
@@ -516,7 +523,7 @@ FORM_DEFECTS = [
         3,
     ),
     ("markdown", f"````markdown\n{FENCE}bash\n{BAD}\n{FENCE}\n````\n", 3),
-    ("diff", f"{FENCE}diff\n- ash scan --old\n+ {BAD}\n{FENCE}\n", 3),
+    ("diff", f"{FENCE}diff\n- ash scan fs . --old\n+ {BAD}\n{FENCE}\n", 3),
     ("diff context", f"{FENCE}diff\n  {BAD}\n{FENCE}\n", 2),
     ("shell-session", f"{FENCE}shell-session\n$ {BAD}\noutput\n{FENCE}\n", 2),
     ("bash-session", f"{FENCE}bash-session\n$ {BAD}\n{FENCE}\n", 2),

@@ -348,7 +348,7 @@ class TestTheCodeIsPublished:
             "an unknown option": _invoke(["config", "get", "--bogus"]).exit_code
             == USAGE_ERROR_EXIT,
             "a bad option value": _invoke(
-                ["build-image", "--build-target", "bogus"]
+                ["container", "build", "--build-target", "bogus"]
             ).exit_code
             == USAGE_ERROR_EXIT,
             "the CHANGELOG's bad selection": (
@@ -394,28 +394,59 @@ class TestTheCodeIsPublished:
 
 #: click's own usage errors, one per command and per kind of error. None of these
 #: does any work: each is refused while the command line is parsed, or by ASH's own
-#: `typer.BadParameter` before anything is read.
+#: `typer.BadParameter` before anything is read. Each spelling a command still
+#: answers to has a case of its own: the 3.8 spellings (`ash scan` with no subject,
+#: `ash merge`, `ash report`, `ash inspect` and `ash build-image`) are deprecated,
+#: not removed, and exit the usage code as the commands they became do.
 CLICK_USAGE_ERRORS = [
     pytest.param(["--scaners", "bandit"], "No such option", id="root-unknown-option"),
     pytest.param(["scna"], "No such command", id="unknown-command"),
     pytest.param(["--mode", "bogus"], "Invalid value", id="root-bad-choice"),
-    pytest.param(["scan", "--mode", "bogus"], "Invalid value", id="scan-bad-mode"),
     pytest.param(
-        ["scan", "--strategy", "sideways"], "Invalid value", id="scan-bad-strategy"
+        ["scan", "fs", "--mode", "bogus"], "Invalid value", id="scan-bad-mode"
     ),
     pytest.param(
-        ["scan", "--shard-index", "first"], "Invalid value", id="scan-not-an-int"
+        ["scan", "--mode", "bogus"],
+        "Invalid value",
+        id="scan-without-a-subject-bad-mode",
     ),
     pytest.param(
-        ["scan", "--no-progress", "--source-dir", "src", "--output-formats", "pdf"],
+        ["scan", "fs", "--strategy", "sideways"],
+        "Invalid value",
+        id="scan-bad-strategy",
+    ),
+    pytest.param(
+        ["scan", "fs", "--shard-index", "first"], "Invalid value", id="scan-not-an-int"
+    ),
+    pytest.param(
+        ["scan", "fs", "--no-progress", "src", "--output-formats", "pdf"],
         "not a valid format",
         id="scan-bad-output-format",
     ),
+    pytest.param(
+        ["results", "merge"],
+        "Missing option",
+        id="results-merge-missing-required-option",
+    ),
     pytest.param(["merge"], "Missing option", id="merge-missing-required-option"),
     pytest.param(
-        ["merge", "--output-dir", "o", "--results", "r", "--output-formats", "pdf"],
+        [
+            "results",
+            "merge",
+            "--output-dir",
+            "o",
+            "--results",
+            "r",
+            "--output-formats",
+            "pdf",
+        ],
         "pdf",
-        id="merge-bad-output-format",
+        id="results-merge-bad-output-format",
+    ),
+    pytest.param(
+        ["results", "report", "--bogus"],
+        "No such option",
+        id="results-report-unknown-option",
     ),
     pytest.param(["report", "--bogus"], "No such option", id="report-unknown-option"),
     pytest.param(["config"], "Missing command", id="group-without-a-command"),
@@ -425,10 +456,20 @@ CLICK_USAGE_ERRORS = [
         ["dependencies", "install", "--bogus"], "No such option", id="dependencies"
     ),
     pytest.param(
+        ["results", "inspect", "findings", "--bogus"],
+        "No such option",
+        id="results-inspect-findings",
+    ),
+    pytest.param(
         ["inspect", "findings", "--bogus"], "No such option", id="inspect-findings"
     ),
     pytest.param(["mcp", "--bogus"], "No such option", id="mcp"),
     pytest.param(["get-genai-guide", "--bogus"], "No such option", id="genai-guide"),
+    pytest.param(
+        ["container", "build", "--build-target", "bogus"],
+        "Invalid value",
+        id="container-build-bad-choice",
+    ),
     pytest.param(
         ["build-image", "--build-target", "bogus"],
         "Invalid value",
@@ -501,24 +542,30 @@ def test_a_cli_json_input_error_exits_the_usage_code(in_tmp):
     document = in_tmp / "params.json"
     document.write_text('{"no_such_parameter": 1}', encoding="utf-8")
 
-    result = _invoke(["scan", "--cli-json-input", str(document)])
+    result = _invoke(["scan", "fs", "--cli-json-input", str(document)])
 
     assert result.exit_code == USAGE_ERROR_EXIT, result.output
     assert "unknown key 'no_such_parameter'" in _plain(result.output)
 
 
+# The 3.8 spellings (`ash scan` with no subject, `ash merge` and `ash build-image`)
+# are deprecated, not removed: they answer --help, and `ash scan` answers --version.
 @pytest.mark.parametrize(
     "args",
     [
         ["--help"],
         ["--version"],
+        ["scan", "fs", "--help"],
+        ["scan", "fs", "--version"],
         ["scan", "--help"],
         ["scan", "--version"],
         ["config", "--help"],
+        ["results", "merge", "--help"],
         ["merge", "--help"],
+        ["container", "build", "--help"],
         ["build-image", "--help"],
         ["mcp", "--help"],
-        ["scan", "--generate-cli-skeleton"],
+        ["scan", "fs", "--generate-cli-skeleton"],
     ],
     ids=lambda args: " ".join(args),
 )
@@ -531,14 +578,14 @@ def test_help_and_version_exit_zero(in_tmp, args):
 class TestAshsOwnRefusalsOfAnInvocation:
     """The refusals ASH makes itself, before any scanner runs."""
 
-    def _scan(self, *extra):
+    def _scan(self, *extra, subject=()):
         with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
-            result = _invoke(["scan", "--no-progress", *extra])
+            result = _invoke(["scan", *subject, "--no-progress", *extra])
         run.assert_not_called()
         return result
 
     def test_a_missing_source_dir(self, in_tmp):
-        result = self._scan("--source-dir", "does-not-exist")
+        result = self._scan("does-not-exist", subject=("fs",))
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         assert "Source directory does not exist" in _plain(result.stderr)
@@ -546,22 +593,24 @@ class TestAshsOwnRefusalsOfAnInvocation:
     def test_a_source_dir_that_is_a_file(self, in_tmp):
         (in_tmp / "file.py").write_text("x = 1\n", encoding="utf-8")
 
-        result = self._scan("--source-dir", "file.py")
+        result = self._scan("file.py", subject=("fs",))
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
 
     @pytest.mark.parametrize(
-        "shard_args",
+        "subject, shard_args",
         [
-            ["--shard-index", "0"],
-            ["--shard-count", "2"],
-            ["--shard-index", "2", "--shard-count", "2"],
-            ["--shard-index", "0", "--shard-count", "2", "--workspace", "auto"],
+            (("fs",), ["--shard-index", "0"]),
+            (("fs",), ["--shard-count", "2"]),
+            (("fs",), ["--shard-index", "2", "--shard-count", "2"]),
+            # The workspace subject takes no shard option, so the refusal of a
+            # shard beside a workspace is the form with no subject's own.
+            ((), ["--shard-index", "0", "--shard-count", "2", "--workspace", "auto"]),
         ],
         ids=["index-only", "count-only", "out-of-range", "with-workspace"],
     )
-    def test_an_unusable_shard_selection(self, in_tmp, shard_args):
-        result = self._scan(*shard_args)
+    def test_an_unusable_shard_selection(self, in_tmp, subject, shard_args):
+        result = self._scan(*shard_args, subject=subject)
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
 
@@ -574,7 +623,7 @@ class TestAshsOwnRefusalsOfAnInvocation:
         assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR, result.output
 
     def test_a_scanner_selection_that_names_no_scanner(self, in_tmp):
-        """``--scanners`` naming nothing that exists is a mistyped argument."""
+        """``--add-scanners`` naming nothing that exists is a mistyped argument."""
         from automated_security_helper.core.exceptions import ScannerSelectionError
 
         with patch(
@@ -586,12 +635,12 @@ class TestAshsOwnRefusalsOfAnInvocation:
             result = _invoke(
                 [
                     "scan",
+                    "fs",
                     "--no-progress",
-                    "--source-dir",
                     "src",
                     "--output-dir",
                     "out",
-                    "--scanners",
+                    "--add-scanners",
                     "detect_secrets",
                 ]
             )
@@ -611,7 +660,7 @@ class TestAshsOwnRefusalsOfAnInvocation:
         )
 
         result = _invoke(
-            ["report", "--output-dir", "out", "--format", "not-a-reporter"]
+            ["results", "report", "--output-dir", "out", "--format", "not-a-reporter"]
         )
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
@@ -663,7 +712,9 @@ class TestNamesASHDoesNotKnow:
 
     def test_report_with_an_unknown_format_and_no_results(self, in_tmp):
         """Checked before the results are read: the name is wrong either way."""
-        result = _invoke(["report", "--output-dir", "out", "--format", "bogus"])
+        result = _invoke(
+            ["results", "report", "--output-dir", "out", "--format", "bogus"]
+        )
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         assert "Reporter plugin 'bogus' not found" in _plain(result.output)
@@ -727,12 +778,12 @@ class TestNamesASHDoesNotKnow:
             result = _invoke(
                 [
                     "scan",
+                    "fs",
                     "--no-progress",
-                    "--source-dir",
                     "src",
                     "--output-dir",
                     "out",
-                    "--scanners",
+                    "--add-scanners",
                     "bandit",
                     "--exclude-scanners",
                     "bandit",
@@ -748,12 +799,12 @@ class TestNamesASHDoesNotKnow:
         "selection, fragment",
         [
             pytest.param(
-                ["--scanners", "bandit", "--exclude-scanners", "bandit"],
+                ["--add-scanners", "bandit", "--exclude-scanners", "bandit"],
                 "cancels itself",
                 id="canceled",
             ),
             pytest.param(
-                ["--scanners", "not-a-real-scanner"],
+                ["--add-scanners", "not-a-real-scanner"],
                 "None of the requested scanners exist",
                 id="unknown",
             ),
@@ -770,7 +821,7 @@ class TestNamesASHDoesNotKnow:
         A scan runs git three ways: for the scanned directory's repository
         (scan_source), for the --changed-files-only diff, and for the files
         committed to the output directory. A refused selection reaches none of them,
-        and the previous results stay, so a mistyped --scanners keeps the last
+        and the previous results stay, so a mistyped --add-scanners keeps the last
         scan's results. The phases are stubbed to fail the test if they run, so the
         refusal has to come before them.
         """
@@ -782,8 +833,8 @@ class TestNamesASHDoesNotKnow:
         report.write_text("{}", encoding="utf-8")
         args = [
             "scan",
+            "fs",
             "--no-progress",
-            "--source-dir",
             "src",
             "--output-dir",
             "out",
@@ -831,9 +882,9 @@ class TestWorkspaceScannerSelection:
             result = _invoke(
                 [
                     "scan",
-                    "--no-progress",
-                    "--workspace",
+                    "workspace",
                     workspace,
+                    "--no-progress",
                     "--output-dir",
                     "out",
                     *selection,
@@ -843,14 +894,14 @@ class TestWorkspaceScannerSelection:
         return result
 
     def test_a_name_no_scanner_has(self, workspace):
-        result = self._scan(workspace, "--scanners", "not-a-scanner")
+        result = self._scan(workspace, "--add-scanners", "not-a-scanner")
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         assert "not-a-scanner" in _plain(result.output)
 
     def test_a_selection_that_cancels_itself(self, workspace):
         result = self._scan(
-            workspace, "--scanners", "bandit", "--exclude-scanners", "bandit"
+            workspace, "--add-scanners", "bandit", "--exclude-scanners", "bandit"
         )
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
@@ -859,13 +910,13 @@ class TestWorkspaceScannerSelection:
     @pytest.mark.parametrize(
         "selection",
         [
-            ("--scanners", "bandit,semgrep"),
-            ("--scanners", "bandit, semgrep"),
-            ("--scanners", "bandit", "--scanners", "semgrep"),
-            ("--scanners", "BANDIT"),
-            ("--scanners", "Bandit,SEMGREP"),
-            ("--scanners", "bandit,not-a-scanner"),
-            ("--scanners", "bandit,semgrep", "--exclude-scanners", "semgrep"),
+            ("--add-scanners", "bandit,semgrep"),
+            ("--add-scanners", "bandit, semgrep"),
+            ("--add-scanners", "bandit", "--add-scanners", "semgrep"),
+            ("--add-scanners", "BANDIT"),
+            ("--add-scanners", "Bandit,SEMGREP"),
+            ("--add-scanners", "bandit,not-a-scanner"),
+            ("--add-scanners", "bandit,semgrep", "--exclude-scanners", "semgrep"),
         ],
         ids=[
             "comma-list",
@@ -892,9 +943,9 @@ class TestWorkspaceScannerSelection:
             result = _invoke(
                 [
                     "scan",
-                    "--no-progress",
-                    "--workspace",
+                    "workspace",
                     workspace,
+                    "--no-progress",
                     "--output-dir",
                     "out",
                     *selection,
@@ -911,12 +962,12 @@ class TestWorkspaceScannerSelection:
         "selection, fragment",
         [
             (
-                ("--scanners", "bandit", "--exclude-scanners", "bandit,semgrep"),
+                ("--add-scanners", "bandit", "--exclude-scanners", "bandit,semgrep"),
                 "cancels itself",
             ),
             (
                 (
-                    "--scanners",
+                    "--add-scanners",
                     "bandit,semgrep",
                     "--exclude-scanners",
                     "semgrep, bandit",
@@ -924,15 +975,15 @@ class TestWorkspaceScannerSelection:
                 "cancels itself",
             ),
             (
-                ("--scanners", "BANDIT", "--exclude-scanners", "bandit"),
+                ("--add-scanners", "BANDIT", "--exclude-scanners", "bandit"),
                 "cancels itself",
             ),
             (
-                ("--scanners", "bandit", "--exclude-scanners", "BANDIT"),
+                ("--add-scanners", "bandit", "--exclude-scanners", "BANDIT"),
                 "cancels itself",
             ),
             (
-                ("--scanners", "not-a-scanner,also-not-one"),
+                ("--add-scanners", "not-a-scanner,also-not-one"),
                 "None of the requested scanners exist: also-not-one, not-a-scanner",
             ),
         ],
@@ -1104,9 +1155,9 @@ class TestTheSelectionPreCheckJudgesOnlyThisWorkspacesPlugins:
             result = _invoke(
                 [
                     "scan",
-                    "--no-progress",
-                    "--workspace",
+                    "workspace",
                     workspace,
+                    "--no-progress",
                     "--output-dir",
                     "out",
                     *args,
@@ -1120,7 +1171,7 @@ class TestTheSelectionPreCheckJudgesOnlyThisWorkspacesPlugins:
         """The refusal's list of registered scanners reaches the operator, and
         over MCP the client: names loaded by someone else in the process are
         another session's business, not part of this workspace's answer."""
-        result, _ = self._scan(workspace, "--scanners", "not-a-scanner")
+        result, _ = self._scan(workspace, "--add-scanners", "not-a-scanner")
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         assert foreign_scanner not in _plain(result.output), result.output
@@ -1131,7 +1182,9 @@ class TestTheSelectionPreCheckJudgesOnlyThisWorkspacesPlugins:
         """No project of this workspace loads the foreign module, so a selection
         naming only its scanner selects nothing in every project: the same
         refusal as a name nothing registers, not a scan of everything."""
-        result, scan_one_project = self._scan(workspace, "--scanners", foreign_scanner)
+        result, scan_one_project = self._scan(
+            workspace, "--add-scanners", foreign_scanner
+        )
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         scan_one_project.assert_not_called()
@@ -1139,7 +1192,7 @@ class TestTheSelectionPreCheckJudgesOnlyThisWorkspacesPlugins:
     def test_the_refusal_wording_is_the_single_scans(self, workspace):
         """One builder makes the no-match refusal everywhere, so the workspace's
         wording cannot drift from the one a single scan prints."""
-        result, _ = self._scan(workspace, "--scanners", "not-a-scanner")
+        result, _ = self._scan(workspace, "--add-scanners", "not-a-scanner")
 
         output = _plain(result.output)
         assert result.exit_code == USAGE_ERROR_EXIT, output
@@ -1151,7 +1204,7 @@ class TestTheSelectionPreCheckJudgesOnlyThisWorkspacesPlugins:
         """The self-cancelling selection's refusal shares the engine's wording,
         reasoning sentence included."""
         result, _ = self._scan(
-            workspace, "--scanners", "bandit", "--exclude-scanners", "bandit"
+            workspace, "--add-scanners", "bandit", "--exclude-scanners", "bandit"
         )
 
         output = _plain(result.output)
@@ -1192,14 +1245,14 @@ class TestTheSelectionPreCheckJudgesOnlyThisWorkspacesPlugins:
                 result = _invoke(
                     [
                         "scan",
-                        "--no-progress",
-                        "--workspace",
+                        "workspace",
                         workspace,
+                        "--no-progress",
                         "--output-dir",
                         "out",
                         "--ash-plugin-modules",
                         "mystery_ash_plugins",
-                        "--scanners",
+                        "--add-scanners",
                         "shape-shifter",
                     ]
                 )
@@ -1261,9 +1314,9 @@ class TestWorkspaceDryRunRefusesTheSameSelections:
             result = _invoke(
                 [
                     "scan",
-                    "--no-progress",
-                    "--workspace",
+                    "workspace",
                     workspace,
+                    "--no-progress",
                     "--output-dir",
                     "out",
                     "--dry-run",
@@ -1274,7 +1327,7 @@ class TestWorkspaceDryRunRefusesTheSameSelections:
         return result
 
     def test_a_name_no_scanner_has_is_refused(self, workspace):
-        result = self._dry_run(workspace, "--scanners", "not-a-scanner")
+        result = self._dry_run(workspace, "--add-scanners", "not-a-scanner")
 
         output = _plain(result.output)
         assert result.exit_code == USAGE_ERROR_EXIT, output
@@ -1282,7 +1335,7 @@ class TestWorkspaceDryRunRefusesTheSameSelections:
 
     def test_a_selection_that_cancels_itself_is_refused(self, workspace):
         result = self._dry_run(
-            workspace, "--scanners", "bandit", "--exclude-scanners", "bandit"
+            workspace, "--add-scanners", "bandit", "--exclude-scanners", "bandit"
         )
 
         output = _plain(result.output)
@@ -1290,7 +1343,7 @@ class TestWorkspaceDryRunRefusesTheSameSelections:
         assert "cancels itself" in output, output
 
     def test_control_a_runnable_selection_still_prints_the_plan(self, workspace):
-        result = self._dry_run(workspace, "--scanners", "bandit")
+        result = self._dry_run(workspace, "--add-scanners", "bandit")
 
         output = _plain(result.output)
         assert result.exit_code == 0, output
@@ -1322,9 +1375,9 @@ class TestWorkspaceDryRunRefusesTheSameSelections:
             real = _invoke(
                 [
                     "scan",
-                    "--no-progress",
-                    "--workspace",
+                    "workspace",
                     workspace,
+                    "--no-progress",
                     "--output-dir",
                     "out",
                     *selection,
@@ -1367,9 +1420,9 @@ class TestWorkspaceDryRunRefusesTheSameSelections:
             real = _invoke(
                 [
                     "scan",
-                    "--no-progress",
-                    "--workspace",
+                    "workspace",
                     workspace,
+                    "--no-progress",
                     "--output-dir",
                     "out",
                     *selection,
@@ -1468,7 +1521,9 @@ _PLUGIN_MODULE_REFUSAL = re.compile(r"ash_plugin_modules names .*?ASH_PLUGIN_MOD
 
 class TestPathsThatDoNotExist:
     def test_merge_results_that_do_not_exist(self, in_tmp):
-        result = _invoke(["merge", "--output-dir", "out", "--results", "nowhere"])
+        result = _invoke(
+            ["results", "merge", "--output-dir", "out", "--results", "nowhere"]
+        )
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         assert "--results path does not exist: nowhere" in _plain(result.output)
@@ -1480,7 +1535,7 @@ class TestPathsThatDoNotExist:
         It is not read as Rich markup, so a closing tag raises no MarkupError
         and an opening one is not dropped.
         """
-        result = _invoke(["merge", "--output-dir", "out", "--results", name])
+        result = _invoke(["results", "merge", "--output-dir", "out", "--results", name])
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         assert f"--results path does not exist: {name}" in _plain(result.output)
@@ -1489,7 +1544,9 @@ class TestPathsThatDoNotExist:
     def test_merge_results_that_are_neither_a_file_nor_a_directory(self, in_tmp):
         os.mkfifo(in_tmp / "a-pipe")
 
-        result = _invoke(["merge", "--output-dir", "out", "--results", "a-pipe"])
+        result = _invoke(
+            ["results", "merge", "--output-dir", "out", "--results", "a-pipe"]
+        )
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
         assert "neither a file nor a directory" in _plain(result.output)
@@ -1500,16 +1557,16 @@ class TestStateProblemsStayAtOne:
 
     def test_use_existing_without_results(self, in_tmp):
         with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
-            result = _invoke(
-                ["scan", "--no-progress", "--source-dir", "src", "--use-existing"]
-            )
+            result = _invoke(["scan", "fs", "--no-progress", "src", "--use-existing"])
 
         run.assert_not_called()
         assert result.exit_code == 1, result.output
         assert "--use-existing" in _plain(result.stderr)
 
     def test_report_without_results(self, in_tmp):
-        result = _invoke(["report", "--output-dir", "out", "--format", "flat-json"])
+        result = _invoke(
+            ["results", "report", "--output-dir", "out", "--format", "flat-json"]
+        )
 
         assert result.exit_code == 1, result.output
 
@@ -1520,7 +1577,9 @@ class TestStateProblemsStayAtOne:
                 "{}", encoding="utf-8"
             )
 
-        result = _invoke(["merge", "--output-dir", "out", "--results", "shards"])
+        result = _invoke(
+            ["results", "merge", "--output-dir", "out", "--results", "shards"]
+        )
 
         assert result.exit_code == 1, result.output
         assert "contains 2 results files" in _plain(result.output)
@@ -1528,7 +1587,9 @@ class TestStateProblemsStayAtOne:
     def test_merge_results_directory_that_holds_no_results(self, in_tmp):
         (in_tmp / "empty-shard").mkdir()
 
-        result = _invoke(["merge", "--output-dir", "out", "--results", "empty-shard"])
+        result = _invoke(
+            ["results", "merge", "--output-dir", "out", "--results", "empty-shard"]
+        )
 
         assert result.exit_code == 1, result.output
         assert "No ash_aggregated_results.json found" in _plain(result.output)
@@ -1549,7 +1610,9 @@ class TestStateProblemsStayAtOne:
         """
         (in_tmp / "shard0.json").write_text(content, encoding="utf-8")
 
-        result = _invoke(["merge", "--output-dir", "out", "--results", "shard0.json"])
+        result = _invoke(
+            ["results", "merge", "--output-dir", "out", "--results", "shard0.json"]
+        )
 
         output = _plain(result.output)
         assert result.exit_code == 1, result.output

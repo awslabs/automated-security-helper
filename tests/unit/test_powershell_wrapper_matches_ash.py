@@ -63,6 +63,7 @@ from tests.utils.pwsh_env import (  # noqa: F401
     RUNNER_VARIABLES as _RUNNER_VARIABLES,
     RUNNERS,
     SCRIPT_RUN as _SCRIPT_RUN,
+    WINDOWS_SCRIPT_RUN,
     build_call as _build_call,
     require_pwsh,
     clean_env as _clean_env,
@@ -100,6 +101,7 @@ _DEFAULTED_BY_ASH = {
 _WITHOUT_PWSH = frozenset(
     {
         "test_the_help_gives_the_wrapped_form",
+        "test_the_help_shows_a_command_in_ash_args_with_its_subject",
         "test_the_tests_that_need_no_pwsh_are_in_this_module",
     }
 )
@@ -296,6 +298,7 @@ def test_windows_powershell_refuses_what_its_quoting_would_break(
     result, calls = _run_script(
         tmp_path,
         _wrapped(f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out {parameter}"),
+        launch=WINDOWS_SCRIPT_RUN,
         interpreter=windows_powershell,
     )
     expected_exit = {"refusal": REFUSAL_EXIT, "usage": USAGE_ERROR_EXIT}[exit_kind]
@@ -318,6 +321,7 @@ def test_windows_powershell_takes_the_default_output_directory(tmp_path):
     result, calls = _run_script(
         tmp_path,
         _wrapped("Invoke-ASH -NoBuild -SourceDir src"),
+        launch=WINDOWS_SCRIPT_RUN,
         interpreter=windows_powershell,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -809,6 +813,13 @@ _EMPTY_VALUE_PARAMETERS = (
     "OfflineSemgrepRulesets",
 )
 _WORKSPACE_MESSAGE = "cannotrunaworkspacescan"
+#: Where every refusal of a workspace scan points, with its whitespace removed as the
+#: texts are compared: the command of the Python CLI, which mounts the workspace.
+_WORKSPACE_POINTER = "ashscanworkspace<file>--modecontainer"
+#: What the refusal of a source archive says, and where it points: Invoke-ASH runs
+#: without the Python CLI that checks and extracts the zip.
+_ARCHIVE_MESSAGE = "cannotcheckorextractasourcearchive"
+_ARCHIVE_POINTER = "ashscanfs--archive<file>instead"
 
 _INVOKE_ASH_SITES = {
     "ash-args-tokenizer": (
@@ -834,6 +845,50 @@ _INVOKE_ASH_SITES = {
     ),
     "sandbox": (
         f"{_INVOKE} -AshArgs '--sandbox bwrap'",
+        {},
+        {},
+        USAGE_ERROR_EXIT,
+        "--sandboxbwrapcannotbeused",
+    ),
+    # Every --sandbox counts, each spelling of it, wherever it stands; a mode the CLI
+    # has gets the first text, anything else the second ("it is not a sandbox mode").
+    "sandbox-attached": (
+        f"{_INVOKE} -AshArgs '--sandbox=bwrap'",
+        {},
+        {},
+        USAGE_ERROR_EXIT,
+        "--sandboxbwrapcannotbeused",
+    ),
+    "sandbox-auto": (
+        f"{_INVOKE} -AshArgs '--sandbox auto'",
+        {},
+        {},
+        USAGE_ERROR_EXIT,
+        "--sandboxautocannotbeused",
+    ),
+    "sandbox-not-a-mode": (
+        f"{_INVOKE} -AshArgs '--sandbox bogus'",
+        {},
+        {},
+        USAGE_ERROR_EXIT,
+        "--sandbox'bogus'cannotbeused",
+    ),
+    "sandbox-with-no-mode": (
+        f"{_INVOKE} -AshArgs '--sandbox'",
+        {},
+        {},
+        USAGE_ERROR_EXIT,
+        "--sandbox''cannotbeused",
+    ),
+    "sandbox-off-then-a-mode": (
+        f"{_INVOKE} -AshArgs '--sandbox off --sandbox bwrap'",
+        {},
+        {},
+        USAGE_ERROR_EXIT,
+        "--sandboxbwrapcannotbeused",
+    ),
+    "sandbox-after-the-command-word": (
+        f"{_INVOKE} -AshArgs 'results report --sandbox bwrap'",
         {},
         {},
         USAGE_ERROR_EXIT,
@@ -1111,6 +1166,163 @@ _INVOKE_ASH_SITES = {
         REFUSAL_EXIT,
         _WORKSPACE_MESSAGE,
     ),
+    # The `workspace` subject of `scan` is refused with the same message and code,
+    # wherever it stands among the words, and every refusal of a workspace scan, the
+    # older spellings included, points at the Python CLI's own command.
+    "workspace-subject": (
+        f"{_INVOKE} -AshArgs 'scan workspace w.code-workspace'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_MESSAGE,
+    ),
+    "workspace-subject-alone": (
+        f"{_INVOKE} -AshArgs 'scan workspace'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_MESSAGE,
+    ),
+    "workspace-subject-after-an-option": (
+        f"{_INVOKE} -AshArgs 'scan --scanners bandit workspace w.code-workspace'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_MESSAGE,
+    ),
+    "workspace-subject-after-a-short-option": (
+        f"{_INVOKE} -AshArgs 'scan -o out workspace w.code-workspace'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_MESSAGE,
+    ),
+    "workspace-subject-after-the-parameters": (
+        f"{_INVOKE} scan workspace w.code-workspace",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_MESSAGE,
+    ),
+    "workspace-subject-quoted": (
+        f"{_INVOKE} -AshArgs \"scan 'workspace' w.code-workspace\"",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_MESSAGE,
+    ),
+    "workspace-subject-points-at-the-python-cli": (
+        f"{_INVOKE} -AshArgs 'scan workspace w.code-workspace'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_POINTER,
+    ),
+    "workspace-option-points-at-the-python-cli": (
+        f"{_INVOKE} -AshArgs '--workspace w.code-workspace'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_POINTER,
+    ),
+    "workspace-config-points-at-the-python-cli": (
+        f"{_INVOKE} -AshArgs '--workspace-config=c.yaml'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _WORKSPACE_POINTER,
+    ),
+    # `scan fs --archive <file>` is refused with the same code, wherever the option
+    # stands among the words, pointing at the Python CLI that extracts the zip.
+    "archive": (
+        f"{_INVOKE} -AshArgs 'scan fs --archive src.zip'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_MESSAGE,
+    ),
+    "archive-attached": (
+        f"{_INVOKE} -AshArgs 'scan fs --archive=src.zip'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_MESSAGE,
+    ),
+    "archive-after-another-option": (
+        f"{_INVOKE} -AshArgs 'scan fs --scanners bandit --archive src.zip'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_MESSAGE,
+    ),
+    "archive-before-the-subject": (
+        f"{_INVOKE} -AshArgs 'scan --archive src.zip fs'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_MESSAGE,
+    ),
+    "archive-with-no-subject": (
+        f"{_INVOKE} -AshArgs 'scan --archive src.zip'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_MESSAGE,
+    ),
+    "archive-after-the-parameters": (
+        f"{_INVOKE} scan fs --archive src.zip",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_MESSAGE,
+    ),
+    "archive-quoted": (
+        f"{_INVOKE} -AshArgs \"scan fs '--archive' src.zip\"",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_MESSAGE,
+    ),
+    "archive-points-at-the-python-cli": (
+        f"{_INVOKE} -AshArgs 'scan fs --archive src.zip'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        _ARCHIVE_POINTER,
+    ),
+    # A file an image option or --cli-json-input names is read inside the container,
+    # which has only -SourceDir, at /src. A path outside it is refused, so is one in a
+    # directory that does not exist or cannot be entered, and so is a file: URI with a
+    # percent escape. Only a run is checked, so these cases leave -NoRun out; a name
+    # without a directory is read from the test directory, which holds src.
+    "image-archive-outside-the-source": (
+        f"{_RUN} -AshArgs 'scan fs --image-archive image.tar'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        "--image-archive'image.tar'namesapathoutside-SourceDir",
+    ),
+    "document-outside-the-source": (
+        f"{_RUN} -AshArgs 'scan --cli-json-input params.json'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        "--cli-json-input'params.json'namesafileoutside-SourceDir",
+    ),
+    "image-layout-in-a-directory-that-is-not-there": (
+        f"{_RUN} -AshArgs 'scan --image-layout=no-such-dir/layout'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        "namesapathinadirectorythatdoesnotexistorcannotbeentered",
+    ),
+    "document-uri-with-a-percent-escape": (
+        f"{_RUN} -AshArgs 'scan --cli-json-input file:///x%20y.json'",
+        {},
+        {},
+        REFUSAL_EXIT,
+        "isafile://URIwithapercentescape",
+    ),
     "no-runner": (_NO_RUNNER, {}, {}, REFUSAL_EXIT, _NO_RUNNER_MESSAGE),
     "base-oci-layout": (
         "Invoke-ASH -NoRun -SourceDir src -OutputDir out",
@@ -1131,6 +1343,13 @@ _INVOKE_ASH_SITES = {
     # -SourceDir named with wildcard characters, which is that directory.
     # These run, so they leave -NoRun out.
     "sandbox-off": (f"{_RUN} -AshArgs '--sandbox off'", {}, {}, 0, None),
+    # Off in the other spellings the pass reads, the one case it ignores, and commands
+    # that reach the runner: the scan subject Invoke-ASH takes, and a command that is
+    # a group and the command under it.
+    "sandbox-off-attached": (f"{_RUN} -AshArgs '--sandbox=off'", {}, {}, 0, None),
+    "sandbox-off-in-capitals": (f"{_RUN} -AshArgs '--sandbox OFF'", {}, {}, 0, None),
+    "scan-fs": (f"{_RUN} -AshArgs 'scan fs'", {}, {}, 0, None),
+    "results-report": (f"{_RUN} -AshArgs 'results report'", {}, {}, 0, None),
     "oci-runner-default-from-empty-variable": (_RUN, {}, {"OCI_RUNNER": ""}, 0, None),
     "source-dir-with-wildcard-characters": (
         _RUN.replace("-SourceDir src", "-SourceDir 's[r]c'"),
@@ -1681,7 +1900,7 @@ def test_the_wrappers_show_ash_config_in_their_warning_alike(tmp_path, character
     """The ASH_CONFIG warning shows the value as a refusal shows one.
 
     A scan carries the file ASH_CONFIG names into the container, and refuses a file
-    that is not there. For another subcommand (``report`` here) both wrappers warn
+    that is not there. For another subcommand (``results report`` here) both wrappers warn
     that they do not pass ASH_CONFIG into the container, naming it. Printed as it is,
     an ESC in it would change the terminal and U+202E would reverse the text after
     it, so ./ash writes it as bash's %q, Invoke-ASH with \\xHH and \\uXXXX; each
@@ -1701,6 +1920,7 @@ def test_the_wrappers_show_ash_config_in_their_warning_alike(tmp_path, character
             str(tmp_path / "src"),
             "--output-dir",
             str(tmp_path / "out"),
+            "results",
             "report",
         ],
         cwd=tmp_path,
@@ -1720,7 +1940,7 @@ def test_the_wrappers_show_ash_config_in_their_warning_alike(tmp_path, character
     (tmp_path / "invoke-ash").mkdir()
     result, _ = _run_script(
         tmp_path / "invoke-ash",
-        _wrapped(f"{_RUN} -AshArgs report"),
+        _wrapped(f"{_RUN} -AshArgs 'results report'"),
         ASH_CONFIG=value,
     )
 
@@ -1734,6 +1954,105 @@ def test_the_wrappers_show_ash_config_in_their_warning_alike(tmp_path, character
     assert value not in invoke_output, repr(invoke_output)
     shown = _shown_value(invoke_output, before, after)
     assert _decode_invoke_ash_shown(shown) == value, shown
+    # What follows the value, as _unwrapped leaves it: the command is named as typed,
+    # the group and the command word after it.
+    tail = "onlyforascan,soashresultsreporttheredoesnotreadit."
+    assert tail in _unwrapped(ash_output), ash_output
+    assert tail in _unwrapped(invoke_output), invoke_output
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="./ash's runs in this module are measured on Linux",
+)
+@pytest.mark.parametrize(
+    ("words", "option", "name"),
+    [
+        pytest.param("scan fs", "--image-archive", "app.tar", id="image-archive"),
+        pytest.param("scan", "--cli-json-input", "doc.json", id="cli-json-input"),
+    ],
+)
+def test_the_wrappers_hand_over_a_path_inside_the_source_and_refuse_one_outside_alike(
+    tmp_path, words, option, name
+):
+    """A file named for the scan is handed over by its path under /src, or refused.
+
+    ./ash mounts the directory it scans, and Invoke-ASH the one it is given as
+    -SourceDir, at /src and nowhere else. A file an image option or --cli-json-input
+    names is read by the command inside the container, so one inside that directory
+    is named to it by its path there, and one outside it is refused with 3 before
+    anything is built or run.
+    """
+    ash_source = tmp_path / "src"
+    invoke_source = tmp_path / "invoke-ash" / "src"
+    outside = tmp_path / "elsewhere" / name
+    for directory in (ash_source, invoke_source, outside.parent):
+        directory.mkdir(parents=True)
+    for target in (ash_source / name, invoke_source / name, outside):
+        target.write_text("{}\n", encoding="utf-8")
+    runner = _native_runner(tmp_path)
+
+    def run_ash(path: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(  # nosec B603 - fixed interpreter and script, list args
+            [
+                shutil.which("bash") or "bash",
+                str(REPO_ROOT / "ash"),
+                "--no-build",
+                "--source-dir",
+                str(ash_source),
+                "--output-dir",
+                str(tmp_path / "out"),
+                *words.split(),
+                option,
+                str(path),
+            ],
+            cwd=tmp_path,
+            env=_clean_env(
+                tmp_path,
+                OCI_RUNNER=str(runner),
+                NATIVE_RUNNER_LOG=str(tmp_path / "native.log"),
+            ),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    def run_invoke_ash(path: Path):
+        return _run_script(
+            tmp_path / "invoke-ash",
+            _wrapped(f"{_RUN} -AshArgs $env:ASH_PROBE_VALUE"),
+            ASH_PROBE_VALUE=f"{words} {option} '{path}'",
+        )
+
+    ash_outside = run_ash(outside)
+    invoke_outside, invoke_outside_calls = run_invoke_ash(outside)
+    outputs = [
+        ash_outside.stdout + ash_outside.stderr,
+        invoke_outside.stdout + invoke_outside.stderr,
+    ]
+    codes = [ash_outside.returncode, invoke_outside.returncode]
+    assert codes == [REFUSAL_EXIT, REFUSAL_EXIT], outputs
+    assert not (tmp_path / "native.log.run").exists()
+    assert invoke_outside_calls == [], invoke_outside_calls
+    for output in outputs:
+        assert _unwrapped(str(outside)) in _unwrapped(output), output
+        assert "mountsonlythatdirectory,at/src." in _unwrapped(output), output
+
+    ash_inside = run_ash(ash_source / name)
+    invoke_inside, invoke_inside_calls = run_invoke_ash(invoke_source / name)
+    outputs = [
+        ash_inside.stdout + ash_inside.stderr,
+        invoke_inside.stdout + invoke_inside.stderr,
+    ]
+    codes = [ash_inside.returncode, invoke_inside.returncode]
+    assert codes == [0, 0], outputs
+    ash_words = _native_calls(tmp_path, "run")
+    invoke_words = _inner_ash_args(_run_call(invoke_inside, invoke_inside_calls))
+    for given in (ash_words, invoke_words):
+        assert option in given, given
+        assert given[given.index(option) + 1] == f"/src/{name}", given
 
 
 #: A build target or a --sandbox mode with a control or format character after it.
@@ -1863,6 +2182,20 @@ _HIDDEN_CHARACTER_SITES = {
         {},
         1,
     ),
+    # A path an image option or --cli-json-input names, outside -SourceDir: the
+    # refusal shows it. Only a run is checked, so these leave -NoRun out.
+    "image-archive-path": (
+        f"{_RUN} -AshArgs $env:ASH_PROBE_VALUE",
+        "scan fs --image-archive i{c}mage.tar",
+        {},
+        1,
+    ),
+    "cli-json-input-path": (
+        f"{_RUN} -AshArgs $env:ASH_PROBE_VALUE",
+        "scan --cli-json-input d{c}oc.json",
+        {},
+        1,
+    ),
 }
 #: A -SourceDir that does not exist and an -OutputDir that cannot be created are
 #: usage errors, as they are from ./ash.
@@ -1932,7 +2265,6 @@ _INTERPOLATED_AS_IS = {
     "$shownBuildCmd",
     "$shownRunCmd",
     "$tried",
-    "$subcommand",
     "$option",
     "$AshImageName",
     "$($sandboxModes -join ', ')",
@@ -1940,13 +2272,16 @@ _INTERPOLATED_AS_IS = {
     "$($env:ASH_BASE_OCI_LAYOUT)",
     "$($id[0])",  # 'UID' or 'GID', the first word of each pair in the literal list
     "$envConfigHeld",  # a newline, a carriage return, a comma or a double quote
-    "$runnerRefusal",  # the OCI_RUNNER refusal, built from $tried
+    "$runnerRefusal",  # the OCI_RUNNER refusal, built from $tried and a shown lookup failure
     "$mountRefusal",  # the --mount refusal, built from shown paths and a held phrase
-    "$wrapperRefusal",  # the OCI_RUNNER_WRAPPER refusal, built from the shown wrapper word
+    "$wrapperRefusal",  # the OCI_RUNNER_WRAPPER refusal, built from the shown word and lookup failure
     "$envRunnerRefusal",  # the relative OCI_RUNNER refusal, built from the shown value
+    "$envConfigRefusal",  # the drive-relative ASH_CONFIG refusal, built from the shown value
     "$ociRunnerSource",  # 'OCI_RUNNER' or 'ASH_OCI_RUNNER', the variable the value came from
     "$markerRefusal",  # the CI marker newline refusal, built from a fixed variable name
     "$outputHint",  # '' or the fixed hint naming -OutputDir, chosen by the helper
+    "$workspaceRefusal",  # the workspace-scan refusal: one fixed sentence, no caller value
+    "$archiveRefusal",  # the source-archive refusal: one fixed sentence, no caller value
 }
 
 
@@ -2108,12 +2443,331 @@ def test_tab_completion_offers_the_build_targets(tmp_path):
     assert json.loads(result.stdout.strip().splitlines()[-1]) == ["ci", "non-root"]
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("typed", "offered"),
+    [
+        pytest.param("scan ", ["scan fs"], id="the-subject-the-wrapper-takes"),
+        pytest.param("scan f", ["scan fs"], id="a-partial-fs"),
+        # Invoke-ASH refuses a workspace scan (exit 3), so the completer reads the
+        # subject and offers no word for it.
+        pytest.param("scan w", [], id="workspace-is-not-offered"),
+        pytest.param(
+            "scan --mode local ",
+            ["scan --mode local fs"],
+            id="past-the-value-of-an-option",
+        ),
+        pytest.param("scan fs --archive ", [], id="the-file-of-archive-is-the-shells"),
+        pytest.param("scan workspace ", [], id="nothing-after-a-subject"),
+        pytest.param(
+            "scan workspace f", [], id="a-refused-subject-still-names-the-subject"
+        ),
+        # The options that name a workspace scan or an archive keep their value
+        # slot, so the word after one is its value and not the subject.
+        pytest.param(
+            "scan --workspace w.code-workspace ",
+            ["scan --workspace w.code-workspace fs"],
+            id="the-value-of-workspace-is-skipped",
+        ),
+        pytest.param(
+            "scan --workspace-config c.yaml ",
+            ["scan --workspace-config c.yaml fs"],
+            id="the-value-of-workspace-config-is-skipped",
+        ),
+        pytest.param(
+            "scan --archive src.zip ",
+            ["scan --archive src.zip fs"],
+            id="the-value-of-archive-is-skipped",
+        ),
+        # Words Invoke-ASH refuses are not offered, whatever is typed of them; an
+        # option it takes, as a control, still is.
+        pytest.param("--workspace", [], id="workspace-option-is-not-offered"),
+        pytest.param("scan --workspace-c", [], id="workspace-config-is-not-offered"),
+        pytest.param("scan --arc", [], id="archive-option-is-not-offered"),
+        pytest.param("--sand", ["--sandbox"], id="an-option-the-wrapper-takes"),
+        pytest.param("scan --cli-json", ["scan --cli-json-input"], id="cli-json-input"),
+    ],
+)
+def test_the_completer_offers_only_what_invoke_ash_accepts_after_scan(
+    tmp_path, typed, offered
+):
+    """The generated completer, called as PowerShell calls it for -AshArgs with the
+    text typed so far: the subject after ``scan`` that Invoke-ASH takes (``fs``; a
+    workspace scan is refused), the words already typed kept in front, nothing where
+    the next word is a file or the scan's subject is already named, and none of the
+    options Invoke-ASH refuses (``--workspace``, ``--workspace-config``,
+    ``--archive``), whose values are still read as values."""
+    result, _ = _run_script(
+        tmp_path,
+        f"$c = @(& $ashArgumentCompleter 'Invoke-ASH' 'AshArgs' '{typed}' $null @{{}})\n"
+        "Write-Output (ConvertTo-Json -Compress -InputObject "
+        "@($c | ForEach-Object { $_.CompletionText }))\n"
+        "exit 0\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == offered
+
+
+#: Types the line as a person does and presses Tab at its end: the completions
+#: PowerShell's own engine gives for it, each applied to the line (the text from the
+#: replacement index, as long as the replacement length, is swapped for the
+#: completion's text), then read back with the parser to see what -AshArgs would hold
+#: if that line were run. ``after`` counts the words that follow the value: a quote
+#: lost in the replacement leaves ``scan`` as the value and ``fs`` as a word after it.
+#: Only the completions the completer itself gave (ParameterValue) are read; where it
+#: gives none PowerShell falls back to file names, which are not under test.
+_COMPLETE_THE_LINE = r"""
+$line = $env:ASH_PROBE_LINE
+$completion = TabExpansion2 -inputScript $line -cursorColumn $line.Length
+$records = @(foreach ($match in @($completion.CompletionMatches)) {
+    if ("$($match.ResultType)" -ne 'ParameterValue') { continue }
+    $edited = $line.Substring(0, $completion.ReplacementIndex) + $match.CompletionText +
+        $line.Substring($completion.ReplacementIndex + $completion.ReplacementLength)
+    # A string the person opened and nobody closed is closed for the parser only.
+    $probe = $edited
+    if (([regex]::Matches($probe, "'").Count % 2) -eq 1) { $probe += "'" }
+    if (([regex]::Matches($probe, '"').Count % 2) -eq 1) { $probe += '"' }
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($probe, [ref]$tokens, [ref]$errors)
+    $command = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)
+    $elements = @($command.CommandElements)
+    $at = -1
+    for ($i = 0; $i -lt $elements.Count; $i++) {
+        $isAshArgs = $elements[$i] -is [System.Management.Automation.Language.CommandParameterAst] -and
+            $elements[$i].ParameterName -eq 'AshArgs'
+        if ($isAshArgs) { $at = $i }
+    }
+    $value = $null
+    $after = -1
+    if ($at -ge 0 -and $at + 1 -lt $elements.Count) {
+        $value = [string]$elements[$at + 1].Value
+        $after = $elements.Count - $at - 2
+    }
+    [pscustomobject]@{ line = $edited; value = $value; after = $after }
+})
+Write-Output (ConvertTo-Json -Compress -InputObject @($records))
+exit 0
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("line", "values"),
+    [
+        pytest.param("Invoke-ASH -AshArgs sc", ["scan"], id="a-word-with-no-quote"),
+        pytest.param(
+            "Invoke-ASH -AshArgs 'scan ", ["scan fs"], id="single-quoted-after-scan"
+        ),
+        pytest.param(
+            "Invoke-ASH -AshArgs 'scan f", ["scan fs"], id="single-quoted-a-partial"
+        ),
+        pytest.param(
+            'Invoke-ASH -AshArgs "scan ', ["scan fs"], id="double-quoted-after-scan"
+        ),
+        pytest.param(
+            "Invoke-ASH -AshArgs 'scan --mode local ",
+            ["scan --mode local fs"],
+            id="past-the-value-of-an-option",
+        ),
+        pytest.param(
+            "Invoke-ASH -AshArgs 'scan workspace ",
+            [],
+            id="a-refused-subject-offers-none",
+        ),
+        pytest.param(
+            "Invoke-ASH -AshArgs 'scan fs --archive ",
+            [],
+            id="the-file-of-archive-is-the-shells",
+        ),
+        # A closed string whose first word is a quote of the text: -AshArgs still
+        # holds that quote once the completion replaces the string.
+        pytest.param(
+            "Invoke-ASH -AshArgs ''' scan f'",
+            ["' scan fs"],
+            id="a-closed-string-whose-first-word-is-a-quote",
+        ),
+        # The same, for a string left open and for a double-quoted string.
+        pytest.param(
+            "Invoke-ASH -AshArgs ''' scan f",
+            ["' scan fs"],
+            id="a-string-left-open-whose-first-word-is-a-quote",
+        ),
+        pytest.param(
+            'Invoke-ASH -AshArgs """ scan f"',
+            ['" scan fs'],
+            id="a-closed-double-quoted-string-whose-first-word-is-a-quote",
+        ),
+    ],
+)
+def test_the_completer_keeps_the_quote_when_powershell_calls_it(tmp_path, line, values):
+    """The tests above call the completer's script block with a hand-made word. The
+    engine calls it for a quoted -AshArgs with its own ``$wordToComplete``, and
+    replaces the token with what the completer returns, so a completion that dropped
+    the quote would leave ``-AshArgs scan fs``: ``fs`` a second argument, not part of
+    the string. Each line is completed through TabExpansion2 and the edited line is
+    read back with the parser: -AshArgs holds the completed words, as one string."""
+    result, _ = _run_script(tmp_path, _COMPLETE_THE_LINE, ASH_PROBE_LINE=line)
+    assert result.returncode == 0, result.stdout + result.stderr
+    records = json.loads(result.stdout.strip().splitlines()[-1])
+    assert [record["value"] for record in records] == values, records
+    assert [record["after"] for record in records] == [0] * len(values), records
+
+
+#: Calls the completer for -AshArgs with a word as the engine gives it for a quoted
+#: string: the opening quote, then the string's value, in which a quote the text
+#: writes twice is one quote, with the closing quote after it or not.
+_COMPLETE_THE_GIVEN_WORD = r"""
+$c = @(& $ashArgumentCompleter 'Invoke-ASH' 'AshArgs' $env:ASH_PROBE_VALUE $null @{})
+Write-Output (ConvertTo-Json -Compress -InputObject @($c | ForEach-Object { $_.CompletionText }))
+exit 0
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("word", "offered"),
+    [
+        pytest.param("'scan ", ["'scan fs"], id="a-string-left-open"),
+        pytest.param("'scan f", ["'scan fs"], id="a-partial-in-a-string-left-open"),
+        pytest.param('"scan ', ['"scan fs'], id="a-double-quoted-string-left-open"),
+        pytest.param("'scan f'", ["'scan fs'"], id="a-closed-string"),
+        pytest.param('"scan f"', ['"scan fs"'], id="a-closed-double-quoted-string"),
+        # An even run of the string's own quote at its end is not its closing quote,
+        # so each of these strings is still open and ends in a word of quotes, which
+        # matches no word offered.
+        pytest.param("'scan ''", [], id="a-doubled-quote-in-a-string-left-open"),
+        pytest.param("'''", [], id="a-quote-alone-in-a-string-left-open"),
+        pytest.param(
+            '"scan ""', [], id="a-doubled-quote-in-a-double-quoted-string-left-open"
+        ),
+        # A value that starts with the string's own quote: the completion writes that
+        # quote twice inside the string. The engine may hand the closing quote in the
+        # word or leave it outside, so both words are given.
+        pytest.param(
+            "'' scan f'",
+            ["''' scan fs'"],
+            id="a-closed-string-whose-value-starts-with-a-quote",
+        ),
+        pytest.param(
+            "'' scan f",
+            ["''' scan fs"],
+            id="a-string-left-open-whose-value-starts-with-a-quote",
+        ),
+        pytest.param(
+            '"" scan f"',
+            ['""" scan fs"'],
+            id="a-closed-double-quoted-string-whose-value-starts-with-a-quote",
+        ),
+        pytest.param(
+            '"" scan f',
+            ['""" scan fs'],
+            id="a-double-quoted-string-left-open-whose-value-starts-with-a-quote",
+        ),
+        # A quote of the other kind is plain text inside the string and is kept as is.
+        pytest.param(
+            "'\" scan f'",
+            ["'\" scan fs'"],
+            id="a-quote-of-the-other-kind-is-left-alone",
+        ),
+        pytest.param("scan f", ["scan fs"], id="no-quote"),
+    ],
+)
+def test_the_completer_keeps_the_quotes_of_the_word_it_is_given(
+    tmp_path, word, offered
+):
+    """The engine replaces the whole word it hands the completer, its quotes included,
+    with the completion. So a completion keeps the quote the string was opened with,
+    the closing quote when the word ends with it, and every quote of the value, written
+    twice inside the string."""
+    result, _ = _run_script(tmp_path, _COMPLETE_THE_GIVEN_WORD, ASH_PROBE_VALUE=word)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == offered
+
+
+#: The completer's other branch, for the words that follow the parameters
+#: (``RemainingAshArgs``): it reads the command's own elements, so it is given the
+#: parsed command, as the engine gives it, and the word being completed.
+_COMPLETE_THE_REMAINING_WORD = r"""
+$line = $env:ASH_PROBE_LINE
+$word = if ($line -match '\s$') { '' } else { @($line -split '\s+')[-1] }
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$tokens, [ref]$errors)
+$command = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)
+$c = @(& $ashArgumentCompleter 'Invoke-ASH' 'RemainingAshArgs' $word $command @{})
+Write-Output (ConvertTo-Json -Compress -InputObject @($c | ForEach-Object { $_.CompletionText }))
+exit 0
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("line", "offered"),
+    [
+        pytest.param("Invoke-ASH scan ", ["fs"], id="after-scan"),
+        pytest.param("Invoke-ASH scan f", ["fs"], id="a-partial-subject"),
+        pytest.param("Invoke-ASH scan w", [], id="workspace-is-not-offered"),
+        pytest.param("Invoke-ASH scan workspace ", [], id="nothing-after-a-subject"),
+        pytest.param(
+            "Invoke-ASH -SourceDir src scan f", ["fs"], id="after-the-parameters"
+        ),
+        pytest.param(
+            "Invoke-ASH scan --mode local ", ["fs"], id="past-the-value-of-an-option"
+        ),
+        pytest.param(
+            "Invoke-ASH scan --workspace w.code-workspace ",
+            ["fs"],
+            id="the-value-of-workspace-is-skipped",
+        ),
+        pytest.param("Invoke-ASH --work", [], id="workspace-option-is-not-offered"),
+        pytest.param(
+            "Invoke-ASH --sand", ["--sandbox"], id="an-option-the-wrapper-takes"
+        ),
+    ],
+)
+def test_the_completer_offers_the_remaining_arguments_the_same_words(
+    tmp_path, line, offered
+):
+    result, _ = _run_script(tmp_path, _COMPLETE_THE_REMAINING_WORD, ASH_PROBE_LINE=line)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == offered
+
+
 @pytest.mark.unit
 def test_the_help_gives_the_wrapped_form():
     help_text = HELPERS.read_text(encoding="utf-8").split("[CmdletBinding()]")[0]
     description = help_text.split(".DESCRIPTION")[1].split(".PARAMETER")[0]
     form = "try { Invoke-ASH ... } catch { " + "; ".join(_WRAPPED_CATCH) + " }"
     assert _unwrapped(form) in _unwrapped(description), description
+
+
+def _help_text() -> str:
+    """The comment-based help of Invoke-ASH, ahead of its parameter list."""
+    return HELPERS.read_text(encoding="utf-8").split("[CmdletBinding()]")[0]
+
+
+@pytest.mark.unit
+def test_the_help_shows_a_command_in_ash_args_with_its_subject():
+    """A command is given to -AshArgs without the leading ``ash`` and with its subject
+    (``scan fs``), in the spellings ``ash`` does not deprecate: ``--only-scanners`` for
+    the scanner selection and ``results report`` for the command that reads saved
+    results. The help says so in the -AshArgs entry and in an example, and shows
+    neither ``--scanners`` nor ``ash report`` in either. It also says why ``scan fs``
+    takes no path here: the directory is -SourceDir."""
+    help_text = _help_text()
+    entry = help_text.split(".PARAMETER AshArgs")[1]
+    flat = " ".join(entry.split(".PARAMETER RemainingAshArgs")[0].split())
+    given = "-AshArgs 'scan fs --only-scanners bandit'"
+    assert f"`ash scan fs --only-scanners bandit` is `{given}`" in flat, flat
+    assert "`ash results report` is `-AshArgs 'results report'`" in flat, flat
+    assert "so `scan fs` takes no path of its own here" in flat, flat
+    assert "--scanners" not in flat, flat
+    assert "`ash report`" not in flat, flat
+    blocks = help_text.split(".EXAMPLE")[1:]
+    first_lines = [block.strip().splitlines()[0].strip() for block in blocks]
+    assert f"Invoke-ASH -SourceDir ./src {given}" in first_lines, first_lines
+    assert not any("--scanners" in line for line in first_lines), first_lines
 
 
 @pytest.mark.unit
@@ -2294,6 +2948,86 @@ def test_a_relative_runner_from_the_environment_is_refused_and_nothing_runs(
         assert not log.exists(), log.read_text(encoding="utf-8")
 
 
+#: Makes the lookup of one command name throw, as Windows PowerShell 5.1 does for a UNC
+#: path whose server it cannot reach (-ErrorAction SilentlyContinue does not stop it).
+#: A function is found before the cmdlet of the same name, so this one stands in for
+#: Get-Command and hands every other lookup on to the cmdlet.
+_LOOKUP_THROWS = (
+    "function global:Get-Command {\n"
+    "    [CmdletBinding()]\n"
+    "    param([Parameter(Position = 0)][string[]]$Name, [string]$CommandType)\n"
+    "    if ($Name -ccontains 'lookup-throws') { throw 'The network path was not found.' }\n"
+    "    Microsoft.PowerShell.Core\\Get-Command @PSBoundParameters\n"
+    "}\n"
+)
+
+
+@pytest.mark.integration
+def test_a_runner_lookup_that_throws_is_refused_and_says_why(tmp_path):
+    """A lookup that throws finds no runner, so the runner is refused with 3 as any
+    runner that is not found is. The text gives the reason: ``Install one`` would send
+    the caller looking for a runner that may be there, behind a path that could not be
+    reached."""
+    result, calls = _run_script(
+        tmp_path,
+        _wrapped(
+            "Invoke-ASH -NoBuild -NoRun -SourceDir src -OutputDir out "
+            "-OCIRunner lookup-throws"
+        ),
+        preamble=_LOOKUP_THROWS,
+    )
+    shown = _unwrapped(result.stdout + result.stderr)
+    assert result.returncode == REFUSAL_EXIT, result.stdout + result.stderr
+    refusal = (
+        "Unable to resolve an OCI_RUNNER: 'lookup-throws' was not found: "
+        "the lookup failed (The network path was not found.)"
+    )
+    assert _unwrapped(refusal) in shown, shown
+    assert "Installone" not in shown, shown
+    assert calls == [], calls
+
+
+@pytest.mark.integration
+def test_a_wrapper_that_is_not_found_is_refused_before_anything_is_built(tmp_path):
+    """The wrapper is the program the build and the run start, so a first word that
+    names nothing is refused with 3 before ``Building image`` is printed, as a runner
+    that is not found is. It used to fail at the build call, with exit 1 and
+    PowerShell's own error."""
+    result, calls = _run_script(
+        tmp_path,
+        _wrapped("Invoke-ASH -SourceDir src -OutputDir out"),
+        OCI_RUNNER_WRAPPER="no-such-wrapper -n",
+    )
+    shown = _unwrapped(result.stdout + result.stderr)
+    assert result.returncode == REFUSAL_EXIT, result.stdout + result.stderr
+    refusal = (
+        "OCI_RUNNER_WRAPPER starts with no-such-wrapper, which was not found, so the "
+        "OCI runner does not start without the wrapper."
+    )
+    assert _unwrapped(refusal) in shown, shown
+    assert "Buildingimage" not in shown, shown
+    assert calls == [], calls
+
+
+@pytest.mark.integration
+def test_a_wrapper_lookup_that_throws_is_refused_and_says_why(tmp_path):
+    result, calls = _run_script(
+        tmp_path,
+        _wrapped("Invoke-ASH -SourceDir src -OutputDir out"),
+        preamble=_LOOKUP_THROWS,
+        OCI_RUNNER_WRAPPER="lookup-throws",
+    )
+    shown = _unwrapped(result.stdout + result.stderr)
+    assert result.returncode == REFUSAL_EXIT, result.stdout + result.stderr
+    refusal = (
+        "OCI_RUNNER_WRAPPER starts with lookup-throws, which was not found: "
+        "the lookup failed (The network path was not found.)"
+    )
+    assert _unwrapped(refusal) in shown, shown
+    assert "Buildingimage" not in shown, shown
+    assert calls == [], calls
+
+
 _RECORDING_ID_STUB = (
     'function global:id { Add-Content -LiteralPath $env:ID_LOG -Value "$args"; '
     "if ($args[0] -eq '-u') { '4242' } else { '4343' } }\n"
@@ -2408,7 +3142,8 @@ def test_config_is_passed_as_config(tmp_path):
 def test_source_and_output_dirs_reach_ash_as_environment_variables(tmp_path):
     # Positional --source-dir/--output-dir came before the caller's words, so a
     # subcommand ended up after options it may not take. scan reads ASH_SOURCE_DIR and
-    # ASH_OUTPUT_DIR; report and merge read ASH_OUTPUT_DIR.
+    # ASH_OUTPUT_DIR, except `scan fs`, which is given /src as its PATH argument;
+    # report and merge read ASH_OUTPUT_DIR.
     result, calls = _invoke(
         tmp_path, "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -AshArgs 'report'"
     )
@@ -2418,6 +3153,289 @@ def test_source_and_output_dirs_reach_ash_as_environment_variables(tmp_path):
     env = _run_env(run)
     assert env.get("ASH_SOURCE_DIR") == "/src", run
     assert env.get("ASH_OUTPUT_DIR") == "/out", run
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("invocation", "expected"),
+    [
+        pytest.param(
+            "-AshArgs 'scan fs'",
+            ["scan", "fs", "/src", *SANDBOX_OFF],
+            id="the-subject-alone",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --scanners bandit'",
+            ["scan", "fs", "/src", *SANDBOX_OFF, "--scanners", "bandit"],
+            id="an-option-after-the-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --scanners bandit fs'",
+            ["scan", *SANDBOX_OFF, "--scanners", "bandit", "fs", "/src"],
+            id="an-option-before-the-subject",
+        ),
+        pytest.param(
+            "-Config c.yaml -Scanners bandit -AshArgs 'scan fs'",
+            [
+                "scan",
+                *SANDBOX_OFF,
+                "--config",
+                "c.yaml",
+                "--scanners",
+                "bandit",
+                "fs",
+                "/src",
+            ],
+            id="the-options-the-wrapper-adds-stand-before-the-subject",
+        ),
+        pytest.param(
+            "scan fs",
+            ["scan", "fs", "/src", *SANDBOX_OFF],
+            id="after-the-parameters",
+        ),
+    ],
+)
+def test_scan_fs_is_given_the_mounted_directory_as_its_path_argument(
+    tmp_path, invocation, expected
+):
+    """After the subject wherever it stands, and ahead of the --sandbox off the wrapper
+    adds when the subject follows scan. The scan inside is told nothing by
+    ASH_SOURCE_DIR, which it would answer with a line."""
+    result, calls = _invoke(
+        tmp_path, f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out {invocation}"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == expected, run
+    env = _run_env(run)
+    assert "ASH_SOURCE_DIR" not in env, run
+    assert env.get("ASH_OUTPUT_DIR") == "/out", run
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("invocation", "expected"),
+    [
+        pytest.param(
+            "-AshArgs 'scan'", ["scan", *SANDBOX_OFF], id="scan-with-no-subject"
+        ),
+        pytest.param("", [*SANDBOX_OFF], id="no-command-at-all"),
+        pytest.param("-AshArgs 'report'", ["report"], id="report"),
+        pytest.param("-AshArgs 'merge'", ["merge"], id="merge"),
+    ],
+)
+def test_a_form_with_no_scan_subject_is_still_given_the_variable(
+    tmp_path, invocation, expected
+):
+    """Only `scan fs` can be given a PATH argument. The form with no subject refuses
+    one, and the other commands read the directory from the variable."""
+    result, calls = _invoke(
+        tmp_path, f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out {invocation}"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == expected, run
+    assert _run_env(run).get("ASH_SOURCE_DIR") == "/src", run
+
+
+_CLONE = "https://example.com/org/repo.git"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("invocation", "expected"),
+    [
+        pytest.param(
+            f"-AshArgs 'scan fs --source-git {_CLONE}'",
+            ["scan", "fs", *SANDBOX_OFF, "--source-git", _CLONE],
+            id="a-clone",
+        ),
+        pytest.param(
+            f"-AshArgs 'scan fs --source-git={_CLONE}'",
+            ["scan", "fs", *SANDBOX_OFF, f"--source-git={_CLONE}"],
+            id="a-clone-with-its-value-attached",
+        ),
+        pytest.param(
+            f"-AshArgs 'scan --source-git {_CLONE} fs'",
+            ["scan", *SANDBOX_OFF, "--source-git", _CLONE, "fs"],
+            id="a-clone-before-the-subject",
+        ),
+        pytest.param(
+            f"-AshArgs '--source-git {_CLONE} scan fs'",
+            ["--source-git", _CLONE, "scan", "fs", *SANDBOX_OFF],
+            id="a-clone-before-scan",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --image app:1'",
+            ["scan", "fs", *SANDBOX_OFF, "--image", "app:1"],
+            id="an-image",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --image=app:1'",
+            ["scan", "fs", *SANDBOX_OFF, "--image=app:1"],
+            id="an-image-with-its-value-attached",
+        ),
+        # A path given to an image option or --cli-json-input is handed over as its
+        # path under /src when it lies inside -SourceDir, so the cases that name one
+        # name it in src.
+        pytest.param(
+            "-AshArgs 'scan fs --image-archive src/image.tar'",
+            ["scan", "fs", *SANDBOX_OFF, "--image-archive", "/src/image.tar"],
+            id="a-saved-image",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --image-layout src/layout'",
+            ["scan", "fs", *SANDBOX_OFF, "--image-layout", "/src/layout"],
+            id="an-image-layout",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --cli-json-input src/scan.json'",
+            ["scan", "fs", *SANDBOX_OFF, "--cli-json-input", "/src/scan.json"],
+            id="a-document-that-can-name-either",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --image app:1'",
+            ["scan", *SANDBOX_OFF, "--image", "app:1"],
+            id="an-image-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --image-archive src/image.tar'",
+            ["scan", *SANDBOX_OFF, "--image-archive", "/src/image.tar"],
+            id="a-saved-image-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --image-layout=src/layout'",
+            ["scan", *SANDBOX_OFF, "--image-layout=/src/layout"],
+            id="an-image-layout-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan --cli-json-input src/scan.json'",
+            ["scan", *SANDBOX_OFF, "--cli-json-input", "/src/scan.json"],
+            id="a-document-with-no-subject",
+        ),
+        pytest.param(
+            f"-AshArgs 'scan --source-git {_CLONE}'",
+            ["scan", *SANDBOX_OFF, "--source-git", _CLONE],
+            id="a-clone-with-no-subject",
+        ),
+        pytest.param(
+            "-AshArgs '--image app:1'",
+            [*SANDBOX_OFF, "--image", "app:1"],
+            id="an-image-with-no-command-at-all",
+        ),
+        pytest.param(
+            f"-AshArgs '--source-git {_CLONE}'",
+            [*SANDBOX_OFF, "--source-git", _CLONE],
+            id="a-clone-with-no-command-at-all",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --source-dir services/api'",
+            ["scan", "fs", *SANDBOX_OFF, "--source-dir", "services/api"],
+            id="a-source-dir-typed-after-the-subject",
+        ),
+        pytest.param(
+            "-AshArgs 'scan fs --source-dir=services/api'",
+            ["scan", "fs", *SANDBOX_OFF, "--source-dir=services/api"],
+            id="a-source-dir-with-its-value-attached",
+        ),
+        pytest.param(
+            "-AshArgs '--source-dir services/api scan fs'",
+            ["--source-dir", "services/api", "scan", "fs", *SANDBOX_OFF],
+            id="a-source-dir-typed-before-scan",
+        ),
+    ],
+)
+def test_a_scan_that_names_another_source_gets_no_variable_and_no_path(
+    tmp_path, invocation, expected
+):
+    """The CLI inside refuses a PATH beside a clone, the variable beside an image, and
+    a PATH beside a ``--source-dir`` ("Name the directory once"), so a scan that names a
+    clone, an image, a document or its own directory option is told its directory by
+    neither: `/src` is not among the scan's words and ASH_SOURCE_DIR is not among the
+    container's variables. What such a scan reads, it reads from the container's
+    working directory, which is `/src`. A path given to ``--image-archive``,
+    ``--image-layout`` or ``--cli-json-input`` is handed over as its path under
+    `/src`."""
+    result, calls = _invoke(
+        tmp_path, f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out {invocation}"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == expected, run
+    assert "/src" not in _inner_ash_args(run), run
+    assert "ASH_SOURCE_DIR" not in _run_env(run), run
+    assert _run_env(run).get("ASH_OUTPUT_DIR") == "/out", run
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "invocation",
+    [
+        pytest.param(
+            "-AshArgs 'scan --output-formats --image'", id="after-scan-with-no-subject"
+        ),
+        pytest.param("-AshArgs '--output-formats --image'", id="with-no-command"),
+    ],
+)
+def test_a_word_that_is_not_an_image_option_leaves_the_variable_alone(
+    tmp_path, invocation
+):
+    """Control for the rows above: `--image` as the value of another option is that
+    option's value, not an image option, so the form with no subject keeps the variable
+    it is told its directory by."""
+    result, calls = _invoke(
+        tmp_path, f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out {invocation}"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _run_env(_run_call(result, calls)).get("ASH_SOURCE_DIR") == "/src"
+
+
+@pytest.mark.integration
+def test_the_value_of_another_option_spelled_like_an_image_option_is_not_that_option(
+    tmp_path,
+):
+    """The word after a value option is its value, whatever it spells: here ``--image``
+    is the value of --output-formats, so the scan is still a scan of the directory and
+    is given it as its PATH argument."""
+    result, calls = _invoke(
+        tmp_path,
+        "Invoke-ASH -NoBuild -SourceDir src -OutputDir out "
+        "-AshArgs 'scan fs --output-formats --image'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == [
+        "scan",
+        "fs",
+        "/src",
+        *SANDBOX_OFF,
+        "--output-formats",
+        "--image",
+    ], run
+    assert "ASH_SOURCE_DIR" not in _run_env(run), run
+
+
+@pytest.mark.integration
+def test_an_image_option_after_a_value_spelled_like_one_is_handed_over(tmp_path):
+    """The word after a value option is its value, whatever it spells, and the walk
+    goes on after it: here ``--image-layout`` is the value of --output-formats and
+    takes no path, so the ``--image-archive`` after it is the option, and its path
+    inside -SourceDir is handed over under /src. Read as an image option, the value
+    would take that ``--image-archive`` as its path, a name in the working directory,
+    which is outside -SourceDir, and the run would be refused with exit 3."""
+    result, calls = _invoke(
+        tmp_path,
+        "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -AshArgs "
+        "'scan fs --output-formats --image-layout --image-archive src/app.tar'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run)[-4:] == [
+        "--output-formats",
+        "--image-layout",
+        "--image-archive",
+        "/src/app.tar",
+    ], run
 
 
 @pytest.mark.integration
@@ -2613,6 +3631,247 @@ def test_an_option_a_subcommand_does_not_take_is_named_in_a_warning(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "ash report does not take --offline" in result.stdout + result.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "verb"),
+    [
+        pytest.param("results report", "report", id="report"),
+        pytest.param("results merge", "merge", id="merge"),
+        pytest.param("results inspect", "inspect", id="inspect"),
+        pytest.param("results diff a.json b.json", "diff", id="diff"),
+        pytest.param("results trend a.json b.json", "trend", id="trend"),
+    ],
+)
+def test_a_command_under_results_is_named_in_the_warning_not_the_group(
+    tmp_path, words, verb
+):
+    """The group takes no options, so what Invoke-ASH adds goes after the command and
+    the command decides which apply. The warning names the command in the words the
+    caller typed, the group and the command after it (`ash results diff`), and not by
+    the name of the table entry the command takes its options under: that named
+    `ash diff` and `ash trend`, which no release has had, and `ash report`, the
+    spelling 3.9 deprecates. Nor does it name the group alone."""
+    result, calls = _invoke(
+        tmp_path,
+        "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -Offline "
+        f"-AshArgs '{words}'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = result.stdout + result.stderr
+    assert f"ash results {verb} does not take --offline" in shown, shown
+    assert f"ash {verb} does not take" not in shown, shown
+    assert "ash results does not take" not in shown, shown
+    assert _inner_ash_args(_run_call(result, calls)) == words.split()
+
+
+@pytest.mark.integration
+def test_container_build_is_named_in_the_warning_as_typed(tmp_path):
+    """`container build` takes --offline, which the image build reads, and not
+    --ignore-suppressions, so -IgnoreSuppressions is dropped. The warning names the
+    command as typed, `ash container build`, not its table entry `container`."""
+    result, calls = _invoke(
+        tmp_path,
+        "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -Offline "
+        "-IgnoreSuppressions -AshArgs 'container build'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = result.stdout + result.stderr
+    assert "ash container build does not take --ignore-suppressions" in shown, shown
+    assert "ash container does not take" not in shown, shown
+    assert "does not take --offline" not in shown, shown
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == ["container", "build", "--offline"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("verb", ["diff", "trend"])
+def test_no_warning_names_a_command_the_cli_never_had(tmp_path, verb):
+    """`ash diff` and `ash trend` were never commands: they exist only as
+    `ash results diff` and `ash results trend`. Neither takes any option Invoke-ASH
+    adds, so each option dropped has its warning, and every one names the command as
+    typed; none names `ash diff` or `ash trend`."""
+    result, calls = _invoke(
+        tmp_path,
+        "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -Offline "
+        f"-IgnoreSuppressions -AshArgs 'results {verb} a.json b.json'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = result.stdout + result.stderr
+    for option in ("--offline", "--ignore-suppressions"):
+        assert f"ash results {verb} does not take {option}," in shown, shown
+    assert shown.count("does not take") == 2, shown
+    assert re.search(rf"\bash {verb}\b", shown) is None, shown
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == ["results", verb, "a.json", "b.json"]
+
+
+_ZERO_WIDTH_SPACE = chr(0x200B)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("ash_args", "expected", "warned"),
+    [
+        # Compared with -cin, so case counts: a word in another case is no command, ash
+        # is given the options first (it scans, and refuses the word), and nothing is
+        # said about a command that was not named.
+        pytest.param(
+            "Scan", [*SANDBOX_OFF, "--offline", "Scan"], None, id="scan-with-a-capital"
+        ),
+        pytest.param(
+            "REPORT",
+            [*SANDBOX_OFF, "--offline", "REPORT"],
+            None,
+            id="report-in-capitals",
+        ),
+        # The command under a group is matched exactly, so a word that looks like one
+        # is not one. The group takes no option, the warning names the group, and the
+        # word the caller typed is never put in it.
+        pytest.param(
+            "results Report",
+            ["results", "Report"],
+            "ash results does not take --offline",
+            id="a-group-and-a-command-in-another-case",
+        ),
+        pytest.param(
+            f"results report{_ZERO_WIDTH_SPACE}",
+            ["results", f"report{_ZERO_WIDTH_SPACE}"],
+            "ash results does not take --offline",
+            id="a-group-and-a-command-and-a-zero-width-space",
+        ),
+        pytest.param(
+            "container Build",
+            ["container", "Build"],
+            "ash container does not take --offline",
+            id="container-and-a-command-in-another-case",
+        ),
+    ],
+)
+def test_a_word_that_only_looks_like_a_command_is_not_one(
+    tmp_path, ash_args, expected, warned
+):
+    """-Offline goes after a command that takes it, and only after one the tables
+    name. A word that merely looks like a command word reaches ash as typed, and the
+    wrapper neither moves the option after it nor names it in a warning."""
+    result, calls = _run_script(
+        tmp_path,
+        _wrapped(f"{_RUN} -Offline -AshArgs $env:ASH_PROBE_VALUE"),
+        ASH_PROBE_VALUE=ash_args,
+    )
+    shown = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _inner_ash_args(_run_call(result, calls)) == expected
+    if warned is None:
+        assert "does not take" not in shown, shown
+    else:
+        assert warned in shown, shown
+        assert expected[-1] not in shown, shown
+
+
+@pytest.mark.integration
+def test_a_subcommand_followed_by_a_zero_width_space_reaches_ash_as_typed(tmp_path):
+    """Invoke-ASH compares the words of -AshArgs character for character, as ./ash does.
+
+    PowerShell's own comparison uses the culture, which ignores a format character
+    such as U+200B, so ``scan`` followed by one would be read as the subcommand
+    ``scan``. It is no command, as it is for ./ash: ash is given the options the
+    wrapper adds first and then the word exactly as typed, and nothing is said about
+    a command that was not named.
+    """
+    word = "scan" + _ZERO_WIDTH_SPACE
+    result, calls = _run_script(
+        tmp_path,
+        _wrapped(f"{_RUN} -Offline -AshArgs $env:ASH_PROBE_VALUE"),
+        ASH_PROBE_VALUE=word,
+    )
+    shown = result.stdout + result.stderr
+    assert result.returncode == 0, shown
+    assert _ZERO_WIDTH_SPACE not in shown, repr(shown)
+    assert "does not take" not in shown, shown
+    inner = _inner_ash_args(_run_call(result, calls))
+    assert inner.count(word) == 1, inner
+    assert inner == [*SANDBOX_OFF, "--offline", word], inner
+
+
+#: A group word, or a command word under a group, that a hidden character follows.
+#: Each case: the words given to -AshArgs, with the character in place of ``{c}``, the
+#: character's code point, and the command the warning about -Offline names.
+_COMMAND_WORD_LOOKALIKES = {
+    # The group word with a hidden character after it is no command, so the command
+    # ash runs is the word after it.
+    **{
+        f"group-{name}": ("results{c} report", code, "report")
+        for name, code in (
+            ("zero-width-space", 0x200B),
+            ("right-to-left-override", 0x202E),
+        )
+    },
+    # Control: the exact group, then a command word the table does not name.
+    "command-right-to-left-override": (
+        "results diff{c} a.json b.json",
+        0x202E,
+        "results",
+    ),
+}
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", sorted(_COMMAND_WORD_LOOKALIKES))
+def test_a_command_word_with_a_hidden_character_is_read_as_ash_reads_it(tmp_path, case):
+    """A group word a hidden character follows is no group, so the command ash runs
+    is the word after it; a command word under a group that one follows is no command
+    of the group. The warning names the command as ash reads it and shows no hidden
+    character, and ash is given every word as typed."""
+    template, code, named = _COMMAND_WORD_LOOKALIKES[case]
+    raw = chr(code)
+    words = template.format(c=raw)
+    result, calls = _invoke(
+        tmp_path,
+        f"{_RUN} -Offline -AshArgs $env:ASH_PROBE_VALUE",
+        ASH_PROBE_VALUE=words,
+    )
+    shown = result.stdout + result.stderr
+    assert result.returncode == 0, shown
+    assert raw not in shown, repr(shown)
+    assert f"ash {named} does not take --offline," in shown, shown
+    assert _inner_ash_args(_run_call(result, calls)) == words.split()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "code", [0x200B, 0x202E], ids=["zero-width-space", "right-to-left-override"]
+)
+def test_the_ash_config_warning_and_a_subject_lookalike_show_no_hidden_character(
+    tmp_path, code
+):
+    # ESC is not a case: PowerShell colors its own output with it, so the output holds
+    # one whatever the wrapper shows.
+    raw = chr(code)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "subject").mkdir()
+    warned, _ = _run_script(
+        tmp_path / "config",
+        _wrapped(f"{_RUN} -AshArgs $env:ASH_PROBE_VALUE"),
+        ASH_PROBE_VALUE=f"results{raw} report",
+        ASH_CONFIG="cfg.yaml",
+    )
+    scanned, calls = _run_script(
+        tmp_path / "subject",
+        _wrapped(f"{_RUN} -AshArgs $env:ASH_PROBE_VALUE"),
+        ASH_PROBE_VALUE=f"scan fs{raw} ./x",
+    )
+    for result in (warned, scanned):
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        assert raw not in output, repr(output)
+    warning = _unwrapped(warned.stdout + warned.stderr)
+    assert "onlyforascan,soashreporttheredoesnotreadit." in warning, warning
+    # `fs` followed by a hidden character names no subject, so `./x` is not a path
+    # after one, and the scan is handed the words as typed.
+    inner = _inner_ash_args(_run_call(scanned, calls))
+    assert inner[-2:] == [f"fs{raw}", "./x"], inner
 
 
 @pytest.mark.integration
@@ -3262,10 +4521,14 @@ def _ps_double_quoted(value: str) -> str:
 
 
 def _help_ash_args_example() -> str:
+    """The help's -AshArgs example that holds a comma list, which PowerShell would read
+    as an array outside the quotes. The help shows other -AshArgs forms too, so the
+    example is chosen by the comma and not by being first."""
     text = HELPERS.read_text(encoding="utf-8")
-    match = re.search(r"-AshArgs '([^']+)'`", text)
-    assert match, "the help no longer shows an -AshArgs example"
-    return match.group(1)
+    examples = re.findall(r"-AshArgs '([^']+)'`", text)
+    with_a_comma_list = [example for example in examples if "," in example]
+    assert with_a_comma_list, "the help no longer shows an -AshArgs comma-list example"
+    return with_a_comma_list[0]
 
 
 @pytest.mark.integration
@@ -3280,6 +4543,32 @@ def test_the_helps_own_ash_args_example_passes_its_comma_list_whole(tmp_path):
         *SANDBOX_OFF,
         *example.split(" "),
     ], example
+
+
+def _help_scan_fs_example() -> str:
+    """The -AshArgs value of the help's example that gives a command with its subject.
+    The example is the line that ends with the closing quote: the entry's own prose
+    shows the same form followed by a backtick."""
+    match = re.search(r"-AshArgs '(scan fs [^']*)'$", _help_text(), re.MULTILINE)
+    assert match, "the help no longer shows an -AshArgs example that names scan fs"
+    return match.group(1)
+
+
+@pytest.mark.integration
+def test_the_helps_scan_fs_example_gives_the_scan_the_mounted_directory(tmp_path):
+    value = _help_scan_fs_example()
+    words = value.split(" ")
+    result, calls = _invoke(
+        tmp_path,
+        f"Invoke-ASH -NoBuild -SourceDir src -OutputDir out -AshArgs '{value}'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _inner_ash_args(_run_call(result, calls)) == [
+        *words[:2],
+        "/src",
+        *SANDBOX_OFF,
+        *words[2:],
+    ], value
 
 
 @pytest.mark.integration

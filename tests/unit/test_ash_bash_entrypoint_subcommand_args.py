@@ -4,10 +4,11 @@
 """`./ash <subcommand>` runs the subcommand with arguments it takes.
 
 `ash` passes options given before a subcommand on to it when it takes them and
-refuses them otherwise, and `report` does not take --source-dir, so the bash
+refuses them otherwise, and `results report` does not take --source-dir, so the bash
 entrypoint does not put `--source-dir /src --output-dir /out` before a subcommand: it
-passes the mounted paths as ASH_SOURCE_DIR and ASH_OUTPUT_DIR. CI runs
-`./ash report --format text` after every bash-entrypoint scan.
+passes the mounted paths as ASH_SOURCE_DIR and ASH_OUTPUT_DIR. The one exception is
+the source directory of `scan fs`, which is that subject's PATH argument, `/src`.
+CI runs `./ash results report --format text` after every bash-entrypoint scan.
 
 A fake OCI runner stands in for docker, as in test_ash_bash_entrypoint_build_failure.py,
 and prints the argv it was given.
@@ -113,12 +114,44 @@ def test_the_mounted_paths_go_in_as_environment_variables(runner, tmp_path):
 
 
 @pytest.mark.integration
-def test_a_subcommand_runs_on_its_own_arguments(runner, tmp_path):
-    inner = _inner_argv(_run_argv(runner, tmp_path, "report", "--format", "text"))
+def test_scan_fs_is_given_the_source_directory_as_its_path_argument(runner, tmp_path):
+    run_argv = _run_argv(runner, tmp_path, "scan", "fs")
 
-    assert inner == ["ash", "report", "--format", "text"], (
-        "report does not take --source-dir, so putting it before 'report' is a usage "
-        f"error: {inner}"
+    assert "ASH_SOURCE_DIR=/src" not in run_argv
+    assert "ASH_OUTPUT_DIR=/out" in run_argv
+    assert _inner_argv(run_argv) == ["ash", "scan", "fs", "/src", *SANDBOX_OFF]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["scan"], id="scan-with-no-subject"),
+        pytest.param(["results", "report", "--format", "text"], id="results-report"),
+        pytest.param(["results", "merge"], id="results-merge"),
+        pytest.param(["config", "get"], id="config"),
+    ],
+)
+def test_a_form_with_no_scan_subject_keeps_the_source_directory_variable(
+    runner, tmp_path, args
+):
+    """Only `scan fs` can be given a PATH argument. The form with no subject refuses
+    one, and the other commands read the directory from the variable."""
+    run_argv = _run_argv(runner, tmp_path, *args)
+
+    assert "ASH_SOURCE_DIR=/src" in run_argv
+    assert "/src" not in _inner_argv(run_argv)
+
+
+@pytest.mark.integration
+def test_a_subcommand_runs_on_its_own_arguments(runner, tmp_path):
+    inner = _inner_argv(
+        _run_argv(runner, tmp_path, "results", "report", "--format", "text")
+    )
+
+    assert inner == ["ash", "results", "report", "--format", "text"], (
+        "results report does not take --source-dir, so putting it before the command "
+        f"is a usage error: {inner}"
     )
 
 
@@ -127,9 +160,9 @@ def test_a_subcommand_runs_on_its_own_arguments(runner, tmp_path):
     "args, expected",
     [
         pytest.param(
-            ["report", "--format", "text"],
-            ["ash", "report", "--format", "text"],
-            id="report-format",
+            ["results", "report", "--format", "text"],
+            ["ash", "results", "report", "--format", "text"],
+            id="results-report-format",
         ),
         pytest.param(
             ["--format", "sarif"],
@@ -142,8 +175,8 @@ def test_format_reaches_ash(runner, tmp_path, args, expected):
     """--format is ash's option, for scan (its output formats) and for report.
 
     The entrypoint passes it to ash as given, not into ASH_OUTPUT_FORMAT, which
-    nothing in ASH reads, so `./ash report --format text`, which CI runs after every
-    bash-entrypoint scan, prints text.
+    nothing in ASH reads, so `./ash results report --format text`, which CI runs after
+    every bash-entrypoint scan, prints text.
     """
     run_argv = _run_argv(runner, tmp_path, *args)
 
@@ -153,9 +186,9 @@ def test_format_reaches_ash(runner, tmp_path, args, expected):
 
 @pytest.mark.integration
 def test_an_option_before_a_subcommand_is_left_where_it_was_typed(runner, tmp_path):
-    inner = _inner_argv(_run_argv(runner, tmp_path, "--verbose", "report"))
+    inner = _inner_argv(_run_argv(runner, tmp_path, "--verbose", "results", "report"))
 
-    assert inner == ["ash", "--verbose", "report"]
+    assert inner == ["ash", "--verbose", "results", "report"]
 
 
 @pytest.mark.integration
@@ -211,8 +244,8 @@ def test_the_entrypoints_own_flags_go_only_where_ash_takes_them(
     "args, expected",
     [
         pytest.param(
-            ["-q", "merge", "--results", "scan"],
-            ["ash", "merge", "--results", "scan"],
+            ["-q", "results", "merge", "--results", "scan"],
+            ["ash", "results", "merge", "--results", "scan"],
             id="a-later-value-names-scan",
         ),
         pytest.param(
@@ -320,8 +353,10 @@ def test_every_re_emitted_flag_is_one_the_subcommand_takes():
     quiet = set(re.search(r"ASH_TAKES_QUIET=\"([^\"]*)\"", script).group(1).split())
     color = set(re.search(r"ASH_TAKES_COLOR=\"([^\"]*)\"", script).group(1).split())
     root = typer.main.get_command(app)
+    from tests.utils.helpers import declared_params
+
     declared = {
-        name: {param.name for param in command.params}
+        name: {param.name for param in declared_params(name, command)}
         for name, command in root.commands.items()
     }
     # `ash --quiet container build` hands the root's --quiet to the leaf the group
@@ -331,8 +366,45 @@ def test_every_re_emitted_flag_is_one_the_subcommand_takes():
         param.name for param in root.commands["container"].commands["build"].params
     }
     assert subcommands == set(declared)
-    assert quiet == {name for name, params in declared.items() if "quiet" in params}
-    assert color == {name for name, params in declared.items() if "color" in params}
+    # `results diff` and `results trend` have no top-level spelling, so they are not
+    # subcommands, but a command that takes one of these options is named in them by its
+    # own leaf, as `results report` is named `report`.
+    group_only = {
+        leaf: {param.name for param in command.params}
+        for leaf, command in root.commands["results"].commands.items()
+        if leaf not in root.commands
+    }
+    assert set(group_only) == {"diff", "trend"}
+    takers = {**declared, **group_only}
+    assert quiet == {name for name, params in takers.items() if "quiet" in params}
+    assert color == {name for name, params in takers.items() if "color" in params}
+
+
+@pytest.mark.unit
+def test_every_command_of_a_group_has_a_taker_named_for_its_own_leaf():
+    """The pairs that tell the entrypoint which command's options a command under a
+    group takes (ASH_GROUP_LEAF_TAKERS), checked against the real groups. Every command
+    of `results` has one, `results diff` and `results trend` included: they have no
+    top-level spelling, and a pair keyed on a same-named top-level command left them
+    out, which made a command under the group read as one that takes nothing."""
+    import typer.main
+
+    from automated_security_helper.cli.main import app
+
+    script = ASH_SCRIPT.read_text(encoding="utf-8")
+    pairs = re.search(r"ASH_GROUP_LEAF_TAKERS=\"([^\"]*)\"", script).group(1).split()
+    groups = set(re.search(r"ASH_OPTION_GROUPS=\"([^\"]*)\"", script).group(1).split())
+    root = typer.main.get_command(app)
+    leaves = set(root.commands["results"].commands)
+
+    assert leaves == {"report", "diff", "trend", "merge", "inspect"}
+    assert {pair for pair in pairs if pair.startswith("results:")} == {
+        f"results:{leaf}={leaf}" for leaf in leaves
+    }
+    assert "container:build=container" in pairs
+    assert groups == {"results", "container"}
+    # Every pair is of a group the table names, and no group is named without one.
+    assert {pair.split(":", 1)[0] for pair in pairs} == groups
 
 
 # What marks a module as reading stdin: the console helpers' confirm and prompt
@@ -374,31 +446,54 @@ def _callback_function(command):
     return inspect.unwrap(callback)
 
 
+def _top_level_bindings(tree: ast.Module) -> dict[str, list[ast.stmt]]:
+    """The statements at the top of a module that bind each name: a function or class
+    by its own name, and an assignment (plain or annotated) by every plain name it
+    assigns to. A name bound more than once keeps every statement that binds it."""
+    bindings: dict[str, list[ast.stmt]] = {}
+    for node in tree.body:
+        if isinstance(node, _DEFINITIONS):
+            names = [node.name]
+        elif isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names = [node.target.id]
+        else:
+            continue
+        for bound in names:
+            bindings.setdefault(bound, []).append(node)
+    return bindings
+
+
 def _text_the_function_acts_on(source: str, name: str) -> str:
     """The text of a module in which one command's behavior can come from, so a
     command is judged by its own code and not by what its neighbors in the module do.
 
-    That is the top-level function *name*, every function and class of the module
-    that it names, those named by them in turn, and the statements outside any
-    definition: the module's imports and constants, which is where a module that is
-    the Textual app says so. A prompt in a helper that only another command calls is
-    not in it."""
+    That is the top-level function *name*, every function, class and module-level
+    assignment of the module that it names, those named by them in turn, and the
+    statements outside any definition: the module's imports and constants, which is
+    where a module that is the Textual app says so. An assignment is followed through
+    its value, so a command that calls a method of an instance made at the top of the
+    module (`_wizard = Wizard()`) reaches the class that asks. A prompt in a helper
+    that only another command calls is not in it."""
     tree = ast.parse(source)
-    definitions = {
-        node.name: node for node in tree.body if isinstance(node, _DEFINITIONS)
-    }
-    assert name in definitions, (
+    assert name in {n.name for n in tree.body if isinstance(n, _DEFINITIONS)}, (
         f"{name} is not a function or class at the top of its module"
     )
+    bindings = _top_level_bindings(tree)
     reached = {name}
-    pending = [definitions[name]]
+    pending = list(bindings[name])
     while pending:
         node = pending.pop()
         for used in {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}:
-            if used in definitions and used not in reached:
+            if used in bindings and used not in reached:
                 reached.add(used)
-                pending.append(definitions[used])
-    segments = [ast.get_source_segment(source, definitions[n]) for n in sorted(reached)]
+                pending.extend(bindings[used])
+    segments = [
+        ast.get_source_segment(source, node)
+        for bound in sorted(reached)
+        for node in bindings[bound]
+    ]
     segments += [
         ast.get_source_segment(source, node)
         for node in tree.body
@@ -444,10 +539,24 @@ def _entries_in(script: str) -> set[tuple[str, ...]]:
     return {tuple(entry.split(":")) for entry in listed}
 
 
-def _drift(script: str, derived) -> tuple[set, set]:
-    """(commands that read stdin and are not listed, commands listed that do not)."""
-    listed = _entries_in(script)
+def _drift(listed: set[tuple[str, ...]], derived) -> tuple[set, set]:
+    """(commands that read stdin and are not in *listed*, commands in it that do not).
+
+    *listed* is a set of entries, as `_entries_in` reads them from the script. The
+    controls write their entries into a copy of the script with `_with_entries` and
+    read them back with `_entries_in`."""
     return set(derived) - listed, listed - set(derived)
+
+
+def _with_entries(script: str, entries) -> str:
+    """*script* with ASH_READS_STDIN listing *entries*, sorted as the generator writes
+    them, so a control can take an entry out of the list or put one in."""
+    value = " ".join(":".join(entry) for entry in sorted(entries))
+    rewritten, count = re.subn(
+        r'ASH_READS_STDIN="[^"]*"', lambda _match: f'ASH_READS_STDIN="{value}"', script
+    )
+    assert count == 1, count
+    return rewritten
 
 
 @pytest.fixture(scope="module")
@@ -487,7 +596,7 @@ def test_stdin_is_kept_open_for_the_commands_that_read_it(the_cli):
 
     derived = {words for words, command in the_cli if _reads_stdin(command)}
     assert derived, "the CLI's stdin readers are found at all"
-    unlisted, stale = _drift(script, derived)
+    unlisted, stale = _drift(_entries_in(script), derived)
     assert (unlisted, stale) == (set(), set()), (
         f"read stdin and are not in ASH_READS_STDIN: {sorted(unlisted)}; "
         f"are in ASH_READS_STDIN and read none: {sorted(stale)}. The list is "
@@ -513,16 +622,17 @@ def test_a_command_that_reads_stdin_and_is_not_listed_fails_the_check(the_cli):
     the equality above is not a check that passes whatever the list says."""
     script = ASH_SCRIPT.read_text(encoding="utf-8")
     derived = {words for words, command in the_cli if _reads_stdin(command)}
-    assert _drift(script, derived) == (set(), set())
-
-    assert script.count(" config:wizard") == 1
-    without_wizard = script.replace(" config:wizard", "")
+    listed = _entries_in(script)
+    assert _drift(listed, derived) == (set(), set())
+    # Each control writes its entries into a copy of the script's list and reads
+    # them back with the check's own reader, so it does not depend on which entry
+    # stands beside which in the script's text.
+    assert _entries_in(_with_entries(script, listed)) == listed
+    assert ("config", "wizard") in listed
+    without_wizard = _entries_in(_with_entries(script, listed - {("config", "wizard")}))
     assert _drift(without_wizard, derived) == ({("config", "wizard")}, set())
-
-    assert script.count(" mcp results:inspect:findings") == 1
-    with_config_get = script.replace(
-        " mcp results:inspect:findings", " config:get mcp results:inspect:findings"
-    )
+    assert ("config", "get") not in listed
+    with_config_get = _entries_in(_with_entries(script, listed | {("config", "get")}))
     assert _drift(with_config_get, derived) == (set(), {("config", "get")})
 
 
@@ -554,6 +664,91 @@ def test_a_command_is_judged_by_its_own_code_not_by_its_modules():
     could not tell apart."""
     assert STDIN_READER.search(_text_the_function_acts_on(_TWO_COMMANDS, "asks"))
     assert not STDIN_READER.search(_text_the_function_acts_on(_TWO_COMMANDS, "tells"))
+
+
+#: A module whose command asks through a method of an instance made at the top of the
+#: module: the class that asks is named only by the assignment, which the command's own
+#: code names in turn. `tells` uses neither the instance nor the class.
+_AN_INSTANCE_AT_THE_TOP = """
+from helpers import confirm
+
+
+class Wizard:
+    def run(self):
+        return confirm("Apply these fixes?")
+
+
+_wizard = Wizard()
+
+
+def asks():
+    return _wizard.run()
+
+
+def tells():
+    return "done"
+"""
+
+#: The same module with the instance annotated, as a typed module writes it.
+_AN_ANNOTATED_INSTANCE_AT_THE_TOP = _AN_INSTANCE_AT_THE_TOP.replace(
+    "_wizard = Wizard()", "_wizard: Wizard = Wizard()"
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(_AN_INSTANCE_AT_THE_TOP, id="assigned"),
+        pytest.param(_AN_ANNOTATED_INSTANCE_AT_THE_TOP, id="annotated"),
+    ],
+)
+def test_a_command_is_judged_by_the_class_of_an_instance_it_uses(source):
+    """`asks` calls `_wizard.run()`, and `_wizard` is `Wizard()`, made once at the top
+    of the module. The class holds the prompt and no function of the module names it:
+    only the assignment does. A scan that followed functions and classes alone stopped
+    at `_wizard` and read `asks` as a command that prompts nowhere.
+
+    The control is `tells`, in the same module: the assignment is a statement outside
+    any definition, so its text is in every command's, but the class it makes is
+    reached only from a command that names the instance, and `tells` does not."""
+    assert "confirm(" in source
+    assert STDIN_READER.search(_text_the_function_acts_on(source, "asks"))
+    assert not STDIN_READER.search(_text_the_function_acts_on(source, "tells"))
+
+
+#: A module whose command calls the function that a table at the top of the module maps
+#: a name to: only the table names the function that asks. `tells` uses neither.
+_A_TABLE_AT_THE_TOP = """
+from helpers import confirm
+
+
+def _ask_then_fix():
+    return confirm("Apply these fixes?")
+
+
+_FIXERS = {"fix": _ask_then_fix}
+
+
+def asks(name):
+    return _FIXERS[name]()
+
+
+def tells():
+    return "done"
+"""
+
+
+@pytest.mark.unit
+def test_a_command_is_judged_by_the_function_a_table_at_the_top_names():
+    """`asks` calls `_FIXERS[name]()`, and `_FIXERS` maps a name to `_ask_then_fix`,
+    which prompts; no function of the module names `_ask_then_fix`, the table does. The
+    control is `tells`, in the same module, which names neither."""
+    assert "confirm(" in _A_TABLE_AT_THE_TOP
+    assert STDIN_READER.search(_text_the_function_acts_on(_A_TABLE_AT_THE_TOP, "asks"))
+    assert not STDIN_READER.search(
+        _text_the_function_acts_on(_A_TABLE_AT_THE_TOP, "tells")
+    )
 
 
 @pytest.mark.unit

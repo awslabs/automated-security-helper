@@ -272,7 +272,7 @@ def payload_digest(image: ImageLocator) -> Tuple[Optional[str], str]:
         return None, "not a direct payload"
     not_regular: list[str] = []
     try:
-        with tarfile.open(image.oci_archive, "r:") as saved:
+        with tarfile.open(image.oci_archive, mode="r:") as saved:
             records: dict[str, Any] = {}
             for member in saved:
                 name = member.name.lstrip("./")
