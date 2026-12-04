@@ -428,6 +428,13 @@ class AshTyperGroup(TyperGroup):
         # Kept so a refusal below can name the spelling the operator typed: once
         # parsed, `-f` and `--format` are both just output_formats.
         ctx.meta["ash.root_argv"] = list(args)
+        # A subject option typed more than once is refused here, where every value
+        # can still be read: the parsed parameter keeps only the last one.
+        from automated_security_helper.cli.repeated_subject_options import (
+            refuse_a_repeated_subject_option,
+        )
+
+        refuse_a_repeated_subject_option(self, ctx, args)
         if not self._names_a_subcommand(ctx, args):
             return super().parse_args(ctx, args)
         # With a subcommand, the root's options are the scan's, and the scan
