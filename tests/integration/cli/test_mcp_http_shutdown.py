@@ -47,6 +47,8 @@ SIGHUP handler replaced that, so that closing the terminal stopped it.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import re
 import signal
@@ -56,7 +58,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import anyio
 import pytest
@@ -176,6 +178,11 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
+#: The variable that tells the stop-timing probe's sitecustomize.py (further
+#: down) that it runs in the server it was written for.
+STOP_PROBE_GATE = "STOP_TIMING_PROBE_ON"
+
+
 def _start(
     tmp_path: Path,
     project: Path,
@@ -184,12 +191,16 @@ def _start(
     stderr,
     ignored: Optional[int] = None,
     bootstrap_text: str = BOOTSTRAP,
+    probe_dir: Optional[Path] = None,
 ):
     bootstrap = tmp_path / "bootstrap.py"
     bootstrap.write_text(bootstrap_text, encoding="utf-8")
     env = checkout_env()
     env["ASH_MCP_ALLOWED_ROOTS"] = str(tmp_path)
     env.pop("ASH_MCP_TRANSPORT", None)
+    if probe_dir is not None:
+        env["PYTHONPATH"] = os.pathsep.join([str(probe_dir), env["PYTHONPATH"]])
+        env[STOP_PROBE_GATE] = "1"
     command = [sys.executable, str(bootstrap), str(tmp_path), transport, str(port)]
     if ignored is not None:
         command[1:1] = ["-c", SIGNAL_IGNORED, str(int(ignored))]
@@ -842,6 +853,332 @@ BOUNDED_STOP_SECONDS = _GRACEFUL_SHUTDOWN_SECONDS + STDIO_SCAN_STOP_TIMEOUT_SECO
 DOCKER_STOP_GRACE_SECONDS = 10
 
 
+#: A timing probe for the test below, not meant to be merged. The streamable-http
+#: server's stderr comes through a pipe, so each line carries the time it arrived
+#: on this process's monotonic clock, and a sitecustomize.py that the server
+#: imports adds lines of its own late in the interpreter's exit. The times, in
+#: seconds after the signal, go into the test's report as one JSON property,
+#: stop_timing. The probe's lines in the server's stderr start with this text,
+#: then JSON.
+STOP_PROBE_TOKEN = "STOP_TIMING_PROBE "
+
+#: The probe's sitecustomize.py. With the gate variable set, it takes its own
+#: directory off PYTHONPATH, runs any other sitecustomize the server would have
+#: run, and prints a line at the start (f0) and at three late steps of exit: the
+#: last of threading's exit hooks, before its non-daemon join (f1); right after
+#: that join (f1b); and the last of the atexit callbacks (f2). Without the
+#: variable, as in the scan tool and its child, it does nothing.
+STOP_PROBE_SITE = r"""
+import os
+
+
+def install():
+    import atexit
+    import importlib.machinery
+    import importlib.util
+    import json
+    import sys
+    import threading
+    import time
+
+    here = os.path.dirname(os.path.realpath(__file__))
+
+    def emit(name, **fields):
+        try:
+            fields.update(k=name, t=round(time.monotonic(), 6))
+            text = "STOP_TIMING_PROBE " + json.dumps(fields, separators=(",", ":"))
+            os.write(2, ("\n" + text + "\n").encode())
+        except BaseException:
+            pass
+
+    def f2():
+        emit("f2")
+
+    def f1b():
+        emit("f1b")
+
+    def f1():
+        main = threading.main_thread()
+        threads = [t for t in threading.enumerate() if t is not main]
+        emit("f1", n=[t.name for t in threads if not t.daemon])
+        atexit.register(f1b)
+
+    head, _, tail = os.environ.get("PYTHONPATH", "").partition(os.pathsep)
+    if head and os.path.realpath(head) == here:
+        if tail:
+            os.environ["PYTHONPATH"] = tail
+        else:
+            del os.environ["PYTHONPATH"]
+    atexit.register(f2)
+    threading._register_atexit(f1)
+    chained = 0
+    rest = [p for p in sys.path if os.path.realpath(p or ".") != here]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is not None and spec.loader is not None:
+        try:
+            spec.loader.exec_module(importlib.util.module_from_spec(spec))
+            chained = 1
+        except Exception:
+            pass
+    emit("f0", c=chained)
+
+
+if os.environ.pop("STOP_TIMING_PROBE_ON", None) is not None:
+    try:
+        install()
+    except Exception:
+        pass
+"""
+
+_SIGNAL_TAGS = {signal.SIGINT: "int", signal.SIGTERM: "trm"}
+if _SIGHUP is not None:
+    _SIGNAL_TAGS[_SIGHUP] = "hup"
+
+#: The lines of the server's own stderr the probe looks for, in the order a stop
+#: reaches them. Rich wraps a log record at the console's width, so each text is
+#: looked for in the words of consecutive lines, not in one line.
+_STOP_MARKERS = (
+    ("sd", "Shutting down"),
+    ("dr", DRAINING),
+    ("a", "running task(s), timeout graceful shutdown exceeded"),
+    ("b", "stopped after it was cancelled"),
+    ("c", "session manager shutting down"),
+    ("d", "Finished server process"),
+    ("e", "MCP server shutdown requested by user"),
+)
+
+#: The order the times are written in: the lines above, the probe's own lines,
+#: the end of the server's stderr (eof) and the return of the wait (w).
+_STOP_ORDER = ("sd", "dr", "a", "b", "c", "d", "e", "f1", "f1b", "f2", "eof", "w")
+
+#: What surrounds a record's words: styling, Rich's time and level, and the path
+#: and line of the call that logged it.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_RICH_TIME = re.compile(r"^\s*\[[^\]]*\]\s*")
+_RICH_LEVEL = re.compile(r"^\s*(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\b:?\s*")
+_RICH_PATH = re.compile(r"\s+\S+\.py:\d+\s*$")
+
+
+def _record_text(line: str) -> str:
+    """A log line's words, without styling or Rich's time, level and path columns."""
+    line = _ANSI.sub("", line)
+    for column in (_RICH_TIME, _RICH_LEVEL, _RICH_PATH):
+        line = column.sub("", line)
+    return " ".join(line.split())
+
+
+def _marker_stamps(lines: List[Tuple[float, str]], sent: float) -> Dict[str, float]:
+    """When each marker's line arrived, from the server's own lines.
+
+    A marker's stamp is the one of the first line, at or after ``sent``, that
+    completes its text. The words of the lines are joined, so a record that Rich
+    wrapped over several lines still matches, whatever the console's width.
+    """
+    words: List[str] = []
+    owner: List[int] = []
+    for index, (arrived, line) in enumerate(lines):
+        text = _record_text(line) if arrived >= sent else ""
+        if text:
+            words.append(text)
+            owner.extend([index] * (len(text) + 1))
+    joined = " ".join(words)
+    found: Dict[str, float] = {}
+    for name, text in _STOP_MARKERS:
+        start = joined.find(text)
+        if start >= 0:
+            found[name] = lines[owner[start + len(text) - 1]][0]
+    return found
+
+
+class _StderrReader:
+    """A server's stderr, read from a pipe: written to a file, and kept by line.
+
+    The server writes to ``write_end``. The thread appends each chunk it reads to
+    the file the test reads, then keeps each line the chunk completes with the
+    time the read returned, on this process's monotonic clock. It reads until the
+    end of the file whatever its own processing does, so the server never waits
+    on it.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.lines: List[Tuple[float, str]] = []
+        self.eof: Optional[float] = None
+        self.errors = 0
+        with contextlib.ExitStack() as undo:
+            read, write = os.pipe()
+            undo.callback(os.close, read)
+            undo.callback(os.close, write)
+            out = undo.enter_context(path.open("ab"))
+            thread = threading.Thread(target=self._pump, args=(read, out), daemon=True)
+            thread.start()
+            undo.pop_all()
+        self.write_end = write
+        self._thread = thread
+
+    def join(self, seconds: float) -> None:
+        self._thread.join(seconds)
+
+    def _pump(self, read: int, out) -> None:
+        try:
+            self._drain(read, out)
+        except Exception:
+            self.errors += 1
+        finally:
+            try:
+                out.close()
+            except OSError:
+                self.errors += 1
+            try:
+                os.close(read)
+            except OSError:
+                self.errors += 1
+
+    def _drain(self, read: int, out) -> None:
+        pending = b""
+        while True:
+            try:
+                chunk = os.read(read, 65536)
+            except OSError:
+                self.errors += 1
+                return
+            arrived = time.monotonic()
+            if not chunk:
+                break
+            try:
+                out.write(chunk)
+                out.flush()
+            except (OSError, ValueError):
+                self.errors += 1
+            try:
+                *whole, pending = (pending + chunk).split(b"\n")
+                for raw in whole:
+                    self._keep(arrived, raw)
+            except Exception:
+                self.errors += 1
+        self.eof = arrived
+        if pending:
+            self._keep(arrived, pending)
+
+    def _keep(self, arrived: float, raw: bytes) -> None:
+        self.lines.append((arrived, raw.decode("utf-8", errors="replace")))
+
+
+class _StopProbe:
+    """Times the steps of a streamable-http server's stop, for one test.
+
+    The server's stderr comes through a pipe that _StderrReader stamps line by
+    line, and the sitecustomize.py the server imports adds lines of its own late
+    in the interpreter's exit. finish() puts every time, in seconds after the
+    signal was sent, into the test's report as the stop_timing property.
+    """
+
+    def __init__(self, tmp_path: Path, stderr_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.stderr_path = stderr_path
+        self.reader: Optional[_StderrReader] = None
+        self.waited: Optional[float] = None
+        self.errors = 0
+
+    def start(self, project: Path, port: int) -> subprocess.Popen:
+        """The server, with its stderr through a pipe the probe reads.
+
+        If the probe cannot be set up, the server starts as the test starts it
+        without the probe, and ``err`` in the property says so.
+        """
+        try:
+            probe_dir = self.tmp_path / "stop-probe"
+            probe_dir.mkdir()
+            site = probe_dir / "sitecustomize.py"
+            site.write_text(STOP_PROBE_SITE, encoding="utf-8")
+            reader = _StderrReader(self.stderr_path)
+        except Exception:
+            self.errors += 1
+            with self.stderr_path.open("wb") as stderr:
+                return _start(self.tmp_path, project, "streamable-http", port, stderr)
+        try:
+            process = _start(
+                self.tmp_path,
+                project,
+                "streamable-http",
+                port,
+                reader.write_end,
+                probe_dir=probe_dir,
+            )
+        finally:
+            os.close(reader.write_end)
+        self.reader = reader
+        return process
+
+    def waiting(self, process: subprocess.Popen) -> Optional[int]:
+        """_wait_after_signal, and when it returned (marker w)."""
+        status = _wait_after_signal(process)
+        self.waited = time.monotonic()
+        return status
+
+    def finish(self, request, signum, found: Dict[str, object]) -> None:
+        """Join the reader, then record stop_timing in the test's report.
+
+        Every outcome of the test gets the property. Nothing here raises, so no
+        verdict changes with it, and ``err`` counts what the probe could not do.
+        """
+        try:
+            if self.reader is not None:
+                self.reader.join(5)
+            text = json.dumps(self._timing(signum, found), separators=(",", ":"))
+        except Exception:
+            fallback = {"v": 1, "err": self.errors + 1}
+            text = json.dumps(fallback, separators=(",", ":"))
+        request.node.user_properties.append(("stop_timing", text))
+
+    def _timing(self, signum, found: Dict[str, object]) -> Dict[str, object]:
+        reader = self.reader
+        lines = [] if reader is None else list(reader.lines)
+        errors = self.errors + (0 if reader is None else reader.errors)
+        sent, took = found.get("sent"), found.get("took")
+        marks: Dict[str, float] = {}
+        server: Dict[str, float] = {}
+        names: List[str] = []
+        chain = None
+        if isinstance(sent, float):
+            marks = _marker_stamps(lines, sent)
+            for arrived, line in lines:
+                if not line.startswith(STOP_PROBE_TOKEN):
+                    continue
+                try:
+                    record = json.loads(line.removeprefix(STOP_PROBE_TOKEN))
+                    kind = record["k"]
+                    if kind == "f0":
+                        chain = record["c"]
+                    elif arrived >= sent and kind not in marks:
+                        server[kind] = float(record["t"])
+                        marks[kind] = arrived
+                        if kind == "f1":
+                            names = [str(name) for name in record["n"]]
+                except (KeyError, TypeError, ValueError):
+                    errors += 1
+            if reader is not None and reader.eof is not None:
+                marks["eof"] = reader.eof
+            if self.waited is not None:
+                marks["w"] = self.waited
+        stamps: Dict[str, object] = {}
+        srv: Dict[str, float] = {}
+        if isinstance(sent, float):
+            stamps = {n: round(marks[n] - sent, 3) for n in _STOP_ORDER if n in marks}
+            srv = {n: round(t - sent, 3) for n, t in server.items()}
+        timing: Dict[str, object] = {"v": 1, "sig": _SIGNAL_TAGS.get(signum, "?")}
+        timing["st"] = found.get("status")
+        if isinstance(took, float):
+            timing["tk"] = stamps["g"] = round(took, 3)
+        timing["m"] = stamps
+        timing["srv"] = srv
+        timing["thr"] = names
+        if chain is not None:
+            timing["ch"] = chain
+        timing["rd"] = reader is not None and reader.eof is not None
+        timing["err"] = errors
+        return timing
+
+
 @pytest.mark.parametrize(
     "signum",
     [signal.SIGINT, signal.SIGTERM, _SIGHUP_PARAM],
@@ -849,7 +1186,7 @@ DOCKER_STOP_GRACE_SECONDS = 10
 )
 @pytest.mark.parametrize("transport", ["streamable-http", "sse"])
 def test_one_stop_signal_ends_the_server_while_a_request_is_open(
-    tmp_path, transport, signum
+    tmp_path, transport, signum, request
 ):
     """A stop that waits for a request a client keeps open waits a bounded time.
 
@@ -865,8 +1202,14 @@ def test_one_stop_signal_ends_the_server_while_a_request_is_open(
     project = _project(tmp_path)
     port = _free_port()
     stderr_path = tmp_path / "server.stderr"
-    with stderr_path.open("wb") as stderr:
-        process = _start(tmp_path, project, transport, port, stderr)
+    probe = None
+    if transport == "streamable-http":
+        probe = _StopProbe(tmp_path, stderr_path)
+        process = probe.start(project, port)
+    else:
+        with stderr_path.open("wb") as stderr:
+            process = _start(tmp_path, project, transport, port, stderr)
+    waiter = _wait_after_signal if probe is None else probe.waiting
     found: Dict[str, object] = {}
     held: List[socket.socket] = []
 
@@ -887,10 +1230,9 @@ def test_one_stop_signal_ends_the_server_while_a_request_is_open(
                     await anyio.to_thread.run_sync(
                         _wait_until_draining, process, stderr_path
                     )
-                    found["status"] = await anyio.to_thread.run_sync(
-                        _wait_after_signal, process
-                    )
+                    found["status"] = await anyio.to_thread.run_sync(waiter, process)
                     found["took"] = time.monotonic() - sent
+                    found["sent"] = sent
                     found["running"] = _still_running(pids)
                     raise _Done
 
@@ -906,6 +1248,8 @@ def test_one_stop_signal_ends_the_server_while_a_request_is_open(
             connection.close()
         _stop(process)
         _kill_leftovers(found.get("pids", {}))
+        if probe is not None:
+            probe.finish(request, signum, found)
 
     stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
     assert found["begun"]["result"]["success"] is True, found["begun"]
