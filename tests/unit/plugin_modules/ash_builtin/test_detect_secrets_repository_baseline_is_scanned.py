@@ -796,13 +796,14 @@ VERIFICATION_FILTER = (
 )
 SEQUENTIAL_FILTER = "detect_secrets.filters.heuristic.is_sequential_string"
 
-#: A clause that tells the operator to copy the baseline's list of filters, in any
-#: words: a form of "copy", then anything up to a full stop or a semicolon, then
-#: ``filters_used``. The reader fails closed on it: a wording nobody has taught the
-#: reader still reads as a copy, which leads to every entry the baseline lists,
-#: where reading it as a list of named filters let a sentence that copies the rest
-#: of ``filters_used`` pass as advice that never leads to the name filter.
-COPIES_THE_BASELINES_FILTERS = re.compile(r"\bcop(?:y|ying)\b[^.;]*\bfilters_used\b")
+#: A form of "copy" (copy, copying, copies, copied), in any case. A clause that holds
+#: one tells the operator to copy the baseline's list of filters, whether or not it
+#: names ``filters_used`` or the option the filters are copied into, and the reader
+#: reads it as a copy of every entry the baseline lists. It fails closed: on doubt it
+#: assumes a copy, so advice that leads to the name filter in a wording nobody has
+#: taught the reader turns the exact-set check red, where reading it as a list of
+#: named filters let such a sentence pass as advice that never leads there.
+COPIES_THE_BASELINES_FILTERS = re.compile(r"\bcop(?:y|ies|ied|ying)\b", re.IGNORECASE)
 #: A filter the sentence names by its path.
 NAMED_FILTER = re.compile(r"\bdetect_secrets(?:\.\w+)+")
 
@@ -854,15 +855,18 @@ def _filters_the_operator_lists(
     """The ``filters_used`` of an operator who does what *advice* says, read from
     the text alone.
 
-    A clause that tells the operator to copy the baseline's ``filters_used``, in any
-    words (``COPIES_THE_BASELINES_FILTERS``), means every entry of it. A filter the
+    A text that holds any form of "copy" (copy, copying, copies or copied, in any
+    case: ``COPIES_THE_BASELINES_FILTERS``) tells the operator to copy the
+    baseline's ``filters_used``, whether or not it names the list, and means every
+    entry of it: on doubt the reader assumes a copy. Otherwise, a filter the
     sentence names by its path, or as the verification filter, means the baseline's
-    entry with that path, or a bare entry for a path the baseline does not list. In
-    both readings an entry the sentence leaves out (``except its <path> entry``,
-    ``LEFT_OUT_OF_THE_COPY``) is not among them. A sentence that tells no copy and
-    names no filter fails the test by an assertion: an operator who reads no
-    instruction hands the worker nothing, and a test that went on from there would
-    pass while the advice led somewhere it never checked.
+    entry with that path, or a bare entry for a path the baseline does not list. An
+    entry the sentence leaves out (``except its <path> entry``,
+    ``LEFT_OUT_OF_THE_COPY``) is not among them: in a copy, one it leaves out after
+    the first form of "copy"; otherwise, one it leaves out anywhere. A text with no
+    form of "copy" that names no filter fails the test by an assertion: an operator
+    who reads no instruction hands the worker nothing, and a test that went on from
+    there would pass while the advice led somewhere it never checked.
     """
     copy = COPIES_THE_BASELINES_FILTERS.search(advice)
     if copy:
@@ -990,8 +994,7 @@ def test_the_reader_of_the_advice_reads_any_clause_that_copies_filters_used_as_a
     read every other copy clause as a list of named filters, so a sentence that
     ended "and copy the rest of its filters_used" read as advice that never leads to
     the name filter, and the exact-set check of the verification advice would have
-    passed it. Fail closed: a clause with a form of "copy" before ``filters_used``,
-    with no full stop or semicolon between them, is a copy.
+    passed it. Fail closed: a clause with any form of "copy", in any case, is a copy.
 
     Red at b186dcfb: the reader returns the sequential filter and the verification
     filter, which the sentence names, where a copy returns the name filter as well."""
