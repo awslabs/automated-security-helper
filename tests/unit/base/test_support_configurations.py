@@ -561,6 +561,7 @@ def test_the_matrix_only_windows_rows_are_never_raised() -> None:
     assert matrix == [
         "host.windows.no-graceful-stop",
         "host.windows.no-tool-database-lock",
+        "host.windows.command-line-bounds",
     ]
     assert [e.row.id for e in sr.evaluate(facts, "snyk-code")] == [
         "scanner.snyk-code.windows-leftovers"
