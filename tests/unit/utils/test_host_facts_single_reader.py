@@ -64,7 +64,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[3] / "automated_security_helper"
 READER = Path(inspect.getfile(host_facts)).resolve()
 
 #: Spelled as strings: a path or a sysctl name.
-STRING_TOKENS = (
+STRING_SPELLINGS = (
     "sysctl.proc_translated",
     "machdep.cpu.features",
     "machdep.cpu.leaf7_features",
@@ -74,8 +74,8 @@ STRING_TOKENS = (
 )
 #: Spelled as names: a function of the Windows API, read as an attribute, a name, an
 #: import or a string given to ``getattr``.
-NAME_TOKENS = ("IsProcessorFeaturePresent", "IsWow64Process2")
-ALL_TOKENS = STRING_TOKENS + NAME_TOKENS
+NAME_SPELLINGS = ("IsProcessorFeaturePresent", "IsWow64Process2")
+ALL_SPELLINGS = STRING_SPELLINGS + NAME_SPELLINGS
 #: A string token built from pieces ends in a piece that is a whole constant of its own
 #: (``"cpuinfo"`` in ``Path("/proc") / "cpuinfo"``). Each piece here appears in no other
 #: module of the package, so a constant equal to it is a read of the token it belongs to.
@@ -142,15 +142,15 @@ def reads_of_the_owned_facts(source: str) -> list[tuple[str, int]]:
                 value = value.decode("latin-1")
             if isinstance(value, str):
                 hits.extend(
-                    (token, node.lineno) for token in ALL_TOKENS if token in value
+                    (token, node.lineno) for token in ALL_SPELLINGS if token in value
                 )
                 bare = value.strip("./")
                 hits.extend((piece, node.lineno) for piece in PIECES if bare == piece)
-        elif isinstance(node, ast.Attribute) and node.attr in NAME_TOKENS:
+        elif isinstance(node, ast.Attribute) and node.attr in NAME_SPELLINGS:
             hits.append((node.attr, node.lineno))
-        elif isinstance(node, ast.Name) and node.id in NAME_TOKENS:
+        elif isinstance(node, ast.Name) and node.id in NAME_SPELLINGS:
             hits.append((node.id, node.lineno))
-        elif isinstance(node, ast.alias) and node.name.split(".")[-1] in NAME_TOKENS:
+        elif isinstance(node, ast.alias) and node.name.split(".")[-1] in NAME_SPELLINGS:
             hits.append((node.name.split(".")[-1], getattr(node, "lineno", 0)))
     return sorted(set(hits))
 
@@ -519,7 +519,7 @@ def test_the_walk_sees_the_reader_read_every_owned_fact():
     """The control for the walk: the one module that may read them does read them all."""
     source = READER.read_text(encoding="utf-8")
     assert {token for token, _line in reads_of_the_owned_facts(source)} == set(
-        ALL_TOKENS
+        ALL_SPELLINGS
     )
 
 
@@ -1121,7 +1121,7 @@ def test_the_walk_records_the_table_entry_a_read_uses(source, entry):
 def test_the_guards_names_are_exactly_what_the_reader_asks_the_host_for():
     """A read added to the reader that the guard does not own turns this red."""
     asked = names_the_reader_asks_the_host_for(READER.read_text(encoding="utf-8"))
-    assert asked - set(SUPPORT_CALLS) == set(ALL_TOKENS)
+    assert asked - set(SUPPORT_CALLS) == set(ALL_SPELLINGS)
     # Each support call is asked, so the table of them holds nothing that went stale.
     assert set(SUPPORT_CALLS) <= asked
 
