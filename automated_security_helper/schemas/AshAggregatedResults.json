@@ -1788,6 +1788,9 @@
                   "/scanners/mcp-config/options/forbid_unpinned_runners",
                   "/scanners/mcp-config/options/forbid_auto_approval",
                   "/scanners/mcp-config/options/flag_env_secrets",
+                  "/scanners/mcp-config/options/allowed_command_prefixes",
+                  "/scanners/mcp-config/options/remote_url_prefixes",
+                  "/scanners/mcp-config/options/require_local",
                   "/scanners/*/options/offline",
                   "/scanners/ferret-scan/options/max_live_bytes",
                   "/scanners/gitleaks/options/max_target_megabytes",
@@ -2519,6 +2522,9 @@
                 "/scanners/mcp-config/options/forbid_unpinned_runners",
                 "/scanners/mcp-config/options/forbid_auto_approval",
                 "/scanners/mcp-config/options/flag_env_secrets",
+                "/scanners/mcp-config/options/allowed_command_prefixes",
+                "/scanners/mcp-config/options/remote_url_prefixes",
+                "/scanners/mcp-config/options/require_local",
                 "/scanners/*/options/offline",
                 "/scanners/ferret-scan/options/max_live_bytes",
                 "/scanners/gitleaks/options/max_target_megabytes",
@@ -2816,6 +2822,9 @@
               "/scanners/mcp-config/options/forbid_unpinned_runners",
               "/scanners/mcp-config/options/forbid_auto_approval",
               "/scanners/mcp-config/options/flag_env_secrets",
+              "/scanners/mcp-config/options/allowed_command_prefixes",
+              "/scanners/mcp-config/options/remote_url_prefixes",
+              "/scanners/mcp-config/options/require_local",
               "/scanners/*/options/offline",
               "/scanners/ferret-scan/options/max_live_bytes",
               "/scanners/gitleaks/options/max_target_megabytes",
@@ -12150,7 +12159,7 @@
       "properties": {
         "respect_severity_threshold": {
           "default": true,
-          "description": "When true, a finding below the severity threshold its scanner is judged against is written as a skipped test case (type `threshold`), and a finding at or above it as an error. When false, no threshold is applied and findings are written as errors whatever their severity. Either way a result of kind `pass` or `informational` at level `note`, `none` or `null` is a passing test case where another finding would be an error, and a `notApplicable` result is skipped as not evaluated, so the exit code can fail on a result this report does not show as an error. Suppressed findings are skipped either way.",
+          "description": "When true, the report follows the exit code: a result the scan fails on is written as an error, and a result below the severity threshold its scanner is judged against as a skipped test case (type `threshold`). A result of kind `pass`, `informational` or `notApplicable` states no finding when its level is `none` or not stated and no `issue_severity` it declares is above INFO: the scan does not fail on it, so it is a passing test case, or a skipped one below the threshold. A `notApplicable` result the scan does not fail on is skipped as not evaluated. When false, no threshold is applied: a result of kind `fail`, `open` or `review`, or of kind `pass` or `informational` at level `error` or `warning`, is written as an error whatever its severity, and a `notApplicable` result is skipped as not evaluated. Suppressed findings are skipped either way.",
           "title": "Respect Severity Threshold",
           "type": "boolean"
         }
