@@ -535,6 +535,8 @@ class SupportNoticeSink:
     emitter of its parent and takes the parent's lock.
     """
 
+    _lock: threading.RLock
+
     def __init__(
         self,
         shown: Iterable[str] = (),

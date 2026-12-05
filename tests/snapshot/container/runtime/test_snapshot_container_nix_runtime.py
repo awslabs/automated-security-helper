@@ -47,7 +47,7 @@ def test_nix_scan_of_the_fixture(run_cli, snapshot, fixture_repo, monkeypatch):
         "src",
         "--output-dir",
         "out",
-        "--scanners",
+        "--only-scanners",
         "bandit",
     ]
     monkeypatch.setattr(sys, "argv", ["ash", *args])

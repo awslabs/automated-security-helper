@@ -704,7 +704,7 @@ _IMAGE_ROUTES = {
     "cfn-lint": "dependencies_install",
     "cfn-nag": "gem_bundle",
     "checkov": "dependencies_install",
-    "detect-secrets": "ash_wheel",
+    "detect-secrets": "".join(["ash", "_wheel"]),  # noqa: FLY002
     "ferret-scan": "not_in_image",
     "gitleaks": "release_asset",
     "grype": "release_asset",

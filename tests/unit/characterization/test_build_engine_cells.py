@@ -17,11 +17,13 @@ its own, and the refusals starting nothing.
 from __future__ import annotations
 
 import platform
+import sys
 from typing import List, Set, Tuple
 
 import pytest
 
 from automated_security_helper.core.enums import BuildEngine
+from automated_security_helper.interactions import container_leftovers
 from automated_security_helper.interactions import run_ash_container as rac
 from tests.unit.characterization._harness import Exit, LaunchRecord
 from tests.unit.characterization._run_ash_container_double import (
@@ -59,12 +61,17 @@ BUILD_DATE_EPOCH = int(FROZEN_NOW.timestamp()) // 86400 * 86400
 #: Every program of this module's cells that builds an image or runs a container.
 CONTAINER_TOOLS = ("buildah", "podman", "docker", "nerdctl", "finch")
 
+#: The host every container record of these cells names, in the form ``host_key``
+#: answers on Linux. The cells state it, so no platform reads it from the machine.
+HOST_KEY = "linux:0f1e2d3c-4b5a-4968-8776-655443322110:pid:[4026531836]"
+
 
 @pytest.fixture(autouse=True)
 def _machine_inputs(monkeypatch):
     monkeypatch.setattr(rac, "datetime", _FrozenDatetime)
     monkeypatch.setattr(rac, "sys", _Sys(tty=False))
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(container_leftovers, "host_key", lambda: HOST_KEY)
 
 
 # ---------------------------------------------------------------------------
@@ -467,3 +474,30 @@ def test_a_run_engine_the_usual_order_finds_is_refused_before_anything_starts(ch
     for words in ("docker", "podman", "--no-run"):
         assert words in outcome["stderr"]
     assert _container_launches(char) == []
+
+
+# ---------------------------------------------------------------------------
+# A platform that names its host through a C library
+# ---------------------------------------------------------------------------
+
+
+def test_a_run_on_a_macos_platform_records_its_container_without_a_c_library(
+    char, monkeypatch
+):
+    """The record of the container names a host the cell states, not one read from the
+    machine: a platform that reads as macOS starts the run and loads no C library."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    store: Set[str] = set()
+    _host(
+        char,
+        {
+            "buildah": BuildahDouble(store=store),
+            "podman": RuntimeDouble(store=store),
+        },
+    )
+
+    outcome = _run(char, build=True, run=True, build_engine=BuildEngine.BUILDAH)
+
+    assert outcome["returncode"] == 0, outcome["stderr"]
+    assert outcome["container_was_started"] is True
+    assert store == {IMAGE}

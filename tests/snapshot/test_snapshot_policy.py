@@ -3,7 +3,7 @@
 
 """The rules that make a snapshot change a decision rather than a side effect.
 
-Three properties, each with a negative control so a check that has stopped seeing
+Four properties, each with a negative control so a check that has stopped seeing
 anything cannot pass by default:
 
 * nothing CI runs passes syrupy's update or warn-unused flags (either would turn a
@@ -17,12 +17,19 @@ anything cannot pass by default:
 * every snapshot file maps to a test module that exists, which syrupy cannot check for a
   module that was deleted or renamed;
 * .github/scripts/check-snapshot-trailers.py rejects a golden change whose commit has no
-  ``Snapshot-Update:`` trailer.
+  ``Snapshot-Update:`` trailer;
+* a CI command that passes one of the switches that select a runtime snapshot module
+  (the values of ``_RUNTIME_SNAPSHOT_MARKERS`` in tests/conftest.py) passes
+  ``--run-integration`` too. Those modules carry the integration or e2e marker, so the
+  switch alone selects a module, runs none of its tests, and its snapshot is never
+  compared.
 """
 
 from __future__ import annotations
 
+import ast
 import fnmatch
+import functools
 import importlib.util
 import re
 import subprocess
@@ -229,6 +236,122 @@ def test_the_one_admitted_flag_is_admitted_in_one_step_of_one_file_only() -> Non
     renamed = real.replace(step_line, "    - name: Run the tests\n")
     with pytest.raises(AssertionError, match="expected one step named"):
         banned_flags_in_ci_file(_ADMITTED_FILE, renamed)
+
+
+# ---------------------------------------------------------------------------
+# A runtime snapshot module needs --run-integration beside its own switch
+# ---------------------------------------------------------------------------
+
+# tests/conftest.py deselects a runtime snapshot module unless the switch for its marker
+# is given (the values of _RUNTIME_SNAPSHOT_MARKERS), and then skips every item that
+# carries the integration or e2e marker unless --run-integration is given too. The
+# modules carry one of those two markers, so a command with the switch alone selects a
+# module and runs none of its tests.
+_RUN_INTEGRATION = re.compile(r"(?<![\w-])--run-integration(?![\w-])")
+
+# A backslash at the end of a line continues the command on the next one.
+_CONTINUATION = re.compile(r"\\\n[ \t]*")
+
+# Where CI commands are written: the workflows and the composite actions they call.
+_WORKFLOW_ROOTS = (".github/workflows/", ".github/actions/")
+
+
+@functools.cache
+def _runtime_switches() -> tuple[str, ...]:
+    """The switches of ``_RUNTIME_SNAPSHOT_MARKERS``, read from tests/conftest.py."""
+    tree = ast.parse((REPO_ROOT / "tests" / "conftest.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if "_RUNTIME_SNAPSHOT_MARKERS" in names:
+                switches = tuple(ast.literal_eval(node.value).values())
+                assert switches, "_RUNTIME_SNAPSHOT_MARKERS is empty"
+                return switches
+    raise AssertionError("tests/conftest.py has no _RUNTIME_SNAPSHOT_MARKERS")
+
+
+def runtime_commands(text: str) -> list[str]:
+    """Each command in ``text`` that passes one of the runtime switches.
+
+    A command is one line once the comments are dropped and each backslash-newline is
+    joined, which is how a shell reads the multi-line ``pytest`` invocations of a
+    workflow.
+    """
+    named = "|".join(re.escape(switch) for switch in _runtime_switches())
+    passes_one = re.compile(rf"(?<![\w-])(?:{named})(?![\w-])")
+    lines = _CONTINUATION.sub(" ", _COMMENT.sub("", text)).splitlines()
+    return [" ".join(line.split()) for line in lines if passes_one.search(line)]
+
+
+def commands_lacking_run_integration(text: str) -> list[str]:
+    return [
+        command
+        for command in runtime_commands(text)
+        if not _RUN_INTEGRATION.search(command)
+    ]
+
+
+def _workflow_and_action_files() -> list[Path]:
+    files = []
+    for path in _ci_files():
+        relative = path.relative_to(REPO_ROOT).as_posix()
+        if path.suffix in (".yml", ".yaml") and relative.startswith(_WORKFLOW_ROOTS):
+            files.append(path)
+    return files
+
+
+@pytest.mark.unit
+def test_the_scanner_finds_a_runtime_command_without_run_integration() -> None:
+    # Negative control: the forms a workflow would actually use are found, for every
+    # switch the collection hook knows, and the look-alikes are not.
+    assert "--run-nix-snapshots" in _runtime_switches()
+    for switch in _runtime_switches():
+        step = (
+            "      run: |\n"
+            "        uv run pytest \\\n"
+            "          tests/x.py \\\n"
+            f"          {switch} --no-cov\n"
+        )
+        command = f"uv run pytest tests/x.py {switch} --no-cov"
+        assert commands_lacking_run_integration(step) == [command]
+        with_it = step.replace(f"{switch} ", f"{switch} --run-integration ")
+        assert commands_lacking_run_integration(with_it) == []
+        ahead = step.replace("pytest \\\n", "pytest --run-integration \\\n")
+        assert commands_lacking_run_integration(ahead) == []
+        quoted = f'      run: uv run pytest tests/x.py "{switch}"\n'
+        assert len(commands_lacking_run_integration(quoted)) == 1
+        note = f"        # pass {switch} to select the module\n"
+        assert runtime_commands(note) == []
+        assert runtime_commands(step.replace(switch, "--run-other")) == []
+        assert runtime_commands(step.replace(switch, f"{switch}-x")) == []
+
+
+@pytest.mark.unit
+def test_ci_commands_with_a_runtime_switch_also_pass_run_integration() -> None:
+    files = _workflow_and_action_files()
+    assert any(p.name == "ash-unified-ci.yml" for p in files), "scanned the wrong tree"
+    offenders = {}
+    seen: list[str] = []
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        seen += runtime_commands(text)
+        found = commands_lacking_run_integration(text)
+        if found:
+            offenders[path.relative_to(REPO_ROOT).as_posix()] = found
+    assert seen, "no CI command passes a runtime switch: the scan is blind"
+    # The scan finds a command by its switch, so a step that stopped passing its own
+    # would leave nothing to check. The Nix-mode step is required by its switch.
+    passes_nix_switch = re.compile(r"(?<![\w-])--run-nix-snapshots(?![\w-])")
+    assert any(passes_nix_switch.search(command) for command in seen), (
+        "no CI command passes --run-nix-snapshots: the step that runs the Nix-mode "
+        "snapshot module is missing, or the scan no longer finds it"
+    )
+    assert offenders == {}, (
+        "a command that passes a runtime snapshot switch must pass --run-integration "
+        "too: tests/conftest.py skips the integration and e2e modules the switches "
+        "select unless it is given, so the command selects them and runs none of "
+        f"their tests. Found: {offenders}"
+    )
 
 
 # ---------------------------------------------------------------------------

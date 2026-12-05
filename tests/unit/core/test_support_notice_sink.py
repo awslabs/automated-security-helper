@@ -1052,6 +1052,24 @@ class TestAnEngineRecordsIntoAScopeOfTheRun:
         assert len(printed) == 1, printed
         assert [record.id for record in sink.records()] == [CONTAINER_SANDBOX]
 
+    def test_a_sink_made_with_a_parent_holds_the_lock_of_its_parent(self):
+        n = notices()
+        run = n.SupportNoticeSink(emitter=Recorder())
+
+        scope = n.SupportNoticeSink(parent=run)
+        nested = n.SupportNoticeSink(parent=scope)
+
+        assert scope._lock is run._lock
+        assert nested._lock is run._lock
+
+    def test_two_sinks_made_without_a_parent_hold_two_locks_of_their_own(self):
+        n = notices()
+
+        first = n.SupportNoticeSink(emitter=Recorder())
+        second = n.SupportNoticeSink(emitter=Recorder())
+
+        assert first._lock is not second._lock
+
 
 class TestTheLogFile:
     def _logger(self, tmp_path):

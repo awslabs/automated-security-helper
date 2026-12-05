@@ -1594,10 +1594,14 @@ jobs:
     # resolute suite) and ubuntu-latest has moved to resolute, so the finch legs run on the
     # noble image label. The matrix axis keeps saying ubuntu-latest.
     runs-on: ${{ (matrix.oci-runner == 'finch' && matrix.os == 'ubuntu-latest') && 'ubuntu-24.04' || matrix.os }}
-    # Container-runtime cells are far slower than docker/python-local and were
-    # being cancelled at exactly 20.3 min by the previous flat 20. Measured:
-    # docker/python-local peak ~5 min, podman/finch on ubuntu-latest reach 20+.
-    timeout-minutes: ${{ (matrix.oci-runner == 'podman' || matrix.oci-runner == 'finch') && 45 || 20 }}
+    # 45 minutes for podman and finch, 30 for the offline container leg, 20 for the rest.
+    # The 45 rests on an earlier measurement: the podman and finch cells were being
+    # cancelled at exactly 20.3 min by a flat 20.
+    # The offline leg builds its image in the run-scan-test step before ASH starts.
+    # Normal runs take 15.9 to 17.0 min, 80 to 85% of the 20. One run was cancelled at
+    # the 20-minute limit after ASH started 13.2 min into the job, against 7.3 min in the
+    # run before; its scanners ran as fast or faster.
+    timeout-minutes: ${{ ((matrix.oci-runner == 'podman' || matrix.oci-runner == 'finch') && 45) || (matrix.offline && 30) || 20 }}
     strategy:
       fail-fast: false
       # 29 runs the whole matrix in one wave (24 until the sh-helper rows added five). The old cap of 8 cut the matrix into three
