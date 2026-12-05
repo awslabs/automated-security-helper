@@ -56,10 +56,6 @@ SUPERSEDING = {
     "ash-agent-plugins-drift.yml",
     "ash-alpha-extra-drift.yml",
     "ash-cdk-extra-drift.yml",
-    # Pull request, release, weekly schedule and dispatch. A pull request run is
-    # superseded by a newer push. A release run is on its own tag and the weekly run is
-    # on main, so neither is ever cancelled; two refresh jobs queue on their own group.
-    "ash-contributors.yml",
     "ash-docs-ci-runners.yml",
     "ash-iac-drift.yml",
     "ash-image-scan-live-engine.yml",

@@ -1749,53 +1749,6 @@ def check_support_matrices() -> list[str]:
     )
 
 
-CONTRIBUTORS_BLOCK = REPO_ROOT / "scripts" / "_contributors_block.py"
-_contributors_block_module = None
-
-
-def _contributors_block():
-    """Load scripts/_contributors_block.py by path, once.
-
-    It imports its sibling library by plain name, so scripts/ goes on sys.path first
-    (a run of this script has it there already). Registered in sys.modules before it
-    runs, so its dataclasses resolve their annotations.
-    """
-    global _contributors_block_module
-    if _contributors_block_module is None:
-        import importlib.util
-
-        name = "_ash_contributors_block"
-        if name in sys.modules:
-            _contributors_block_module = sys.modules[name]
-        else:
-            scripts = str(CONTRIBUTORS_BLOCK.parent)
-            if scripts not in sys.path:
-                sys.path.insert(0, scripts)
-            spec = importlib.util.spec_from_file_location(name, CONTRIBUTORS_BLOCK)
-            if spec is None or spec.loader is None:
-                raise RuntimeError(f"cannot load {CONTRIBUTORS_BLOCK}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[name] = module
-            spec.loader.exec_module(module)
-            _contributors_block_module = module
-    return _contributors_block_module
-
-
-def check_contributors_block() -> list[str]:
-    """The README's contributors block is what docs/data/contributors.json renders to.
-
-    The block in README.md and in README.md.template is written by
-    scripts/_contributors_block.py from the data file, by the pre-commit hook in the
-    commit that changes either. This is the check a commit made with the hook skipped
-    meets: a block that drifted from the data (a hand edit, a data file refreshed
-    without the redraw), a page that lost a marker, and a data file that is empty or
-    lists nobody each come back as a finding that says what to run. It reads the files
-    and writes nothing, so it needs no network and gives the same answer on every
-    machine.
-    """
-    return _contributors_block().findings(REPO_ROOT)
-
-
 # ---------------------------------------------------------------------------
 # Docs from one tree, code from another
 # ---------------------------------------------------------------------------
@@ -2327,7 +2280,6 @@ def main(argv: list[str] | None = None) -> int:
             "Support matrices still refuse what they must and list what ASH ships",
             check_support_matrices,
         ),
-        ("README contributors block matches its data file", check_contributors_block),
     ]
 
     return run_gate(checks, serial=args.serial)

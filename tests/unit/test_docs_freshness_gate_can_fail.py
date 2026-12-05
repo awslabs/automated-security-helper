@@ -114,7 +114,6 @@ NON_VACUITY_COVERAGE = {
     "Values docs examples pass the scan workflow pass its input check": "test_docs_workflow_inputs_can_fail.py::test_a_multi_line_ash_args_is_reported",
     "Journey pages match their journey files": "docs/test_journey_pages.py::test_the_gate_check_can_fail",
     "Support matrices still refuse what they must and list what ASH ships": "test_support_matrices.py::test_the_gate_function_names_a_row_the_committed_page_lost",
-    "README contributors block matches its data file": "test_contributors_block.py::test_the_gate_check_can_fail",
 }
 
 
@@ -1168,10 +1167,6 @@ GATE_WIRING = {
     "Support matrices still refuse what they must and list what ASH ships": (
         "gate",
         "check_support_matrices",
-    ),
-    "README contributors block matches its data file": (
-        "gate",
-        "check_contributors_block",
     ),
 }
 

@@ -324,57 +324,6 @@ and the [language guide](docs/content/reference/coverage.md) for coverage.
 
 </details>
 
-## Contributors
-
-These people have contributed to ASH. Each picture links to that person's GitHub
-profile. The list is refreshed from the repository's contributors on GitHub, and bots
-are left out.
-
-<!-- BEGIN generated: contributors (scripts/_contributors_block.py) -->
-<table>
-  <tr>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/awsmadi"><img src="https://avatars.githubusercontent.com/u/137554401?v=4&s=64" width="64" height="64" alt="Madison Hope Steiner, CISSP"></a><br><sub><b>Madison Hope Steiner, CISSP</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/scrthq"><img src="https://avatars.githubusercontent.com/u/12724445?v=4&s=64" width="64" height="64" alt="Nate Ferrell"></a><br><sub><b>Nate Ferrell</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/rafaelpereyra"><img src="https://avatars.githubusercontent.com/u/31078199?v=4&s=64" width="64" height="64" alt="Rafael Pereyra"></a><br><sub><b>Rafael Pereyra</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/begimher"><img src="https://avatars.githubusercontent.com/u/33900922?v=4&s=64" width="64" height="64" alt="Daniel Begimher"></a><br><sub><b>Daniel Begimher</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/climbertjh2"><img src="https://avatars.githubusercontent.com/u/105500809?v=4&s=64" width="64" height="64" alt="Tim Hahn"></a><br><sub><b>Tim Hahn</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/awsntheule"><img src="https://avatars.githubusercontent.com/u/133403972?v=4&s=64" width="64" height="64" alt="Nathan Theule"></a><br><sub><b>Nathan Theule</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/dannyota"><img src="https://avatars.githubusercontent.com/u/244348267?v=4&s=64" width="64" height="64" alt="Danny"></a><br><sub><b>Danny</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/dbbegimh"><img src="https://avatars.githubusercontent.com/u/78351453?v=4&s=64" width="64" height="64" alt="dbbegimh"></a><br><sub><b>dbbegimh</b></sub></td>
-  </tr>
-  <tr>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/nikmeiser"><img src="https://avatars.githubusercontent.com/u/1731487?v=4&s=64" width="64" height="64" alt="nikmeiser"></a><br><sub><b>nikmeiser</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/nnatuan03"><img src="https://avatars.githubusercontent.com/u/219947714?v=4&s=64" width="64" height="64" alt="Nguyen Ngoc Anh Tuan"></a><br><sub><b>Nguyen Ngoc Anh Tuan</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/prabnikaws"><img src="https://avatars.githubusercontent.com/u/244020482?v=4&s=64" width="64" height="64" alt="prabnikaws"></a><br><sub><b>prabnikaws</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/danielgaskins"><img src="https://avatars.githubusercontent.com/u/75106549?v=4&s=64" width="64" height="64" alt="Daniel Gaskins"></a><br><sub><b>Daniel Gaskins</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/Misairuzame"><img src="https://avatars.githubusercontent.com/u/45609522?v=4&s=64" width="64" height="64" alt="Misairuzame"></a><br><sub><b>Misairuzame</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/quixoticmonk"><img src="https://avatars.githubusercontent.com/u/11953035?v=4&s=64" width="64" height="64" alt="Manu Chandrasekhar"></a><br><sub><b>Manu Chandrasekhar</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/rapgaws"><img src="https://avatars.githubusercontent.com/u/84407893?v=4&s=64" width="64" height="64" alt="Rafael Pereyra (AWS)"></a><br><sub><b>Rafael Pereyra (AWS)</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/abhishekrajv7-cmd"><img src="https://avatars.githubusercontent.com/u/319123761?v=4&s=64" width="64" height="64" alt="Abhishek Raj"></a><br><sub><b>Abhishek Raj</b></sub></td>
-  </tr>
-  <tr>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/abhu85"><img src="https://avatars.githubusercontent.com/u/60182103?v=4&s=64" width="64" height="64" alt="Abhishek Chauhan"></a><br><sub><b>Abhishek Chauhan</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/ahmedhany-cys"><img src="https://avatars.githubusercontent.com/u/213420778?v=4&s=64" width="64" height="64" alt="Ahmed Hany"></a><br><sub><b>Ahmed Hany</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/amazon-auto"><img src="https://avatars.githubusercontent.com/u/54958958?v=4&s=64" width="64" height="64" alt="Amazon GitHub Automation"></a><br><sub><b>Amazon GitHub Automation</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/arpitjain099"><img src="https://avatars.githubusercontent.com/u/3242828?v=4&s=64" width="64" height="64" alt="Arpit Jain"></a><br><sub><b>Arpit Jain</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/awsgoffy"><img src="https://avatars.githubusercontent.com/u/77741078?v=4&s=64" width="64" height="64" alt="AWSGoffy"></a><br><sub><b>AWSGoffy</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/danhpham1-finx"><img src="https://avatars.githubusercontent.com/u/320401412?v=4&s=64" width="64" height="64" alt="Danh Pham - FinX"></a><br><sub><b>Danh Pham - FinX</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/geraldino2"><img src="https://avatars.githubusercontent.com/u/70358808?v=4&s=64" width="64" height="64" alt="Gabriel Geraldino"></a><br><sub><b>Gabriel Geraldino</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/gregcope"><img src="https://avatars.githubusercontent.com/u/5449774?v=4&s=64" width="64" height="64" alt="Greg Cope"></a><br><sub><b>Greg Cope</b></sub></td>
-  </tr>
-  <tr>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/iamzhanteiu"><img src="https://avatars.githubusercontent.com/u/137023784?v=4&s=64" width="64" height="64" alt="Nhan Tieu Pham Trong"></a><br><sub><b>Nhan Tieu Pham Trong</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/john-aws"><img src="https://avatars.githubusercontent.com/u/3178883?v=4&s=64" width="64" height="64" alt="john"></a><br><sub><b>john</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/jtblack-aws"><img src="https://avatars.githubusercontent.com/u/137826526?v=4&s=64" width="64" height="64" alt="Jonathan Blackstock"></a><br><sub><b>Jonathan Blackstock</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/nbbgithub"><img src="https://avatars.githubusercontent.com/u/137428158?v=4&s=64" width="64" height="64" alt="nbbgithub"></a><br><sub><b>nbbgithub</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/orsifacundo"><img src="https://avatars.githubusercontent.com/u/46934023?v=4&s=64" width="64" height="64" alt="CuFa"></a><br><sub><b>CuFa</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/smoeinbbp"><img src="https://avatars.githubusercontent.com/u/19667713?v=4&s=64" width="64" height="64" alt="Moein Bbp"></a><br><sub><b>Moein Bbp</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/TheRyanBurke"><img src="https://avatars.githubusercontent.com/u/769030?v=4&s=64" width="64" height="64" alt="Ryan Burke"></a><br><sub><b>Ryan Burke</b></sub></td>
-    <td align="center" valign="top" width="12.5%"><a href="https://github.com/vpaturi"><img src="https://avatars.githubusercontent.com/u/19396580?v=4&s=64" width="64" height="64" alt="Vishnu Paturi"></a><br><sub><b>Vishnu Paturi</b></sub></td>
-  </tr>
-</table>
-<!-- END generated: contributors -->
-
 <a id="faq"></a>
 <a id="documentation"></a>
 <a id="feedback-and-contributing"></a>
