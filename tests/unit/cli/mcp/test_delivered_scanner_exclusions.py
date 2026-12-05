@@ -1365,6 +1365,29 @@ def _denied_at_or_below(pointer: str, denied: List[str]) -> bool:
     return False
 
 
+def _denied_whole_section(scanner: str, denied: List[str]) -> bool:
+    """Whether a default ``denied_paths`` entry denies ``scanner``'s whole section.
+
+    That is an entry ``/scanners/<name>/**`` whose name segment matches the
+    scanner, a glob segment read as in ``_denied_at_or_below``. ``**`` also
+    matches the section itself, so every option of the scanner is denied, whatever
+    it is called. ``_denied_at_or_below`` does not count such an entry: it has
+    fewer segments than an option's pointer.
+    """
+    from fnmatch import fnmatchcase
+
+    for entry in denied:
+        segments = entry.split("/")
+        if (
+            len(segments) == 4
+            and segments[:2] == ["", "scanners"]
+            and segments[3] == "**"
+            and fnmatchcase(scanner, segments[2])
+        ):
+            return True
+    return False
+
+
 def test_a_delivered_config_may_turn_on_more_cdk_nag_packs() -> None:
     """Only turning off the pack that is on by default drops findings."""
     from automated_security_helper.config.ash_config import AshConfig
@@ -1498,9 +1521,6 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("syft", "additional_outputs"): (
         "extra output files; components come from the CycloneDX report"
     ),
-    ("detect-secrets", "skip_generated_lockfiles"): "on by default; off reports more",
-    ("trivy-repo", "ignore_unfixed"): "on by default; off reports more",
-    ("trivy-repo", "disable_telemetry"): "telemetry, not findings",
     ("cdk-nag", "include_compliant_checks"): "adds passing checks to the output",
     ("ferret-scan", "fail_on_incomplete"): "decides the verdict, hides nothing",
     ("ferret-scan", "skip_version_check"): "tool installation, not findings",
@@ -1509,11 +1529,6 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("ferret-scan", "ferret_debug"): "ferret-scan's own log level",
     ("ferret-scan", "ferret_verbose"): "ferret-scan's own log level",
     ("cfn-lint", "include_checks"): "enables rules beyond the defaults; reports more",
-    ("trivy", "license_full"): "off by default; on reports more license findings",
-    ("trivy", "disable_telemetry"): "telemetry, not findings",
-    ("zizmor", "persona"): (
-        "regular, the default, reports the fewest; pedantic and auditor report more"
-    ),
     ("guarddog", "include_capabilities"): (
         "adds capability matches to the output at INFO; reports more"
     ),
@@ -1616,6 +1631,9 @@ def _scanner_option_models() -> Dict[str, Any]:
 def test_every_scanner_option_is_classified() -> None:
     """Each option of each shipped scanner is denied, marked, operator-only, or reviewed.
 
+    An option is denied when a default ``denied_paths`` entry names it or a key
+    inside it, or when its scanner's whole section is denied.
+
     An explicit table rather than a guess from the option's name, so an option
     whose name says nothing about findings is classified too. An operator-only
     option (``config/operator_only_options.OPERATOR_ONLY_SCANNER_OPTIONS``) is
@@ -1641,6 +1659,7 @@ def test_every_scanner_option_is_classified() -> None:
             if (
                 (scanner, option) in marked
                 or _denied_at_or_below(f"/scanners/{scanner}/options/{option}", denied)
+                or _denied_whole_section(scanner, denied)
                 or option in OPERATOR_ONLY_SCANNER_OPTIONS.get(scanner, ())
                 or (scanner, option) in _REVIEWED_OPTIONS
                 or ("*", option) in _REVIEWED_OPTIONS
@@ -1650,21 +1669,202 @@ def test_every_scanner_option_is_classified() -> None:
     assert unclassified == []
 
 
+def _stale_reviewed_options(
+    reviewed: Dict[tuple, str], models: Dict[str, Any], denied: List[str]
+) -> List[str]:
+    """The ``reviewed`` entries that are stale, each named ``scanner.option``.
+
+    An entry is stale when no scanner it names has the option, when a default
+    ``denied_paths`` entry names the option, or a key inside it, for one of the
+    scanners that have it, or when every scanner that has it has its whole
+    section denied (``_denied_whole_section``). ``"*"`` names every scanner.
+    """
+    stale = []
+    for scanner, option in reviewed:
+        owners = list(models) if scanner == "*" else [scanner]
+        having = [name for name in owners if option in models[name].model_fields]
+        if (
+            not having
+            or any(
+                _denied_at_or_below(f"/scanners/{name}/options/{option}", denied)
+                for name in having
+            )
+            or all(_denied_whole_section(name, denied) for name in having)
+        ):
+            stale.append(f"{scanner}.{option}")
+    return stale
+
+
 def test_every_reviewed_option_is_a_real_one() -> None:
     """A reviewed entry for an option that is gone, or now denied, is stale."""
     from automated_security_helper.config.ash_config import RuntimeOverridesConfig
 
+    stale = _stale_reviewed_options(
+        _REVIEWED_OPTIONS,
+        _scanner_option_models(),
+        RuntimeOverridesConfig().denied_paths,
+    )
+    assert stale == []
+
+
+def _models_and_default_denials() -> tuple:
+    from automated_security_helper.config.ash_config import RuntimeOverridesConfig
+
+    return _scanner_option_models(), RuntimeOverridesConfig().denied_paths
+
+
+#: Options of scanners whose whole section the default ``denied_paths`` denies
+#: (``/scanners/<name>/**``), none of which has a default entry of its own.
+_SECTION_DENIED_OPTIONS = (
+    ("detect-secrets", "skip_generated_lockfiles"),
+    ("trivy-repo", "ignore_unfixed"),
+    ("trivy-repo", "disable_telemetry"),
+    ("trivy", "license_full"),
+    ("trivy", "disable_telemetry"),
+    ("zizmor", "persona"),
+)
+
+
+@pytest.mark.parametrize(
+    ("scanner", "option"),
+    _SECTION_DENIED_OPTIONS,
+    ids=[f"{scanner}.{option}" for scanner, option in _SECTION_DENIED_OPTIONS],
+)
+def test_a_reviewed_entry_for_an_option_of_a_section_denied_scanner_is_stale(
+    scanner: str, option: str
+) -> None:
+    models, denied = _models_and_default_denials()
+    assert f"/scanners/{scanner}/**" in denied
+    assert option in models[scanner].model_fields
+    assert not _denied_at_or_below(f"/scanners/{scanner}/options/{option}", denied)
+
+    stale = _stale_reviewed_options({(scanner, option): "reviewed"}, models, denied)
+
+    assert stale == [f"{scanner}.{option}"]
+
+
+def test_a_wildcard_entry_is_stale_when_only_section_denied_scanners_have_it() -> None:
+    """``disable_telemetry`` is an option of trivy and trivy-repo alone."""
+    models, denied = _models_and_default_denials()
+    option = "disable_telemetry"
+    owners = [name for name, model in models.items() if option in model.model_fields]
+    assert sorted(owners) == ["trivy", "trivy-repo"]
+    for name in owners:
+        assert f"/scanners/{name}/**" in denied
+        assert not _denied_at_or_below(f"/scanners/{name}/options/{option}", denied)
+
+    stale = _stale_reviewed_options({("*", option): "reviewed"}, models, denied)
+
+    assert stale == [f"*.{option}"]
+
+
+@pytest.mark.parametrize(
+    "option", ["severity_threshold", "scan_timeout", "install_timeout"]
+)
+def test_a_wildcard_entry_with_an_owner_outside_every_section_is_not_stale(
+    option: str,
+) -> None:
+    models, denied = _models_and_default_denials()
+    owners = [name for name, model in models.items() if option in model.model_fields]
+    inside = [name for name in owners if f"/scanners/{name}/**" in denied]
+    assert inside, "no scanner with the option is denied through its section"
+    assert len(inside) < len(owners), "every scanner with the option is denied"
+
+    stale = _stale_reviewed_options({("*", option): "reviewed"}, models, denied)
+
+    assert stale == []
+
+
+def test_a_reviewed_entry_for_an_option_nothing_denies_is_not_stale() -> None:
+    models, denied = _models_and_default_denials()
+    assert "/scanners/bandit/**" not in denied
+    assert "ignore_nosec" in models["bandit"].model_fields
+    assert not _denied_at_or_below("/scanners/bandit/options/ignore_nosec", denied)
+
+    stale = _stale_reviewed_options(
+        {("bandit", "ignore_nosec"): "reviewed"}, models, denied
+    )
+
+    assert stale == []
+
+
+@pytest.mark.parametrize("scanner", ["bandit", "*"])
+def test_a_reviewed_entry_for_an_option_no_scanner_has_is_stale(scanner: str) -> None:
+    models, denied = _models_and_default_denials()
+    option = "an_option_no_scanner_has"
+    assert not any(option in model.model_fields for model in models.values())
+
+    stale = _stale_reviewed_options({(scanner, option): "reviewed"}, models, denied)
+
+    assert stale == [f"{scanner}.{option}"]
+
+
+@pytest.mark.parametrize(
+    ("scanner", "option", "entry"),
+    [
+        ("bandit", "confidence_level", "/scanners/bandit/options/confidence_level"),
+        ("trivy-repo", "license_full", "/scanners/trivy-repo/options/license_full"),
+        ("*", "offline", "/scanners/*/options/offline"),
+    ],
+    ids=["bandit.confidence_level", "trivy-repo.license_full", "wildcard.offline"],
+)
+def test_a_reviewed_entry_for_an_option_with_its_own_denial_is_stale(
+    scanner: str, option: str, entry: str
+) -> None:
+    models, denied = _models_and_default_denials()
+    owners = list(models) if scanner == "*" else [scanner]
+    assert any(option in models[name].model_fields for name in owners)
+    assert entry in denied
+
+    stale = _stale_reviewed_options({(scanner, option): "reviewed"}, models, denied)
+
+    assert stale == [f"{scanner}.{option}"]
+
+
+@pytest.mark.parametrize(
+    ("denied", "scanner"),
+    [
+        (["/scanners/trivy/**"], "trivy"),
+        (["/scanners/*/**"], "trivy"),
+    ],
+    ids=["its-own-section", "a-glob-over-every-section"],
+)
+def test_an_entry_covering_a_scanners_section_makes_a_reviewed_entry_stale(
+    denied: List[str], scanner: str
+) -> None:
     models = _scanner_option_models()
-    denied = RuntimeOverridesConfig().denied_paths
-    stale = []
-    for scanner, option in _REVIEWED_OPTIONS:
-        owners = list(models) if scanner == "*" else [scanner]
-        having = [name for name in owners if option in models[name].model_fields]
-        if not having or any(
-            _denied_at_or_below(f"/scanners/{name}/options/{option}", denied)
-            for name in having
-        ):
-            stale.append(f"{scanner}.{option}")
+    assert "license_full" in models[scanner].model_fields
+
+    stale = _stale_reviewed_options(
+        {(scanner, "license_full"): "reviewed"}, models, denied
+    )
+
+    assert stale == [f"{scanner}.license_full"]
+
+
+@pytest.mark.parametrize(
+    ("denied", "scanner"),
+    [
+        (["/scanners/trivy/**"], "trivy-repo"),
+        (["/scanners/trivy/options/config_file"], "trivy"),
+        (["/reporters/trivy/**"], "trivy"),
+    ],
+    ids=[
+        "another-scanners-section",
+        "a-key-inside-the-section",
+        "another-plugin-kinds-section",
+    ],
+)
+def test_an_entry_not_covering_a_scanners_section_leaves_a_reviewed_entry(
+    denied: List[str], scanner: str
+) -> None:
+    models = _scanner_option_models()
+    assert "license_full" in models[scanner].model_fields
+
+    stale = _stale_reviewed_options(
+        {(scanner, "license_full"): "reviewed"}, models, denied
+    )
+
     assert stale == []
 
 
