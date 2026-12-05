@@ -1755,7 +1755,7 @@ def _operator_mcp_config_options() -> Dict[str, Any]:
     """Values an operator sets: the lists are the scanner tests' own."""
     return {
         "require_local": True,
-        "allowed_command_prefixes": ["/opt/mcp", "/usr/local/libexec/"],
+        "allowed_command_prefixes": ["tool-alpha", "tool-beta"],
         "remote_url_prefixes": [
             "https://mcp.example.com",
             "https://tools.example.org/mcp/",
