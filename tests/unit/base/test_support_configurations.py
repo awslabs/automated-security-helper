@@ -561,6 +561,7 @@ def test_the_matrix_only_windows_rows_are_never_raised() -> None:
     assert matrix == [
         "host.windows.no-graceful-stop",
         "host.windows.no-tool-database-lock",
+        "host.windows.command-line-bounds",
     ]
     assert [e.row.id for e in sr.evaluate(facts, "snyk-code")] == [
         "scanner.snyk-code.windows-leftovers"
@@ -1091,6 +1092,15 @@ DECLARED: list[tuple[str, str, str, str, str, bool, tuple[str, ...]]] = [
         ("wsl2",),
     ),
     (
+        "host.windows.command-line-bounds",
+        "polyfilled",
+        "continues",
+        "matrix",
+        "os",
+        False,
+        (),
+    ),
+    (
         "host.shell.powershell-5",
         "polyfilled",
         "continues",
@@ -1234,7 +1244,6 @@ def test_only_the_express_row_leaves_the_results_alone() -> None:
 
 _ADAPTATIONS = {
     "windows-executable-lookup": "windows",
-    "windows-command-line-bounds": "windows",
     "windows-console-rendering": "windows",
     "windows-atomic-replace-retry": "windows",
     "windows-output-decoding": "windows",
@@ -1261,7 +1270,13 @@ def test_an_adaptation_is_a_supported_row_that_raises_nothing() -> None:
         assert os_tokens == (_ADAPTATIONS[polyfill.id],), polyfill.id
 
 
-def test_the_five_stand_ins_say_what_a_user_can_see() -> None:
+def test_the_six_stand_ins_say_what_a_user_can_see() -> None:
+    """The register declares six stand-ins, each a substitute that states what a user
+    can see. The sixth is the one for starting a batch tool on Windows, which ends in
+    a refusal a user sees.
+
+    Red at b186dcfb: the register declares five stand-ins, and that entry is an
+    adaptation."""
     kinds = {
         p.id: p.kind
         for p in sr.REGISTER.polyfills
@@ -1273,6 +1288,7 @@ def test_the_five_stand_ins_say_what_a_user_can_see() -> None:
         "msys-path-rules": sr.PolyfillKind.SUBSTITUTE,
         "guarddog-ash-sandbox": sr.PolyfillKind.SUBSTITUTE,
         "betterleaks-private-home": sr.PolyfillKind.SUBSTITUTE,
+        "windows-command-line-bounds": sr.PolyfillKind.SUBSTITUTE,
     }
     for polyfill in sr.REGISTER.polyfills:
         if polyfill.kind is not sr.PolyfillKind.ADAPTATION:

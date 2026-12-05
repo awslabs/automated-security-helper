@@ -8,9 +8,16 @@ collection the in-process scan built (same keys, same secrets), and the scanner
 asks the sandbox for a network only when its settings verify secrets online. Also
 pins that the column the worker adds is taken from the line detect-secrets
 numbered, counting lines as detect-secrets counts them.
+And pins where the worker parts from the in-process scan: detect-secrets'
+swagger filter searches the name it is handed for "swagger", and the worker
+hands it absolute names, so a root under a directory whose name holds the word
+had every file skipped. The worker matches the filter against each name relative
+to the root, as detect-secrets' own command line names a file, in its own
+process and in the pool processes, fork and spawn alike.
 """
 
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -665,3 +672,209 @@ def test_importing_the_worker_module_in_ash_refuses_nothing(tmp_path):
     )
 
     assert result.stdout.strip() == "send", result.stdout
+
+
+# ---------------------------------------------------------------------------
+# detect-secrets' swagger filter, matched below the scan root
+# ---------------------------------------------------------------------------
+
+#: The library filter that skips a file whose name holds "swagger", spelled out
+#: rather than read from the worker, so these tests run against a worker that
+#: does not name it.
+SWAGGER_FILTER_PATH = "detect_secrets.filters.heuristic.is_swagger_file"
+#: The settings ASH hands the worker by default: plugins and no
+#: ``filters_used``, so detect-secrets' default filters run, this one among them.
+DEFAULT_FILTERS_RUN = {"plugins_used": [{"name": "AWSKeyDetector"}]}
+#: An operator's own ``filters_used`` that lists the filter, as listing the
+#: default filters does.
+SWAGGER_FILTER_LISTED = {
+    "plugins_used": [{"name": "AWSKeyDetector"}],
+    "filters_used": [{"path": SWAGGER_FILTER_PATH}],
+}
+#: Only detect-secrets' two always-on filters: the swagger filter does not run.
+SWAGGER_FILTER_OFF = {"plugins_used": [{"name": "AWSKeyDetector"}], "filters_used": []}
+#: The two ways the filter runs.
+FILTER_RUNS = [DEFAULT_FILTERS_RUN, SWAGGER_FILTER_LISTED]
+FILTER_RUN_IDS = ["default", "listed"]
+
+
+@pytest.fixture
+def in_process_run(monkeypatch):
+    """The worker's run() in this process, without its process-wide side
+    effects (the requests patch, the start-method switch), with the refusal
+    variable put back however run() leaves it."""
+    from automated_security_helper.utils import detect_secrets_worker
+
+    monkeypatch.setattr(detect_secrets_worker, "refuse_http_requests", lambda: None)
+    monkeypatch.setattr(multiprocessing, "set_start_method", lambda *a, **k: None)
+    _without_refusal_variable(monkeypatch)
+    return detect_secrets_worker.run
+
+
+def _write_key(root, name):
+    """Write AWS_KEY into ``root/name`` (``/``-separated) and return the path."""
+    target = root.joinpath(*name.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f'key = "{AWS_KEY}"\n', encoding="utf-8")
+    return target
+
+
+def _reported(written, root):
+    """Each record of the worker's OUTPUT as (name below ``root``, line), sorted."""
+    return sorted(
+        (
+            Path(os.path.relpath(record["filename"], root)).as_posix(),
+            record.get("line_number"),
+        )
+        for _key, records in written
+        for record in records
+    )
+
+
+def _scan_one(run, root, name, settings):
+    """Scan the one file ``root/name`` in this process. One file, so the scan
+    takes the lone-file branch and starts no pool."""
+    target = _write_key(root, name)
+    written = run(
+        {
+            "root": str(root),
+            "baseline": None,
+            "settings": settings,
+            "paths": [str(target)],
+            "verify": False,
+        }
+    )
+    return _reported(written, root)
+
+
+@pytest.mark.parametrize("settings", FILTER_RUNS, ids=FILTER_RUN_IDS)
+@pytest.mark.unit
+def test_a_plain_root_reports_the_key_under_either_setting(
+    tmp_path, in_process_run, settings
+):
+    """Control for the cells below: under a root whose path holds no such word
+    the file is reported, whether the filter runs by default or is listed."""
+    root = tmp_path / "plain" / "src"
+    assert "swagger" not in str(root), "the test's own directory holds the word"
+    assert _scan_one(in_process_run, root, "app.py", settings) == [("app.py", 1)]
+
+
+@pytest.mark.parametrize("settings", FILTER_RUNS, ids=FILTER_RUN_IDS)
+@pytest.mark.parametrize(
+    "parts",
+    [("petstore-swagger", "src"), ("swagger",)],
+    ids=["below-a-named-directory", "root-itself-named"],
+)
+@pytest.mark.unit
+def test_a_root_below_a_directory_whose_name_holds_the_word_reports_as_a_plain_root(
+    tmp_path, in_process_run, settings, parts
+):
+    """detect-secrets' swagger filter searches the name it is handed, and the
+    worker hands absolute names, so a root anywhere under a directory whose name
+    holds "swagger" had every file skipped. Below the root this file is
+    ``app.py``, so it is reported as under a plain root."""
+    assert "swagger" not in str(tmp_path), "the test's own directory holds the word"
+    plain = _scan_one(in_process_run, tmp_path / "plain" / "src", "app.py", settings)
+    assert plain == [("app.py", 1)], "the control found nothing"
+    named = _scan_one(in_process_run, tmp_path.joinpath(*parts), "app.py", settings)
+    assert named == plain
+
+
+@pytest.mark.parametrize(
+    "name", ["swagger/app.py", "api-swagger.py"], ids=["directory", "file-name"]
+)
+@pytest.mark.unit
+def test_a_name_inside_the_root_holding_the_word_is_still_skipped(
+    tmp_path, in_process_run, name
+):
+    """The filter's reach as detect-secrets' command line applies it: a name
+    inside the scanned tree that holds the word is skipped, by default and when
+    listed. With the filter off the same file is reported, so the skip is the
+    filter's and not the fixture's."""
+    root = tmp_path / "plain" / "src"
+    assert "swagger" not in str(root), "the test's own directory holds the word"
+    assert _scan_one(in_process_run, root, name, SWAGGER_FILTER_OFF) == [(name, 1)]
+    assert _scan_one(in_process_run, root, name, DEFAULT_FILTERS_RUN) == []
+    assert _scan_one(in_process_run, root, name, SWAGGER_FILTER_LISTED) == []
+
+
+@pytest.mark.unit
+def test_run_leaves_the_library_filter_set_as_it_found_it(tmp_path, in_process_run):
+    """The filter is off for the scan only: after run() detect-secrets' settings
+    hold it exactly when they did before, for the next caller in this process."""
+    from detect_secrets.settings import get_settings
+
+    before = SWAGGER_FILTER_PATH in get_settings().filters
+    _scan_one(
+        in_process_run,
+        tmp_path / "petstore-swagger" / "src",
+        "app.py",
+        DEFAULT_FILTERS_RUN,
+    )
+    assert (SWAGGER_FILTER_PATH in get_settings().filters) == before
+
+
+def _two_key_files(root):
+    """Two files holding AWS_KEY, so detect-secrets scans them in its pool."""
+    return [str(_write_key(root, name)) for name in ("one.py", "nested/two.py")]
+
+
+@pytest.mark.parametrize("settings", FILTER_RUNS, ids=FILTER_RUN_IDS)
+@pytest.mark.integration
+def test_pool_processes_match_the_filter_below_the_root(tmp_path, settings):
+    """Two files go through detect-secrets' process pool, whose processes are
+    configured from the worker's settings: they must not apply the filter to the
+    absolute names either."""
+    assert "swagger" not in str(tmp_path), "the test's own directory holds the word"
+    reported = {}
+    for label, root in (
+        ("plain", tmp_path / "plain" / "src"),
+        ("named", tmp_path / "petstore-swagger" / "src"),
+    ):
+        run_dir = tmp_path / f"{label}-run"
+        run_dir.mkdir()
+        written = _run_worker(run_dir, root, _two_key_files(root), settings)
+        reported[label] = _reported(written, root)
+    assert reported["plain"] == [("nested/two.py", 1), ("one.py", 1)], reported
+    assert reported["named"] == reported["plain"]
+
+
+def _run_spawned_worker(run_dir, root, paths, settings):
+    """The worker's OUTPUT for one scan whose pool processes start with 'spawn',
+    as on macOS and Windows (``_SPAWN_WORKER``)."""
+    request = run_dir / "request.json"
+    output = run_dir / "output.json"
+    request.write_text(
+        json.dumps(
+            {"root": str(root), "baseline": None, "settings": settings, "paths": paths}
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(  # nosec B603 - fixed argv
+        [
+            sys.executable,
+            "-c",
+            importing_this_checkout(_SPAWN_WORKER),
+            str(request),
+            str(output),
+        ],
+        check=True,
+        cwd=run_dir,
+        timeout=300,
+    )
+    return json.loads(output.read_text(encoding="utf-8"))
+
+
+@pytest.mark.integration
+def test_spawned_pool_processes_match_the_filter_below_the_root(tmp_path):
+    """A spawned pool process imports detect-secrets afresh and is configured
+    only from the settings it is handed, so the filter the worker turned off must
+    be off there too."""
+    assert "swagger" not in str(tmp_path), "the test's own directory holds the word"
+    root = tmp_path / "petstore-swagger" / "src"
+    run_dir = tmp_path / "spawn-run"
+    run_dir.mkdir()
+    written = _run_spawned_worker(
+        run_dir, root, _two_key_files(root), DEFAULT_FILTERS_RUN
+    )
+    assert _reported(written, root) == [("nested/two.py", 1), ("one.py", 1)]

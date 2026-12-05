@@ -48,6 +48,90 @@
 
 ### Behavior changes
 
+- **A detect-secrets baseline sets which plugins run and which filters apply
+  only when you name it in your own settings, from outside the scanned tree.**
+  A `.secrets.baseline` or `.ash/.secrets.baseline` that the scan finds in the
+  scanned tree still marks the candidates it lists as known, as before, but its
+  `plugins_used` and `filters_used` are not applied: the scan runs the plugins
+  `scan_settings` names (the default plugins when it names none) with the
+  filters `scan_settings` names (detect-secrets' default filters when it names
+  none). The same holds for a baseline that `baseline_file` names when the
+  file is inside the scanned tree or a git checkout that holds the scan root,
+  or when a config you did not write names it. The scan logs one warning that
+  names the baseline file and what it lists that the scan does not run as
+  listed (plugins that do not run, plugins and filters that run with other
+  parameters, filters that do not apply), or an INFO line when everything it
+  lists runs as listed or only its verification filter differs: a baseline
+  written by `detect-secrets scan` without `--no-verify` lists that filter, and
+  ASH applies it only from your own settings. To keep applying a baseline's
+  plugins and filters, set
+  `scanners.detect-secrets.options.baseline_file` in your own settings to a
+  baseline file outside the scanned tree and any git checkout that holds the
+  scan root, and leave `scan_settings.plugins_used` empty. A baseline named
+  that way while `scan_settings.plugins_used` names plugins is reported too:
+  its plugins and filters are not loaded, because that plugin list takes
+  precedence, and a setup that used to log nothing now logs a warning on every
+  scan (an INFO line when nothing the baseline lists differs). To keep its
+  verification filter with those plugins, name that filter in
+  `scan_settings.filters_used` of your own settings. With the scanner
+  sandbox on, ASH reads that file only when `sandbox.read_path_scanners` names
+  `detect-secrets` and the file is inside one of your `sandbox.extra_read_paths`
+  entries, both set through `--config-overrides` or a config file outside every
+  git checkout and the scanned directory; otherwise it skips the file with a
+  warning. To keep a baseline's exclusions without naming it, copy the entries
+  you rely on from its `filters_used` into `scan_settings.filters_used`, except
+  its `detect_secrets.filters.common.is_baseline_file` entry, which would skip
+  every file in the scanned tree whose base name is the filename it records (no
+  file at all when that filename has a directory part); once any filter is
+  listed there, detect-secrets' default filters no longer apply unless you list
+  them too. A baseline the scan reads from an enclosing
+  checkout (a monorepo's, reached through a link) writes its
+  `should_exclude_file` patterns relative to that checkout, so rewrite a
+  pattern you copy into your own `scan_settings.filters_used` to be relative to
+  the scanned directory; a pattern in a config file the repository carries is
+  matched relative to that checkout, like the baseline's own, and stays as it
+  is, unless your own settings name the same pattern: it is then yours, and is
+  matched relative to the scanned directory. A word list's relative `file_name`
+  is read from the directory of the file that names it, so a copy in your
+  settings needs the absolute path when your
+  config file is not beside the baseline, and the warning gives it. Leave the
+  verification filter out of that copy: copying it turns verification on,
+  which sends each candidate secret to the service that issued it. ASH never
+  verifies candidates from a repository's own files, only your own settings (a
+  config file outside every checkout, `ASH_CONFIG` or `--config-overrides`) may
+  name it, and offline mode turns verification off from every source. A scan
+  that no longer skips the files a
+  baseline's exclusions covered reads more of the tree, so a large tree can
+  reach `scan_timeout` or `max_worker_output_mib`.
+- **A name filter entry with no `filename` stops the scan with a message of
+  ASH's own.** The `detect_secrets.filters.common.is_baseline_file` entry of
+  `scan_settings.filters_used` skips every file whose base name is its
+  `filename`, and detect-secrets cannot run the entry without one. When the last
+  such entry has no `filename` (the key missing, or null), the scan stops before
+  the worker starts, names the filter, and tells you to give the entry a
+  filename or remove it; the scan used to fail with the worker's own exit
+  message. An earlier entry with no `filename` does not stop the scan, because
+  detect-secrets applies only the last entry of a filter.
+- **The warning for a name filter entry in `scan_settings.filters_used` says
+  when the entry skips no file and counts the filters the scan keeps.** An entry
+  whose `filename` is empty, `.` or `..` skips no file, because no scanned file
+  has that base name, as an entry whose `filename` has a directory part skips
+  none; the warning says so, and that the entry can be removed unless an earlier
+  entry would take its place. Where the warning says that detect-secrets'
+  default filters no longer apply while the entry is the only filter, it means
+  the only filter the scan keeps from your list: the scan leaves out the
+  verification filter in offline mode and a word list it refuses, so the list
+  you wrote can be longer than the list the scan uses.
+- **The supported-configurations page and the support register list how Windows
+  starts a `.bat` or `.cmd` tool as a stand-in that refuses some inputs, not as an
+  adaptation.** ASH starts the `.exe` beside the file, or else runs the Python module
+  that has the file's name, with the arguments as they are, so cmd.exe never re-reads
+  them. A tool with neither is not started when the file's own path or an argument
+  holds a double quote or a line break, a percent sign that could pair with another,
+  or a character cmd.exe acts on with no double quotes around it; the error names the
+  program or the argument's position, never the argument. A module runs on the
+  interpreter that runs ASH. The register declares a polyfilled row for it that the
+  matrices list and that raises no notice, and the page has a section for it.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run
@@ -1191,6 +1275,34 @@
 
 ### Fixes
 
+- **The Snyk Code scanner starts the Snyk CLI in a new, empty, private directory
+  of its own** (mode 0700 on Linux and macOS), so nothing from the scanned
+  repository is in the directory the CLI starts in. The directory is outside the
+  scanned tree unless no private directory outside it is available, for example
+  when `TMPDIR` is inside the tree and the output directory is in its default
+  place under the source. Then ASH makes it inside the tree and logs a warning
+  that names each directory it passed over. When no private directory is
+  available at all, for example under a directory other accounts can write, the
+  scan fails before the CLI starts. The error names each directory it passed over
+  and says to set `TMPDIR` to a directory only this account can write.
+- **gitleaks and betterleaks refuse a relative `[extend]` path, and the ferret-scan
+  version check reads no configuration from the working directory.** A gitleaks or
+  betterleaks config whose `[extend] path` is relative (from `config_file`,
+  `GITLEAKS_CONFIG`, `BETTERLEAKS_CONFIG` or a `*_CONFIG_TOML` variable) is refused
+  with an error naming `extend` and the file, because the tools open a relative path
+  from the scanned tree; use an absolute path. An absolute path is used as written,
+  including one that names a file inside the scanned tree. The keys are read as the
+  tools read them (any case, a dotted key split into its parts). A config is also
+  refused when its extend path is not a string or is set twice, or has a root but no
+  drive on Windows, and when ASH cannot read the file (missing, not a regular file,
+  larger than 4 MiB, not UTF-8 or not valid TOML). A config that starts with a UTF-8
+  byte order mark is refused, naming the file or the variable, because neither
+  gitleaks nor betterleaks can read past the mark; a betterleaks config variable
+  that another takes precedence over, and that betterleaks never opens, is checked
+  with the mark skipped. A config from the environment is now passed to gitleaks as
+  `--config`, so gitleaks no longer looks for `.gitleaks.toml` in the tree.
+  ferret-scan's `--version` check now runs outside the tree with an empty config.
+
 - **Four failure paths no longer raise while they log an error whose message cannot
   be rendered.** Recording a scan in the history, removing the restore marker after a
   set aside failed, removing what a stopped discard left, and moving staged results
@@ -1320,6 +1432,32 @@
   directory. The second run that fills `layer_digest` needs a saved archive or layout,
   or a reference that carries its digest, even when an engine is detected, and a time
   budget it cannot work out no longer fails the scan.
+
+- **checkov scans a project inside a directory named `venv`, `.venv` or
+  `node_modules`.** ASH passed checkov `--skip-path` values for those directories
+  that matched a directory of that name anywhere in a file's absolute path, so for
+  a project inside one, such as a package under a virtualenv's `site-packages`,
+  every file was skipped and checkov reported nothing. The values now start with
+  the scanned directory's path, so they skip those directories below it only. On
+  Windows no such value is sent. A file link from one of the three directories
+  that points outside the scanned directory is left out there only under a
+  directory `CKV_IGNORED_DIRECTORIES` names (by default `node_modules`) and when
+  it is not a `.tf` file; otherwise it stops the checkov scan of that directory.
+  On every platform, a file link that checkov's terraform parser reads because a
+  local module source names its directory (a `.tf`, `.hcl`, `terraform.tfvars`,
+  `terraform.tfvars.json`, `*.auto.tfvars` or `*.auto.tfvars.json` file) now
+  stops the scan, since checkov applies no `--skip-path` value there. ASH judges
+  every path checkov might take to such a directory (as written, through links,
+  and as the operating system resolves an absolute source), so a source that
+  reaches its directory through a link that leaves the scanned tree stops the scan
+  too, as does a target with a `.tf` or `.hcl` file larger than ASH reads (4 MiB)
+  to look for module sources. Also on
+  Windows, `scanners.checkov.options.skip_path` values are now checked against
+  checkov's terraform module finder without ASH's values before them, so a value
+  such as `tests/*`, which stopped the scan before, now reaches checkov there, and
+  one such as `(a[b]c)` now stops it. In checkov's default mode its secrets
+  framework keeps its own unanchored list of these names and still skips such a
+  project; with `--enable-secret-scan-all-files` it reads it.
 
 ### Features
 

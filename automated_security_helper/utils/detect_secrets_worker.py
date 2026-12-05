@@ -3,9 +3,13 @@
 The detect-secrets scanner used to call ``SecretsCollection.scan_files`` inside the
 ASH process, where no OS sandbox can reach it. It now starts this module as a
 subprocess through ASH's spawn helpers, so ``--sandbox`` wraps it like any other
-scanner tool. The work done here is exactly what the scanner did in-process, in the
-same order: load the baseline (when there is one), set ``root``, then scan the file
-list under ``transient_settings``.
+scanner tool. The work done here is what the scanner did in-process, in the same order:
+load the baseline (when there is one), set ``root``, then scan the file list under
+``transient_settings``. One filter is applied differently. detect-secrets'
+``is_swagger_file`` searches the name it is handed for "swagger", and the names here
+are absolute, so it matched the directories above ``root`` too; the worker applies it
+itself to each name relative to ``root``, as detect-secrets' own command line names a
+file, and turns the library's copy off for the scan.
 
 Usage: ``python -m automated_security_helper.utils.detect_secrets_worker REQUEST OUTPUT``
 
@@ -78,6 +82,11 @@ START_COLUMN_KEY = "ash_start_column"
 #: The REQUEST key the scanner sets to ``true`` only for a baseline the operator
 #: named. Only then may the baseline's audit drop an entry from OUTPUT.
 BASELINE_TRUSTED_KEY = "baseline_trusted"
+
+#: detect-secrets' default filter that skips a file when the name it is handed
+#: holds "swagger". The worker applies it itself, to each name relative to
+#: ``root`` (``_apply_swagger_filter_below_root``).
+IS_SWAGGER_FILE_FILTER = "detect_secrets.filters.heuristic.is_swagger_file"
 
 
 def _read_lines(filename: str, count: int) -> Optional[List[str]]:
@@ -212,6 +221,63 @@ def _scan_files(collection: Any, paths: List[str]) -> None:
         collection[filename].add(secret)
 
 
+def _name_below_root(path: str, root: str) -> Optional[str]:
+    """*path* relative to *root*, or None when it is not below *root*.
+
+    With no *root* the path is returned as given, the name detect-secrets then
+    reads. None for a path above *root* or, on Windows, on another drive, where
+    ``os.path.relpath`` raises ValueError.
+    """
+    if not root:
+        return path
+    try:
+        relative = os.path.relpath(path, root)
+    except ValueError:
+        return None
+    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return None
+    return relative
+
+
+def _apply_swagger_filter_below_root(
+    settings: Any, paths: List[str], root: str
+) -> List[str]:
+    """*paths* less the files detect-secrets' swagger filter skips, matched below
+    *root*.
+
+    ``is_swagger_file`` searches the name it is handed for "swagger".
+    detect-secrets' own command line hands it each name relative to the
+    repository it scans. ASH hands this worker absolute names and an absolute
+    ``root``, and detect-secrets joins the two before its filters run, which
+    leaves an absolute name as it is, so the filter also read the directories
+    above ``root``: a scan root under a directory whose name holds "swagger" had
+    every file skipped. When *settings* run the filter (detect-secrets' defaults,
+    or a ``filters_used`` that lists it), it is applied here to each name
+    relative to *root*, with detect-secrets' own function, and then turned off in
+    *settings* for this scan. The pool processes detect-secrets starts for two or
+    more files are configured from these settings, so they do not apply it
+    either. A path not below *root* is kept: only a name inside the scanned tree
+    is the filter's to skip. ``transient_settings`` puts the filter back when the
+    scan ends.
+    """
+    if IS_SWAGGER_FILE_FILTER not in settings.filters:
+        return list(paths)
+    try:
+        from detect_secrets.filters.heuristic import is_swagger_file
+    except ImportError:
+        # A detect-secrets without the function: it logs the configured entry as
+        # an invalid filter and runs without it (settings.get_filters), so there
+        # is nothing to apply here.
+        return list(paths)
+    settings.disable_filters(IS_SWAGGER_FILE_FILTER)
+    kept: List[str] = []
+    for path in paths:
+        name = _name_below_root(path, root)
+        if name is None or not is_swagger_file(name):
+            kept.append(path)
+    return kept
+
+
 #: Set to "1" in the worker's environment when requests are refused; see above.
 REFUSE_HTTP_ENV = "ASH_DETECT_SECRETS_REFUSE_HTTP"
 
@@ -312,8 +378,11 @@ def run(request: Dict[str, Any]) -> List[List[Any]]:
         accepted: _Accepted = set()
         if request.get(BASELINE_TRUSTED_KEY) is True:
             accepted = _accepted_by_the_baseline(collection)
-        with transient_settings(request["settings"]):
-            _scan_files(collection, request["paths"])
+        with transient_settings(request["settings"]) as settings:
+            paths = _apply_swagger_filter_below_root(
+                settings, request["paths"], collection.root
+            )
+            _scan_files(collection, paths)
         return _output_of(collection, accepted)
     finally:
         if refusing:

@@ -13,7 +13,9 @@ they name such an option or the whole config that holds it, as error_text
 redacts an exception's text.
 """
 
+import json
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -1243,3 +1245,106 @@ def test_pre_scan_builds_the_dumps_only_when_a_handler_takes_them(
 
     assert bool(calls) is dumped, calls
     assert any("self.config:" in line for line in received) is dumped, received
+
+
+# What the baseline warning says when it advises naming a word list by its absolute
+# path, and a phrase only that warning holds (the tree-baseline settings tests pin
+# the same texts).
+NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH = (
+    "name the word list there by its absolute path, "
+)
+NOT_APPLIED = "plugins and filters were not applied"
+
+
+def _word_list_copy_beside_a_baseline_in_a_canary_directory(
+    tmp_path, monkeypatch, *, from_environment: bool
+):
+    """A scanner built from a baseline that sits in a canary-named directory inside
+    the scanned tree, named by ``baseline_file``, so it is chosen but not trusted
+    and the scan reports what it does not apply.
+
+    The baseline lists a word list filter with the relative name ``words.txt``, and
+    the operator's config holds a copy of it with the same name, read from the
+    source directory, where the file is. The two anchors differ (the baseline's
+    directory against the source directory), so the report advises naming the
+    list by its absolute path. With ``from_environment`` the config read the
+    baseline's path from the environment, the way ``_context`` records a value.
+
+    Returns the scanner and the baseline's directory. The report is logged while
+    the scanner is built, so a test reads it from ``debug_logged``."""
+    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+        detect_secrets_scanner as module,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(module, "_module_importable", lambda name: True)
+    baseline_dir = tmp_path / "source" / f"{CANARY_DIR}-dir"
+    baseline_dir.mkdir(parents=True)
+    baseline = baseline_dir / ".secrets.baseline"
+    entry = {"path": module.WORDLIST_FILTER, "file_name": "words.txt"}
+    baseline.write_text(
+        json.dumps(
+            {
+                "version": "1.5.0",
+                "plugins_used": [{"name": "AWSKeyDetector"}],
+                "filters_used": [entry],
+                "results": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    value = baseline.as_posix()
+    ctx = _context(tmp_path, value)
+    if not from_environment:
+        ctx.config._environment_values = []
+    (ctx.source_dir / "words.txt").write_text("EXAMPLEWORD\n", encoding="utf-8")
+    scanner = module.DetectSecretsScanner(
+        context=ctx,
+        config=module.DetectSecretsScannerConfig(
+            options=module.DetectSecretsScannerConfigOptions(
+                baseline_file=value,
+                scan_settings=module.DetectSecretsScanSettings(filters_used=[entry]),
+            )
+        ),
+    )
+    return scanner, baseline_dir
+
+
+def test_the_word_list_advice_prints_no_directory_of_an_environment_baseline_path(
+    tmp_path, debug_logged, monkeypatch
+):
+    """The baseline's path came from the environment, so the report redacts it
+    whole. The advice to name the word list by its absolute path printed the
+    baseline's directory and the path of the list inside it, and redaction matches
+    whole values, so the directory part of the path was logged in clear. The advice
+    names no directory when the baseline's path came from the environment.
+
+    Red at 5349d369: the canary directory is in the warning."""
+    scanner, _ = _word_list_copy_beside_a_baseline_in_a_canary_directory(
+        tmp_path, monkeypatch, from_environment=True
+    )
+
+    # The premise: the baseline was chosen, and the warning that reports it was
+    # logged, with the word list advice in it.
+    assert scanner._baseline_in_use()
+    (warning,) = [line for line in debug_logged if NOT_APPLIED in line]
+    assert NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH in warning
+    assert CANARY_DIR not in warning, warning
+
+
+def test_the_word_list_advice_names_the_directory_when_no_environment_value_is_involved(
+    tmp_path, debug_logged, monkeypatch
+):
+    """Control: the same baseline and word list copy with no value read from the
+    environment, so nothing is redacted and the advice stays usable: it names the
+    baseline's directory and the path of the list inside it.
+
+    Control: green at 5349d369 and after."""
+    scanner, baseline_dir = _word_list_copy_beside_a_baseline_in_a_canary_directory(
+        tmp_path, monkeypatch, from_environment=False
+    )
+
+    assert scanner._baseline_in_use()
+    (warning,) = [line for line in debug_logged if NOT_APPLIED in line]
+    directory = Path(os.path.realpath(baseline_dir)).as_posix()
+    assert f"{NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH}{directory}/words.txt" in warning

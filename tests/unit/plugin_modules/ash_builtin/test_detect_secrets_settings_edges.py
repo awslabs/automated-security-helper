@@ -37,7 +37,13 @@ Each test pins one behavior the scanner lacked:
 * a failed scan left ``end_time`` at the previous target's value;
 * a config passed to ``scan()`` replaced the processed one, so default settings
   failed with "no detect-secrets plugins";
-* the module's command line built the scanner without a context and raised.
+* the module's command line built the scanner without a context and raised;
+* a baseline's exclude pattern, written from the directory above the scanned one,
+  reads from the scanned directory without that directory's place, whether the
+  directory's name holds a regex metacharacter or not (``_rebased_pattern``);
+* the report reads an exclude pattern where its author wrote it: a repository
+  configuration's as the baseline writes it, the operator's from the scanned
+  directory (``_exclude_patterns_differ``).
 """
 
 from __future__ import annotations
@@ -70,7 +76,10 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.detect_secret
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 
-pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_tool_probes")]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.usefixtures("no_tool_probes", "checkouts_below_tmp_path"),
+]
 
 
 def _context(tmp_path: Path) -> PluginContext:
@@ -219,7 +228,11 @@ def test_naming_a_version_still_loads_the_baselines_plugins_and_filters(
 ):
     monkeypatch.chdir(tmp_path)
     context = _context(tmp_path)
-    (context.source_dir / ".secrets.baseline").write_text(
+    # The operator's baseline, named from outside the scanned tree: a baseline
+    # found in the tree sets no plugins or filters.
+    (tmp_path / "ops").mkdir()
+    baseline = tmp_path / "ops" / "baseline.json"
+    baseline.write_text(
         json.dumps(
             _baseline(
                 plugins_used=[{"name": "AWSKeyDetector"}],
@@ -231,7 +244,9 @@ def test_naming_a_version_still_loads_the_baselines_plugins_and_filters(
         encoding="utf-8",
     )
     scanner = _scanner(
-        context, scan_settings=DetectSecretsScanSettings(version="1.5.0")
+        context,
+        baseline_file=str(baseline),
+        scan_settings=DetectSecretsScanSettings(version="1.5.0"),
     )
     settings = scanner.config.options.scan_settings
     assert [plugin.name for plugin in settings.plugins_used] == ["AWSKeyDetector"]
@@ -321,21 +336,22 @@ def test_an_untrusted_baselines_word_list_is_refused_before_it_is_read(
 ):
     """The tree's own baseline named a list of values to drop from the report;
     the entry was anchored at the baseline, admitted on the file being there,
-    and handed to the worker. It is refused as the verification filter is."""
+    and handed to the worker. Its filters are not applied at all now, and the
+    warning names the filter, not the list."""
     with caplog.at_level(logging.WARNING):
         scanner = _wordlist_scanner(
             tmp_path, monkeypatch, words=True, importable=True, trusted=False
         )
     assert _wordlist_entries(scanner) == []
-    assert "Ignoring the detect-secrets wordlist filter" in caplog.text
-    assert "inside the scanned directory" in caplog.text
+    assert "filters that do not apply: " + WORDLIST_FILTER in caplog.text
     assert "words.txt" not in caplog.text
     assert _handed_wordlists(scanner, monkeypatch) == []
 
 
 def _configured_wordlist_scanner(tmp_path, monkeypatch, *, config_file: bool):
     """A config-written wordlist entry beside the tree's own baseline, whose
-    filters are loaded beside it. With ``config_file`` the config was read from
+    filters are not loaded, so the entry is the config's alone. With
+    ``config_file`` the config was read from
     ``<tmp>/cfg/ash.yaml`` and the list sits beside that file; otherwise the
     config has no file and the list sits in the source directory."""
     monkeypatch.chdir(tmp_path)
@@ -821,3 +837,74 @@ def test_the_module_command_line_scans_its_working_directory(tmp_path, monkeypat
     report = module._main(project)
     assert isinstance(report, SarifReport)
     assert any(path.endswith("settings.py") for path in seen["scan_paths"])
+
+
+# --------------------------------------------------------------------------- #
+# An exclude pattern is read where its author wrote it
+# --------------------------------------------------------------------------- #
+
+
+def _scanner_scanning(tmp_path, name: str) -> DetectSecretsScanner:
+    """A scanner whose scanned directory is ``<tmp>/<name>``."""
+    context = PluginContext(
+        source_dir=tmp_path / name,
+        output_dir=tmp_path / "out",
+        work_dir=tmp_path / "out" / "converted",
+        config=get_default_config(),
+    )
+    context.source_dir.mkdir(parents=True)
+    context.output_dir.mkdir(parents=True)
+    return _scanner(context)
+
+
+def test_a_rebased_pattern_strips_the_scanned_directorys_place(tmp_path):
+    """A baseline written from the directory above the scanned one names files as
+    ``^svc+lib/tests/``; read from the scanned directory the same pattern is
+    ``^tests/``. The directory's name is taken off as the baseline writes it,
+    plain or as ``re.escape`` spells it, since ``+`` is a regex metacharacter.
+
+    Control: green at 5349d369; no test pinned the branch."""
+    scanner = _scanner_scanning(tmp_path, "svc+lib")
+    above = Path(os.path.realpath(tmp_path))
+    assert scanner._rebased_pattern("^svc+lib/tests/", above) == "^tests/"
+    assert scanner._rebased_pattern(r"^svc\+lib/tests/", above) == "^tests/"
+    # Not anchored, so it matches anywhere in the path: left as it is.
+    assert scanner._rebased_pattern("tests/", above) == "tests/"
+    # The baseline's directory is the scanned one: there is no place to take off.
+    scanned = Path(os.path.realpath(scanner.context.source_dir))
+    assert scanner._rebased_pattern("^svc+lib/tests/", scanned) == "^svc+lib/tests/"
+    # A directory that does not hold the scanned one: the pattern is written for
+    # another part of the checkout, and stays as it is.
+    elsewhere = Path(os.path.realpath(tmp_path / "elsewhere"))
+    assert scanner._rebased_pattern("^svc+lib/tests/", elsewhere) == "^svc+lib/tests/"
+
+
+def test_exclude_patterns_compare_where_their_author_wrote_them(tmp_path, monkeypatch):
+    """The baseline's pattern ``^svc/a/`` is written from the directory above the
+    scanned ``svc``. A pattern of the configuration read from the repository's own
+    files is matched where the baseline's are, so the same text is no difference.
+    The operator's own pattern is matched from the scanned directory, where the
+    baseline's pattern reads ``^a/``, so a copy kept as written differs and the
+    copy rewritten for the scanned directory does not.
+
+    Control: green at 5349d369; no test pinned the split."""
+    scanner = _scanner_scanning(tmp_path, "svc")
+    above = Path(os.path.realpath(tmp_path))
+    written = {"pattern": ["^svc/a/"]}
+    entry = {"path": SHOULD_EXCLUDE_FILE_FILTER, "pattern": ["^svc/a/"]}
+
+    def written_by(own: list, others: list) -> None:
+        monkeypatch.setattr(
+            DetectSecretsScanner,
+            "_exclude_filters_by_author",
+            lambda self: (own, others),
+        )
+
+    written_by(own=[], others=[entry])
+    assert scanner._exclude_patterns_differ(written, written, above) is False
+
+    written_by(own=[entry], others=[])
+    assert scanner._exclude_patterns_differ(written, written, above) is True
+    assert scanner._exclude_patterns_differ(written, {"pattern": ["^a/"]}, above) is (
+        False
+    )
