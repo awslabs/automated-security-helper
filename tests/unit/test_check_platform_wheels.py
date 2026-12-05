@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``scripts/check_platform_wheels.py`` and the workflow that runs it.
 
 Why this file exists

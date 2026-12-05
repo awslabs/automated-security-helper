@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Container mode with buildah as the build engine, run through the harness.
 
 ``run_ash_container(build_engine=BuildEngine.BUILDAH)`` builds ASH's image with

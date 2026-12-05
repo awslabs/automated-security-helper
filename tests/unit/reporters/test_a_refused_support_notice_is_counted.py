@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A recorded support notice the model refuses is counted, logged and said, never printed.
 
 A results file can hold a notice this version of ASH cannot read: a fact the register does

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Own a region of a hand-written Markdown file.
 
 A page written by hand gives one table, list or sentence to a generator by putting two

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The Dockerfile uses none of the forms a daemonless image builder leaves out.
 
 Why this exists

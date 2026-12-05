@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The support-matrix generator, the model it renders and the scanners matrix.
 
 A generator that accepted every matrix, every cell and every page would pass each

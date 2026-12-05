@@ -23,7 +23,12 @@ What the grammar adds:
   earlier block on the page saved at that path; only github-actions and gitlab-ci have
   a merge rule, so the other three refuse it), ``event=<event>`` (the event the
   runner emulates), and ``runner=none reason="..."`` (not run; the static checks still
-  apply).
+  apply);
+* one more kind, ``config kind=nx save-as=<path>`` on a json block, which is one file of
+  an Nx workspace (nx.json, or a project's project.json). It has a runner, and takes
+  ``runner=none reason="..."`` like the others, but no ``event=`` (Nx starts no event)
+  and no ``extends=`` (no merge rule). Every nx block names where its file goes, since
+  the runner builds the workspace from the page's nx blocks.
 
 Every way to get one of these wrong has its own message, so the contributor who wrote
 the marker reads what to change.
@@ -37,6 +42,7 @@ runs (test_docs_ci_runner_census.py), or anything a runner does.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -57,6 +63,7 @@ CI_KINDS = (
     "jenkins",
     "jenkinsfile",
     "circleci",
+    "nx",
 )
 
 
@@ -192,6 +199,69 @@ workflows:
     jobs:
       - ash
 """
+
+#: The nx.json of an Nx workspace with one run-commands target that scans a project, and
+#: the project.json of a project that opts in: the two files an nx block holds. Each is
+#: JSON, and each is one whole file of the workspace.
+NX_WORKSPACE = """\
+{
+  "targetDefaults": {
+    "ash-scan": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "ash scan --mode local --no-progress",
+        "cwd": "{projectRoot}"
+      },
+      "cache": true
+    }
+  }
+}
+"""
+
+NX_PROJECT = """\
+{
+  "name": "api",
+  "targets": {
+    "ash-scan": {}
+  }
+}
+"""
+
+#: A target whose command: and commands: both hold an ash line with an option that
+#: ``ash scan`` lacks, so the CLI check has one of each shape to read.
+NX_BAD_FLAGS = """\
+{
+  "targetDefaults": {
+    "ash-scan": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "ash scan --mode local --bogus-in-command",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "ash-pair": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "ash scan --mode local --bogus-in-list",
+          "echo done"
+        ]
+      }
+    }
+  }
+}
+"""
+
+#: The markers an nx page uses: the workspace file, and a project file that no runner
+#: runs alone.
+NX_WORKSPACE_MARKER = "config kind=nx save-as=nx.json"
+NX_PROJECT_REASON = (
+    "saved into the workspace the nx.json block runs in; Nx needs it there"
+)
+NX_PROJECT_MARKER = (
+    "config kind=nx save-as=apps/api/project.json runner=none "
+    f'reason="{NX_PROJECT_REASON}"'
+)
 
 
 def _block(marker: str, body: str, lang: str = "yaml") -> str:
@@ -405,6 +475,207 @@ def test_a_block_fenced_jenkinsfile_is_told_to_fence_it_as_groovy(tmp_path, text
 
 
 # ---------------------------------------------------------------------------
+# The nx kind: a json block that is one file of an Nx workspace
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_nx_blocks_are_accepted_with_and_without_runner_none(tmp_path):
+    """config kind=nx is a known kind on a json block that says where its file goes.
+    Both files an nx page holds are accepted: nx.json, which a runner runs, and a
+    project.json that carries runner=none with a reason, and both parse as JSON."""
+    text = "\n".join(
+        [
+            _block(NX_WORKSPACE_MARKER, NX_WORKSPACE, "json"),
+            _block(NX_PROJECT_MARKER, NX_PROJECT, "json"),
+        ]
+    )
+    findings = _marker_findings(tmp_path, text)
+    assert findings == [], _messages(findings)
+    config = _checks().check_config_blocks([tmp_path / "docs" / "page.md"], tmp_path)
+    assert config == [], _messages(config)
+
+
+@pytest.mark.unit
+def test_nx_is_a_kind_whose_command_strings_get_the_cli_check(tmp_path):
+    """An Nx run-commands target holds its command as a string under command:, or as a
+    list of strings under commands:. A bad ash option in either is reported, and the
+    marker itself is accepted. The control: the same two targets with options that
+    ``ash scan`` has give no CLI finding."""
+    page = _write(
+        tmp_path, "docs/page.md", _block(NX_WORKSPACE_MARKER, NX_BAD_FLAGS, "json")
+    )
+    checks = _checks()
+    marker_findings = checks.check_markers([page], tmp_path)
+    assert marker_findings == [], (
+        "config kind=nx must be a known kind on a json block: "
+        + "; ".join(_messages(marker_findings))
+    )
+    cli = _messages(checks.check_cli([page], tmp_path))
+    for flag in ("--bogus-in-command", "--bogus-in-list"):
+        assert any(f"{flag} is not an option of 'ash scan'" in m for m in cli), (
+            f"the CLI check did not read the ash line with {flag} in an nx block; it "
+            f"reported: {cli}"
+        )
+    assert checks.check_config_blocks([page], tmp_path) == []
+    fixed = NX_BAD_FLAGS.replace("--bogus-in-command", "--no-progress").replace(
+        "--bogus-in-list", "--no-progress"
+    )
+    control = _write(
+        tmp_path, "docs/control.md", _block(NX_WORKSPACE_MARKER, fixed, "json")
+    )
+    assert _messages(checks.check_cli([control], tmp_path)) == []
+
+
+@pytest.mark.unit
+def test_an_nx_block_must_parse_as_json(tmp_path):
+    """The kind is read as JSON, which is what nx.json and project.json are. A trailing
+    comma, which a YAML flow mapping accepts, is a config finding, and the same block
+    without it passes."""
+    marker = "config kind=nx save-as=apps/api/project.json"
+    broken = NX_PROJECT.replace('"ash-scan": {}', '"ash-scan": {},')
+    assert broken != NX_PROJECT
+    page = _write(tmp_path, "docs/page.md", _block(marker, broken, "json"))
+    findings = _checks().check_config_blocks([page], tmp_path)
+    assert len(findings) == 1, _messages(findings)
+    message = findings[0].message
+    assert "config kind=nx: does not parse as json" in message, message
+    control = _write(tmp_path, "docs/control.md", _block(marker, NX_PROJECT, "json"))
+    assert _checks().check_config_blocks([control], tmp_path) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("lang", ["yaml", "jsonc"])
+def test_an_nx_block_fenced_in_another_language_is_refused(tmp_path, lang):
+    """nx.json and project.json are JSON files, so the block is fenced json. Any other
+    config language is one markers finding at the marker, which says to fence the block
+    as json and names the language it was given. The control: the same text fenced json
+    gives none."""
+    findings = _marker_findings(
+        tmp_path / lang, _block(NX_WORKSPACE_MARKER, NX_WORKSPACE, lang)
+    )
+    assert [f.line for f in findings] == [1], _messages(findings)
+    message = findings[0].message
+    assert "config kind=nx is a json block" in message, message
+    assert f"fence the block as json, not {lang}" in message, message
+    control = _marker_findings(
+        tmp_path / "control", _block(NX_WORKSPACE_MARKER, NX_WORKSPACE, "json")
+    )
+    assert control == [], _messages(control)
+
+
+@pytest.mark.unit
+def test_an_nx_block_must_say_where_its_file_goes(tmp_path):
+    """Each nx block is one whole file of the workspace the runner builds from the
+    page's nx blocks, so a block with no save-as= has no place in it. That is one
+    markers finding at the marker, naming save-as=<path>, and runner=none does not
+    excuse it: the block is still a file of the workspace. The control: the same
+    blocks with save-as= give none."""
+    cases = {
+        "bare": _block("config kind=nx", NX_WORKSPACE, "json"),
+        "runner none": _block(
+            f'config kind=nx runner=none reason="{NX_PROJECT_REASON}"',
+            NX_PROJECT,
+            "json",
+        ),
+    }
+    for case, text in cases.items():
+        findings = _marker_findings(tmp_path / case.replace(" ", "-"), text)
+        assert [f.line for f in findings] == [1], (case, _messages(findings))
+        assert "config kind=nx needs save-as=<path>" in findings[0].message, (
+            case,
+            findings[0].message,
+        )
+    for index, (marker, body) in enumerate(
+        ((NX_WORKSPACE_MARKER, NX_WORKSPACE), (NX_PROJECT_MARKER, NX_PROJECT))
+    ):
+        control = _marker_findings(
+            tmp_path / f"control-{index}", _block(marker, body, "json")
+        )
+        assert control == [], (marker, _messages(control))
+
+
+@pytest.mark.unit
+def test_an_nx_block_takes_no_event_and_no_extends(tmp_path):
+    """Nx starts no pipeline from an event, and no rule merges a fragment of nx.json
+    into a saved one, so event= and extends= are refused on config kind=nx. Each is the
+    only finding on its page, at the marker, with a message of its own; extends= is
+    refused even when an earlier block saves the path it names. The control: the same
+    blocks without the two keys give none."""
+    saved = _block(NX_WORKSPACE_MARKER, NX_WORKSPACE, "json")
+    project = "config kind=nx save-as=apps/api/project.json"
+    cases = {
+        "event": (
+            _block(f"{NX_WORKSPACE_MARKER} event=push", NX_WORKSPACE, "json"),
+            1,
+            "config kind=nx takes no event=",
+        ),
+        "extends": (
+            saved + "\n" + _block(f"{project} extends=nx.json", NX_PROJECT, "json"),
+            len(saved.split("\n")) + 1,
+            "config kind=nx has no merge rule, so it takes no extends=",
+        ),
+    }
+    messages = {}
+    for case, (text, line, expected) in cases.items():
+        findings = _marker_findings(tmp_path / case, text)
+        assert [f.line for f in findings] == [line], (case, _messages(findings))
+        message = findings[0].message
+        assert expected in message, (case, message)
+        assert "does not take" not in message, (case, message)
+        assert "has no runner" not in message, (case, message)
+        messages[case] = message
+    assert len(set(messages.values())) == len(cases), messages
+    control = _marker_findings(
+        tmp_path / "control", saved + "\n" + _block(project, NX_PROJECT, "json")
+    )
+    assert control == [], _messages(control)
+
+
+@pytest.mark.unit
+def test_ci_marker_reads_an_nx_block_and_its_pipeline_text_is_its_own_body(tmp_path):
+    """The census and the runner read an nx block through ci_marker, so it must say what
+    the marker says, and ci_pipeline_text of a block that extends nothing is the block's
+    own JSON. An ASH config and an unmarked json block are not nx blocks."""
+    page_text = "\n".join(
+        [
+            _block(NX_WORKSPACE_MARKER, NX_WORKSPACE, "json"),
+            _block(NX_PROJECT_MARKER, NX_PROJECT, "json"),
+            _block("config kind=ash", "global_settings:\n  severity_threshold: HIGH\n"),
+            f"{FENCE}json\n{NX_PROJECT}{FENCE}\n",
+        ]
+    )
+    path = _write(tmp_path, "docs/page.md", page_text)
+    page = _checks().parse_page(path, tmp_path)
+    ci_marker = _api("ci_marker")
+    fields = [
+        None
+        if marker is None
+        else (
+            marker.kind,
+            marker.save_as,
+            marker.extends,
+            marker.event,
+            marker.runner,
+            marker.reason,
+        )
+        for marker in (ci_marker(block) for block in page.blocks)
+    ]
+    assert fields == [
+        ("nx", "nx.json", None, None, None, None),
+        ("nx", "apps/api/project.json", None, None, "none", NX_PROJECT_REASON),
+        None,  # an ASH config is not an Nx file
+        None,  # an unmarked json block is not one either
+    ]
+    ci_pipeline_text = _api("ci_pipeline_text")
+    texts = [ci_pipeline_text(page, block) for block in page.blocks[:2]]
+    assert [json.loads(text) for text in texts] == [
+        json.loads(NX_WORKSPACE),
+        json.loads(NX_PROJECT),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # The three new keys, where they are accepted
 # ---------------------------------------------------------------------------
 
@@ -548,6 +819,31 @@ MARKER_DEFECTS = [
         _block(
             'config kind=github-actions reason="needs a GitHub App token"',
             GHA_WORKFLOW,
+        ),
+        1,
+        "reason= goes with runner=none",
+    ),
+    (
+        "nx runner other than none",
+        "runner value",
+        _block("config kind=nx save-as=nx.json runner=act", NX_WORKSPACE, "json"),
+        1,
+        "runner= takes only none",
+    ),
+    (
+        "nx runner none without reason",
+        "runner needs reason",
+        _block("config kind=nx save-as=nx.json runner=none", NX_WORKSPACE, "json"),
+        1,
+        'runner=none needs reason="..."',
+    ),
+    (
+        "nx reason without runner none",
+        "reason alone",
+        _block(
+            'config kind=nx save-as=nx.json reason="a file of the workspace"',
+            NX_WORKSPACE,
+            "json",
         ),
         1,
         "reason= goes with runner=none",

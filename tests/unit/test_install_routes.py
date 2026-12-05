@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The install-route reader says how each scanner is installed and where each runs.
 
 ``scripts/_install_routes.py`` reads what the package already declares: the

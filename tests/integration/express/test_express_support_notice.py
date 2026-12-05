@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A support notice raised by a scan the express daemon runs reaches the client, once.
 
 Why this exists

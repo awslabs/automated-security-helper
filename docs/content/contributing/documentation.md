@@ -200,7 +200,9 @@ a tab, and the marker's reason with its words one space apart; the line of a `ru
 marker has `runner=none: ` before the reason, and that of a bare `save-as=` marker is
 `save-as=<path>`. Each marker that sits directly above a block has one line. A marker
 shown inside an example fence, like the one under [Markers](#markers), or in a table cell
-governs no block and has none.
+governs no block and has none. One `runner=none` marker has no line either: an `nx`
+block's, on a page that also has an `nx` block without `runner=none` (see
+[CI pipelines](#ci-pipelines)).
 
 Two checks hold the list to that:
 
@@ -329,6 +331,7 @@ kind.
 | `<!-- doctest: config kind=jenkins -->` | a YAML Jenkins definition |
 | `<!-- doctest: config kind=jenkinsfile -->` | a declarative `Jenkinsfile`, on a `groovy` block |
 | `<!-- doctest: config kind=circleci -->` | a CircleCI `config.yml` |
+| `<!-- doctest: config kind=nx save-as=nx.json -->` | a file of an Nx workspace, `nx.json` or a project's `project.json`, on a `json` block; it needs `save-as=` |
 | `<!-- doctest: config kind=docker-compose -->` | a Compose file |
 | `<!-- doctest: config kind=pre-commit -->` | a `.pre-commit-config.yaml` |
 | `<!-- doctest: config kind=mcp-client -->` | an MCP client configuration |
@@ -402,7 +405,8 @@ import in a saved package resolves within that package.
 A block of kind `github-actions`, `gitlab-ci`, `buildspec`, `jenkinsfile`, or `circleci`
 is a pipeline, which the Docs CI Runners workflow runs under its CI system's own runner
 (see [Run the CI examples with their runners](#run-the-ci-examples-with-their-runners)).
-Its marker says how:
+A block of kind `nx` is a file of an Nx workspace instead, which that workflow runs
+with Nx. Its marker says how:
 
 | Marker | The block is |
 |--------|--------------|
@@ -411,6 +415,8 @@ Its marker says how:
 | `<!-- doctest: config kind=github-actions extends=.github/workflows/ash.yml -->` | a fragment, run merged into the pipeline that the nearest block above it saved at that path |
 | `<!-- doctest: config kind=gitlab-ci extends=.gitlab-ci.yml event=merge_request -->` | a pipeline run for the event it names |
 | `<!-- doctest: config kind=circleci runner=none reason="uses a private orb" -->` | a pipeline no runner runs; the static checks still read it |
+| `<!-- doctest: config kind=nx save-as=nx.json -->` | the file that the `nx` leg runs: its workspace is every `nx` block of the page, each written at its `save-as=` path |
+| `<!-- doctest: config kind=nx save-as=apps/api/project.json runner=none reason="saved into the workspace the nx.json block runs in; Nx needs it there, and nothing runs it alone" -->` | a file of that workspace that is no census entry of its own |
 
 The keys follow these rules:
 
@@ -424,7 +430,17 @@ The keys follow these rules:
 - `runner=` takes only `none`, and then needs a `reason=` that follows the
   `illustrative` rules. `reason=` goes with `runner=none` only. A `runner=none` block is
   listed in the illustrative seed like an `illustrative` block, so a new one is refused
-  (see [The illustrative ratchet](#the-illustrative-ratchet)).
+  (see [The illustrative ratchet](#the-illustrative-ratchet)), except an `nx` block of a
+  workspace that is run, below.
+- `nx` blocks are `json`, and each needs `save-as=<path>`. The `nx` blocks of a page are
+  one Nx workspace, each written at its path before Nx runs, and the block without
+  `runner=none` (the one that holds `nx.json`) is the page's one census entry on the `nx`
+  leg. The `project.json` blocks take `runner=none` because nothing runs one alone, not
+  because nothing runs it: the leg runs the projects they define. So while the page has a
+  block without `runner=none`, those blocks have no line in the illustrative seed; a page
+  whose `nx` blocks all take `runner=none` has no workspace to run, and its blocks are
+  listed like any other `runner=none` block. An `nx` block takes no `event=` and no
+  `extends=`: Nx has no merge rule, and its runner starts no event.
 - `azure-pipelines` blocks and YAML `jenkins` blocks have no runner. They take none of
   these keys and get the static checks only.
 - A `groovy` block must be marked `config kind=jenkinsfile`, with `runner=none` and a
@@ -762,6 +778,7 @@ runner can run:
 | `jenkinsfile` | Jenkinsfile Runner | `jenkinsfile-runner-lts`, on the LTS core of Jenkins pinned in `runners.toml`, and `jenkinsfile-runner-bundled`, on the core the Jenkinsfile Runner release is built against |
 | `buildspec` | the AWS CodeBuild local agent | `codebuild-agent` |
 | `circleci` | the CircleCI CLI: `circleci config validate` and `circleci config process`, then `circleci local execute` | `circleci` |
+| `nx` | Nx, on the workspace that the page's `nx` blocks make, with ASH installed from the pull request's wheel | `nx` |
 | `azure-pipelines`, YAML `jenkins` | none; these blocks get the static checks only | none |
 
 The core that Jenkinsfile Runner's release is built against is past its upstream support
@@ -1032,6 +1049,7 @@ sample line the output lacks, as `'<line>' is not in the output of the block at 
 | has no runner, has no merge rule, takes no event=, is not an event of | use the key only on a kind that takes it (see [CI pipelines](#ci-pipelines)) |
 | names no earlier block on this page saved with, can extend only a block of its own kind, cannot also be saved | point `extends=` at a block above it, of its own kind, saved with `save-as=` at that path |
 | runner= takes only none, runner=none needs reason=, reason= goes with runner=none | mark a block no runner can run `runner=none reason="..."`, and give `reason=` only there |
+| config kind=nx is a json block, config kind=nx needs save-as= | fence an Nx workspace file as `json`, and give it the path it is saved at (see [CI pipelines](#ci-pipelines)) |
 | is not in the illustrative seed | the list takes no new marker: make the block run, or take it out (see [the illustrative ratchet](#the-illustrative-ratchet)) |
 | the seed has a line for this page | the marker was converted or deleted: delete its line from the page's file in `docs/illustrative-seed`, and the file once it has no line left; keep `docs/illustrative-seed/.gitkeep` |
 | shows a command that nothing runs | fence the block as `bash` so the runner executes it (as `console` when it shows `$` prompts with their output), mark it `output` when it is what the block above prints, or write the command in prose |

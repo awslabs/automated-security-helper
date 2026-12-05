@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """PyPI pins in the provisioning register, and the rules that keep them honest.
 
 ``base/plugin_provisioning.py`` declares what the engine provisions for each scanner.

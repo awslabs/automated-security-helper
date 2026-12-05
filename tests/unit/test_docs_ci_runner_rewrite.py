@@ -223,6 +223,9 @@ def test_replace_exact_refuses_any_other_count_and_names_the_block(text, count, 
         ("gitlab-ci-local", f"file:///ash-wheel/{WHEEL.name}#sha256={WHEEL_SHA256}"),
         ("circleci", f"file:///ash-wheel/{WHEEL.name}#sha256={WHEEL_SHA256}"),
         ("codebuild-agent", f"git+https://github.com/{REPOSITORY}.git@{HEAD}"),
+        # The harness installs the wheel into the virtual environment Nx's tasks run
+        # ash from, by the wheel's own path on the host, as act does.
+        ("nx", WHEEL_URI + "#sha256=" + WHEEL_SHA256),
     ],
 )
 def test_install_spec_names_the_ash_under_test(runner, expected):
@@ -273,6 +276,50 @@ def test_install_spec_refuses_anything_that_is_not_literal_and_exact(change):
     runner = args.pop("runner")
     with pytest.raises(error):
         install_spec(runner, **args)
+
+
+# ---------------------------------------------------------------------------
+# An Nx block installs nothing: the rewrite is the identity
+# ---------------------------------------------------------------------------
+
+
+def test_an_nx_block_is_returned_as_it_is_whatever_its_text_says():
+    """The workspace is run as the page shows it. A block that holds an install line
+    of a release, which every other kind has rewritten, stays as it is, and nothing is
+    recorded as changed."""
+    rewrite = _api("rewrite", "rewrite_pipeline")
+    text = f'{{\n  "note": "{_release_spec()}"\n}}\n'
+    result = rewrite("nx", text, _context("nx", WHEEL), where="nx.md:4")
+    assert result.text == text == result.original
+    assert tuple(result.applied) == ()
+
+
+def test_the_nx_kind_runs_under_the_nx_runner_alone():
+    rewrite = _api("rewrite", "rewrite_pipeline")
+    error = _api("rewrite", "RewriteError")
+    assert _api("rewrite", "RUNNERS_OF_KIND")["nx"] == frozenset({"nx"})
+    with pytest.raises(error, match="a nx block runs under nx, not act"):
+        rewrite("nx", "{}\n", _context("act", WHEEL), where="nx.md:4")
+    with pytest.raises(error, match="a github-actions block runs under act, not nx"):
+        rewrite("github-actions", "on: push\n", _context("nx", WHEEL), where="a.md:1")
+
+
+def test_the_nx_runner_takes_the_wheel_by_its_host_path_and_sha256_only():
+    context = _api("rewrite", "RewriteContext")
+    git_spec = (
+        f"automated-security-helper[cdk] @ git+https://github.com/{REPOSITORY}.git"
+        f"@{HEAD}"
+    )
+    with pytest.raises(
+        _api("rewrite", "RewriteError"), match="installs the wheel from file:///"
+    ):
+        context(
+            runner="nx",
+            install_spec=git_spec,
+            head_sha=HEAD,
+            repository=REPOSITORY,
+            version=_version(),
+        )
 
 
 # ---------------------------------------------------------------------------

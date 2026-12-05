@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The warning for a notice the runs did not read alike is one line, whatever an id holds.
 
 Why this exists

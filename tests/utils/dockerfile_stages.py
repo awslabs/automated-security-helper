@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The stages of a Dockerfile: each stage's name, the base its ``FROM`` line builds it
 on, and the lines that follow it.
 

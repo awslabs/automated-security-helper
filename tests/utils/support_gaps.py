@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Where a scanner tool that ASH downloads may have no build, declared once.
 
 ``support_register.no_build_rows`` derives one missing-build row for each platform that

@@ -461,14 +461,10 @@ class InputNotScanned(RecordModel):
 
 
 #: The validation-context key under which the records that keep only their own keys
-#: (RefusedInputInfo, FailedInputInfo) count the keys they drop, for the one warning
-#: ``warning_of_dropped_keys`` logs per results file.
+#: (RefusedInputInfo, FailedInputInfo, SupportNotice and UpgradePathNotice) count the
+#: keys they drop, for the one warning ``warning_of_dropped_keys`` logs per results
+#: file.
 _DROPPED_RECORD_KEYS = "dropped_record_keys"
-
-#: The validation-context key under which a read counts the support-notice entries it
-#: left out because this version of ASH cannot read them (a notice, a fact or an
-#: upgrade path), for the one warning ``warning_of_dropped_keys`` logs per results file.
-_LEFT_OUT_SUPPORT_NOTICE_ENTRIES = "left_out_support_notice_entries"
 
 
 def _count_dropped_record_keys(
@@ -1014,6 +1010,11 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: ``file:`` URI is a path and is not cut out. A scheme is two characters or more, so
 #: the ``C://`` of ``C://Users/alice`` is a drive and stays in.
 #:
+#: A scheme with a prefix before ``file`` names a path as well (``git+file:///home/x``,
+#: ``hg+file:``, ``svn+file:``: how pip and npm write a checkout on the machine), so it
+#: is not cut out either. The ``file:`` after the ``+`` starts a token here, since a
+#: ``+`` is no word character, and is refused as any file URI is.
+#:
 #: Two separators in a row start a share or a doubled root whatever they are, slash or
 #: backslash in any mix, and however many, unless a colon comes before them and they
 #: are all slashes: that is the ``//`` of a URL (``https://host/x``,
@@ -1035,9 +1036,19 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: writes (``\n``, ``\r``, ``\t``, ``\l``, ``\x41``, ``\u00e9``) are no path, so a
 #: segment of one letter is not a root, and a segment of two or more letters is, an
 #: escape's own letter at its start (``\Uploads``, ``\tmp``) included.
+#:
+#: A short option can take its path glued on (``-I/home/alice/include``, ``-L/opt/lib``):
+#: the slash follows the option's letter, a word character, so no token starts there. A
+#: path right after a short option that itself starts a token is read as a path, unless
+#: it is the ``/-`` of two spellings of one option (``-v/--verbose``).
 _LOCAL_PATH = re.compile(
     r"""
-    (?<![\w/.\\~-])              # the start of a token
+    (?:
+        (?<![\w/.\\~-])          # the start of a token
+        # Or right after a short option that starts one, so -I/home/alice is a path
+        # and -v/--verbose, two spellings of one option, is not.
+      | (?<=(?<![\w/.\\~-])-[A-Za-z])(?!/-)
+    )
     (?:
         /[\w.~+@%-]              # /home/alice
         # Two separators or more: //server/share, //var/log, /\server. After a colon
@@ -1056,9 +1067,11 @@ _LOCAL_PATH = re.compile(
 )
 
 #: A URL: a scheme of two characters or more, ``://`` and everything up to the next
-#: space. Not a ``file:`` URI, which names a path on a machine.
+#: space. Not a ``file:`` URI, which names a path on a machine, with a prefix on its
+#: scheme or without one (``git+file:``).
 _URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]+://\S*", re.IGNORECASE
+    r"(?<![A-Za-z0-9+.-])(?!(?:[A-Za-z0-9.-]+\+)*file:)[A-Za-z][A-Za-z0-9+.-]+://\S*",
+    re.IGNORECASE,
 )
 
 
@@ -1101,6 +1114,36 @@ def _refuse_a_control_character(name: str, text: str) -> str:
     return text
 
 
+#: The longest id a support notice or an upgrade path has. An id is a token the support
+#: register spells in a few words, and it is named in the warning ASH logs when runs read
+#: a notice differently, whose text comes from results files that any producer can write:
+#: an id of a million characters made a log line of that size. ``ash merge`` cuts a value
+#: it names from a results file at the same length.
+_SUPPORT_ID_LIMIT = 120
+
+#: How many of the upgrade-path ids a combined notice leaves out its warning names. The
+#: rest are counted: a results file can offer any number of paths, so the size of the
+#: line would be the file's to choose.
+_PATH_IDS_NAMED = 5
+
+
+def _refuse_an_overlong_id(name: str, text: str) -> str:
+    """*text*, which a support notice holds as *name*, or a refusal when it is longer
+    than an id is.
+
+    The limit is checked here and is not a ``max_length`` on the field: that would put a
+    ``maxLength`` in the JSON schema committed under ``schemas/``, which a test holds to
+    what the generator writes, and a change that regenerates the schema can move the
+    limit into the field and drop this check. The refusal quotes nothing it was given.
+    """
+    if len(text) > _SUPPORT_ID_LIMIT:
+        raise ValueError(
+            f"{name} is longer than {_SUPPORT_ID_LIMIT} characters, and an id is a "
+            "short token, because ids are written into logs"
+        )
+    return text
+
+
 class UpgradePathNotice(StrippedRecordModel):
     """One way out of a configuration ASH does not fully support, as a notice has it.
 
@@ -1117,6 +1160,12 @@ class UpgradePathNotice(StrippedRecordModel):
     model_config = ConfigDict(
         str_strip_whitespace=True, extra="ignore", hide_input_in_errors=True
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _count_the_keys_it_drops(cls, data: Any, info: ValidationInfo) -> Any:
+        _count_dropped_record_keys(cls, data, info)
+        return data
 
     id: Annotated[
         str,
@@ -1176,6 +1225,11 @@ class UpgradePathNotice(StrippedRecordModel):
         ),
     ] = None
 
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_a_short_id(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_an_overlong_id(str(info.field_name), value)
+
     @field_validator("id", "summary", "docs", "docs_url", mode="after")
     @classmethod
     def _hold_no_local_path(cls, value: str | None, info: ValidationInfo) -> str | None:
@@ -1217,6 +1271,12 @@ class SupportNotice(StrippedRecordModel):
     model_config = ConfigDict(
         str_strip_whitespace=True, extra="ignore", hide_input_in_errors=True
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _count_the_keys_it_drops(cls, data: Any, info: ValidationInfo) -> Any:
+        _count_dropped_record_keys(cls, data, info)
+        return data
 
     id: Annotated[
         str,
@@ -1356,6 +1416,11 @@ class SupportNotice(StrippedRecordModel):
         ),
     ]
 
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_a_short_id(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_an_overlong_id(str(info.field_name), value)
+
     @field_validator(
         "id",
         "scope",
@@ -1416,80 +1481,6 @@ class SupportNotice(StrippedRecordModel):
         return value
 
 
-def _support_notice_this_version_reads(
-    entry: Mapping[str, Any],
-) -> tuple[SupportNotice | None, int]:
-    """*entry*, a notice as a results file records it, read as far as this version of
-    ASH can, and how many parts of it were left out to read it.
-
-    A fact whose name this version does not declare and an upgrade path it cannot read
-    are each left out of the notice, one part each, so a notice a later ASH wrote with
-    a fact or a path kind this version lacks still tells what it can. A notice that
-    does not validate even then (a level, a behavior or a moment this version lacks, a
-    missing key, a text that holds a path) is left out whole, and counts as one. Nothing
-    the entry said is quoted anywhere: the values come from the file.
-    """
-    fields = dict(entry)
-    left_out = 0
-    facts = fields.get("facts")
-    if isinstance(facts, Mapping):
-        declared = {
-            name: token for name, token in facts.items() if name in _SUPPORT_FACT_NAMES
-        }
-        if len(declared) != len(facts):
-            left_out += len(facts) - len(declared)
-            fields["facts"] = declared
-    paths = fields.get("paths")
-    if isinstance(paths, list):
-        readable: list[UpgradePathNotice] = []
-        for path in paths:
-            try:
-                readable.append(UpgradePathNotice.model_validate(path))
-            except ValidationError:
-                left_out += 1
-        if len(readable) != len(paths):
-            fields["paths"] = readable
-    try:
-        return SupportNotice.model_validate(fields), left_out
-    except ValidationError:
-        return None, 1
-
-
-def _support_notices_this_version_reads(
-    entries: Sequence[Any],
-) -> tuple[list[Any], int]:
-    """The entries of a results file's ``support_notices`` that this version of ASH
-    reads, and how many entries or parts of one it left out.
-
-    Only a record is read here. A notice ASH built was validated when it was built,
-    and a value that is no record at all (a number, a string) is the field's own
-    refusal to make, so both go on to the field's validation as they are.
-    """
-    readable: list[Any] = []
-    left_out = 0
-    for entry in entries:
-        if not isinstance(entry, Mapping):
-            readable.append(entry)
-            continue
-        notice, count = _support_notice_this_version_reads(entry)
-        left_out += count
-        if notice is not None:
-            readable.append(notice)
-    return readable, left_out
-
-
-def _left_out_entries_text(count: int, source: str | Path | None = None) -> str:
-    """The one line that says how many support-notice entries a read left out, and from
-    which file when the read knows it. It names no id and no value: they come from the
-    file. The path in it is raw, so the caller shows the line as one."""
-    noun = "entry" if count == 1 else "entries"
-    where = f" from '{source}'" if source is not None else ""
-    return (
-        f"Left out {count} support notice {noun} that this version of ASH cannot "
-        f"read{where}, and read the rest"
-    )
-
-
 def _joined(items: Sequence[str]) -> str:
     """``items`` as a phrase: one alone, two joined by "and", more as a list."""
     if len(items) <= 2:
@@ -1520,7 +1511,8 @@ def _agreed_support_notice(
     names the runs that recorded it (``runs``) and what it leaves out, ``found``,
     ``facts.<name>`` and ``paths.<id>``, with the facts and the paths any run recorded
     that the record does not hold. It names what differed and never what a run read, so
-    a log does not repeat a notice.
+    a log does not repeat a notice. It names the first five of those paths by id and
+    counts the rest ("and 35 more paths"): a run's results file can offer any number.
     """
     first, *others = records
     update: Dict[str, Any] = {}
@@ -1544,9 +1536,11 @@ def _agreed_support_notice(
         # model_copy does not copy what it is given to update, so the kept paths are
         # copies here: the record shares no object with the run it came from.
         update["paths"] = [path.model_copy(deep=True) for path in kept]
-    left_out.extend(
-        f"paths.{path_id}" for path_id in sorted(set.union(*offered) - common)
-    )
+    left_paths = sorted(set.union(*offered) - common)
+    left_out.extend(f"paths.{path_id}" for path_id in left_paths[:_PATH_IDS_NAMED])
+    if len(left_paths) > _PATH_IDS_NAMED:
+        more = len(left_paths) - _PATH_IDS_NAMED
+        left_out.append(f"{more} more {'path' if more == 1 else 'paths'}")
     if left_out:
         # The notice id and the path ids come from the runs' results files, which
         # another ASH version or anyone else wrote: shown as one line, so a newline in
@@ -1605,7 +1599,12 @@ def combined_support_notices(
     caller that passes them in workspace-file or shard-index order gets a result that
     does not depend on which run finished first. Each notice is a copy, so the list
     shares no object with a run it came from. A record that is a mapping, as one read
-    from a results file can be, is taken as a notice.
+    from a results file can be, is read as the read of a results file reads a notice:
+    a fact or a key this version does not declare is dropped, and one warning for the
+    run it came from says how many, naming the run as ``labels`` does. A mapping this
+    version cannot accept at all, such as one with a word it does not know, raises
+    ``ValidationError``; the read of a results file drops such a notice whole and
+    says so, and this function has no file to name in that warning.
 
     None when no run recorded one, which is how a run on a fully supported
     configuration writes the field.
@@ -1614,13 +1613,14 @@ def combined_support_notices(
     recorded: Dict[str, List[Tuple[str, SupportNotice]]] = {}
     for position, notices in enumerate(runs, start=1):
         run = names[position - 1] if position <= len(names) else f"run {position}"
-        for notice in notices or ():
-            record = (
-                notice
-                if isinstance(notice, SupportNotice)
-                else SupportNotice.model_validate(notice)
-            )
-            recorded.setdefault(record.id, []).append((run, record))
+        with warning_of_dropped_keys(run) as context:
+            for notice in notices or ():
+                record = (
+                    notice
+                    if isinstance(notice, SupportNotice)
+                    else SupportNotice.model_validate(notice, context=context)
+                )
+                recorded.setdefault(record.id, []).append((run, record))
     united = [
         _agreed_support_notice(
             [record for _, record in group],
@@ -1849,9 +1849,9 @@ class ReportMetadata(StrippedRecordModel):
         version still writes. Read with the context of ``warning_of_dropped_keys``, as
         ``ash report``, ``ash merge``, ``--use-existing``, ``ash inspect`` and the MCP
         tools read a results file, each notice is checked on its own: one that is
-        refused is dropped and counted, and a fact it dropped before that is not
-        counted with it. Read with no such context, as code that builds the metadata is
-        and as the readers listed as known gaps in
+        refused is dropped and counted, and a fact or a key it dropped before that is
+        not counted with it. Read with no such context, as code that builds the
+        metadata is and as the readers listed as known gaps in
         tests/unit/test_results_file_reads_pass_the_tolerant_context.py still are, a
         notice that is refused fails the value, as it always did. The shape of the
         field is not relaxed: a value that is no list fails in either case.
@@ -1867,10 +1867,12 @@ class ReportMetadata(StrippedRecordModel):
         kept: List[Any] = []
         for record in value:
             facts_dropped_before = context.get(_DROPPED_SUPPORT_FACTS, 0)
+            keys_dropped_before = context.get(_DROPPED_RECORD_KEYS, 0)
             try:
                 kept.extend(handler([record]))
             except ValidationError:
                 context[_DROPPED_SUPPORT_FACTS] = facts_dropped_before
+                context[_DROPPED_RECORD_KEYS] = keys_dropped_before
                 context[_DROPPED_SUPPORT_NOTICES] += 1
         return kept or None
 
@@ -3003,14 +3005,14 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     --use-existing, ash inspect and the MCP tools do:
     ``AshAggregatedResults.model_validate_json(text, context=context)``.
 
-    A refused-input record and a failed-input record keep only the keys they
-    define. A support notice this version of ASH cannot read, because a later
-    version wrote a word, a fact or a path kind it does not know or an earlier one
-    wrote what it has retired, is dropped whole, and a fact the support register
-    does not declare is dropped from the notice that holds it, so that a notice
-    another version wrote does not fail the whole file. When the file's records
-    held any of these, one warning after the read says how many were dropped and
-    from which file. It names no key, id, fact or value, which come from the file.
+    A refused-input record, a failed-input record, a support notice and an upgrade
+    path keep only the keys they define. A support notice this version of ASH cannot
+    read, because a later version wrote a word, a fact or a path kind it does not know
+    or an earlier one wrote what it has retired, is dropped whole, and a fact the
+    support register does not declare is dropped from the notice that holds it, so
+    that a notice another version wrote does not fail the whole file. When the file's
+    records held any of these, one warning after the read says how many were dropped
+    and from which file. It names no key, id, fact or value, which come from the file.
 
     Every validation of the results model is listed, with how it reads, in
     tests/unit/test_results_file_reads_pass_the_tolerant_context.py, which names the
@@ -3020,15 +3022,14 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
         _DROPPED_RECORD_KEYS: 0,
         _DROPPED_SUPPORT_NOTICES: 0,
         _DROPPED_SUPPORT_FACTS: 0,
-        _LEFT_OUT_SUPPORT_NOTICE_ENTRIES: 0,
     }
     yield context
     dropped: List[str] = []
     keys = context[_DROPPED_RECORD_KEYS]
     if keys:
         dropped.append(
-            f"{keys} {'key' if keys == 1 else 'keys'} that a refused-input record "
-            "or a failed-input record does not define"
+            f"{keys} {'key' if keys == 1 else 'keys'} that a refused-input record, a "
+            "failed-input record, a support notice or an upgrade path does not define"
         )
     notices = context[_DROPPED_SUPPORT_NOTICES]
     if notices:
@@ -3045,12 +3046,6 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     if dropped:
         ASH_LOGGER.warning(
             shown_on_one_line(f"Dropped {_joined(dropped)} from '{source}'")
-        )
-    left_out = context[_LEFT_OUT_SUPPORT_NOTICE_ENTRIES]
-    if left_out:
-        ASH_LOGGER.warning(
-            shown_on_one_line(_left_out_entries_text(left_out, source)),
-            extra=NO_MARKUP,
         )
 
 

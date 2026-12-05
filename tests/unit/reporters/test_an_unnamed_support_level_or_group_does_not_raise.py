@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A support level or path group the report tables do not name never stops a report.
 
 ``SupportNotice`` allows only the levels and path groups its types name, so a notice the

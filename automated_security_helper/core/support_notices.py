@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The support notices of one run: what they say, where they go, and when.
 
 The support register (``base/support_register.py``) declares each configuration ASH

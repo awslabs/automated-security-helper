@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``Exclusion.until`` is checked when the exclusion is built.
 
 ``base/plugin_provisioning.py`` records, for a pin held out of the ``alpha`` extra, the

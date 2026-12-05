@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Support notices as a writer builds them from the support register's rows.
 
 Three rows stand for the three levels a notice can have: the processor below polars'

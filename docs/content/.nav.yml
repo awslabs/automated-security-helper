@@ -34,6 +34,7 @@ nav:
       - CI systems:
           - GitHub Actions: how-to/ci/github-actions.md
           - GitLab CI: how-to/ci/gitlab-ci.md
+          - Nx: how-to/ci/nx.md
           - Other CI systems: how-to/ci/other-ci.md
       - Scale to large repositories: how-to/scale-large-repos.md
       - Run the MCP server: how-to/mcp-server.md

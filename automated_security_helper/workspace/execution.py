@@ -1557,16 +1557,17 @@ def _scan_one_project(
             # and this call is the project's caller. A cancel that landed in the
             # phases already put them back, and a second put-back does nothing.
             _put_previous_results_back(orchestrator)
-        cancelled = _failed_outcome(
+        return _carry_scan_state(
+            _failed_outcome(
+                project,
+                settings,
+                "cancelled",
+                duration_seconds=time.monotonic() - started,
+            ),
+            results,
             project,
-            settings,
-            "cancelled",
-            duration_seconds=time.monotonic() - started,
+            output_written=handed,
         )
-        cancelled.output_written = handed
-        cancelled.secret_values = _exposed_values_without_raising(results, project)
-        cancelled.support_notices = _support_notices_recorded_by(results)
-        return cancelled
     except ASHConfigValidationError as exc:
         # The label the single-directory CLI prints ("Scan refused" for committed
         # files in the way), and the text logged as data: a committed file's name
@@ -1587,17 +1588,18 @@ def _scan_one_project(
         # timeout verdict; claimed, neither happens.
         if handed and abandoned is not None and not _claim_commit(abandoned):
             _discard_project_output(project_output, _report_id_of(results))
-        refused = _failed_outcome(
+        return _carry_scan_state(
+            _failed_outcome(
+                project,
+                settings,
+                f"{label}: {error_text(exc)}",
+                invalid_config=True,
+                duration_seconds=time.monotonic() - started,
+            ),
+            results,
             project,
-            settings,
-            f"{label}: {error_text(exc)}",
-            invalid_config=True,
-            duration_seconds=time.monotonic() - started,
+            output_written=handed,
         )
-        refused.output_written = handed
-        refused.secret_values = _exposed_values_without_raising(results, project)
-        refused.support_notices = _support_notices_recorded_by(results)
-        return refused
     except Exception as exc:  # noqa: BLE001 -- one project must not sink the workspace
         ASH_LOGGER.error(f"Project '{project.key}' failed: {error_text(exc)}")
         if handed and abandoned is not None and not _claim_commit(abandoned):
@@ -1610,38 +1612,77 @@ def _scan_one_project(
             # worker that raised owns its FAILED outcome, and the poll can no
             # longer abandon it.
             _discard_project_output(project_output, _report_id_of(results))
-        failed = _failed_outcome(
+        return _carry_scan_state(
+            _failed_outcome(
+                project,
+                settings,
+                f"{type(exc).__name__}: {error_text(exc)}",
+                duration_seconds=time.monotonic() - started,
+            ),
+            results,
             project,
-            settings,
-            f"{type(exc).__name__}: {error_text(exc)}",
-            duration_seconds=time.monotonic() - started,
+            output_written=handed,
         )
-        # A scan that raised after writing its reports left this run's files
-        # under projects/<key>/, with the other projects' secret values in
-        # clear where it quoted them; the masking pass rewrites them like any
-        # finished project's. Before this every FAILED project was skipped.
-        failed.output_written = handed
-        # The values the scan's findings exposed, when the raise came after the
-        # scan returned (the reduction): the masking pass over every project's
-        # output reads them from the outcome, and the outcome was built here.
-        failed.secret_values = _exposed_values_without_raising(results, project)
-        # And the support notices the scan recorded, which the workspace results
-        # unite across projects: a project that raised in the reduction met the
-        # same configurations as one that finished.
-        failed.support_notices = _support_notices_recorded_by(results)
-        return failed
 
 
 def _support_notices_recorded_by(results: Any) -> Optional[List[Any]]:
     """The scan's ``metadata.support_notices``, or None when it recorded none.
 
-    Read by the arm of ``_scan_one_project`` that builds a failed outcome after the
-    scan returned, as well as by the reduction of a finished one, so the workspace
-    results list the configurations a project's scan met that ASH supports only in
-    part however the project ended. None as well when the scan raised before it
-    returned any results.
+    Read by every outcome built after the scan returned: the reduction of a finished
+    project, and :func:`_carry_scan_state` for one that did not finish, so the
+    workspace results list the configurations a project's scan met that ASH supports
+    only in part however the project ended. None as well when the scan raised before
+    it returned any results.
     """
     return getattr(getattr(results, "metadata", None), "support_notices", None)
+
+
+def _plugin_load_errors_recorded_by(results: Any) -> Dict[str, str]:
+    """A copy of the scan's ``metadata.plugin_load_errors``, empty when it has none.
+
+    Read the way :func:`_support_notices_recorded_by` reads the notices, so the
+    workspace results list the plugin modules a project's scan could not import
+    however the project ended: the completeness gate reads a module the file does not
+    list as one that loaded.
+    """
+    return dict(
+        getattr(getattr(results, "metadata", None), "plugin_load_errors", None) or {}
+    )
+
+
+def _carry_scan_state(
+    run: _ProjectRun, results: Any, project: ProjectPlan, *, output_written: bool
+) -> _ProjectRun:
+    """Put what a scan left onto *run*, the outcome of a project that did not finish.
+
+    Every outcome built for such a project comes through here: the arms of
+    ``_scan_one_project`` (a cancel, a config refusal, any other raise) and the late
+    branch of ``_reduce_project_scan`` (a scan that returned after the deadline poll
+    abandoned it). A field the scan hands the workspace is added here, and in
+    :func:`_read_back_abandoned_workers`, which takes it onto the outcome the poll
+    recorded at the abandon; the outcome of a project that finished carries the same
+    fields from ``_reduce_project_scan``.
+
+    ``output_written`` says whether the scan was handed this project's output
+    directory. A scan that raised after writing its reports left this run's files
+    under projects/<key>/, with the other projects' secret values in clear where it
+    quoted them, and the masking pass rewrites them like any finished project's.
+
+    The secret values are those the scan's findings exposed, when the scan returned
+    (the reduction raised, or it was abandoned): the masking pass over every
+    project's output reads them from the outcome. They are read without raising,
+    because *results* may be the very object that was malformed.
+
+    The support notices and the plugin load errors are what the scan recorded in its
+    metadata, which the workspace results unite across projects: a project that
+    raised in the reduction met the same configurations, and failed to import the
+    same modules, as one that finished.
+    """
+    run.output_written = output_written
+    run.secret_values = _exposed_values_without_raising(results, project)
+    run.support_notices = _support_notices_recorded_by(results)
+    run.plugin_load_errors = _plugin_load_errors_recorded_by(results)
+    return run
 
 
 def _exposed_values_without_raising(results: Any, project: ProjectPlan) -> Set[str]:
@@ -1847,24 +1888,28 @@ def _reduce_project_scan(
         # itself before this check ran, so they already hold the findings the
         # verdict says do not exist. Removed, as the message above says.
         _discard_project_output(project_output, _report_id_of(results))
-        late = _failed_outcome(
+        # The verdict is discarded; what the scan left is not. The scan ran before
+        # the abandon could be seen, and another project may pass one of the
+        # secret values its findings exposed on a command line, so they join the
+        # workspace masking set when the pool reads this result back
+        # (_run_projects). The support notices and plugin load errors it recorded
+        # are read back the same way: the project's own results file, which the
+        # discard above removed, held the only other copy. Nothing of this
+        # project's reports is left to mask with the other projects' values; what
+        # the discard leaves under projects/<key> is the tools' own output, which
+        # the masking leaves alone for every project.
+        return _carry_scan_state(
+            _failed_outcome(
+                project,
+                settings,
+                "abandoned at its project_timeout; the scan completed later and its "
+                "results were discarded",
+                duration_seconds=time.monotonic() - started,
+            ),
+            results,
             project,
-            settings,
-            "abandoned at its project_timeout; the scan completed later and its "
-            "results were discarded",
-            duration_seconds=time.monotonic() - started,
+            output_written=True,
         )
-        # The verdict is discarded; the secret values the findings exposed are
-        # not. The scan ran before the abandon could be seen, and another
-        # project may pass one of these values on a command line, so they join
-        # the workspace masking set when the pool reads this result back
-        # (_run_projects). Nothing of this project's reports is left to mask
-        # with the other projects' values; what the discard leaves under
-        # projects/<key> is the tools' own output, which the masking leaves
-        # alone for every project.
-        late.secret_values = exposed_secret_values(results)
-        late.output_written = True
-        return late
 
     _write_project_results(project_output, results)
 
@@ -1971,10 +2016,7 @@ def _reduce_project_scan(
         outcome=outcome,
         run=run,
         secret_values=exposed_secret_values(results),
-        plugin_load_errors=dict(
-            getattr(getattr(results, "metadata", None), "plugin_load_errors", None)
-            or {}
-        ),
+        plugin_load_errors=_plugin_load_errors_recorded_by(results),
         support_notices=_support_notices_recorded_by(results),
         output_written=True,
     )
@@ -3255,7 +3297,9 @@ def execute_workspace(
             continue
         if exposed and run.run is not None:
             mask_secret_values_in_tree(run.run, exposed, shapes)
-        aggregator.add(run.outcome, run.run, project)
+        aggregator.add(
+            run.outcome, run.run, project, support_notices=run.support_notices
+        )
         # Drop the run as soon as it is spooled: peak memory is what makes a
         # 20-project workspace viable.
         run.run = None
@@ -3276,14 +3320,6 @@ def execute_workspace(
             for project in plan.projects
             if project.key in collected
         ),
-        # Likewise in workspace-file order, one entry for each project added above: the
-        # aggregator names the projects of a notice they read differently by the place
-        # of their entry, and records that notice once, with what they all recorded.
-        support_notices=[
-            collected[project.key].support_notices
-            for project in plan.projects
-            if project.key in collected
-        ],
     )
     payload = aggregator.results_payload(
         exit_code,
@@ -3683,9 +3719,12 @@ def _read_back_abandoned_workers(
     The verdict recorded at the abandon stands. A worker that came back brought
     the secret values its project's findings exposed, so the recorded run takes
     them and the workspace masking covers the other projects' output with them.
-    It left only the tools' own output under ``projects/<key>`` (it discarded
-    the results and reports that contradicted the verdict), which the masking
-    leaves alone for every project. A worker that has not come back (its scan is
+    It brought the support notices and plugin load errors its scan recorded too
+    (:func:`_carry_scan_state`), and the recorded run takes those, because the
+    results file it discarded held the only other copy. It left only the tools'
+    own output under ``projects/<key>`` (it discarded the results and reports
+    that contradicted the verdict), which the masking leaves alone for every
+    project. A worker that has not come back (its scan is
     between scope checks, and the pool did not wait for it) is named on the
     project's error, which the unified results and the workspace reports show,
     and in the log, with the time it was given, read from *abandoned_at*'s clock:
@@ -3723,6 +3762,8 @@ def _read_back_abandoned_workers(
                 continue
             recorded.secret_values = set(late.secret_values)
             recorded.output_written = late.output_written
+            recorded.support_notices = late.support_notices
+            recorded.plugin_load_errors = dict(late.plugin_load_errors)
             continue
         # The grace this worker was in fact given, not the one configured: the
         # note used to say "2s" whatever had elapsed, which on the path without

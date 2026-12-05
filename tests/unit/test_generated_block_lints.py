@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The docs checks know a generated block in a page a person writes.
 
 A table a generator writes inside a hand-written page is not the author's prose: a

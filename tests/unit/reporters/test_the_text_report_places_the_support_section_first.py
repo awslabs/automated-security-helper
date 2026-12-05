@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The text report prints the configuration support section right after its headline.
 
 A reader who sees "Next: ..." under the headline is sent on to the section that says

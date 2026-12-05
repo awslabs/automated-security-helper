@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The terminal recording's core library: asciicast files, the storyboard, the
 retimer, the scrub scan and the run record.
 

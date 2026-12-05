@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The CI deploy-pattern matrices: CI systems, reusable workflows and CI recipes.
 
 Three matrices built from the code and the docs the project already holds, so that a CI
@@ -83,9 +86,12 @@ Three readings this file takes, each visible in the rows
 * ``NO_RECIPE`` is the same kind of declaration for the recipes matrix: a CI kind whose
   guide page shows a complete pipeline and that has no recipe row, with the sentence
   that says why. GitHub Actions is one, because the pipelines its page shows call the
-  reusable workflows, which have a row each. A kind that is not declared there has a
-  recipe row exactly when its guide page shows a complete pipeline of it, and a
-  declaration for a kind whose page shows none fails the run.
+  reusable workflows, which have a row each. Nx is another, because the blocks its page
+  shows are workspace files that run ASH from a target and install nothing: ASH and its
+  tools come from the machine that runs Nx, so a row read from them would score a host
+  the page does not describe. A kind that is not declared there has a recipe row
+  exactly when its guide page shows a complete pipeline of it, and a declaration for a
+  kind whose page shows none fails the run.
 
 A limit: a caller that passes ``ash-mode`` through ``ash-args`` is not read, and a call
 the matrix reader cannot evaluate (a job condition, an expression) reads "not measured".
@@ -147,6 +153,7 @@ RECIPE_ARCH = "amd64"
 CI_DIR = "docs/content/how-to/ci"
 _OTHER_CI = f"{CI_DIR}/other-ci.md"
 _GITHUB_PAGE = f"{CI_DIR}/github-actions.md"
+_NX_PAGE = f"{CI_DIR}/nx.md"
 
 _BOTH = frozenset({README, DOCS})
 _DOCS_ONLY = frozenset({DOCS})
@@ -212,6 +219,7 @@ CI_SYSTEMS: dict[str, CiSystem] = {
     "buildspec": CiSystem("AWS CodeBuild", _OTHER_CI),
     "azure-pipelines": CiSystem("Azure Pipelines", _OTHER_CI),
     "circleci": CiSystem("CircleCI", _OTHER_CI),
+    "nx": CiSystem("Nx", _NX_PAGE),
 }
 
 #: The reusable workflows with a row: the file name without its extension, and the guide.
@@ -240,6 +248,12 @@ NO_RECIPE: dict[str, Cited] = {
         "each in the reusable workflows matrix",
         _GITHUB_PAGE,
         "ASH ships two reusable workflows",
+    ),
+    "nx": Cited(
+        "the blocks its page shows are Nx workspace files that run ASH from a target "
+        "and name no image, Python version, extra or tool install for a row to read",
+        _NX_PAGE,
+        '"executor": "nx:run-commands"',
     ),
 }
 

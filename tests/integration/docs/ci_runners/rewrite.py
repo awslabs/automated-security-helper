@@ -62,6 +62,11 @@ these rules:
     ``<report_mount>/<job>/``, because ``circleci local execute`` discards the project
     directory when the job ends.
 
+A block of a kind in IDENTITY_KINDS (``nx``) is returned as it is, with no change
+recorded: the page's workspace installs nothing, and run_nx.py installs the ASH under
+test into the environment that runs it, then proves which ASH that is from the
+install's PEP 610 record the way the other legs do.
+
 The first four, artifact-actions and serial-matrix are string replacements with a
 count. provenance,
 built-provenance and report-copy insert text at places read from the parsed YAML, and
@@ -196,11 +201,17 @@ RUNNERS_OF_KIND: Mapping[str, frozenset[str]] = {
     "jenkinsfile": frozenset({"jenkinsfile-runner-lts", "jenkinsfile-runner-bundled"}),
     "buildspec": frozenset({"codebuild-agent"}),
     "circleci": frozenset({"circleci"}),
+    "nx": frozenset({"nx"}),
 }
 RUNNERS = frozenset().union(*RUNNERS_OF_KIND.values())
-#: Runners whose pipelines install from the wheel's path on the host.
+#: The kinds whose blocks install nothing: their workspace is run as the page shows it,
+#: and the harness installs the ASH under test into the environment that runs it
+#: (run_nx.py). The rewrite of such a block is the identity.
+IDENTITY_KINDS = frozenset({"nx"})
+#: Runners whose pipelines install from the wheel's path on the host. The Nx leg's
+#: install is the harness's own, into a virtual environment, from that same path.
 HOST_WHEEL_RUNNERS = frozenset(
-    {"act", "jenkinsfile-runner-lts", "jenkinsfile-runner-bundled"}
+    {"act", "jenkinsfile-runner-lts", "jenkinsfile-runner-bundled", "nx"}
 )
 #: Runners whose pipelines install from the wheel mounted at WHEEL_MOUNT.
 MOUNTED_WHEEL_RUNNERS = frozenset({"gitlab-ci-local", "circleci"})
@@ -3161,6 +3172,8 @@ def rewrite_pipeline(
             f"{where}: a {kind} block runs under "
             f"{', '.join(sorted(RUNNERS_OF_KIND[kind]))}, not {ctx.runner}"
         )
+    if kind in IDENTITY_KINDS:
+        return RewriteResult(text=text, applied=(), original=text)
     applied: list[Applied] = []
     original = text
     release_spec = (

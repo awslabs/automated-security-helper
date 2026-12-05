@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Only ``utils/host_facts.py`` reads the processor, translation and WSL facts it owns.
 
 ``usable_home`` is the one place ASH decides whether there is a home directory, and a

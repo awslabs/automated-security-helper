@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Keep the alpha extra and its Dependabot group equal to the provisioning register.
 
 Why this exists

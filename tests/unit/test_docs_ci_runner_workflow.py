@@ -25,8 +25,9 @@ checked here, on the file:
 * every image pull during a leg is recorded from before the tool installs and checked
   after the runs; the CodeBuild leg makes disk room before its pulls; install_tools.py
   and the Jenkins tool check's Python run in isolated mode, and the tool check runs
-  exactly its pinned lines; act is never verbose, since the uploaded logs are readable
-  by anyone for seven days;
+  exactly its pinned lines; the Nx leg checks that its VM has node and npm before the
+  install, in exactly its pinned lines, and fails naming the one that is missing; act is
+  never verbose, since the uploaded logs are readable by anyone for seven days;
 * no variable reaches a step but the leg's own and the pinned actions': the workflow
   sets no env, the job sets the leg's, only the pytest steps add one (the wheel's
   path), and no script sets one for the steps after it;
@@ -56,6 +57,8 @@ import configparser
 import importlib.util
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -347,6 +350,23 @@ def test_the_path_filter_names_every_ci_page_and_template():
     assert not missing, (
         f"CI pages and templates the path filter does not name: {missing}"
     )
+
+
+#: The Nx leg's page. The census check above names it only once the page carries its
+#: runner marker; the test below names it on the filter's own text, so the Nx leg starts
+#: when its page or its template changes whatever state the page is in.
+NX_PAGE = "docs/content/how-to/ci/nx.md"
+
+
+def test_the_path_filter_names_the_nx_page_and_its_template_and_no_broader_pattern():
+    patterns = _workflow()["on"]["pull_request"]["paths"]
+    _check_the_glob_reader()
+    for path in (NX_PAGE, f"{NX_PAGE}.template"):
+        assert path in patterns, f"the path filter does not name {path}"
+        assert _filtered(path, patterns), f"a change to {path} starts no leg"
+    # Control: the two entries are exact names, so a page beside the Nx page that no leg
+    # runs still starts nothing.
+    assert not _filtered("docs/content/how-to/ci/not-a-ci-page.md", patterns)
 
 
 def test_the_path_filter_covers_what_the_runs_depend_on_and_nothing_unrelated():
@@ -661,6 +681,98 @@ def test_the_jenkins_tool_check_runs_exactly_its_lines():
     assert lines == list(JENKINS_TOOL_CHECK_LINES), (
         f"the Jenkins tool check runs something else: {lines}"
     )
+
+
+NX_TOOL_CHECK = "Check the Nx leg's node and npm"
+#: The Nx leg's tool check, line by line: the image's system PATH, then for node and for
+#: npm a test that fails naming that program in a fixed message, then their versions.
+#: The install runs the VM's npm and the harness starts Nx with the VM's node, both from
+#: this PATH, so a missing one is named here and not in the middle of the install. The
+#: messages are fixed text, so no value is printed in a workflow command.
+NX_TOOL_CHECK_LINES = (
+    "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "if ! command -v node > /dev/null; then",
+    'echo "::error::the Nx leg\'s system PATH has no node"',
+    "exit 1",
+    "fi",
+    "if ! command -v npm > /dev/null; then",
+    'echo "::error::the Nx leg\'s system PATH has no npm"',
+    "exit 1",
+    "fi",
+    "node --version",
+    "npm --version",
+)
+
+
+def _nx_tool_check_script() -> str:
+    _job_id, job = _leg_job()
+    steps = {step.get("name"): step for step in _steps(job)}
+    assert NX_TOOL_CHECK in steps, f"no step of the leg job is named {NX_TOOL_CHECK!r}"
+    return str(steps[NX_TOOL_CHECK].get("run", ""))
+
+
+def test_the_nx_tool_check_runs_exactly_its_lines():
+    lines = _logical_lines(_nx_tool_check_script())
+    assert lines == list(NX_TOOL_CHECK_LINES), (
+        f"the Nx tool check runs something else: {lines}"
+    )
+
+
+def _run_the_nx_tool_check(tmp_path: Path, present: tuple[str, ...]):
+    """The Nx tool check's script, run as GitHub runs a bash step, with its system PATH
+    line replaced by a directory that holds a stand-in for each program in ``present``
+    (one that prints its name and a version) and nothing else."""
+    script = _nx_tool_check_script()
+    path_line = NX_TOOL_CHECK_LINES[0]
+    assert script.count(path_line) == 1, "the script sets the system PATH once"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in present:
+        program = tools / name
+        program.write_text(f"#!/bin/sh\necho {name}-1.2.3\n", encoding="utf-8")
+        program.chmod(0o755)
+    script = script.replace(path_line, f"export PATH={shlex.quote(str(tools))}")
+    bash = shutil.which("bash")
+    assert bash, "needs bash"
+    return subprocess.run(
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env={"HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None, reason="runs bash"
+)
+@pytest.mark.parametrize(
+    "present,lacking",
+    [(("npm",), "node"), (("node",), "npm"), ((), "node")],
+    ids=["no node", "no npm", "neither names node first"],
+)
+def test_the_nx_tool_check_fails_naming_the_program_the_vm_lacks(
+    tmp_path, present, lacking
+):
+    result = _run_the_nx_tool_check(tmp_path, present)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert result.stdout.splitlines() == [
+        f"::error::the Nx leg's system PATH has no {lacking}"
+    ], (result.stdout, result.stderr)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None, reason="runs bash"
+)
+def test_the_nx_tool_check_passes_and_prints_both_versions_when_the_vm_has_both(
+    tmp_path,
+):
+    """Control for the failures above: the same script with both programs present."""
+    result = _run_the_nx_tool_check(tmp_path, ("node", "npm"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.splitlines() == ["node-1.2.3", "npm-1.2.3"]
+    assert "::error::" not in result.stdout + result.stderr
 
 
 #: Where act's command line is built and started. run_act.py builds it and no other
@@ -1070,6 +1182,32 @@ def test_the_matrix_legs_are_the_census_legs():
     assert legs == set(_census().legs)
 
 
+#: The Nx leg's row. The leg pulls no image and scans two small projects, so its runs
+#: and its controls are short. Its job budget is what every row's is, the three timed
+#: steps and HEADROOM (test_each_leg_times_out_its_steps_before_its_job holds all rows
+#: to it), and one launch is shorter than the step that holds it.
+NX_ROW = {
+    "runner": "nx",
+    "page": "docs/content/how-to/ci/nx.md",
+    "timeout": 60,
+    "install_timeout": 10,
+    "runs_timeout": 20,
+    "controls_timeout": 15,
+    "launch_timeout": 600,
+}
+
+
+def test_the_nx_leg_is_one_row_of_the_matrix_and_one_option_of_the_legs_input():
+    _job_id, job = _leg_job()
+    include = job["strategy"]["matrix"]["include"]
+    assert [row for row in include if row.get("runner") == "nx"] == [NX_ROW]
+    assert [row for row in include if row.get("runner") != "nx"], (
+        "the matrix holds the other legs' rows too"
+    )
+    options = _workflow()["on"]["workflow_dispatch"]["inputs"]["legs"].get("options")
+    assert "nx" in (options or []), f"the legs input offers {options}"
+
+
 #: The header paragraph that says why the bundled Jenkins leg runs an old core.
 JENKINS_HEADING = "WHY THE BUNDLED JENKINS LEG RUNS AN OLD CORE"
 
@@ -1346,6 +1484,10 @@ LEG_STEPS = (
     (
         "Check the Jenkins agent's tools",
         _if(NOT_ACT, SELECTED, "startsWith(matrix.runner, 'jenkinsfile-runner-')"),
+    ),
+    (
+        "Check the Nx leg's node and npm",
+        _if(NOT_ACT, SELECTED, "matrix.runner == 'nx'"),
     ),
     ("Start recording image pulls", _if(NOT_ACT, SELECTED)),
     ("Write the one_line helper", _if(NOT_ACT, SELECTED)),

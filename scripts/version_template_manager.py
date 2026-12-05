@@ -371,6 +371,7 @@ class VersionTemplateManager:
             "docs/content/how-to/agent-plugins.md",
             "docs/content/how-to/ci/github-actions.md",
             "docs/content/how-to/ci/gitlab-ci.md",
+            "docs/content/how-to/ci/nx.md",
             "docs/content/how-to/ci/other-ci.md",
             "docs/content/how-to/install.md",
             "docs/content/how-to/mcp-server.md",

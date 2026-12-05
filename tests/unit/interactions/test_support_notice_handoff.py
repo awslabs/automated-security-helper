@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What the outer run of a container or Nix scan tells the inner run of its notices.
 
 Why this exists
