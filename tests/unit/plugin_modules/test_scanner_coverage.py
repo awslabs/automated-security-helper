@@ -6,6 +6,7 @@ import pytest
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
+from tests.utils.planted_host import hosted_on
 
 
 pytestmark = pytest.mark.unit
@@ -169,8 +170,10 @@ class TestSemgrepScannerCoverage:
 
         (scanner_context.source_dir / "app.py").write_text("import os")
         scanner = SemgrepScanner(context=scanner_context)
+        # The platform gate reads the host reader and the tool lookup reads
+        # platform.system(): the test states the same Linux host to both.
         with (
-            patch("platform.system", return_value="Linux"),
+            hosted_on("linux"),
             patch(
                 "automated_security_helper.base.scanner_plugin.find_executable",
                 return_value="/usr/bin/semgrep",

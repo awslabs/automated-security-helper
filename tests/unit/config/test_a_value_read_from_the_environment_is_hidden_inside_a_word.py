@@ -1564,7 +1564,15 @@ def _best_time(text, values, expected, bound, limit=None, **options):
     limit, so one or two runs stopped on a busy host do not decide the cell,
     and only every run stopping fails it. A shape that is too slow therefore
     fails within about three limits of the larger size's start, and within
-    *bound* where the limit is the bound itself."""
+    *bound* where the limit is the bound itself.
+
+    The time returned is at least one step of the clock. A clock that moves in
+    steps (15.625 ms on Windows before Python 3.13) reads a run shorter than a
+    step as 0.0 s, and a limit or a ratio taken from that would be zero for the
+    larger size whatever its shape. Where the clock is finer than the runs, the
+    shortest run reads above a step and its time is returned as it was read."""
+    import time
+
     best = None
     cap = bound if limit is None else min(limit, bound)
     for _ in range(3):
@@ -1574,7 +1582,7 @@ def _best_time(text, values, expected, bound, limit=None, **options):
             continue
         best = elapsed if best is None else min(best, elapsed)
     assert best is not None, f"every run reached its {cap:.3f} s limit"
-    return best
+    return max(best, time.get_clock_info("monotonic").resolution)
 
 
 #: The absolute ceiling of a timed run, in seconds. The cells below are decided by
@@ -1644,6 +1652,130 @@ def test_cut_pieces_take_time_linear_in_the_text(
         text_at(16 * n), values_at(16 * n), expected_at(16 * n), bound, 64 * small
     )
     assert large / small < 64, (small, large)
+
+
+def _tail_pieces_text(k):
+    """The text of the tail-pieces case of the check above, at size *k*."""
+    return "..." + "A" * k + "x"
+
+
+def _tail_pieces_values(k):
+    return ["A" * (k + 8)]
+
+
+def _tail_pieces_check(n):
+    """The check above on its tail-pieces case, at the smaller size *n*."""
+    test_cut_pieces_take_time_linear_in_the_text(
+        _tail_pieces_text, _tail_pieces_values, _tail_pieces_text, n, CEILING
+    )
+
+
+def _virtual_clock(monkeypatch, step, cost_of):
+    """Put the timed runs on a virtual clock that reads only whole steps of *step*
+    seconds, as the Windows timer does (15.625 ms before Python 3.13). A run
+    takes cost_of(len(text)) seconds of it and returns its text unchanged. Nothing
+    else moves the clock, and the real-time stop is not armed, so what a run reads
+    and whether it is stopped are the same on every host. The clock's resolution is
+    its step, as time.get_clock_info reports it on a host."""
+    import signal
+    import sys
+    import time
+    import types
+
+    module = sys.modules[__name__]
+    real_info = time.get_clock_info
+    now = 0.0
+
+    def monotonic():
+        return now // step * step
+
+    def get_clock_info(name):
+        if name == "monotonic":
+            return types.SimpleNamespace(resolution=step)
+        return real_info(name)
+
+    def run(text, values):
+        nonlocal now
+        now += cost_of(len(text))
+        return text
+
+    monkeypatch.setattr(time, "monotonic", monotonic)
+    monkeypatch.setattr(time, "get_clock_info", get_clock_info)
+    monkeypatch.setattr(module, "redact_values", run)
+    if hasattr(signal, "setitimer"):
+        monkeypatch.setattr(signal, "setitimer", lambda which, seconds: None)
+
+
+def test_the_linear_time_check_passes_on_a_clock_with_coarse_steps(monkeypatch):
+    """On a clock that moves in steps of 15.625 ms, the Windows timer's before
+    Python 3.13, a run of a few milliseconds reads 0.0 s. The larger size is
+    still given a limit above zero, and the ratio is taken over at least one
+    step, so a shape linear in the text passes. The runs are stand-ins on
+    virtual time (_virtual_clock): the smaller size's three take 4.3 ms of it
+    between them, inside one step, so each reads 0.0 s on every host."""
+    _virtual_clock(monkeypatch, 0.015625, lambda size: size * 2**-20)
+    _tail_pieces_check(1500)
+
+
+@pytest.mark.parametrize(
+    ("exponent", "unit", "passes"),
+    [
+        pytest.param(1, 2**-20, True, id="time-linear-in-the-text"),
+        pytest.param(2, 2**-30, False, id="time-in-the-square-of-the-text"),
+    ],
+)
+def test_the_time_check_keeps_its_limit_and_verdicts_on_a_fine_clock(
+    monkeypatch, exponent, unit, passes
+):
+    """On a clock far finer than the runs, the smaller size's time is read as it
+    is: the larger size's runs are stopped at exactly 64 times its shortest run,
+    and the verdict is the shape's. A time linear in the text passes; a time in
+    its square, 256 times as long at sixteen times the size, stops every run of
+    the larger size and fails the cell. The runs are stand-ins on virtual time
+    (_virtual_clock)."""
+    import sys
+
+    module = sys.modules[__name__]
+    real_run = module._timed_run
+    runs = []
+
+    def recorded_run(text, values, expected, limit):
+        elapsed = real_run(text, values, expected, limit)
+        runs.append((elapsed, limit))
+        return elapsed
+
+    _virtual_clock(monkeypatch, 2**-20, lambda size: size**exponent * unit)
+    monkeypatch.setattr(module, "_timed_run", recorded_run)
+    if passes:
+        _tail_pieces_check(1500)
+    else:
+        with pytest.raises(AssertionError, match="every run reached its"):
+            _tail_pieces_check(1500)
+    smaller, larger = runs[:3], runs[3:]
+    best = min(elapsed for elapsed, _ in smaller)
+    assert best > 0
+    assert [limit for _, limit in smaller] == [CEILING] * 3
+    assert [limit for _, limit in larger] == [64 * best] * 3
+    assert [elapsed is not None for elapsed, _ in larger] == [passes] * 3
+
+
+@pytest.mark.parametrize(
+    ("step", "cost", "shortest"),
+    [
+        pytest.param(0.015625, 0.001, 0.015625, id="coarse-clock-run-under-a-step"),
+        pytest.param(0.015625, 0.046875, 0.046875, id="coarse-clock-run-over-a-step"),
+        pytest.param(2**-20, 2**-10, 2**-10, id="fine-clock"),
+    ],
+)
+def test_the_shortest_time_is_never_under_one_step_of_the_clock(
+    monkeypatch, step, cost, shortest
+):
+    """A run shorter than a step reads 0.0 s on a clock that moves in steps. The
+    time the cells work from is then one step, so a limit or a ratio taken from it
+    is never zero. A run that reads above a step, on a coarse clock or a fine one,
+    keeps the time it read."""
+    _virtual_clock(monkeypatch, step, lambda size: cost)
+    assert _best_time("text", ["value"], "text", CEILING) == shortest
 
 
 @pytest.mark.skipif(

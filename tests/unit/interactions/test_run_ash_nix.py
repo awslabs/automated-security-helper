@@ -27,6 +27,7 @@ from automated_security_helper.interactions.run_ash_nix import (
     shown_flake_ref,
 )
 from tests.utils.helpers import checkout_env
+from tests.utils.planted_host import plant_reader
 
 
 @pytest.mark.unit
@@ -528,6 +529,10 @@ def entered_shell(monkeypatch) -> _EnteredShell:
 @pytest.mark.unit
 class TestRunAshNix:
     def test_missing_nix_raises_and_does_not_fall_back(self, monkeypatch):
+        # The error under test is the one a host that supports Nix mode gets. A host
+        # read as Windows gets the support register's refusal instead
+        # (test_nix_mode_refusal_on_windows.py), so this test states its host.
+        plant_reader(monkeypatch, "linux")
         monkeypatch.setattr(
             "automated_security_helper.interactions.run_ash_nix.find_executable",
             lambda _: None,
@@ -540,6 +545,20 @@ class TestRunAshNix:
         # error has to rule it out explicitly rather than just reporting a missing binary.
         assert "not found on PATH" in message
         assert "will not fall back" in message
+
+    def test_the_missing_nix_check_plants_its_own_host_over_a_windows_reading(
+        self, monkeypatch
+    ):
+        """The check above plants a Linux reading of the host, which replaces one
+        planted before it (``plant_reader`` sets ``host_facts.read_host_facts``, so
+        the later call answers). This plants a Windows reading first and runs the
+        check, so ``run_ash_nix`` reads Linux and reports the missing Nix, not the
+        refusal that the support register gives a Windows reading
+        (test_nix_mode_refusal_on_windows.py). It guards that plant: without it the
+        check would read Windows."""
+        plant_reader(monkeypatch, "windows")
+
+        self.test_missing_nix_raises_and_does_not_fall_back(monkeypatch)
 
     def test_recursion_guard_refuses_a_nested_run(self, monkeypatch):
         monkeypatch.setenv(ASH_IN_NIX_ENV_VAR, "1")

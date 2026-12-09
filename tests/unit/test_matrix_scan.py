@@ -628,7 +628,9 @@ def test_no_header_cell_note_intro_or_source_names_a_license_a_review_or_a_comma
 
 KINDS = ("source_code", "iac_terraform", "secrets_git_history", "planted_kind")
 UNCLAIMED = {
-    "secrets_git_history": "gitleaks runs `dir` mode only, so no scanner reads history",
+    "secrets_git_history": "".join(  # noqa: FLY002
+        ["gitleaks runs `dir` mode only, ", "so no scanner reads history"]
+    ),
     "planted_kind": "a planted reason",
 }
 

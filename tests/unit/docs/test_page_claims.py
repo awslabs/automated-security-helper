@@ -4133,6 +4133,19 @@ def _nix_stand_in(tmp_path: Path, record: Path) -> Dict[str, str]:
     return {"PATH": os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")])}
 
 
+def _assert_nix_is_refused_on_windows(result: subprocess.CompletedProcess) -> None:
+    """``result`` is a scan with ``--mode nix`` on Windows, which has no ``nix``: ASH
+    refuses it with the support register's row for Nix mode on Windows, and points at
+    WSL2 (install.md, Nix mode). The register holds both texts."""
+    from automated_security_helper.base import support_register
+
+    output = _normalize(result.stdout + result.stderr)
+    reason = support_register.REGISTER.row("host.mode.nix-on-windows").message
+    wsl2 = support_register.REGISTER.path("wsl2").summary
+    assert _normalize(reason) in output, _output_tail(result)
+    assert _normalize(wsl2) in output, _output_tail(result)
+
+
 @pytest.mark.parametrize("mode", ["container", "nix"])
 @pytest.mark.parametrize("state", list(_ASH_CONFIG_FILE))
 @pytest.mark.integration
@@ -4227,7 +4240,7 @@ def test_an_unusable_ash_config_file_beside_a_valid_config_is_refused_on_the_hos
         return
     if mode == "nix" and os.name == "nt":
         assert result.returncode == 1, _output_tail(result)
-        assert "on Windows use WSL2" in _normalize(text), _output_tail(result)
+        _assert_nix_is_refused_on_windows(result)
         return
     assert calls, (
         f"{mode} was not started with a file that loads:\n{_output_tail(result)}"
@@ -4324,7 +4337,7 @@ def test_a_nix_scan_resolves_its_config_on_the_host_before_the_shell_starts(
         return
     if os.name == "nt":
         assert result.returncode == 1, _output_tail(result)
-        assert "on Windows use WSL2" in _normalize(text), _output_tail(result)
+        _assert_nix_is_refused_on_windows(result)
         return
     assert len(calls) == 1, (
         f"nix was called {len(calls)} times:\n{_output_tail(result)}"
@@ -8158,9 +8171,7 @@ def test_ctrl_c_ends_a_scan_with_exit_code_130_in_every_mode(
             cwd=tmp_path,
         )
         assert refused.returncode == 1, _output_tail(refused)
-        assert "on Windows use WSL2" in _normalize(refused.stdout + refused.stderr), (
-            _output_tail(refused)
-        )
+        _assert_nix_is_refused_on_windows(refused)
         return
     if os.name == "nt" and mode == "container" and windows is None:
         windows, interrupts, terminal = "no-console", 1, False

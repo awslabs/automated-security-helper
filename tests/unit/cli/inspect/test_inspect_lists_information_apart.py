@@ -309,6 +309,31 @@ def test_such_a_pair_reads_active_on_the_strip(kind):
     assert _strip_first_line(pair) == "R-PAIR  ·  bandit  ·  Active"
 
 
+#: Pauses to wait for the strip before giving up. Each is one trip through the app's
+#: message queue; the strip is normally written within a few.
+_STRIP_PAUSES = 200
+
+
+async def _explorer_strip(app, pilot) -> str:
+    """The selected-finding strip's text, read once the explorer has written it.
+
+    The strip is empty until the explorer handles the highlight message of the
+    table's first row, which the handler of the Show option's change message
+    starts. A pause waits for the messages queued when it began, not for the ones
+    their handlers post, so this pauses until the strip holds a finding's text.
+    Bounded, so a strip the explorer never writes fails here instead of hanging
+    the suite.
+    """
+    for _ in range(_STRIP_PAUSES):
+        await pilot.pause()
+        strip = str(app.query_one("#selected_finding", Static).render())
+        if strip:
+            return strip
+    raise AssertionError(
+        f"the selected-finding strip held no text after {_STRIP_PAUSES} pauses"
+    )
+
+
 @pytest.mark.asyncio
 async def test_the_explorers_selected_finding_strip_names_the_note_information():
     note = _finding(NOTE, "info", "informational")
@@ -317,8 +342,32 @@ async def test_the_explorers_selected_finding_strip_names_the_note_information()
         await pilot.pause()
         # The note is information, which the Show option Only information lists.
         app.query_one("#suppressed_select", Select).value = "information"
+        strip = await _explorer_strip(app, pilot)
+
+    assert strip.split("\n")[0] == f"{NOTE}  ·  bandit  ·  Information"
+
+
+@pytest.mark.asyncio
+async def test_the_strip_reads_information_with_an_instant_idle_wait(monkeypatch):
+    """The strip test's scenario, with a Pilot whose idle wait ends at once.
+
+    A pause then covers only the messages queued when it began. The explorer writes
+    the strip from the handler of the table's highlight message, which the handler
+    of the Show option's change message starts, so the strip holds the note some
+    pauses after the option changes.
+    """
+
+    async def instant_idle_wait(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr("textual.pilot.wait_for_idle", instant_idle_wait)
+    note = _finding(NOTE, "info", "informational")
+    app = FindingsExplorerApp([note])
+    async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
-        strip = str(app.query_one("#selected_finding", Static).render())
+        # The note is information, which the Show option Only information lists.
+        app.query_one("#suppressed_select", Select).value = "information"
+        strip = await _explorer_strip(app, pilot)
 
     assert strip.split("\n")[0] == f"{NOTE}  ·  bandit  ·  Information"
 

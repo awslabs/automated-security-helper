@@ -273,9 +273,11 @@ runs:
     # snapshots. tests/conftest.py deselects the module everywhere else, because only a leg
     # with Nix can enter the shell. After the scan above on purpose: that scan's first entry
     # into the shell already seeded the grype and rule caches, so this one downloads nothing.
+    # The module's test carries the e2e marker, which tests/conftest.py skips unless
+    # --run-integration is given, so the command passes it beside --run-nix-snapshots.
     - name: "nix: snapshot the Nix-mode output"
       shell: bash
       run: |
         uv run --extra cdk pytest \
           tests/snapshot/container/runtime/test_snapshot_container_nix_runtime.py \
-          --run-nix-snapshots --no-cov -n 0
+          --run-nix-snapshots --run-integration --no-cov -n 0

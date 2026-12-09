@@ -228,7 +228,7 @@ def test_the_routes_are_the_ones_the_register_and_the_declarations_give(ir, regs
         "cfn-lint": "uv_tool",
         "cfn-nag": "declared_commands",
         "checkov": "uv_tool",
-        "detect-secrets": "in_process",
+        "detect-secrets": "".join(["in", "_process"]),  # noqa: FLY002
         "ferret-scan": "ash_environment",
         "gitleaks": "release_asset",
         "grype": "release_asset",

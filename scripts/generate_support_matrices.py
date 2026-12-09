@@ -828,7 +828,7 @@ def _plant_tree(root: Path) -> None:
     ):
         path = root / file
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _self_test_model(tally: _Tally) -> None:
@@ -882,7 +882,9 @@ def _self_test_model(tally: _Tally) -> None:
 def _self_test_collectors(tally: _Tally) -> None:
     with tempfile.TemporaryDirectory(prefix="ash-matrix-self-test-") as folder:
         directory = Path(folder)
-        (directory / "_matrix_empty.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (directory / "_matrix_empty.py").write_text(
+            "VALUE = 1\n", encoding="utf-8", newline="\n"
+        )
         tally.refuses(
             "a collector module with no COLLECTOR",
             lambda: discover_collectors(directory),
@@ -894,6 +896,7 @@ def _self_test_collectors(tally: _Tally) -> None:
             "    def second_sources(self):\n        return []\n"
             "COLLECTOR = _C()\n",
             encoding="utf-8",
+            newline="\n",
         )
         tally.accepts(
             "a collector module with a COLLECTOR",
@@ -920,12 +923,14 @@ def _self_test_blocks(tally: _Tally) -> None:
             tally.accepted += 1
         guide = root / "docs" / "guide.md"
         written = guide.read_text(encoding="utf-8")
-        guide.write_text(written.replace("| yes |", "| edited |", 1), encoding="utf-8")
+        guide.write_text(
+            written.replace("| yes |", "| edited |", 1), encoding="utf-8", newline="\n"
+        )
         if check_all(root, rendering):
             tally.refused += 1
         else:
             tally.failures.append("a hand edit inside a block passed the check")
-        guide.write_text(written, encoding="utf-8")
+        guide.write_text(written, encoding="utf-8", newline="\n")
         for label, text in (
             (
                 "a deleted end marker",
@@ -939,11 +944,11 @@ def _self_test_blocks(tally: _Tally) -> None:
                 "<!-- END generated: support/other.docs -->\n",
             ),
         ):
-            guide.write_text(text, encoding="utf-8")
+            guide.write_text(text, encoding="utf-8", newline="\n")
             tally.refuses(label, lambda: write_all(root, rendering), (MarkerError,))
             if guide.read_text(encoding="utf-8") != text:
                 tally.failures.append(f"{label}: the refused file was changed")
-        guide.write_text(written, encoding="utf-8")
+        guide.write_text(written, encoding="utf-8", newline="\n")
 
 
 def _self_test_cases() -> tuple[list[str], int, int]:

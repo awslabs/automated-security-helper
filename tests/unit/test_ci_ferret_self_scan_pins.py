@@ -84,6 +84,7 @@ IMAGE_DELIVERY_TEST = "tests/unit/cli/mcp/test_image_delivery_names_one_subject.
 IMAGE_ANCHOR_TEST = (
     "tests/unit/cli/mcp/test_run_ash_scan_anchors_an_image_scan_in_its_own_directory.py"
 )
+HOST_FACTS_SINGLE_READER_TEST = "tests/unit/utils/test_host_facts_single_reader.py"
 DEPENDABOT_WORKFLOW = ".github/workflows/ash-dependabot-auto-merge.yml"
 
 
@@ -192,6 +193,11 @@ _RANGED_PIN_MARKERS: dict[tuple[str, str], list[_Marker]] = {
     # The same kind of constant in the image-scan anchoring test.
     ("API_KEY_OR_SECRET", IMAGE_ANCHOR_TEST): [
         _Marker((r'^_[A-Z]+ = "\w+-image-anchor"$',)),
+    ],
+    # The module constant listing the two Windows API function names the single-reader
+    # test looks for. The pattern names the line by its shape, not by its words.
+    ("API_KEY_OR_SECRET", HOST_FACTS_SINGLE_READER_TEST): [
+        _Marker((r'^NAME_\w+ = \("Is\w+", "Is\w+"\)$',)),
     ],
     # The trigger of the dependabot auto-merge workflow, the one line zizmor's
     # dangerous-triggers audit reports. The header comment and the expressions further

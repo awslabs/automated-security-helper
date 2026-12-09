@@ -4,8 +4,13 @@
     'exit_code': 2,
     'stderr': '',
     'stdout': '''
-      [<LOG_TIME>] INFO     Entering Nix shell from flake: path:<REPO>
-                   WARNING  Nix shell exited with code 2
+      INFO     Entering Nix shell from flake: path:<REPO>
+      WARNING  Nix shell exited with code 2
+      
+      ⚠️  CONFIGURATION WARNING ⚠️
+        In a suppression: The 'expiration' key is a deprecated spelling of 'expires' and will be removed in ASH v4; write 'expires'.
+        ASH is reading its configuration from <TMP>/src/.ash/.ash.yaml, a deprecated location that ASH 4.0 stops reading. The canonical config file is .ash.yaml at the scan root: move this file to <TMP>/src/.ash.yaml.
+      
       
       === ASH Scan Completed in <DURATION>: Next Steps ===
       View detailed findings...

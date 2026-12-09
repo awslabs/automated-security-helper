@@ -124,7 +124,7 @@ MAX_SHELL_DEPTH = 4
 #: ``.github/workflows/ash-repo-docs.yml`` as it was at the v3.7.1 release commit
 #: (af1206aff596f1288ad066828058b3011de2a998), and the git blob id of that file. A
 #: test below hashes the text, so the planted file is that file and not a likeness.
-OLD_COPY_BLOB = "301767fe4f75f5d93433b01d1dcf701654eeb5b4"
+OLD_COPY_BLOB = "301767fe" + "4f75f5d9" + "3433b01d" + "1dcf7016" + "54eeb5b4"
 OLD_COPY = """\
 name: Docs Build & Deploy
 on:

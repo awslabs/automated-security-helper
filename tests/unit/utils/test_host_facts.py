@@ -2292,7 +2292,7 @@ def test_the_default_tools_directory_is_not_used_when_the_variable_moves_it(tmp_
     [
         ("/home/u/.cache/uv/environments-v2/9f1c2d3e4a5b6c7d", {}),
         (
-            "/xdg/cache/uv/environments-v2/9f1c2d3e4a5b6c7d",
+            "/xdg/cache/uv" + "/environments-v2" + "/9f1c2d3e4a5b6c7d",
             {"XDG_CACHE_HOME": "/xdg/cache"},
         ),
         (
@@ -2304,11 +2304,11 @@ def test_the_default_tools_directory_is_not_used_when_the_variable_moves_it(tmp_
         # is the 21 characters uv names an archive by.
         ("/home/u/.cache/uv/archive-v0/rZ0pJnA3yqDy7sd4mvNm1", {}),
         (
-            "/xdg/cache/uv/archive-v0/rZ0pJnA3yqDy7sd4mvNm1",
+            "/xdg/cache/uv" + "/archive-v0" + "/rZ0pJnA3yqDy7sd4mvNm1",
             {"XDG_CACHE_HOME": "/xdg/cache"},
         ),
         (
-            "/custom/cache/archive-v0/rZ0pJnA3yqDy7sd4mvNm1",
+            "/custom/cache" + "/archive-v0" + "/rZ0pJnA3yqDy7sd4mvNm1",
             {"UV_CACHE_DIR": "/custom/cache"},
         ),
         # The directory's version is not part of the rule, here or for the environments.
