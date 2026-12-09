@@ -53,8 +53,8 @@ global_settings:
         hold words, not a credential.
     - rule_id: API_KEY_OR_SECRET
       path: Dockerfile
-      line_start: 834
-      line_end: 836
+      line_start: 867
+      line_end: 869
       reason: >-
         False positive. The adduser command in the non-root-user block passes the
         --disabled-password flag, which the netrc_password detector in ferret-scan 2.6.1
@@ -63,8 +63,8 @@ global_settings:
         moves out of this range.
     - rule_id: API_KEY_OR_SECRET
       path: automated_security_helper/assets/Dockerfile
-      line_start: 834
-      line_end: 836
+      line_start: 867
+      line_end: 869
       reason: >-
         False positive. This is the build-context copy of the Dockerfile entry above, with
         the same adduser --disabled-password flag that ferret-scan 2.6.1 reads as a
@@ -579,8 +579,8 @@ global_settings:
     # self-scan runs it. Each was read at the reported line and is pinned to it.
     - path: automated_security_helper/base/scanner_operational_facets.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 714
-      line_end: 714
+      line_start: 750
+      line_end: 750
       reason: >-
         False positive. An enum member whose name is a token word and whose value is a
         lowercase label of the same word; no credential is held.
@@ -603,8 +603,8 @@ global_settings:
     # look like high-entropy secrets because a SHA256 is high-entropy.
     - path: automated_security_helper/utils/tool_downloads.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 448
-      line_end: 600
+      line_start: 489
+      line_end: 669
       reason: >-
         False positive — every string in this range is a published SHA256 release
         checksum or the SHA256 of what one of those verified archives extracts to.
@@ -629,8 +629,8 @@ global_settings:
         would silently swallow a real secret added here later.
     - path: automated_security_helper/utils/tool_downloads.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 1128
-      line_end: 1174
+      line_start: 1204
+      line_end: 1256
       reason: >-
         False positive, the same shape as the entry above, over _THIRD_PARTY_HASHES:
         the commit SHA each bundled tool's release tag points to, and the SHA256 of
@@ -1707,8 +1707,8 @@ global_settings:
     # .ash.yaml. Reasons paraphrase the flagged text, so this file does not flag itself.
     - path: automated_security_helper/plugin_modules/ash_builtin/scanners/mcp_config_scanner.py
       rule_id: API_KEY_OR_SECRET
-      line_start: 169
-      line_end: 169
+      line_start: 190
+      line_end: 190
       reason: >-
         False positive. The constant that names one of the MCP config scanner's own
         rule ids; its value is that rule id, not a credential. The inline pragma on the

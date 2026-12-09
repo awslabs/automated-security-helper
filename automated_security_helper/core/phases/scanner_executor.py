@@ -2173,8 +2173,9 @@ class ScannerExecutor:
                                     scanner_name=scanner_config_name,
                                 )
                             else:
-                                # The flag lifts suppressions and ignore paths, not
-                                # the exclusion of ASH's own output directory.
+                                # The flag lifts suppressions, ignore paths and
+                                # rule+path exclusions, not the exclusion of ASH's
+                                # own output directory.
                                 raw_results = exclude_output_dir_results(
                                     sarif_report=raw_results,
                                     plugin_context=self.plugin_context,

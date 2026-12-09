@@ -375,30 +375,17 @@ class TestDefaults:
         up to (but not including) the first wildcard segment.
 
         Plugin-provided reporters (`bedrock-summary-reporter`, `cloudwatch-logs`,
-        `aws-security-hub`, `s3`) and scanners (`ferret-scan`, `guarddog`,
-        `hadolint`, `snyk-code`, `trivy-repo`) are NOT present on a default
-        `AshConfig`; we materialize them here via model_validate so the schema
-        check covers extras that real plugins add, from their own models.
+        `aws-security-hub`, `s3`) and scanners whose plugin module is not loaded by
+        default (the alpha scanners the list names, such as `ferret-scan`,
+        `snyk-code` and the whole-section entries of the scanners that send data off
+        the host) are NOT present on a default `AshConfig`; we materialize them
+        here via model_validate so the schema check covers extras that real plugins
+        add, from their own models. The scanners are the ones the list itself
+        names, found through their manifests, so a scanner added to the list later
+        is anchored without a line here; a name no manifest has is still unreachable.
         """
-        from automated_security_helper.plugin_modules.ash_ferret_plugins.ferret_scanner import (
-            FerretScannerConfig,
-        )
-        from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner import (
-            GuardDogScannerConfig,
-        )
-        from automated_security_helper.plugin_modules.ash_betterleaks_plugins.betterleaks_scanner import (
-            BetterleaksScannerConfig,
-        )
-        from automated_security_helper.plugin_modules.ash_hadolint_plugins.hadolint_scanner import (
-            HadolintScannerConfig,
-        )
-        from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
-            TrivyRepoScannerConfig,
-        )
-        from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
-            SnykCodeScannerConfig,
-        )
-
+        from automated_security_helper.base.plugin_manifest import resolve_ref
+        from automated_security_helper.plugin_manifests import manifest_for
         from automated_security_helper.plugin_modules.ash_aws_plugins.bedrock_summary_reporter import (
             BedrockSummaryReporterConfig,
         )
@@ -408,6 +395,30 @@ class TestDefaults:
         from automated_security_helper.plugin_modules.ash_aws_plugins.security_hub_reporter import (
             SecurityHubReporterConfig,
         )
+
+        # The scanner each entry of the default list names, the segment after
+        # /scanners/. A wildcard ("*") has no manifest, and a scanner loaded by
+        # default, or one with a typed section of its own, is on a default
+        # AshConfig already.
+        plugin_scanners: Dict[str, Dict[str, Any]] = {}
+        for entry in RuntimeOverridesConfig().denied_paths:
+            segments = entry.split("/")
+            if len(segments) < 3 or segments[1] != "scanners":
+                continue
+            manifest = manifest_for(segments[2])
+            if (
+                manifest is None
+                or manifest.default_enabled
+                or manifest.config_section is not None
+            ):
+                continue
+            options = resolve_ref(manifest.options_model)()
+            plugin_scanners[manifest.name] = {
+                "options": options.model_dump(by_alias=True)
+            }
+        # The control: the derivation found the scanners the list names, so a
+        # list that named none would leave the check below with nothing to anchor.
+        assert {"ferret-scan", "snyk-code", "trivy-repo"} <= set(plugin_scanners)
 
         cfg = AshConfig.model_validate(
             {
@@ -423,16 +434,9 @@ class TestDefaults:
                     "cloudwatch-logs": {"options": {"aws_region": "us-east-1"}},
                     "s3": S3ReporterConfig().model_dump(by_alias=True),
                 },
-                # Plugin scanners' sections, from their own models, so an entry
-                # under them has to name an option the plugin really has.
-                "scanners": {
-                    "betterleaks": BetterleaksScannerConfig().model_dump(by_alias=True),
-                    "ferret-scan": FerretScannerConfig().model_dump(by_alias=True),
-                    "guarddog": GuardDogScannerConfig().model_dump(by_alias=True),
-                    "hadolint": HadolintScannerConfig().model_dump(by_alias=True),
-                    "trivy-repo": TrivyRepoScannerConfig().model_dump(by_alias=True),
-                    "snyk-code": SnykCodeScannerConfig().model_dump(by_alias=True),
-                },
+                # Plugin scanners' sections, from their own options models, so an
+                # entry under them has to name an option the plugin really has.
+                "scanners": plugin_scanners,
             }
         )
         dumped = cfg.model_dump(by_alias=True)

@@ -76,6 +76,7 @@ from automated_security_helper.base.scanner_facets import (
 from automated_security_helper.base.scanner_operational_facets import (
     LICENSE_NOT_READ,
     OPERATIONAL_FACETS_ATTR,
+    PlatformsFacet,
     RuntimeKind,
 )
 from automated_security_helper.base.tool_transcript import (
@@ -444,6 +445,26 @@ def _prep_checkov(
     yield report, [r for run in report.runs or [] for r in run.results or []]
 
 
+def _prep_credsweeper(
+    transcript: ToolTranscript, base: Path, file: Path
+) -> Iterator[tuple[SarifReport, list[Result]]]:
+    """The recorded CredSweeper JSON report through the scanner's own converter.
+
+    ``_post_process_sarif`` only restates the level and kind the converter already
+    writes (and drops results under ASH's own output directory, which a recording has
+    none of), so the converter's output is the whole read. The report paths are
+    relative to the scan root, so the source directory matters only for an absolute
+    one, and the recordings hold none.
+    """
+    convert = resolve_ref(
+        "automated_security_helper.plugin_modules.ash_credsweeper_plugins."
+        "credsweeper_scanner:convert_credsweeper_report"
+    )
+    document = convert(json.loads(file.read_text(encoding="utf-8")), base)
+    report = SarifReport.model_validate(document)
+    yield report, [r for run in report.runs or [] for r in run.results or []]
+
+
 def _prep_detect_secrets(
     transcript: ToolTranscript, base: Path, file: Path
 ) -> Iterator[tuple[SarifReport, list[Result]]]:
@@ -639,6 +660,61 @@ def _prep_grype(
         yield report, [r for run in report.runs or [] for r in run.results or []]
 
 
+def _prep_polaris(
+    transcript: ToolTranscript, base: Path, file: Path
+) -> Iterator[tuple[SarifReport, list[Result]]]:
+    """The recorded ``polaris audit`` JSON through the scanner's converter, over the
+    tree it audited.
+
+    The converter places each object by indexing the YAML under the audited tree, so
+    the transcript's fixture tree is that tree. Polaris audits one directory per run,
+    so the transcript declares one tree and its sole path is the source the prep
+    indexes. A transcript with no fixture tree, or with more than one path (the first
+    of which would be an arbitrary pick), is refused by name. The scanner is built
+    only to index that tree, the way the converter's own regeneration test does,
+    with its output directory in a scratch directory away from the tree.
+    """
+    import tempfile
+
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+
+    if transcript.fixture_tree is None:
+        raise ValueError(
+            "a polaris transcript names the tree its report was written for "
+            "(fixture_tree), because the converter locates each object in it"
+        )
+    paths = transcript.fixture_tree.paths
+    if len(paths) > 1:
+        raise ValueError(
+            "a polaris transcript names exactly one tree in its fixture_tree, "
+            "because polaris audits one directory per run and the converter locates "
+            f"each object in that tree; this one lists {len(paths)} paths, and the "
+            "first would be an arbitrary pick"
+        )
+    cls = resolve_ref(
+        "automated_security_helper.plugin_modules.ash_polaris_plugins."
+        "polaris_scanner:PolarisScanner"
+    )
+    # The scanner's model carries forward references to AshConfig; resolve them the
+    # way the grype prep does.
+    AshConfig.model_rebuild()
+    # The refusal above leaves exactly one path, the tree polaris audited.
+    source = base / paths[0]
+    with tempfile.TemporaryDirectory(prefix="conformance-polaris-") as scratch:
+        scanner = cls(
+            context=PluginContext(
+                source_dir=source, output_dir=Path(scratch) / "output"
+            )
+        )
+        index = scanner._index_target(source)
+    document = cls.convert_polaris_output(
+        json.loads(file.read_text(encoding="utf-8")), index
+    )
+    report = SarifReport.model_validate(document)
+    yield report, [r for run in report.runs or [] for r in run.results or []]
+
+
 def _prep_snyk_code(
     transcript: ToolTranscript, base: Path, file: Path
 ) -> Iterator[tuple[SarifReport, list[Result]]]:
@@ -664,12 +740,14 @@ PREPS: Mapping[str, Prep] = {
     "cfn-lint": _prep_cfn_lint,
     "cfn-nag": _prep_cfn_nag,
     "checkov": _prep_checkov,
+    "credsweeper": _prep_credsweeper,
     "detect-secrets": _prep_detect_secrets,
     "ferret-scan": _prep_ferret_scan,
     "gitleaks": _prep_gitleaks,
     "grype": _prep_grype,
     "guarddog": _prep_guarddog,
     "npm-audit": _prep_npm_audit,
+    "polaris": _prep_polaris,
     "snyk-code": _prep_snyk_code,
     "trivy": _prep_trivy,
 }
@@ -980,6 +1058,11 @@ def _row_facets(
     )
 
 
+#: What ``PlatformsFacet.note`` holds for everything the tree is silent on. It is the
+#: register's honest cell, resolved before promotion like an unread upstream license.
+_PLATFORMS_NOTE_UNREAD = "unread"
+
+
 def unconfirmed_cells(value: Any, path: str = "") -> Iterator[str]:
     """Every honest-ignorance cell under an operational register row, as ``path: what``."""
     if isinstance(value, BaseModel):
@@ -988,6 +1071,13 @@ def unconfirmed_cells(value: Any, path: str = "") -> Iterator[str]:
             here = f"{path}.{field_name}" if path else field_name
             if field_name == "unconfirmed" and child is not None:
                 yield f"{path}: {child}"
+            elif (
+                isinstance(value, PlatformsFacet)
+                and field_name == "note"
+                and isinstance(child, str)
+                and child.strip() == _PLATFORMS_NOTE_UNREAD
+            ):
+                yield f"{here}: {_PLATFORMS_NOTE_UNREAD}"
             else:
                 yield from unconfirmed_cells(child, here)
     elif isinstance(value, (tuple, list)):

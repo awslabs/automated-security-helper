@@ -1760,6 +1760,44 @@ class ReportMetadata(StrippedRecordModel):
             ),
         ),
     ]
+    # Built as plugin_load_errors is (set where the scan builds its results, carried
+    # by `ash merge` and by the workspace results, written to a results file and read
+    # back), and written only when there is something to record, as
+    # `suppressions_ignored` is: a scan that dropped no module and left out no
+    # off-host class writes the keys it always has.
+    dropped_plugin_modules: Annotated[
+        Dict[str, str],
+        Field(
+            default_factory=dict,
+            exclude_if=lambda value: not value,
+            description=(
+                "Plugin modules ASH dropped or left out of the scan, each mapped to "
+                "why. A key is either a plugin module that a config file in the "
+                "scanned tree or a git checkout named and ASH dropped (the module as "
+                "the file wrote it; the reason says why ASH would not load it, for "
+                "example that it sends data off the host, that it lies inside the "
+                "scanned tree, or that it is not installed), or the module that "
+                "defines a plugin class ASH left out because the class, or a class it "
+                "derives from, is from a package that sends data off the host and no "
+                "module the operator names loads it (the reason says what that "
+                "package sends). An entry the file read from the environment, and a "
+                "module inside one, is shown as `<value>`; each such module is its "
+                "own key, the later ones numbered `<value>#2`, `<value>#3`. A module "
+                "that a config file named is not recorded when the operator also "
+                "names it with `--ash-plugin-modules` or `ASH_PLUGIN_MODULES`, "
+                "because the scan imports it as the operator's and its plugins ran. "
+                "The match is on the module's exact name, so a submodule of a "
+                "package the operator names stays recorded although the package's "
+                "own import can run its plugins. The module that defines a plugin "
+                "class ASH left out is not recorded when the operator names that "
+                "module or a package around it. "
+                "Non-empty means the run may be missing plugins, and with "
+                "`fail_on_incomplete_scanners` on the scan reads as incomplete. "
+                "Absent when nothing was dropped. `ash merge` records every shard's "
+                "drops, each module once."
+            ),
+        ),
+    ]
     # Declared for the reasons the `shard` field above states. The scan set decides
     # what detect-secrets, cfn-nag, cdk-nag, cfn-lint, cfn-guard, actionlint, zizmor,
     # npm-audit and the converters read, and nothing in their own results says a

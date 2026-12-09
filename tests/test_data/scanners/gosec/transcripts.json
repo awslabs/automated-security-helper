@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "transcripts": [
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "gosec",
+        "-fmt=sarif",
+        "-out=<report>",
+        "-nosec=true",
+        "--",
+        "./..."
+      ],
+      "env_allowlist": [
+        "PATH",
+        "GOPATH",
+        "GOCACHE",
+        "GOTOOLCHAIN"
+      ],
+      "exit_code": 1,
+      "fixture_tree": {
+        "paths": [
+          "positive"
+        ],
+        "sha256": "c5ac09cc835ebabf273757a83ecbf719901e0490e9bdd5701772fdc45575f9ac"
+      },
+      "id": "gosec-2.30.0-positive-sarif",
+      "live_input": false,
+      "note": "gosec -version printed Version: 2.30.0 and Git tag: v2.30.0; go1.27.4 linux/amd64 with GOTOOLCHAIN=local; a Go module with three deliberate findings, G402 (TLS InsecureSkipVerify, rule tag HIGH), G304 (file read from a caller-chosen path, MEDIUM) and G104 (an unhandled Close error, LOW); the report is gosec's bytes, unchanged",
+      "observable": true,
+      "pin_stamp": {
+        "tool": "gosec",
+        "version": "2.30.0"
+      },
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/positive.sarif",
+          "sha256": "6e5531c00f88eb27a9a1c379183167f4be83ac4ce8fb10b8a9d9b8db2e95a795"
+        }
+      ],
+      "retention": "current",
+      "scanner": "gosec",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "gosec",
+        "version": "2.30.0"
+      }
+    },
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "gosec",
+        "-fmt=sarif",
+        "-out=<report>",
+        "-nosec=true",
+        "--",
+        "./..."
+      ],
+      "env_allowlist": [
+        "PATH",
+        "GOPATH",
+        "GOCACHE",
+        "GOTOOLCHAIN"
+      ],
+      "exit_code": 0,
+      "fixture_tree": {
+        "paths": [
+          "negative"
+        ],
+        "sha256": "73486c3bcd15cae9229c9522a69da0d51bacffa622adb8c08715ee7cf03a7e95"
+      },
+      "id": "gosec-2.30.0-negative-sarif",
+      "live_input": false,
+      "note": "gosec -version printed Version: 2.30.0 and Git tag: v2.30.0; go1.27.4 linux/amd64 with GOTOOLCHAIN=local; a Go module whose only file prints a string, so gosec reports nothing; the report is gosec's bytes, unchanged",
+      "observable": true,
+      "pin_stamp": {
+        "tool": "gosec",
+        "version": "2.30.0"
+      },
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/negative.sarif",
+          "sha256": "262c14e48b65f8b7a58137aee91912d4287f429a1c8b141731463e88a9d2f296"
+        }
+      ],
+      "retention": "current",
+      "scanner": "gosec",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "gosec",
+        "version": "2.30.0"
+      }
+    }
+  ],
+  "unrecorded": []
+}

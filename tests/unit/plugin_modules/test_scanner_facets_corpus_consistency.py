@@ -87,6 +87,7 @@ from automated_security_helper.base.scanner_facets import (
     FacetState,
 )
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
+from automated_security_helper.plugin_manifests import scanner_manifests
 from automated_security_helper.schemas.sarif_schema_model import Result, SarifReport
 from automated_security_helper.utils.scanner_names import SCANNER_TOOL_TYPES
 from automated_security_helper.utils.scanner_tool_types import _class_config_name
@@ -199,17 +200,37 @@ CORPORA: Mapping[str, Optional[CorpusSpec]] = {
         "cfn_nag", sarif=("captured/cfn_nag-0.8.10-*.sarif",), prep="cfn-nag"
     ),
     "checkov": CorpusSpec("checkov", sarif=("captured/*.sarif",), prep="checkov"),
+    # The committed captures are CredSweeper's native JSON (captured/*.json), read
+    # through the scanner's own converter.
+    "credsweeper": CorpusSpec("credsweeper", prep="credsweeper"),
+    # The committed captured/template-shaped.sarif is written to the adapter's
+    # shape, not captured from a dependency-check run, so it is not evidence of
+    # the tool (the snyk-code row's reasoning).
+    "dependency-check": CorpusSpec(
+        "dependency-check",
+        missing="no SARIF from a real dependency-check run is committed; "
+        "commit a capture under dependency-check/captured/ (the "
+        "template-shaped file beside it is authored to the adapter)",
+    ),
     "detect-secrets": CorpusSpec("detect_secrets", prep="detect-secrets"),
     "ferret-scan": CorpusSpec(
         "ferret-scan", sarif=("captured/*.sarif",), prep="ferret-scan"
     ),
+    "ggshield": CorpusSpec("ggshield", sarif=("captured/*.sarif",)),
     "gitleaks": CorpusSpec("gitleaks", sarif=("gitleaks-*.sarif",), prep="gitleaks"),
+    "gosec": CorpusSpec("gosec", sarif=("captured/*.sarif",)),
     "grype": CorpusSpec("grype", sarif=("captured/*.sarif",), prep="grype"),
     "guarddog": CorpusSpec("guarddog", prep="guarddog"),
     "hadolint": CorpusSpec("hadolint", sarif=("captured/*.sarif",)),
+    "kics": CorpusSpec("kics", sarif=("captured/*.sarif",)),
+    "kingfisher": CorpusSpec("kingfisher", sarif=("captured/*.sarif",)),
     "mcp-config": CorpusSpec("mcp_config", sarif=("captured/*.sarif",)),
     "npm-audit": CorpusSpec("npmaudit", prep="npm-audit"),
     "opengrep": CorpusSpec("opengrep", sarif=("captured/*.sarif",)),
+    # The committed SARIF is the converter's output for a REAL captured Polaris
+    # v10.2.6 run (captured/positive.json); a regeneration test keeps it honest.
+    "polaris": CorpusSpec("polaris", sarif=("captured/*.sarif",)),
+    "secretlint": CorpusSpec("secretlint", sarif=("captured/*.sarif",)),
     "semgrep": CorpusSpec("semgrep", sarif=("captured/*.sarif",)),
     # No corpus until a licensed `snyk code test --sarif` run is committed under
     # captured/: the authored file beside it is written to match the adapter, so
@@ -375,6 +396,28 @@ def _prep_checkov(spec: CorpusSpec) -> Iterator[tuple[SarifReport, list[Result]]
             attach_checkov_guidelines(sarif, checkov_guidelines(side))
             report = SarifReport.model_validate(sarif)
             yield report, [r for run in report.runs or [] for r in run.results or []]
+
+
+def _prep_credsweeper(spec: CorpusSpec) -> Iterator[tuple[SarifReport, list[Result]]]:
+    """The committed CredSweeper JSON reports through the scanner's own converter.
+
+    ``_post_process_sarif`` only restates the level and kind the converter already
+    writes (and drops results under ASH's own output directory, which a capture has
+    none of), so the converter's output is the whole read. The report paths are
+    relative to the scan root, so the source directory matters only for an absolute
+    one, and the captures hold none.
+    """
+    from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweeper_scanner import (
+        convert_credsweeper_report,
+    )
+
+    captured = _FIXTURES / spec.directory / "captured"
+    for path in sorted(captured.glob("*.json")):
+        document = convert_credsweeper_report(
+            json.loads(path.read_text(encoding="utf-8")), captured
+        )
+        report = SarifReport.model_validate(document)
+        yield report, [r for run in report.runs or [] for r in run.results or []]
 
 
 def _prep_detect_secrets(
@@ -639,6 +682,7 @@ _PREPS: Mapping[
     "cfn-lint": _prep_cfn_lint,
     "cfn-nag": _prep_cfn_nag,
     "checkov": _prep_checkov,
+    "credsweeper": _prep_credsweeper,
     "detect-secrets": _prep_detect_secrets,
     "ferret-scan": _prep_ferret_scan,
     "gitleaks": _prep_gitleaks,
@@ -740,7 +784,11 @@ def test_the_gate_carries_no_waiver_but_the_register() -> None:
 def test_the_registry_and_the_corpus_table_agree() -> None:
     assert not _REMAINING_LOAD_ERRORS, _REMAINING_LOAD_ERRORS
     names = {_name(cls) for cls in SCANNER_CLASSES}
-    assert len(SCANNER_CLASSES) == 23, sorted(c.__name__ for c in SCANNER_CLASSES)
+    # The import-time enumeration is the manifest registry: a scanner lost at
+    # import (or a manifest with no scanner) fails here without a count to bump.
+    assert len(SCANNER_CLASSES) == len(scanner_manifests()), sorted(
+        c.__name__ for c in SCANNER_CLASSES
+    )
     assert names == set(CORPORA) == set(SCANNER_TOOL_TYPES), (
         f"registry {sorted(names)} / corpus table {sorted(CORPORA)}: a scanner "
         "needs a CORPORA row (a corpus, or None with the fixture to author)"

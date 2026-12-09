@@ -214,7 +214,7 @@
           "symbol": "TestOnlyAllowlistedHttpsUrlsAreFetched.test_a_url_outside_the_allowlist_is_refused_unopened"
         }
       ],
-      "sha256": "108124b9b96c30a324037e0cfc5c1f2facc0e91ab88b5727af2d01712152a407"
+      "sha256": "49c3ef9a8250f3f8454bad36bac6c8a3c41a9f22a1aa124adc93f87bf05bbe1a"
     },
     "tests/unit/utils/test_opengrep_pinned_download.py": {
       "created": "2026-11-25T17:03:10Z",

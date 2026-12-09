@@ -54,6 +54,11 @@ PLATFORM = "linux/amd64"
 #: Alpha scanners ASH has no install path for, with the reason. A row for a scanner
 #: that has no manifest, is not alpha, or that the plan could install is an error.
 EXEMPT: dict[str, str] = {
+    "kics": (
+        "no ASH install path (USER_INSTALLED_CLI); the user installs KICS, because "
+        "utils/tool_downloads.py has no kics download rows yet, so no docs session "
+        "can run it"
+    ),
     "snyk-code": (
         "no ASH install path (USER_INSTALLED_CLI); it uploads the source to Snyk "
         "with a token and is NOT_RUN offline, so no docs session can run it"
@@ -65,12 +70,17 @@ EXEMPT: dict[str, str] = {
 #: EXEMPT, and a row for one it could is still checked on every run.
 HELD: dict[str, str] = {}
 
-#: Python tools with no permanent pin yet, as ``module:CONSTANT``. ferret-scan's PyPI
-#: pin is a range and no table entry names its distribution, so the job installs the
-#: version its plugin recommends, read from the plugin when the plan is made. A
-#: permanent source (a PyPI pin that is exactly ``==X``, or a table entry) makes the
-#: row stale, and the plan refuses it, which forces its removal.
+#: Python tools with no permanent pin yet, as ``module:CONSTANT``. The PyPI pins of
+#: CredSweeper and ferret-scan are ranges and no table entry names their
+#: distributions, so the job installs the version each plugin recommends, read from
+#: the plugin when the plan is made. A permanent source (a PyPI pin that is exactly
+#: ``==X``, or a table entry) makes a row stale, and the plan refuses it, which forces
+#: its removal.
 INTERIM_PINS: dict[str, str] = {
+    "credsweeper": (
+        "automated_security_helper.plugin_modules.ash_credsweeper_plugins."
+        "credsweeper_scanner:RECOMMENDED_VERSION"
+    ),
     "ferret-scan": (
         "automated_security_helper.plugin_modules.ash_ferret_plugins."
         "ferret_scanner:RECOMMENDED_VERSION"

@@ -110,10 +110,15 @@ def test_each_alpha_scanner_maps_to_its_plugin_module(scanner, package) -> None:
 def test_the_opt_in_scan_lists_exactly_the_scanners_that_do_not_load_by_default() -> (
     None
 ):
+    assert opt_in_scanner_modules(), "no scanner is opt-in; the count below is vacuous"
     assert set(opt_in_scanner_modules()) == {
         m.name for m in scanner_manifests() if not m.default_enabled
     }
-    assert len(opt_in_scanner_modules()) == 6
+    # One key per opt-in manifest name and alias, so the count follows the
+    # registry instead of a number that every merged alpha scanner would bump.
+    assert len(opt_in_scanner_modules()) == sum(
+        1 + len(m.aliases) for m in scanner_manifests() if not m.default_enabled
+    )
     # Today the opt-in scanners are the alpha ones; that is the data, not the
     # rule (test_a_promoted_optin_scanner_keeps_its_hint covers the difference).
     assert {m.name for m in scanner_manifests() if m.tier is PluginTier.ALPHA} == set(

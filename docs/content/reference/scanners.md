@@ -12,7 +12,7 @@
 
 This page is generated from the scanner plugins in the ASH source code by `scripts/generate_scanner_reference.py`. Edits made to this file by hand are overwritten the next time it is generated.
 
-ASH ships 23 scanners. The built-in ones are loaded on every scan. The others are alpha scanners, each in a plugin module that `ash scan` loads only when the configuration's `ash_plugin_modules` (or `--ash-plugin-modules`) names the module; for the MCP server, see [What a plugin can do](../plugins/index.md#what-a-plugin-can-do).
+ASH ships 31 scanners. The built-in ones are loaded on every scan. The others are alpha scanners, each in a plugin module that `ash scan` loads only when the configuration's `ash_plugin_modules` (or `--ash-plugin-modules`) names the module; for the MCP server, see [What a plugin can do](../plugins/index.md#what-a-plugin-can-do).
 
 <!-- doctest: options of=scanners -->
 | Scanner | Tier | Tool type | Loads by default | On once loaded | Provided by | Command | Runs with `--python-only` |
@@ -35,9 +35,17 @@ ASH ships 23 scanners. The built-in ones are loaded on every scan. The others ar
 | [`trivy`](#trivy) | supported | SCA | yes | yes | built in | `trivy` | no |
 | [`zizmor`](#zizmor) | supported | SAST | yes | yes | built in | `zizmor` | yes |
 | [`betterleaks`](#betterleaks) | alpha | SECRETS | no | yes | alpha module `ash_betterleaks_plugins` | `betterleaks` | no |
+| [`credsweeper`](#credsweeper) | alpha | SECRETS | no | yes | alpha module `ash_credsweeper_plugins` | `credsweeper` | no |
+| [`dependency-check`](#dependency-check) | alpha | SCA | no | yes | alpha module `ash_dependency_check_plugins` | `dependency-check` | no |
 | [`ferret-scan`](#ferret-scan) | alpha | SECRETS | no | yes | alpha module `ash_ferret_plugins` | `ferret-scan` | no |
+| [`ggshield`](#ggshield) | alpha | SECRETS | no | no | alpha module `ash_ggshield_plugins` | `ggshield` | no |
+| [`gosec`](#gosec) | alpha | SAST | no | yes | alpha module `ash_gosec_plugins` | `gosec` | no |
 | [`guarddog`](#guarddog) | alpha | SCA | no | yes | alpha module `ash_guarddog_plugins` | `guarddog` | yes |
 | [`hadolint`](#hadolint) | alpha | IAC | no | yes | alpha module `ash_hadolint_plugins` | `hadolint` | no |
+| [`kics`](#kics) | alpha | IAC | no | yes | alpha module `ash_kics_plugins` | `kics` | no |
+| [`kingfisher`](#kingfisher) | alpha | SECRETS | no | yes | alpha module `ash_kingfisher_plugins` | `kingfisher` | no |
+| [`polaris`](#polaris) | alpha | IAC | no | yes | alpha module `ash_polaris_plugins` | `polaris` | no |
+| [`secretlint`](#secretlint) | alpha | SECRETS | no | yes | alpha module `ash_secretlint_plugins` | `secretlint` | no |
 | [`snyk-code`](#snyk-code) | alpha | SAST | no | yes | alpha module `ash_snyk_plugins` | `snyk` | no |
 | [`trivy-repo`](#trivy-repo) | alpha | SCA | no | yes | alpha module `ash_trivy_plugins` | `trivy` | no |
 
@@ -576,6 +584,58 @@ Options, under `scanners.betterleaks.options`. An option not listed here refuses
 | <a id="scanners.betterleaks.options.honor_inline_ignores"></a>`honor_inline_ignores` | boolean | `false` | Honor inline `betterleaks:allow` and `gitleaks:allow` comments. Off by default: ASH runs `betterleaks --ignore-gitleaks-allow`, so every finding reaches ASH, where suppressions are reported and counted. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. Set by such a config, it is ignored with a warning. |
 | <a id="scanners.betterleaks.options.honor_tree_ignore_files"></a>`honor_tree_ignore_files` | boolean | `false` | Run Betterleaks over a tree that holds a .betterleaksignore or .gitleaksignore, which Betterleaks always reads and which drops the findings it lists before ASH sees them, so they are neither reported nor counted as suppressed. Off by default: such a tree fails the scan before Betterleaks runs. Move the entries to ASH suppressions, or turn this on. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. Set by such a config, it is ignored with a warning. |
 
+## `credsweeper`
+
+- Scanner page: [`credsweeper` scanner page](../docs/plugins/alpha/credsweeper-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweeper_scanner.CredSweeperScanner`
+- Provided by: alpha module `ash_credsweeper_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_credsweeper_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: yes
+- Tool type: SECRETS
+- Command: `credsweeper`
+- Install: `uv tool install` on first use (`credsweeper>=1.19.6,<2.0.0` with Python `>=3.11,<3.14`)
+- Offline strategy: `bundled`
+- Network in the sandbox, by default: no
+- Environment passed into the sandbox: none beyond the baseline
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.credsweeper.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.credsweeper -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.credsweeper.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.credsweeper.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.credsweeper.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+| <a id="scanners.credsweeper.options.tool_version"></a>`tool_version` | string or null | `null` | Version constraint for the credsweeper installation, in pip requirement syntax. Leave unset to use the scanner's own default constraint. |
+| <a id="scanners.credsweeper.options.install_timeout"></a>`install_timeout` | integer | `300` | Timeout in seconds for tool installation |
+
+## `dependency-check`
+
+- Scanner page: [`dependency-check` scanner page](../docs/plugins/alpha/dependency_check-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner.DependencyCheckScanner`
+- Provided by: alpha module `ash_dependency_check_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_dependency_check_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: yes
+- Tool type: SCA
+- Command: `dependency-check`
+- Install: custom command by `ash dependencies install`, for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64
+- Offline strategy: `skip_offline`
+- Network in the sandbox, by default: yes, unless the scan is offline
+- Environment passed into the sandbox: `JAVA_*`, `NVD_API_KEY`, `SCARF_NO_ANALYTICS`, `DO_NOT_TRACK`
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.dependency-check.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.dependency-check -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.dependency-check.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.dependency-check.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.dependency-check.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+
 ## `ferret-scan`
 
 Ferret Scan is a sensitive data detection tool that scans files for potential sensitive information such as credit card numbers, passport numbers, SSNs, API keys, and other secrets.
@@ -622,6 +682,61 @@ Options, under `scanners.ferret-scan.options`. An option not listed here refuses
 | <a id="scanners.ferret-scan.options.ferret_verbose"></a>`ferret_verbose` | boolean | `false` | Enable ferret-scan's verbose output (detailed finding info). This controls ferret-scan's own output, not ASH logging. |
 | <a id="scanners.ferret-scan.options.tool_version"></a>`tool_version` | string or null | `null` | Version constraint for ferret-scan installation (e.g., '&gt;=1.0.0,&lt;2.0.0', '==1.2.0'). If not specified, uses the plugin's default compatible version range: &gt;=2.4.5,&lt;2.7.0. Supported versions: 2.4.5 to 2.7.0 (exclusive). |
 | <a id="scanners.ferret-scan.options.skip_version_check"></a>`skip_version_check` | boolean | `false` | Skip version compatibility check. Use with caution - incompatible versions may cause unexpected behavior or errors. |
+
+## `ggshield`
+
+ggshield detects secrets through the GitGuardian API. It sends the scanned files to GitGuardian and needs GITGUARDIAN_API_KEY.
+
+- Scanner page: [`ggshield` scanner page](../docs/plugins/alpha/ggshield-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scanner.GgshieldScanner`
+- Provided by: alpha module `ash_ggshield_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_ggshield_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: no
+- Tool type: SECRETS
+- Command: `ggshield`
+- Install: `uv tool install` on first use (`ggshield==1.56.1`)
+- Offline strategy: `skip_offline`
+- Network in the sandbox, by default: yes, unless the scan is offline
+- Environment passed into the sandbox: `GITGUARDIAN_*`, `GITGUARDIAN_API_KEY`
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.ggshield.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.ggshield -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.ggshield.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.ggshield.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.ggshield.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+| <a id="scanners.ggshield.options.tool_version"></a>`tool_version` | string or null | `null` | Version constraint for ggshield installation, in pip requirement syntax. Leave unset to use the scanner's own default constraint, the ggshield release the report reader was written against. A value that is not a version constraint is ignored with a warning. |
+| <a id="scanners.ggshield.options.install_timeout"></a>`install_timeout` | integer | `300` | Timeout in seconds for tool installation |
+
+## `gosec`
+
+- Scanner page: [`gosec` scanner page](../docs/plugins/alpha/gosec-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner.GosecScanner`
+- Provided by: alpha module `ash_gosec_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_gosec_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: yes
+- Tool type: SAST
+- Command: `gosec`
+- Install: pinned, checksum-verified release of `gosec` by `ash dependencies install`, for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, windows/arm64
+- Offline strategy: `bundled`
+- Network in the sandbox, by default: no
+- Environment passed into the sandbox: `GOWORK`
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.gosec.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.gosec -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.gosec.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.gosec.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.gosec.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+| <a id="scanners.gosec.options.include_tests"></a>`include_tests` | boolean | `false` | Also scan Go test files (gosec -tests). Off by default, as in gosec. |
 
 ## `guarddog`
 
@@ -688,6 +803,107 @@ Options, under `scanners.hadolint.options`. An option not listed here refuses th
 | <a id="scanners.hadolint.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
 | <a id="scanners.hadolint.options.config_file"></a>`config_file` | path, string, or null | `null` | Path to a hadolint configuration file; a relative path is taken from the source directory. The file has to be outside the scanned tree. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. Set by such a config, it is ignored with a warning. When it is not used, hadolint gets an empty config, so a .hadolint.yaml in the scanned repository is not read. A path that is used and does not exist fails the scan rather than running with hadolint's defaults. |
 
+## `kics`
+
+- Scanner page: [`kics` scanner page](../docs/plugins/alpha/kics-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner.KicsScanner`
+- Provided by: alpha module `ash_kics_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_kics_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: yes
+- Tool type: IAC
+- Command: `kics`
+- Install: none declared
+- Offline strategy: `bundled`
+- Network in the sandbox, by default: no
+- Environment passed into the sandbox: `DISABLE_CRASH_REPORT`, `KICS_DESCRIPTIONS_ENDPOINT`
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.kics.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.kics -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.kics.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.kics.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.kics.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+
+## `kingfisher`
+
+- Scanner page: [`kingfisher` scanner page](../docs/plugins/alpha/kingfisher-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner.KingfisherScanner`
+- Provided by: alpha module `ash_kingfisher_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_kingfisher_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: yes
+- Tool type: SECRETS
+- Command: `kingfisher`
+- Install: pinned, checksum-verified release of `kingfisher` by `ash dependencies install`, for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, windows/arm64
+- Offline strategy: `bundled`
+- Network in the sandbox, by default: no
+- Environment passed into the sandbox: none beyond the baseline
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.kingfisher.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.kingfisher -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.kingfisher.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.kingfisher.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.kingfisher.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+| <a id="scanners.kingfisher.options.validate_credentials"></a>`validate_credentials` | boolean | `false` | Let Kingfisher validate each finding against the provider's live API. Off by default: ASH runs `kingfisher scan --no-validate`, because validation sends the candidate credential to a third party. The scanner sandbox grants no network when it is on, unless the operator's `sandbox.network_scanners` names `kingfisher`, and `sandbox.mode` is off by default, so validation requests go out only when the operator turns validation on, the scan is online, and either the sandbox is off or `sandbox.network_scanners` names `kingfisher`. In an offline scan Kingfisher never validates: ASH passes `kingfisher scan --no-validate` whatever this option says. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. Set by such a config, it is ignored with a warning. |
+
+## `polaris`
+
+- Scanner page: [`polaris` scanner page](../docs/plugins/alpha/polaris-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_scanner.PolarisScanner`
+- Provided by: alpha module `ash_polaris_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_polaris_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: yes
+- Tool type: IAC
+- Command: `polaris`
+- Install: custom command by `ash dependencies install`, for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64
+- Offline strategy: `bundled`
+- Network in the sandbox, by default: no
+- Environment passed into the sandbox: none beyond the baseline
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.polaris.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.polaris -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.polaris.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.polaris.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.polaris.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+
+## `secretlint`
+
+- Scanner page: [`secretlint` scanner page](../docs/plugins/alpha/secretlint-plugin.md)
+- Class: `automated_security_helper.plugin_modules.ash_secretlint_plugins.secretlint_scanner.SecretlintScanner`
+- Provided by: alpha module `ash_secretlint_plugins`, which `ash scan` loads when `ash_plugin_modules` names `automated_security_helper.plugin_modules.ash_secretlint_plugins`
+- Tier: alpha
+- Loads by default: no
+- On once loaded: yes
+- Tool type: SECRETS
+- Command: `secretlint`
+- Install: declared packages `PackageManager.NPM: @secretlint/secretlint-formatter-sarif`, `PackageManager.NPM: secretlint`
+- Offline strategy: `bundled`
+- Network in the sandbox, by default: no
+- Environment passed into the sandbox: none beyond the baseline
+- Environment set under sandbox-exec: none
+
+Options, under `scanners.secretlint.options`. An option not listed here refuses the configuration.
+
+<!-- doctest: options of=scanners.secretlint -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| <a id="scanners.secretlint.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
+| <a id="scanners.secretlint.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
+| <a id="scanners.secretlint.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
+
 ## `snyk-code`
 
 - Scanner page: [`snyk-code` scanner page](../docs/plugins/alpha/snyk-plugin.md)
@@ -712,7 +928,7 @@ Options, under `scanners.snyk-code.options`. An option not listed here refuses t
 | <a id="scanners.snyk-code.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
 | <a id="scanners.snyk-code.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
 | <a id="scanners.snyk-code.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
-| <a id="scanners.snyk-code.options.honor_tree_exclusions"></a>`honor_tree_exclusions` | boolean | `false` | Let snyk code test apply the exclusion files it finds in the scanned tree: the exclude.code and exclude.global entries of a .snyk file and the rules of a .dcignore file, which leave the files they name out of the analysis. snyk has no option that stops it reading them, so while this is false and the tree has one, snyk-code does not run and its error names the files. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. |
+| <a id="scanners.snyk-code.options.honor_tree_exclusions"></a>`honor_tree_exclusions` | boolean | `false` | Let snyk code test apply the exclusion files it finds in the scanned tree: the exclude.code and exclude.global entries of a .snyk file and the rules of a .dcignore file, which leave the files they name out of the analysis. snyk has no option that stops it reading them, so while this is false and an exclusion file reaches what snyk is given, snyk-code does not run and its error names the files. For the source target snyk is given a copy of the scan set, so a file in the tree but outside the scan set does not stop the run; for converted files it is given the directory ASH wrote them to. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. |
 
 ## `trivy-repo`
 

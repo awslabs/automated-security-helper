@@ -394,6 +394,12 @@ _MCP_SESSION_WORKSPACE = (
     "hidden sibling under the registry lock before it is removed; the rename moves "
     "the directory entry and follows no link"
 )
+_KICS_COPY = (
+    "the system temporary directory, where kics makes its copy of the scanned "
+    "directory: the directory mkdtemp made there, renamed to a sibling name. "
+    "_stage_target raises when that temporary directory is, or is inside, the "
+    "scanned directory, the output directory or the source directory"
+)
 
 #: (module, function, kind) -> (number of such calls, where they write). Each writes
 #: outside every output directory, or is the guarded implementation itself.
@@ -734,6 +740,13 @@ WRITES_OUTSIDE_THE_OUTPUT_DIRECTORY: Dict[Site, Tuple[int, str]] = {
         "_write_private_copy",
         "os.fdopen",
     ): (1, _TOOL_CONFIG_DIR),
+    # kics' copy of the scanned directory takes the name a later run's sweep
+    # matches only once this process holds its lock.
+    (
+        f"{_ASH}/plugin_modules/ash_kics_plugins/kics_scanner.py",
+        "KicsScanner._stage_target",
+        "os.rename",
+    ): (1, _KICS_COPY),
     # The express daemon's own files live beside its socket in the 0700 runtime
     # directory (express/runtime.py runtime_dir), never in an output directory:
     # the detached daemon's log, appended to by the starting client, and the

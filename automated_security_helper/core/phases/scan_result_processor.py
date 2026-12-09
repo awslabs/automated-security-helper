@@ -203,8 +203,8 @@ class ScanResultProcessor:
                 ASH_LOGGER.debug(
                     "Skipping suppression application due to --ignore-suppressions flag"
                 )
-                # The flag lifts suppressions and ignore paths, not the exclusion
-                # of ASH's own output directory.
+                # The flag lifts suppressions, ignore paths and rule+path
+                # exclusions, not the exclusion of ASH's own output directory.
                 sanitized_sarif = exclude_output_dir_results(
                     sarif_report=sanitized_sarif,
                     plugin_context=self.plugin_context,

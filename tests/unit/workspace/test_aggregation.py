@@ -990,6 +990,7 @@ class TestCompletenessParityWithComputeExitCode:
             "no_scanner_ran": False,
             "unevaluated_rules": [],
             "unstoppable_tools": {},
+            "dropped_plugin_modules": {},
         }
 
     @pytest.mark.parametrize(
@@ -1062,11 +1063,14 @@ class TestCompletenessParityWithComputeExitCode:
             "no_scanner_ran",
             "unevaluated_rules",
             "unstoppable_tools",
+            "dropped_plugin_modules",
         }
         # The two exit-1 arms the gate does not govern ride in the same read and
         # are empty in every case here, so the gated arms alone decide the verdict.
         assert fields["unevaluated_rules"] == []
         assert fields["unstoppable_tools"] == {}
+        # No config named a plugin module here, so the gated arm for one is empty too.
+        assert fields["dropped_plugin_modules"] == {}
         assert (standalone == 1) == bool(
             fields["incomplete_scanners"] or fields["no_scanner_ran"]
         )
@@ -1120,6 +1124,46 @@ class TestCompletenessParityWithComputeExitCode:
         assert _coverage_fields(with_rule)["incomplete_scanners"] == []
         assert _compute_exit_code(clean, opts, None) == 0
         assert _coverage_fields(clean)["unevaluated_rules"] == []
+
+    def test_a_dropped_plugin_module_is_seen_by_both_derivations_with_the_gate_on(
+        self, tmp_path
+    ):
+        """The gated arm for a plugin module the project's config named and ASH
+        dropped, on the field that carries it.
+
+        The project's results record the drop in ``metadata.dropped_plugin_modules``.
+        With the gate on, ``_coverage_fields`` names it and ``_compute_exit_code``
+        exits 1 on it alone; with the gate off the exit code accepts the partial scan
+        while the field still names the drop, as ``incomplete_scanners`` does for a
+        scanner that did not run. The control, the same scanners with nothing
+        recorded, is empty and 0 under both.
+        """
+        from automated_security_helper.interactions.run_ash_scan import (
+            ScanOptions,
+            _compute_exit_code,
+        )
+
+        statuses = {"bandit": ("PASSED", False, True)}
+        reason = "its plugins send data off the host"
+        gate_on = ScanOptions(
+            source_dir=tmp_path, output_dir=tmp_path, fail_on_incomplete_scanners=True
+        )
+        gate_off = ScanOptions(
+            source_dir=tmp_path, output_dir=tmp_path, fail_on_incomplete_scanners=False
+        )
+
+        dropped = self._model(statuses)
+        dropped.metadata.dropped_plugin_modules = {"zz_off_host_plugins": reason}
+        clean = self._model(statuses)
+
+        assert _compute_exit_code(dropped, gate_on, None) == 1
+        assert _coverage_fields(dropped)["dropped_plugin_modules"] == {
+            "zz_off_host_plugins": reason
+        }
+        assert _coverage_fields(dropped)["incomplete_scanners"] == []
+        assert _compute_exit_code(dropped, gate_off, None) == 0
+        assert _compute_exit_code(clean, gate_on, None) == 0
+        assert _coverage_fields(clean)["dropped_plugin_modules"] == {}
 
     def test_a_project_whose_every_scanner_was_skipped_is_seen_by_both(self, tmp_path):
         """The set-level half, which the per-entry helper structurally cannot see.

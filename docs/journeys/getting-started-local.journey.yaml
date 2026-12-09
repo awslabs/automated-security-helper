@@ -176,9 +176,27 @@ body:
   - prose: |
       The rows of the other scanners show SKIPPED, because `--scanners` leaves them out.
 
-      A default scan runs the built-in scanners. Six more ship as alpha plugin modules
-      that a scan runs once `ash_plugin_modules` names them; the
-      [alpha plugins](../docs/plugins/alpha/index.md) page lists them.
+      A default scan runs the built-in scanners. More ship as alpha plugin modules:
+      [Betterleaks](../docs/plugins/alpha/betterleaks-plugin.md),
+      [CredSweeper](../docs/plugins/alpha/credsweeper-plugin.md),
+      [Ferret Scan](../docs/plugins/alpha/ferret-scan-plugin.md),
+      [ggshield](../docs/plugins/alpha/ggshield-plugin.md),
+      [Kingfisher](../docs/plugins/alpha/kingfisher-plugin.md) and
+      [Secretlint](../docs/plugins/alpha/secretlint-plugin.md) for secrets,
+      [Dependency-Check](../docs/plugins/alpha/dependency_check-plugin.md) for
+      vulnerable dependencies, [gosec](../docs/plugins/alpha/gosec-plugin.md) for Go
+      source, [GuardDog](../docs/plugins/alpha/guarddog-plugin.md) for malicious
+      packages, [hadolint](../docs/plugins/alpha/hadolint-plugin.md) for Dockerfiles,
+      [KICS](../docs/plugins/alpha/kics-plugin.md) for infrastructure as code,
+      [Polaris](../docs/plugins/alpha/polaris-plugin.md) for Kubernetes manifests,
+      [Snyk Code](../docs/plugins/alpha/snyk-plugin.md) for SAST, and
+      [Trivy](../docs/plugins/alpha/trivy-plugin.md) for repository scanning. A scan runs
+      one only when `ash_plugin_modules` or `--ash-plugin-modules` names its module; the
+      [alpha plugins](../docs/plugins/alpha/index.md) page lists them. A repository's own
+      config file can't name the modules of Dependency-Check, ggshield, KICS, Kingfisher or
+      Snyk Code, so pass those with `--ash-plugin-modules`. ggshield also stays off until you
+      turn its scanner on with `enabled: true`, because it sends the scanned files to
+      GitGuardian.
 
       The full scan takes a minute or two the first time, most of it grype downloading its
       vulnerability database. Later scans of this project take about 20 seconds. The scan
