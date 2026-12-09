@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The scan summary lists the support notices a run recorded, worst first.
 
 A clean result is the one a reader would otherwise trust, so a run that ended clean on a

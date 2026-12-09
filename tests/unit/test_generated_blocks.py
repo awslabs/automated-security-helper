@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """scripts/_generated_blocks.py: a generator owns a region of a hand-written page.
 
 Every generated table in README.md.template and in the docs pages sits between two

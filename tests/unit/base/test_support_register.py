@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The support register: what ASH supports, polyfills, degrades or refuses.
 
 The register is declared data plus one evaluator. These tests hold the data to

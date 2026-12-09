@@ -14,10 +14,13 @@ problem is printed and the exit code is 1.
 
 With ``--controls`` the junit file is that of test_docs_ci_runners_can_fail.py: it
 must hold one negative control per install mechanism the leg's blocks on the page use
-(pipelines.negative_controls), and the outer-ash test. A block that runs ASH with no
-install a control can break (neither a release install line nor ASH's reusable
-workflow, nor the image the run builds) fails, and so does a page whose blocks run
-ASH with no control at all, so the runs' failures are never taken on trust.
+(pipelines.negative_controls), and the outer-ash test. The Nx leg has no install a
+control can break, since the harness installs the ASH under test itself; its control is
+the stale cache (pipelines.cache_controls), counted with the others. A block that runs
+ASH with no install a control can break (neither a release install line nor ASH's
+reusable workflow, nor the image the run builds, nor the harness's own install) fails,
+and so does a page whose blocks run ASH with no control at all, so the runs' failures
+are never taken on trust.
 """
 
 from __future__ import annotations
@@ -111,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
         pipelines = _package_module("pipelines")
         texts = {run: pipelines.composed_text(run) for run in runs}
         controls = len(pipelines.negative_controls(runs, composed=texts.__getitem__))
+        # The Nx leg's stale-cache control stands in for an install control.
+        controls += len(pipelines.cache_controls(runs))
         # Counted apart from the controls: a block that runs ASH, however it installs
         # it, except on the image the run builds, which no control breaks.
         installs = any(

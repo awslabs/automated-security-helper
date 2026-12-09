@@ -15,9 +15,11 @@ fails when one goes missing.
 
 WHAT IT READS
 -------------
-Every github-actions and gitlab-ci block of the docs, fragments and ``runner=none``
+Every github-actions, gitlab-ci and nx block of the docs, fragments and ``runner=none``
 blocks included, and a .md.template twin as well as its page. Each block is read as
-written, so a fragment is checked on the fragment. In each block:
+written, so a fragment is checked on the fragment. An nx block holds its commands in
+the ``command:`` and ``commands:`` strings of a target, which the docs' CLI check reads
+too. In each block:
 
 - Each ``ash scan``, which needs all three flags.
 - Each ``ash merge``, which needs the ones ``ash merge`` takes, read from its CLI:
@@ -59,10 +61,12 @@ GATE_FLAGS = (
 GATES_ON_FINDINGS = "--fail-on-findings"
 NOT_GATING = "--no-fail-on-findings"
 SHARD_INDEX = "--shard-index"
-GATED_KINDS = frozenset({"github-actions", "gitlab-ci"})
+GATED_KINDS = frozenset({"github-actions", "gitlab-ci", "nx"})
 
 GHA_PAGE = "docs/content/how-to/ci/github-actions.md"
 GITLAB_PAGE = "docs/content/how-to/ci/gitlab-ci.md"
+NX_PAGE = "docs/content/how-to/ci/nx.md"
+NX_TEMPLATE = "docs/content/how-to/ci/nx.md.template"
 SHARDS_PAGE = "docs/content/how-to/scale-large-repos.md"
 
 # What each entry of gating_scans is.
@@ -201,6 +205,8 @@ def test_every_gating_scan_on_the_ci_pages_keeps_the_gate_flags():
         (GHA_PAGE, CALL),
         (GHA_PAGE, SCAN),
         (GITLAB_PAGE, SCAN),
+        (NX_PAGE, SCAN),
+        (NX_TEMPLATE, SCAN),
         (SHARDS_PAGE, SHARD_SCAN),
         (SHARDS_PAGE, MERGE),
     } | {(rel, CALL) for rel in MINIMAL_CALL_PAGES}
@@ -237,6 +243,28 @@ def test_a_gating_scan_that_drops_a_gate_flag_is_reported(rel, flag):
     scans = gating_scans([_page(rel, dropped)])
     last = max(line for _, line, _, _ in scans)
     assert _lacking(scans) == [(rel, last, [flag])]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("flag", GATE_FLAGS)
+@pytest.mark.parametrize("rel", [NX_PAGE, NX_TEMPLATE])
+def test_an_nx_scan_that_drops_a_gate_flag_is_reported(rel, flag):
+    """The nx.json block's command: is the page's one gating scan, read out of the JSON
+    like the commands of any other CI block. A scratch copy whose command line lacks one
+    flag is reported at that block, for that flag only. The control: the page as written
+    holds that one scan and lacks nothing."""
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    as_written = gating_scans([_page(rel, text)])
+    assert [what for _, _, what, _ in as_written] == [SCAN], as_written
+    assert not _lacking(as_written), as_written
+    prefix = '"command": "ash scan'
+    assert text.count(prefix) == 1, f"{rel} no longer holds {prefix!r} once"
+    start = text.index(prefix)
+    command = text[start : text.index("\n", start)]
+    assert command.count(f" {flag}") == 1, command
+    dropped = text.replace(command, command.replace(f" {flag}", ""))
+    scans = gating_scans([_page(rel, dropped)])
+    assert _lacking(scans) == [(rel, _fence_of(rel, text, command), [flag])]
 
 
 @pytest.mark.unit

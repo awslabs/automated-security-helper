@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """One reading of the Python bound a pin's marker is held to.
 
 A pin's ``python_marker`` keeps its package off the interpreters the scanner cannot run

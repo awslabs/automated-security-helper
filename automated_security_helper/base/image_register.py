@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The container image's own facts: what no single scanner owns.
 
 A scanner's route into the image is the ``image`` row of its operational facets

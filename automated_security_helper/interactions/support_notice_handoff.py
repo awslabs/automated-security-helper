@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What an outer run tells its inner run about the support notices it raised.
 
 ``--mode container`` and ``--mode nix`` start a second ASH, the inner run, and the inner

@@ -1452,8 +1452,21 @@ RELEASE = (
             "built",
         ),
         ("act", "jobs: {}\n", None),
+        # The Nx leg installs nothing a block says: the harness installs the wheel
+        # under test into the environment Nx's tasks run ash from.
+        ("nx", "{}\n", "harness"),
+        ("nx", f'{{"install": "{RELEASE}"}}\n', "harness"),
     ],
-    ids=["act wheel", "gitlab wheel", "codebuild git", "reusable", "built", "none"],
+    ids=[
+        "act wheel",
+        "gitlab wheel",
+        "codebuild git",
+        "reusable",
+        "built",
+        "none",
+        "nx",
+        "nx with a release install line",
+    ],
 )
 def test_the_install_mechanism_is_read_from_the_block(runner, text, expected):
     assert _api("pipelines", "install_mechanism")(runner, text) == expected
@@ -1475,6 +1488,10 @@ def test_the_install_mechanism_is_read_from_the_block(runner, text, expected):
         ("jenkinsfile", None, None, "Jenkinsfile"),
         ("buildspec", None, None, "buildspec.yml"),
         ("circleci", None, None, ".circleci/config.yml"),
+        # Nx reads nx.json at the workspace root; the other files of the page are
+        # saved at their own save-as paths (run_nx.workspace_plan).
+        ("nx", None, None, "nx.json"),
+        ("nx", "apps/api/project.json", None, "nx.json"),
     ],
 )
 def test_each_block_is_saved_where_its_runner_reads_it(

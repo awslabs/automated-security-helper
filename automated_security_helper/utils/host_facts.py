@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The facts about the host that support rows match on, read in one place.
 
 One reader answers each host question ASH has: the operating system and its release,
@@ -53,7 +56,9 @@ runtimes polars would try only after the one that loads are never looked up.
 
 On Linux the translation is read from the same processor file as the level: an x86-64
 machine whose file shows no x86-64 processor runs under an emulator that presents the
-host's own processor, so its translation is ``unknown``, not ``native``.
+host's own processor, so its translation is ``unknown``, not ``native``. For any other
+Linux architecture the translation is ``native`` and no file is read: that is assumed,
+not read, so an emulated guest of such an architecture reads ``native`` too.
 
 This module is the only reader of the kernel release, ``/proc/cpuinfo``, the macOS
 translation and feature sysctls and the two Windows calls named in
@@ -1556,11 +1561,13 @@ class HostFactsReader:
     ) -> Optional[tuple[str, ...]]:
         """The parts of the prefix under ``directory``, or None when it is not under it.
 
-        ``normal`` is the prefix as written, normalized. The directory is compared with
-        its links followed, and so is the prefix when it is not under the directory as
-        written: an environment is made at the spelling of the directory it is made in,
-        so a home reached through a link (or a Windows junction) puts the link's
-        spelling in ``sys.prefix``.
+        ``normal`` is the prefix as written, normalized. An environment is made at the
+        spelling of the directory it is made in, so a home reached through a link (or a
+        Windows junction) puts the link's spelling in ``sys.prefix``, and the
+        environment's own directory may be a link as well. So the prefix as written is
+        compared with the directory as written first, then with the directory's links
+        followed; the prefix's own links are followed only when its spelling is under
+        neither.
         """
         if not flavor.isabs(directory):
             return None
@@ -1568,9 +1575,12 @@ class HostFactsReader:
         separator = flavor.sep
         if base.endswith(separator):
             return None
+        written = flavor.normcase(flavor.normpath(directory)) + separator
         under = base + separator
         spelled = normal
-        if not spelled.startswith(under):
+        if spelled.startswith(written):
+            under = written
+        elif not spelled.startswith(under):
             spelled = flavor.normcase(flavor.normpath(self._src("realpath", prefix)))
             if not spelled.startswith(under):
                 return None

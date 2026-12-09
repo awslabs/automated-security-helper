@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``ash merge`` reads a shard whose results hold a support notice it cannot read.
 
 Why this exists

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """How each scanner is installed, at what version, and where each one runs.
 
 One reader for the facts several generators and checks need, so none of them keeps a

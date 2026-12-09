@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Each alpha scanner's manifest owns one docs page that scanner_page() can find.
 
 The scanner reference and the support matrix link a scanner to its own page in the

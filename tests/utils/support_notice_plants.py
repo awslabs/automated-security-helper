@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The three support notices the tests build, written out once.
 
 Three rows of the support register stand for the three levels a notice can have: the

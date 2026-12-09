@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Every capability has a lane, and a workflow cannot run a lane that does not exist.
 
 WHY THIS EXISTS

@@ -220,6 +220,8 @@ OTHER_CONFIG_KINDS = {
     "jenkins": {"sh", "script"},
     # A CircleCI run step is a string, or a mapping whose command: is the script.
     "circleci": {"run", "command"},
+    # An Nx run-commands target holds one command: string, or a commands: list of them.
+    "nx": {"command", "commands"},
     "docker-compose": {"command", "entrypoint"},
     "pre-commit": set(),
     "mcp-client": set(),
@@ -240,6 +242,14 @@ OTHER_KIND_KEYS = {"ash-output": {"model"}}
 #: groovy block, whose ``sh`` steps get the CLI checks (groovy_sh_scripts). The YAML
 #: ``jenkins`` kind above is a different file.
 JENKINSFILE_KIND = "jenkinsfile"
+#: ``config kind=nx save-as=<path>``: a file of an Nx workspace, nx.json or a project's
+#: project.json. Both are JSON, so the block is a json block, and each block is one
+#: whole file, so it must say where the file goes (nx_marker_problems). Nx has no
+#: pipeline file of its own: the workspace's CI system runs ``nx affected`` or
+#: ``nx run-many``, and the leg that runs an nx block runs those commands over the
+#: workspace the page's blocks save.
+NX_KIND = "nx"
+NX_LANG = "json"
 #: The kinds that are a CI system's pipeline file. ci_marker reads their markers, and
 #: ci_runner_census sorts their blocks by the runner that runs them.
 CI_KINDS = frozenset(
@@ -251,6 +261,7 @@ CI_KINDS = frozenset(
         "jenkins",
         JENKINSFILE_KIND,
         "circleci",
+        NX_KIND,
     }
 )
 #: CI kind -> the legs of the Docs CI Runners workflow that run its blocks, each the
@@ -263,6 +274,7 @@ CI_RUNNERS = {
     JENKINSFILE_KIND: ("jenkinsfile-runner-lts", "jenkinsfile-runner-bundled"),
     "buildspec": ("codebuild-agent",),
     "circleci": ("circleci",),
+    NX_KIND: ("nx",),
 }
 #: The keys a CI block's marker may carry beyond kind= and save-as=, on a kind in
 #: CI_RUNNERS: ``extends=<path>`` (a fragment, run merged into the block an earlier
@@ -1082,6 +1094,8 @@ def marker_problems(block: Block, root: Path) -> list[str]:
                     )
             if kind == "pyproject" and lang != "toml":
                 problems.append("config kind=pyproject is a toml block")
+            if kind == NX_KIND:
+                problems += _nx_marker_problems(lang, keys)
             if kind == "ash-output" and not keys.get("model"):
                 problems.append(
                     "config kind=ash-output needs model=<module>.<Model>[.<field>...], "
@@ -1203,6 +1217,28 @@ def _ci_key_problems(kind: str, keys: dict[str, Any]) -> list[str]:
                 "extends= makes the block a fragment, and a fragment cannot also be "
                 "saved: drop save-as=, and extend the block that saves the pipeline"
             )
+    return problems
+
+
+def _nx_marker_problems(lang: str, keys: dict[str, Any]) -> list[str]:
+    """What is wrong with a ``config kind=nx`` marker beyond the runner keys.
+
+    nx.json and project.json are JSON files, so the block is a json block. Each block is
+    one whole file of the workspace its page builds (the runner writes every nx block at
+    its save-as path), so a block with no save-as= has no place in it.
+    """
+    problems: list[str] = []
+    if lang != NX_LANG:
+        problems.append(
+            f"config kind={NX_KIND} is a {NX_LANG} block: nx.json and project.json are "
+            f"JSON files, so fence the block as {NX_LANG}, not {lang}"
+        )
+    if not isinstance(keys.get(SAVE_AS), str):
+        problems.append(
+            f"config kind={NX_KIND} needs save-as=<path>: each block is one whole file "
+            "of the Nx workspace the page builds, so it says where the file goes "
+            "(nx.json, or apps/api/project.json)"
+        )
     return problems
 
 
@@ -1841,7 +1877,9 @@ def active_docs_lanes(root: Path = REPO_ROOT) -> frozenset[str]:
 # same way: ``runner=none reason="..."``, which keeps a pipeline from its CI runner, and
 # a bare ``save-as=<path>`` on a shell or Python block, which saves it and never runs it
 # (``run save-as=<path>`` saves and runs it). The markers that exist today are frozen in a
-# seed that may only shrink.
+# seed that may only shrink. One ``runner=none`` is not counted: an nx block's, on a page
+# whose nx workspace is run (_nx_workspace_file), since the leg that runs the page's
+# nx.json block runs the project files it builds the workspace from too.
 #
 # THE SEED. One file per page under ILLUSTRATIVE_SEED_DIR, so that changes converting
 # two pages edit two files. A file is named by its page's repository path, percent-
@@ -1989,6 +2027,28 @@ def _collapsed(reason: object) -> str:
     return " ".join(reason.split()) if isinstance(reason, str) else ""
 
 
+def _nx_workspace_file(page: Page, block: Block) -> bool:
+    """Whether ``block`` is a ``runner=none`` nx block of a workspace that is run.
+
+    An nx page is one workspace: the runner writes every nx block at its save-as path,
+    and the nx leg runs the workspace from the block that carries no ``runner=none``
+    (the nx.json block, the page's one census entry). The project.json blocks take
+    ``runner=none`` because nothing runs one alone, not because nothing runs it: the
+    leg that runs nx.json runs the projects they define. So they are no block shown and
+    never run, which is what the illustrative seed counts ``runner=none`` for. A page
+    whose nx blocks are all ``runner=none`` has no workspace that is run, and its
+    blocks are counted like any other.
+    """
+    marker = ci_marker(block)
+    if marker is None or marker.kind != NX_KIND or marker.runner != CI_RUNNER_NONE:
+        return False
+    for other in page.blocks:
+        peer = ci_marker(other)
+        if peer is not None and peer.kind == NX_KIND and peer.runner != CI_RUNNER_NONE:
+            return True
+    return False
+
+
 def illustrative_markers(page: Page) -> list[tuple[int, str]]:
     """(line, text) of each marker bound to a block of ``page`` that keeps the block out
     of the runs, in page order: the markers the seed lists.
@@ -2000,7 +2060,9 @@ def illustrative_markers(page: Page) -> list[tuple[int, str]]:
     with ``run`` runs, and a saved config, Dockerfile or text block is a file and no
     command). A reason has each run of whitespace read as one space, which is how the
     seed holds it, so two spellings of one reason are one reason. A marker with no
-    reason (marker_problems reports it) reads as the empty string.
+    reason (marker_problems reports it) reads as the empty string. The one
+    ``runner=none`` marker left out is an nx block's, on a page whose nx workspace is
+    run (_nx_workspace_file): that block is a file the workspace's leg runs.
     """
     found: list[tuple[int, str]] = []
     for block in page.blocks:
@@ -2010,6 +2072,8 @@ def illustrative_markers(page: Page) -> list[tuple[int, str]]:
         if marker.mode == "illustrative":
             found.append((marker.line, _collapsed(marker.keys.get("reason"))))
         elif marker.mode == "config" and marker.keys.get("runner") == CI_RUNNER_NONE:
+            if _nx_workspace_file(page, block):
+                continue
             reason = _collapsed(marker.keys.get("reason"))
             found.append((marker.line, RUNNER_NONE_PREFIX + reason if reason else ""))
         elif block.mode == "save" and block.family in ("shell", "python"):

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The scratch repository and the runner of the scan workflow's config-ref steps.
 
 Why this exists

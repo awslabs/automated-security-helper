@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The host-facts reader, each reader on planted inputs.
 
 ``utils/host_facts.py`` is the one place ASH reads the facts of the machine it runs
@@ -719,7 +722,7 @@ def test_linux_translation_is_native_beside_an_x86_processor(tmp_path):
 
 
 def only_the_kernel_release(sources: Sources) -> Sources:
-    """The host with every read of ``/proc/cpuinfo`` left unplanted."""
+    """The host with every path left unplanted except the kernel release."""
     inner = sources.read_text
 
     def read_text(path: str, limit: int) -> str:
@@ -730,11 +733,25 @@ def only_the_kernel_release(sources: Sources) -> Sources:
     return dataclasses.replace(sources, read_text=read_text)
 
 
-@pytest.mark.parametrize("machine", ["aarch64", "arm64", "i686", "ppc64le"])
-def test_linux_translation_off_x86_64_is_native_and_reads_no_cpuinfo(tmp_path, machine):
+@pytest.mark.parametrize(
+    ("machine", "bits"),
+    [
+        pytest.param("aarch64", 64, id="aarch64"),
+        pytest.param("arm64", 64, id="arm64"),
+        # Only a 32-bit interpreter runs on an i686 machine, so the host is planted
+        # with the pointer size such an interpreter has.
+        pytest.param("i686", 32, id="i686"),
+        pytest.param("ppc64le", 64, id="ppc64le"),
+    ],
+)
+def test_linux_translation_off_x86_64_is_native_and_reads_no_cpuinfo(
+    tmp_path, machine, bits
+):
     # The processor file is unplanted: a read of it raises UnplantedRead.
     sources = dataclasses.replace(
-        only_the_kernel_release(linux_host(tmp_path)), machine=lambda: machine
+        only_the_kernel_release(linux_host(tmp_path)),
+        machine=lambda: machine,
+        pointer_bits=lambda: bits,
     )
     assert read(sources).translation == "native"
 
@@ -2592,6 +2609,17 @@ def junction_resolver(link: str, target: str) -> Callable[[str], str]:
     return realpath
 
 
+def followed_in_turn(*resolvers: Callable[[str], str]) -> Callable[[str], str]:
+    """A ``realpath`` that follows the links of each resolver in turn."""
+
+    def realpath(path: str) -> str:
+        for resolver in resolvers:
+            path = resolver(path)
+        return path
+
+    return realpath
+
+
 @pytest.mark.parametrize(
     ("link", "target", "prefix", "env", "expected"),
     [
@@ -2667,45 +2695,74 @@ def test_a_prefix_spelled_through_a_link_is_matched_after_resolving_it(
 
 
 @pytest.mark.parametrize(
-    ("host", "prefix", "expected"),
+    ("host", "prefix", "expected", "parent"),
     [
         pytest.param(
             "linux",
             "/home/u/.local/share/uv/tools/automated-security-helper",
             "uv-tool",
+            None,
             id="a-uv-tool-environment",
         ),
         pytest.param(
             "linux",
             "/home/u/.cache/uv/archive-v0/rZ0pJnA3yqDy7sd4mvNm1",
             "uvx",
+            None,
             id="a-uvx-environment",
         ),
         pytest.param(
             "linux",
             "/home/u/.local/pipx/venvs/automated-security-helper",
             "pipx",
+            None,
             id="a-pipx-environment",
         ),
         pytest.param(
             "windows",
             "C:\\Users\\u\\AppData\\Roaming\\uv\\data\\tools\\automated-security-helper",
             "uv-tool",
+            None,
             id="a-windows-environment-that-is-a-junction",
+        ),
+        # The directory the environment is in is reached through a link as well: the
+        # home is linked to another disk (on Windows, the profile is a junction), and
+        # the environment's own link is where that leads.
+        pytest.param(
+            "linux",
+            LINUX_PREFIX,
+            "uv-tool",
+            ("/home", "/data/home"),
+            id="a-uv-tool-environment-under-a-linked-home",
+        ),
+        pytest.param(
+            "windows",
+            WINDOWS_PREFIX,
+            "uv-tool",
+            ("C:\\Users\\u", "D:\\Users\\u"),
+            id="a-windows-environment-that-is-a-junction-under-a-junctioned-profile",
         ),
     ],
 )
 def test_an_environment_that_is_itself_a_link_is_matched_as_it_is_spelled(
-    tmp_path, host, prefix, expected
+    tmp_path, host, prefix, expected, parent
 ):
     # The interpreter keeps the spelling an environment was made at, even where the
     # environment's own directory is a link to another disk. The prefix is compared as
-    # written first, so the place the link leads to (outside every channel directory)
-    # does not take the channel away; it is resolved only when the spelling is not under
-    # the directory.
+    # written first, with the directory as written, so the place the link leads to
+    # (outside every channel directory) does not take the channel away, and neither
+    # does a link in the path of the directory itself; the prefix is resolved only when
+    # its spelling is not under the directory.
     target = "D:\\envs\\ash" if host == "windows" else "/mnt/big/envs/ash"
     resolve = junction_resolver if host == "windows" else link_resolver
     realpath = resolve(prefix, target)
+    if parent is not None:
+        # The environment's own link is where the parent's link leads, so a path is
+        # followed through the parent first.
+        through_parent = resolve(*parent)
+        realpath = followed_in_turn(
+            through_parent, resolve(through_parent(prefix), target)
+        )
     assert realpath(prefix) == target
     assert channel(tmp_path, prefix=prefix, host=host, realpath=realpath) == expected
     # The control: the same spelling with no link in the way is the same channel.

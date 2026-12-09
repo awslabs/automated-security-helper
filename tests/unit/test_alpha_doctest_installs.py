@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The alpha install plan lists, installs and checks every alpha scanner it can.
 
 ``.github/scripts/alpha-doctest-installs.py`` reads ``scripts/_install_routes.py`` and

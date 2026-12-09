@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``scripts/sync_alpha_extra.py`` -- the repair for a drifting ``alpha`` extra.
 
 Why this file exists

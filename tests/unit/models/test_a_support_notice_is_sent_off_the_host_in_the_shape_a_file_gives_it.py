@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A support notice is sent off the host in one shape, however it was made.
 
 Why this exists
@@ -26,7 +29,6 @@ from automated_security_helper.models.asharp_model import (
     SupportNotice,
 )
 from tests.unit.models._support_notice_helpers import (
-    CPU_ID,
     DOCS_PAGE,
     cpu_notice,
     polyfill_notice,
@@ -37,18 +39,23 @@ pytestmark = pytest.mark.unit
 NOTICE_KEYS = list(SupportNotice.model_fields)
 SENDS = ["metadata_only", "to_simple_dict"]
 
+#: The register's row for a processor below even polars' compatibility runtime. The
+#: notice built with only what it needs has an id of its own: a run records one notice
+#: for each id, so it must not carry the id of the processor notice built beside it.
+BARE_ID = "host.cpu.below-polars-compat"
+
 
 def _bare_notice() -> SupportNotice:
     """A notice built with only the fields it needs: the others are left unset."""
     return SupportNotice(
-        id=CPU_ID,
+        id=BARE_ID,
         scope="ash",
         dimension="cpu",
         level="degraded",
         behavior="continues",
         message="One sentence.",
         raised="start",
-        docs=f"{DOCS_PAGE}#host-cpu-below-polars-runtime",
+        docs=f"{DOCS_PAGE}#host-cpu-below-polars-compat",
     )
 
 
@@ -61,41 +68,45 @@ def _metadata_sent(results: AshAggregatedResults, how: str) -> dict:
 
 
 def _a_run_that_recorded_notices(tmp_path):
-    """The run, and the same run as a later reader loads it from the saved file."""
+    """What the run sends as the code built it, and the same run as a later reader loads
+    it from the saved file.
+
+    The sends are read before the run is saved: ``save_model`` works on the model in
+    place, so a send read after it would be the run as the save left it.
+    """
     results = AshAggregatedResults()
     notices = [_bare_notice(), cpu_notice(), polyfill_notice()]
+    assert len({notice.id for notice in notices}) == len(notices)
     results.metadata.support_notices = notices
+    built = {how: _metadata_sent(results, how)["support_notices"] for how in SENDS}
     results.save_model(tmp_path)
     loaded = AshAggregatedResults.load_model(tmp_path / "ash_aggregated_results.json")
     assert loaded is not None
-    return results, loaded
+    return built, loaded
 
 
 @pytest.mark.parametrize("how", SENDS)
 def test_a_notice_built_in_code_is_sent_as_the_notice_read_back_from_a_file(
     tmp_path, how
 ):
-    results, loaded = _a_run_that_recorded_notices(tmp_path)
+    built, loaded = _a_run_that_recorded_notices(tmp_path)
 
-    built = _metadata_sent(results, how)["support_notices"]
     read_back = _metadata_sent(loaded, how)["support_notices"]
 
-    assert built == read_back
+    assert built[how] == read_back
 
 
 @pytest.mark.parametrize("how", SENDS)
 def test_every_notice_is_sent_with_every_key_of_a_notice(tmp_path, how):
-    results, _ = _a_run_that_recorded_notices(tmp_path)
+    built, _ = _a_run_that_recorded_notices(tmp_path)
 
-    sent = _metadata_sent(results, how)["support_notices"]
-
-    assert [list(notice) for notice in sent] == [NOTICE_KEYS] * 3
+    assert [list(notice) for notice in built[how]] == [NOTICE_KEYS] * 3
 
 
 def test_the_fields_a_notice_was_built_without_are_sent_empty(tmp_path):
-    results, _ = _a_run_that_recorded_notices(tmp_path)
+    built, _ = _a_run_that_recorded_notices(tmp_path)
 
-    bare = results.metadata_only()["support_notices"][0]
+    bare = built["metadata_only"][0]
 
     sent = {key: bare.get(key, "<missing>") for key in NOTICE_KEYS}
     assert sent["polyfill"] is None, sent

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Terminal emulator and SVG renderer for the quick-start recording.
 
 The recording is an asciicast, a run record and a storyboard (see ``scripts/_cast.py``).

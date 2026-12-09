@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """scripts/generate_scanner_reference.py: the summary table's Tier and loading columns.
 
 A scanner's manifest (``automated_security_helper.plugin_manifests``) declares both

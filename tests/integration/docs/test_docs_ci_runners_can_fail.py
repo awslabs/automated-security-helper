@@ -16,6 +16,13 @@ the broken input, and the run must fail and report "ASH verdict line missing". A
 pipeline that found another ASH to run, a runner that never started, or a run that
 passed or failed for any other reason, fails its control.
 
+The Nx leg has no install to break, since the harness installs the ASH under test into
+the environment Nx's tasks run in. Its control plants the defect its judge exists to
+find: the page's workspace runs with the target's inputs reduced to ``ash --version``,
+so a cached pass is served after a hardcoded secret is added, and the judge must report
+that stale hit. A judge that finds nothing wrong there, or a run that does not produce
+the stale result, fails the control.
+
 The last test is the outer control: an ``ash`` that records that it ran sits first on
 this process's PATH for the whole session, and every runner starts in an environment of
 its own, so it must never run.
@@ -80,6 +87,26 @@ def _controls() -> list:
 CONTROLS = _controls()
 
 
+def _cache_controls() -> list:
+    """The Nx leg's stale-cache control, one per page that has an Nx block.
+
+    pipelines.cache_controls picks it, and check_junit.py --controls counts the same
+    list with the install controls.
+    """
+    return [
+        pytest.param(
+            run,
+            control,
+            id=f"{run.id}:{control}",
+            marks=pytest.mark.ci_runner(runner=run.runner, page=run.page),
+        )
+        for run, control in pipelines.cache_controls(census.census_runs())
+    ]
+
+
+CACHE_CONTROLS = _cache_controls()
+
+
 @pytest.fixture(scope="session")
 def ci_runner_session(request, tmp_path_factory):
     """As in test_docs_ci_runners.py: options, the ASH under test, the outer ash."""
@@ -101,6 +128,21 @@ def test_a_block_whose_install_cannot_succeed_fails_without_a_verdict(
     )
     launched = pipelines.launch(prepared, session)
     problems = pipelines.control_problems(prepared, launched)
+    assert not problems, pipelines.failure_message(problems, launched)
+
+
+@pytest.mark.parametrize("run,control", CACHE_CONTROLS)
+def test_a_cache_that_serves_a_stale_result_is_reported_by_the_judge(
+    run, control, ci_runner_session
+):
+    env.require_github_hosted(os.environ)
+    session = ci_runner_session
+    out, work = session.directories(f"{run.out_name}-{control}")
+    prepared = pipelines.prepare(
+        run, session.under_test, session=session, out=out, work=work, control=control
+    )
+    launched = pipelines.launch(prepared, session)
+    problems = pipelines.cache_control_problems(prepared, launched)
     assert not problems, pipelines.failure_message(problems, launched)
 
 

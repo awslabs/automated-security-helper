@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What the support notices read from the CLI.
 
 An upgrade path of the support register can name a command to type, such as ``ash scan

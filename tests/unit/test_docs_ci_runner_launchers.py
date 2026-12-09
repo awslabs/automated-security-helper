@@ -1719,6 +1719,9 @@ LAUNCHER_FUNCTIONS = (
     ("run_codebuild_agent", "run_codebuild_agent"),
     ("run_circleci", "run_circleci"),
     ("run_jenkinsfile_runner", "run_jenkinsfile_runner"),
+    ("run_nx", "run_nx"),
+    ("run_nx", "run_steps"),
+    ("run_nx", "build_ash_environment"),
 )
 
 
@@ -1790,6 +1793,7 @@ LAUNCHER_LEGS = {
     "run_gitlab_ci_local": ("gitlab-ci-local",),
     "run_codebuild_agent": ("codebuild-agent",),
     "run_circleci": ("circleci",),
+    "run_nx": ("nx",),
 }
 
 
@@ -1910,3 +1914,13 @@ def test_the_leg_and_page_options_deselect_every_other_block():
 def test_an_unknown_leg_is_a_usage_error():
     result = _collect(RUNNER_TESTS[0], "--ci-runner", "travis")
     assert result.returncode not in (0, 5), result.stdout[-1000:]
+
+
+@pytest.mark.integration
+def test_the_nx_leg_is_a_known_leg():
+    """Not a usage error: collection succeeds, or finds no block for it (exit 5) while
+    the census holds none, and a collected node, when there is one, is an nx run."""
+    result = _collect(RUNNER_TESTS[0], "--ci-runner", "nx")
+    assert result.returncode in (0, 5), result.stdout[-1000:] + result.stderr[-1000:]
+    ids = [line for line in result.stdout.splitlines() if "::" in line]
+    assert all("nx" in line for line in ids), ids

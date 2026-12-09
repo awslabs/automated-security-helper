@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The linkage a pinned release asset is recorded to have, and the read behind it.
 
 ``ToolAsset.linkage`` says whether a Linux asset is statically linked, needs glibc or

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A host a test plants for the platform question.
 
 The platform hook answers for the operating system the host reader reports,

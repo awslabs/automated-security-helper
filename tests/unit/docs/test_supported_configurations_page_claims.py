@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What the supported-configurations page says, held to the register that declares it.
 
 The page lists each configuration ASH declares with a limit or a stand-in, and each way

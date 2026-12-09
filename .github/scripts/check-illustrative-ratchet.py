@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Fails when a change adds a line to the seeds of the docs' unrun blocks.
 
 WHY THIS EXISTS

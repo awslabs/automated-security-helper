@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The Markdown, text and HTML reports each carry a "Configuration support" section.
 
 It lists the notices a run recorded, worst first: the level, the sentence, what ASH

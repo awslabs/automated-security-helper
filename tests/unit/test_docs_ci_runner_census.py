@@ -17,7 +17,9 @@ parser, so every CI block is in exactly one class.
 
 The legs: ``act`` once per page with GitHub Actions blocks, ``gitlab-ci-local``,
 ``jenkinsfile-runner-lts`` and ``jenkinsfile-runner-bundled`` (both run each
-Jenkinsfile, on two Jenkins cores), ``codebuild-agent`` and ``circleci``.
+Jenkinsfile, on two Jenkins cores), ``codebuild-agent``, ``circleci`` and ``nx``. The
+``nx`` leg runs one Nx workspace for a page: every ``config kind=nx`` block is a file of
+it, and the block with no ``runner=none`` is the page's one census entry.
 
 A block's census entry also carries the event its runner emulates (the marker's
 ``event=``, else ``pull_request`` for a workflow that triggers on it, else ``push``; a
@@ -59,6 +61,7 @@ CI_KINDS = frozenset(
         "jenkins",
         "jenkinsfile",
         "circleci",
+        "nx",
     }
 )
 LEG_RUNNERS = frozenset(
@@ -69,6 +72,7 @@ LEG_RUNNERS = frozenset(
         "jenkinsfile-runner-bundled",
         "codebuild-agent",
         "circleci",
+        "nx",
     }
 )
 
@@ -429,6 +433,96 @@ def test_the_census_of_a_synthetic_corpus(tmp_path):
     ]
 
 
+NX_WORKSPACE_FILE = """\
+{
+  "targetDefaults": {
+    "ash-scan": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "ash scan --mode local --no-progress",
+        "cwd": "{projectRoot}"
+      }
+    }
+  }
+}
+"""
+NX_PROJECT_FILE = '{\n  "name": "api",\n  "targets": {\n    "ash-scan": {}\n  }\n}\n'
+#: Valid JSON that YAML cannot read: a tab is no indentation to a YAML parser. Its
+#: command scans changed files only.
+NX_TABBED_CHANGED_FILES = (
+    '{\n\t"targetDefaults": {\n\t\t"ash-scan": {\n\t\t\t"options": {\n'
+    '\t\t\t\t"command": "ash scan --mode local --changed-files-only --base-ref origin/main"\n'
+    "\t\t\t}\n\t\t}\n\t}\n}\n"
+)
+NX_FIRST_PROJECT = (
+    "config kind=nx save-as=apps/api/project.json runner=none "
+    'reason="saved into the workspace the nx.json block runs in"'
+)
+NX_SECOND_PROJECT = (
+    "config kind=nx save-as=libs/shared/project.json runner=none "
+    'reason="a second project of the workspace"'
+)
+#: A workspace: nx.json, which the nx leg runs, and two project files that no runner
+#: runs alone.
+N_PAGE = [
+    ("config kind=nx save-as=nx.json", NX_WORKSPACE_FILE, "json"),
+    (NX_FIRST_PROJECT, NX_PROJECT_FILE, "json"),
+    (NX_SECOND_PROJECT, NX_PROJECT_FILE, "json"),
+]
+#: Every nx block marked runner=none, so no leg runs the page.
+M_PAGE = [(NX_FIRST_PROJECT, NX_PROJECT_FILE, "json")]
+#: Two blocks the nx leg runs, the first one read as JSON.
+T_PAGE = [
+    ("config kind=nx save-as=nx.json", NX_TABBED_CHANGED_FILES, "json"),
+    ("config kind=nx save-as=other/nx.json", NX_WORKSPACE_FILE, "json"),
+]
+
+
+@pytest.mark.unit
+def test_the_census_of_nx_blocks(tmp_path):
+    """The ``nx`` leg runs the block of a page that is not marked ``runner=none``. It has
+    no event and extends no block, and the blocks marked ``runner=none`` are counted
+    apart whatever else is on their page. A block is read as JSON: a document YAML cannot
+    read still gives the command that is checked for changed files only."""
+    lines = {}
+    for rel, blocks in (
+        ("docs/n.md", N_PAGE),
+        ("docs/m.md", M_PAGE),
+        ("docs/t.md", T_PAGE),
+        ("docs/n.md.template", N_PAGE),
+    ):
+        text, lines[rel] = _page(blocks)
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    pages = _checks().load_pages(sorted(tmp_path.rglob("*.md*")), tmp_path)
+    census = _census(pages)
+    n, m, t = lines["docs/n.md"], lines["docs/m.md"], lines["docs/t.md"]
+    assert _legs(census) == {
+        ("nx", "docs/n.md"): [("docs/n.md", n[0], "nx", None, None, False)],
+        ("nx", "docs/t.md"): [
+            ("docs/t.md", t[0], "nx", None, None, True),
+            ("docs/t.md", t[1], "nx", None, None, False),
+        ],
+    }, "a .md.template is run through its rendered page, so it has no leg of its own"
+    assert [(e.page, e.line, e.kind, e.reason) for e in census.runner_none] == [
+        (
+            "docs/m.md",
+            m[0],
+            "nx",
+            "saved into the workspace the nx.json block runs in",
+        ),
+        (
+            "docs/n.md",
+            n[1],
+            "nx",
+            "saved into the workspace the nx.json block runs in",
+        ),
+        ("docs/n.md", n[2], "nx", "a second project of the workspace"),
+    ]
+    assert census.static_only == []
+
+
 # ---------------------------------------------------------------------------
 # The real corpus
 # ---------------------------------------------------------------------------
@@ -510,6 +604,7 @@ CI_PAGE = "docs/content/getting-started/ci.md"
 GHA_PAGE = "docs/content/how-to/ci/github-actions.md"
 SHARDS_PAGE = "docs/content/how-to/scale-large-repos.md"
 GITLAB_PAGE = "docs/content/how-to/ci/gitlab-ci.md"
+NX_PAGE = "docs/content/how-to/ci/nx.md"
 OTHER_PAGE = "docs/content/how-to/ci/other-ci.md"
 EXPORT_PAGE = "docs/content/how-to/export-reports.md"
 CODEBUILD_EXAMPLE = "examples/AWSCodeBuild/README.md"
@@ -539,6 +634,7 @@ EXPECTED_LEGS = {
         (2, "gitlab-ci", None, "push", False),
         (3, "gitlab-ci", 1, "merge_request", True),
     ],
+    ("nx", NX_PAGE): [(1, "nx", None, None, False)],
     ("jenkinsfile-runner-lts", OTHER_PAGE): [(1, "jenkinsfile", None, None, False)],
     ("jenkinsfile-runner-bundled", OTHER_PAGE): [(1, "jenkinsfile", None, None, False)],
     ("codebuild-agent", OTHER_PAGE): [(2, "buildspec", None, None, False)],
@@ -566,6 +662,8 @@ EXPECTED_RUNNER_NONE = [
     (GHA_PAGE, 6, "github-actions"),
     (GITLAB_PAGE, 4, "gitlab-ci"),
     (GITLAB_PAGE, 5, "gitlab-ci"),
+    (NX_PAGE, 2, "nx"),
+    (NX_PAGE, 3, "nx"),
     (EXPORT_PAGE, 1, "github-actions"),
     (CODEBUILD_EXAMPLE, 1, "buildspec"),
 ]

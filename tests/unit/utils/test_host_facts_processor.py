@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The processor facts of the host reader, and the drift test against the locked runtime.
 
 ``cpu_level`` says how the host's x86-64 feature set compares with the two sets polars
@@ -58,6 +61,7 @@ from tests.unit.utils.test_host_facts import (
     PF_SSE4_2,
     PF_SSSE3,
     macos_host,
+    only_the_kernel_release,
     read,
     stand_in_matches,
     windows_host,
@@ -67,7 +71,6 @@ from tests.utils.host_fact_plants import (
     DEFAULT_FLAGS_TEXT,
     SKYLAKE_FLAGS,
     Site,
-    UnplantedRead,
     cpuinfo,
     linux_host,
     polars_site,
@@ -457,24 +460,13 @@ def test_the_flags_key_is_matched_by_name_not_by_layout(tmp_path, line):
 
 def test_the_processor_level_is_not_read_off_x86(tmp_path):
     # /proc/cpuinfo stays unplanted for these: a read of it raises UnplantedRead.
-    sources = linux_host(tmp_path)
-    inner = sources.read_text
-
-    def only_the_kernel_release(path: str, limit: int) -> str:
-        if path == "/proc/sys/kernel/osrelease":
-            return inner(path, limit)
-        raise UnplantedRead(path)
-
+    sources = only_the_kernel_release(linux_host(tmp_path))
     for machine, level, translation in (
         ("aarch64", "n/a", "native"),
         ("ppc64le", "n/a", "native"),
         ("", UNKNOWN, UNKNOWN),
     ):
-        reading = read(
-            dataclasses.replace(
-                sources, machine=lambda m=machine: m, read_text=only_the_kernel_release
-            )
-        )
+        reading = read(dataclasses.replace(sources, machine=lambda m=machine: m))
         assert reading.cpu_level == level, machine
         # Nor is it read to check the translation: a machine that is no x86-64 one has
         # no x86-64 processor to compare with.

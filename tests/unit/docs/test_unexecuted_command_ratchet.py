@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A command in a block nothing runs is counted, so relabeling bash as text gets nowhere.
 
 WHY THIS EXISTS

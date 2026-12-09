@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Load scripts/_ci_matrix.py by path, for the tests that read a workflow's matrices.
 
 scripts/ is not a package, so a test loads the reader by its path. A module that raises

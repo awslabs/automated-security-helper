@@ -6,16 +6,20 @@ name: Docs CI Runners
 # WHY THIS WORKFLOW EXISTS
 #
 # The CI pages show complete pipelines for GitHub Actions, GitLab CI, Jenkins, AWS
-# CodeBuild and CircleCI. The docs checks parse them and check their ash lines; this
+# CodeBuild and CircleCI, and one page shows the Nx configuration that runs ASH as a
+# cacheable target. The docs checks parse them and check their ash lines; this
 # workflow runs them, each with its CI system's local runner (act, gitlab-ci-local,
 # Jenkinsfile Runner, the CodeBuild local agent and the CircleCI CLI), against the docs
-# fixture, with the ASH this pull request builds. Each row of the matrix is one runner on
-# one page, and tests/integration/docs/test_docs_ci_runners.py runs every block of that
-# page the runner can run. A leg passes only when each pipeline printed ASH's verdict for
-# the findings the fixture plants, the ASH it ran is the wheel this leg built (or, for a
-# block that installs from git, the pull request's head commit), every block of the leg
-# ran, and the negative controls in test_docs_ci_runners_can_fail.py showed that the
-# pipelines can fail.
+# fixture, with the ASH this pull request builds. The Nx leg instead runs the pinned Nx
+# package in a workspace built from its page's config blocks. Each row of the matrix is
+# one runner on one page, and tests/integration/docs/test_docs_ci_runners.py runs every
+# block of that page the runner can run. A leg passes only when each pipeline printed
+# ASH's verdict for the findings the fixture plants, the ASH it ran is the wheel this
+# leg built (or, for a block that installs from git, the pull request's head commit),
+# every block of the leg ran, and the negative controls in
+# test_docs_ci_runners_can_fail.py showed that the pipelines can fail. The Nx leg's
+# verdicts are the page's cache claims instead: a first run, a hit, a restored output
+# directory, a miss on a changed file, and a failed scan that is never cached.
 #
 # WHY IT IS PATH-FILTERED AND NOT A REQUIRED CHECK
 #
@@ -52,11 +56,13 @@ name: Docs CI Runners
 # WHY NOTHING CACHES
 #
 # setup-uv runs with enable-cache: false, and no step restores or saves a cache. Each leg
-# tests the wheel it builds from this checkout, with runners and tools whose sha256 and
-# images whose digest are committed in tests/integration/docs/ci_runners/runners.toml. A
-# cache entry that another ref saved could put other bytes in their place, the
-# cache-poisoning shape zizmor reports, so every leg downloads and checks everything
-# again.
+# tests the wheel it builds from this checkout, with runners and tools whose sha256 (for
+# the Nx package, its version and registry integrity) and images whose digest are
+# committed in tests/integration/docs/ci_runners/runners.toml. A cache entry that
+# another ref saved could put other bytes in their place, the cache-poisoning shape
+# zizmor reports, so every leg downloads and checks everything again. The Nx leg's own
+# cache is the one the page documents: it lives in the leg's throwaway workspace and
+# starts empty.
 #
 # WHY THE BUNDLED JENKINS LEG RUNS AN OLD CORE
 #
@@ -100,6 +106,8 @@ on:
       - "docs/content/how-to/ci/gitlab-ci.md.template" # gitlab-ci.md is generated from it
       - "docs/content/how-to/ci/other-ci.md" # the Jenkins, CodeBuild and CircleCI legs run its blocks
       - "docs/content/how-to/ci/other-ci.md.template" # other-ci.md is generated from it
+      - "docs/content/how-to/ci/nx.md" # the Nx leg runs its workspace configuration
+      - "docs/content/how-to/ci/nx.md.template" # nx.md is generated from it
       - "docs/content/how-to/export-reports.md" # the runner census lists its CI block; an edit can change which leg runs it
       - "examples/AWSCodeBuild/README.md" # the runner census lists its buildspec; an edit can change which leg runs it
       - "docs/content/docs/advanced-usage.md" # the runner census lists its CI blocks; an edit can change which leg runs them
@@ -154,6 +162,7 @@ on:
           - jenkinsfile-runner-bundled
           - codebuild-agent
           - circleci
+          - nx
 
 permissions:
   contents: read
@@ -187,7 +196,8 @@ jobs:
       # steps and the upload; in seconds, the budget of one runner launch, which is shorter
       # than the runs' and the controls' steps. A page with more blocks gets a longer runs
       # step, the CodeBuild leg a longer install for its image pulls, and the sharded
-      # workflow a longer launch.
+      # workflow a longer launch. The Nx leg pulls no image and scans two small projects,
+      # so it has the shortest budgets.
       matrix:
         include:
           - runner: act
@@ -246,6 +256,13 @@ jobs:
             runs_timeout: 30
             controls_timeout: 25
             launch_timeout: 1200
+          - runner: nx
+            page: docs/content/how-to/ci/nx.md
+            timeout: 60
+            install_timeout: 10
+            runs_timeout: 20
+            controls_timeout: 15
+            launch_timeout: 600
     # Every value from the event, the matrix or an input reaches a script through env:,
     # never as an expression inside run:. The scripts derive their directories from
     # RUNNER_TEMP: the runner's bin dir, the Jenkins dir and the output directory.
@@ -326,6 +343,26 @@ jobs:
           node --version
           npm --version
           ruby --version
+
+      # The Nx leg installs the pinned Nx package with the npm of this VM, and its
+      # harness starts Nx with the node of this VM; both come from the image's system
+      # directories. This fails early, naming what is missing, instead of in the middle
+      # of the install. The messages are fixed text, so no value is printed in a
+      # workflow command.
+      - name: Check the Nx leg's node and npm
+        if: ${{ !env.ACT && (github.event_name == 'pull_request' || inputs.legs == 'all' || inputs.legs == matrix.runner) && matrix.runner == 'nx' }}
+        run: |
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          if ! command -v node > /dev/null; then
+            echo "::error::the Nx leg's system PATH has no node"
+            exit 1
+          fi
+          if ! command -v npm > /dev/null; then
+            echo "::error::the Nx leg's system PATH has no npm"
+            exit 1
+          fi
+          node --version
+          npm --version
 
       # Every image pull from here to the end of the runs is recorded, then checked
       # against the digests in runners.toml and the images the harness builds. --since

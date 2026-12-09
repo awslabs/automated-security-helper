@@ -25,6 +25,12 @@ it. tests/integration/docs/ci_runners/fixture.py makes it:
 The findings a run expects follow from that: a full scan finds the fixture's three in
 ``app.py``, and ``changed.py``'s one when the branch exists; a changed-files scan finds
 only ``changed.py``'s.
+
+The Nx leg runs a workspace instead (make_workspace_fixture): exactly the files its page
+saves and the leg adds, in one commit on ``main`` under the same identity and dates, a
+new, empty HOME, and directory links made after the files (the Nx tool's
+``node_modules``, which the workspace's ``.gitignore`` keeps out of the commit).
+commit_on_new_branch makes the one change commit that ``nx affected`` needs.
 """
 
 from __future__ import annotations
@@ -430,3 +436,248 @@ def test_the_findings_each_run_expects(event, changed_files, expected):
 def test_a_changed_files_scan_needs_a_change_event(event):
     with pytest.raises(ValueError):
         _api("expected_findings")(event, changed_files=True)
+
+
+# ---------------------------------------------------------------------------
+# The workspace an Nx run starts in
+# ---------------------------------------------------------------------------
+
+#: The files of a workspace: what a page saves and the leg adds.
+WORKSPACE_FILES = {
+    "nx.json": '{"targetDefaults": {}}\n',
+    ".gitignore": ".nx/\nnode_modules\n",
+    "apps/api/project.json": '{"name": "api"}\n',
+    "apps/api/module.py": "def add(a, b):\n    return a + b\n",
+}
+MODULE = "apps/api/module.py"
+LINKS = pytest.mark.skipif(sys.platform == "win32", reason="needs symbolic links")
+
+
+def _workspace(root: Path, files=None, **kwargs):
+    return _api("make_workspace_fixture")(
+        root, files=WORKSPACE_FILES if files is None else files, **kwargs
+    )
+
+
+@pytest.mark.integration
+def test_the_workspace_commit_holds_exactly_the_files_it_was_given(tmp_path):
+    fixture = _workspace(tmp_path / "run")
+    project = fixture.project
+    assert _git("ls-tree", "-r", "--name-only", fixture.base_sha, cwd=project).split(
+        "\n"
+    ) == sorted(WORKSPACE_FILES), "nothing of the sample project is in it"
+    for path, text in WORKSPACE_FILES.items():
+        assert _git("show", f"{fixture.base_sha}:{path}", cwd=project) == text.strip()
+    assert _git(
+        "log",
+        "--format=%an <%ae>|%cn <%ce>|%at|%ct|%s",
+        "-1",
+        fixture.base_sha,
+        cwd=project,
+    ) == (f"{AUTHOR}|{AUTHOR}|{EPOCH}|{EPOCH}|Add the workspace")
+    assert _git("rev-list", "--count", fixture.base_sha, cwd=project) == "1"
+    assert _git("symbolic-ref", "--short", "HEAD", cwd=project) == "main"
+    assert _git("status", "--porcelain", cwd=project) == ""
+    assert (fixture.branch, fixture.head_sha) == ("main", fixture.base_sha)
+    assert fixture.event is None and fixture.pipeline_path == ""
+
+
+@pytest.mark.integration
+def test_the_same_files_give_the_same_commit_and_another_message_another(tmp_path):
+    first = _workspace(tmp_path / "one")
+    second = _workspace(tmp_path / "two")
+    assert first.base_sha == second.base_sha
+    third = _workspace(tmp_path / "three", message="Add the Nx workspace of the page")
+    assert third.base_sha != first.base_sha
+    assert (
+        _git("log", "--format=%s", "-1", cwd=third.project)
+        == "Add the Nx workspace of the page"
+    )
+
+
+@pytest.mark.integration
+def test_the_workspace_has_a_new_empty_home_of_its_own(tmp_path):
+    fixture = _workspace(tmp_path / "run")
+    assert fixture.home.is_dir() and not any(fixture.home.iterdir())
+    assert fixture.home != fixture.project
+    assert fixture.project not in fixture.home.parents
+
+
+@LINKS
+@pytest.mark.integration
+def test_a_link_is_made_in_the_tree_and_the_gitignore_keeps_it_out_of_the_commit(
+    tmp_path,
+):
+    target = tmp_path / "tool" / "node_modules"
+    target.mkdir(parents=True)
+    fixture = _workspace(tmp_path / "run", links={"node_modules": target})
+    link = fixture.project / "node_modules"
+    assert link.is_symlink() and link.resolve() == target.resolve()
+    listed = _git(
+        "ls-tree", "-r", "--name-only", fixture.base_sha, cwd=fixture.project
+    ).split("\n")
+    assert listed == sorted(WORKSPACE_FILES), "the link is not in the commit"
+    assert _git("status", "--porcelain", cwd=fixture.project) == ""
+
+
+@LINKS
+@pytest.mark.integration
+def test_without_an_ignore_rule_the_link_is_committed_as_a_link(tmp_path):
+    """The control for the test above: the link stays out of the commit because the
+    workspace's own .gitignore says so, not because the fixture leaves links out."""
+    target = tmp_path / "tool" / "node_modules"
+    target.mkdir(parents=True)
+    files = {
+        path: text for path, text in WORKSPACE_FILES.items() if path != ".gitignore"
+    }
+    fixture = _workspace(tmp_path / "run", files=files, links={"node_modules": target})
+    entry = _git("ls-tree", fixture.base_sha, "node_modules", cwd=fixture.project)
+    assert entry.startswith("120000 blob "), entry
+
+
+@LINKS
+@pytest.mark.integration
+def test_where_an_ignored_link_points_does_not_change_the_commit(tmp_path):
+    one, two = tmp_path / "tool-one", tmp_path / "tool-two"
+    one.mkdir()
+    two.mkdir()
+    first = _workspace(tmp_path / "a", links={"node_modules": one})
+    second = _workspace(tmp_path / "b", links={"node_modules": two})
+    assert first.base_sha == second.base_sha
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "files,why",
+    [
+        ({}, "a workspace needs at least one file"),
+        ({"/etc/x": "x"}, "is not a relative path inside the project"),
+        ({"../x": "x"}, "is not a relative path inside the project"),
+        ({".git/config": "x"}, "is not a relative path inside the project"),
+        ({"a\\b": "x"}, "is not a relative path inside the project"),
+        ({"": "x"}, "is not a relative path inside the project"),
+    ],
+    ids=["no file", "absolute", "climbing", "inside .git", "backslash", "empty"],
+)
+def test_a_workspace_that_cannot_be_made_is_refused_before_anything_is_made(
+    tmp_path, files, why
+):
+    root = tmp_path / "run"
+    with pytest.raises(ValueError, match=why):
+        with pytest.MonkeyPatch.context() as patch:
+            _nothing_made(patch)
+            _workspace(root, files=files)
+    assert not root.exists()
+
+
+@pytest.mark.unit
+def test_a_link_must_be_a_relative_path_to_an_absolute_directory(tmp_path):
+    root = tmp_path / "run"
+    for links, why in (
+        ({"../up": tmp_path}, "is not a relative path inside the project"),
+        ({"nx.json": tmp_path}, "is both a file and a link"),
+        ({"node_modules": Path("relative/target")}, "not an absolute path"),
+    ):
+        with pytest.raises(ValueError, match=why):
+            with pytest.MonkeyPatch.context() as patch:
+                _nothing_made(patch)
+                _workspace(root, links=links)
+    assert not root.exists()
+
+
+@pytest.mark.unit
+def test_a_relative_workspace_root_is_refused(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="is not an absolute path"):
+        with pytest.MonkeyPatch.context() as patch:
+            _nothing_made(patch)
+            _workspace(Path("ci-workspace-rel"))
+    assert not os.path.lexists(tmp_path / "ci-workspace-rel")
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(not os.path.isdir("/tmp"), reason="no /tmp on this host")
+def test_a_workspace_root_in_tmp_outside_a_pytest_directory_is_refused(nothing_made):
+    probe = _unused_tmp_path("ci-workspace-probe")
+    with pytest.raises(ValueError, match="under /tmp"):
+        _workspace(probe / "run")
+    assert not os.path.lexists(probe), "refused before anything was made"
+
+
+@pytest.mark.integration
+def test_a_commit_on_a_new_branch_moves_that_branch_and_leaves_main(tmp_path):
+    fixture = _workspace(tmp_path / "run")
+    project = fixture.project
+    changed = "def add(a, b):\n    return a - b\n"
+    sha = _api("commit_on_new_branch")(
+        project,
+        fixture.home,
+        branch="change-the-api",
+        files={MODULE: changed},
+        message=f"Change {MODULE}",
+    )
+    assert sha != fixture.base_sha
+    assert _git("rev-parse", "refs/heads/change-the-api", cwd=project) == sha
+    assert _git("rev-parse", "refs/heads/main", cwd=project) == fixture.base_sha
+    assert _git("symbolic-ref", "--short", "HEAD", cwd=project) == "change-the-api"
+    assert _git("diff", "--name-only", fixture.base_sha, sha, cwd=project) == MODULE
+    assert _git("rev-list", "--count", f"{fixture.base_sha}..{sha}", cwd=project) == "1"
+    assert _git(
+        "log", "--format=%an <%ae>|%cn <%ce>|%at|%ct|%s", "-1", sha, cwd=project
+    ) == (f"{AUTHOR}|{AUTHOR}|{EPOCH}|{EPOCH}|Change {MODULE}")
+    assert (project / MODULE).read_text(encoding="utf-8") == changed
+    assert _git("status", "--porcelain", cwd=project) == ""
+    assert not any(fixture.home.iterdir()), "git wrote nothing to the run's HOME"
+
+
+@pytest.mark.integration
+def test_a_commit_on_a_new_branch_may_add_a_file(tmp_path):
+    fixture = _workspace(tmp_path / "run")
+    sha = _api("commit_on_new_branch")(
+        fixture.project,
+        fixture.home,
+        branch="add-a-file",
+        files={"apps/api/extra.py": "x = 1\n"},
+        message="Add apps/api/extra.py",
+    )
+    assert (
+        _git("diff", "--name-only", fixture.base_sha, sha, cwd=fixture.project)
+        == "apps/api/extra.py"
+    )
+
+
+@pytest.mark.integration
+def test_a_branch_that_exists_is_refused_and_nothing_is_committed(tmp_path):
+    fixture = _workspace(tmp_path / "run")
+    project = fixture.project
+    _git("branch", "taken", cwd=project)
+    with pytest.raises(RuntimeError, match="checkout"):
+        _api("commit_on_new_branch")(
+            project,
+            fixture.home,
+            branch="taken",
+            files={MODULE: "x = 2\n"},
+            message="Change it",
+        )
+    assert _git("rev-parse", "HEAD", cwd=project) == fixture.base_sha
+    assert (project / MODULE).read_text(encoding="utf-8") == WORKSPACE_FILES[MODULE]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "files,why",
+    [
+        ({}, "a commit needs at least one file"),
+        ({"../x": "x"}, "is not a relative path inside the project"),
+        ({"/etc/x": "x"}, "is not a relative path inside the project"),
+        ({".git/config": "x"}, "is not a relative path inside the project"),
+    ],
+    ids=["no file", "climbing", "absolute", "inside .git"],
+)
+def test_a_commit_that_cannot_be_made_is_refused_before_git_runs(tmp_path, files, why):
+    with pytest.raises(ValueError, match=why):
+        with pytest.MonkeyPatch.context() as patch:
+            _nothing_made(patch)
+            _api("commit_on_new_branch")(
+                tmp_path, tmp_path, branch="b", files=files, message="m"
+            )

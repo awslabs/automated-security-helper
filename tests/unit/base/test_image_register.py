@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The image register: the image-level facts no scanner owns.
 
 ``base/image_register.py`` holds what the Dockerfile says about the image as a whole:

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """One strict YAML reader for the repository's files that have a fixed schema.
 
 The journey files under ``docs/journeys/`` (``*.journey.yaml``) and the storyboard of

@@ -1419,6 +1419,10 @@ class WorkspaceAggregator:
         # dependencies satisfied only when every one of them had its tool.
         self._scanner_excluded: Dict[str, bool] = {}
         self._scanner_dependencies: Dict[str, bool] = {}
+        # Each project's ``metadata.support_notices`` as ``add`` was given them,
+        # by the project's key: ``write`` pairs them with the project by that key,
+        # so the pairing does not depend on the order the projects were added in.
+        self._support_notices: Dict[str, List[Any]] = {}
         self._unconvertible = 0
 
     def add(
@@ -1426,6 +1430,8 @@ class WorkspaceAggregator:
         outcome: WorkspaceProjectResult,
         run: Optional[Mapping[str, Any]],
         project: ProjectPlan,
+        *,
+        support_notices: Optional[Iterable[Any]] = None,
     ) -> None:
         """Record one project's outcome and spool its SARIF run to disk.
 
@@ -1439,8 +1445,13 @@ class WorkspaceAggregator:
             run: The project's single SARIF run, or ``None`` for a project that
                 produced none (skipped, or failed before scanning).
             project: The project's entry in the resolved plan.
+            support_notices: The project's ``metadata.support_notices``, None for a
+                project that recorded none. ``write`` unites every project's by id
+                and names each project by its key, whatever order the projects
+                were added in.
         """
         self._outcomes[outcome.project] = outcome
+        self._support_notices[outcome.project] = list(support_notices or ())
 
         flags = outcome.carried_scanner_flags
         for raw_name, status in (outcome.scanners or {}).items():
@@ -1816,7 +1827,10 @@ class WorkspaceAggregator:
         loaded.
 
         ``support_notices`` holds each project's ``metadata.support_notices`` (None
-        for a project that recorded none), in workspace-file order. They are written
+        for a project that recorded none), in workspace-file order. Left None, it is
+        what ``add`` was given for each project, paired with the project by its key
+        and read in workspace-file order; a list given here replaces that, and names
+        a project by its place in the list when none was added. They are written
         to ``metadata`` united by id (``models.asharp_model.combined_support_notices``),
         and not at all when no project recorded one. Each project's scan records what
         it met: the rows raised at the start of a run are the same for every project,
@@ -1863,15 +1877,19 @@ class WorkspaceAggregator:
             metadata["plugin_load_errors"] = dict(plugin_load_errors)
         # The projects added, in workspace-file order as the notices are, name the
         # projects a warning of a notice they read differently speaks of.
-        per_project = list(support_notices or ())
         names = [outcome.project for outcome in payload.projects]
-        notices = combined_support_notices(
-            per_project,
-            labels=[
+        if support_notices is None:
+            # Paired by key: each project's own notices, in the order of the
+            # outcomes just read, named by the project they came with.
+            per_project = [self._support_notices.get(name) for name in names]
+            labels = names
+        else:
+            per_project = list(support_notices)
+            labels = [
                 names[index] if index < len(names) else f"project {index + 1}"
                 for index in range(len(per_project))
-            ],
-        )
+            ]
+        notices = combined_support_notices(per_project, labels=labels)
         if notices:
             metadata["support_notices"] = [
                 notice.model_dump(mode="json") for notice in notices

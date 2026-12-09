@@ -6,13 +6,15 @@
 WHY THIS EXISTS
 ---------------
 The CI pages show complete pipelines for GitHub Actions, GitLab CI, Jenkins, AWS
-CodeBuild and CircleCI. The docs checks parse them and check their ash lines; these
-tests run them: GitHub workflows under nektos/act on the host, GitLab pipelines under
-gitlab-ci-local, the Jenkinsfile under Jenkinsfile Runner on two Jenkins cores, the
-buildspec under the AWS CodeBuild local agent, and the CircleCI config under the
-CircleCI CLI's ``local execute``. Each block runs in a new git repository made from the
-docs fixture, with the ASH of the checkout under test: the wheel built from it, or its
-head commit.
+CodeBuild and CircleCI, and a workspace for Nx. The docs checks parse them and check
+their ash lines; these tests run them: GitHub workflows under nektos/act on the host,
+GitLab pipelines under gitlab-ci-local, the Jenkinsfile under Jenkinsfile Runner on two
+Jenkins cores, the buildspec under the AWS CodeBuild local agent, the CircleCI config
+under the CircleCI CLI's ``local execute``, and the Nx workspace under Nx itself, which
+runs ``ash scan`` as a cacheable target through the steps of ci_runners/run_nx.py. Each
+block runs in a new git repository made from the docs fixture (the Nx workspace, from
+the files its page saves), with the ASH of the checkout under test: the wheel built
+from it, or its head commit.
 
 One test per block the census in scripts/docs_checks.py gives a runner leg, named by
 its leg, its page and its ordinal among the page's CI blocks. Each asserts that the run

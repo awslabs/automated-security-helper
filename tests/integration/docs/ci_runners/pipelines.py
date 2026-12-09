@@ -46,6 +46,18 @@ What a run keeps for upload holds no dot entry and nothing secret-shaped: the Je
 homes stay in the run's work directory, which may not overlap --ci-runner-out, and
 only the build record is copied out; every kept ``.ash/ash_output`` is copied as
 ``ash_output``.
+
+The Nx leg runs a workspace, not one pipeline file. ``prepare`` saves every ``config
+kind=nx`` block of the page at its ``save-as`` path in a new git workspace
+(run_nx.workspace_plan), the rewrite is the identity, and the harness installs the
+wheel under test into a virtual environment that the tasks Nx runs find ``ash`` in.
+``launch`` runs the steps run_nx.STEPS names, each one launch of nx with a log of its
+own, and ``run_problems`` hands what they printed and left to run_nx.nx_problems, the
+cache-correctness judge, then checks which ASH was installed: one PEP 610 record
+naming the wheel with its sha256, no download of ASH from a package index, and the
+wheel file hashed again after the run. Its control, run_nx.STALE_CACHE
+(``cache_controls``), plants a cache that leaves the sources out of its inputs and
+requires the judge to report the stale result it then serves.
 """
 
 from __future__ import annotations
@@ -72,6 +84,7 @@ from . import (
     run_codebuild_agent,
     run_gitlab_ci_local,
     run_jenkinsfile_runner,
+    run_nx,
 )
 from .census import CensusRun
 
@@ -91,6 +104,7 @@ PIPELINE_PATHS = {
     "jenkinsfile": "Jenkinsfile",
     "buildspec": "buildspec.yml",
     "circleci": ".circleci/config.yml",
+    "nx": "nx.json",
 }
 #: A commit id no repository has, for the git install's negative control.
 ABSENT_COMMIT = hashlib.sha1(
@@ -174,12 +188,17 @@ def _harness(stem: str):
 
 
 def install_mechanism(runner: str, text: str) -> str | None:
-    """How the block installs ASH: ``wheel``, ``git`` or ``built``; None if it does not.
+    """How the block installs ASH: ``wheel``, ``git``, ``built`` or ``harness``; None
+    if it does not.
 
     A call of ASH's reusable workflow installs from a commit; an install line of the
     release becomes the wheel, except under the CodeBuild agent, which cannot mount it
     and installs the head commit; a job on the image the run builds needs no install.
+    The blocks of the Nx leg install nothing, whatever their text says: the harness
+    installs the wheel under test into the environment Nx's tasks run ``ash`` from.
     """
+    if runner == "nx":
+        return "harness"
     if REUSABLE in text:
         return "git"
     if RELEASE_INSTALL in text:
@@ -492,6 +511,8 @@ class Prepared:
     called: dict[str, str] = field(default_factory=dict)
     #: The rewrite records of those workflows.
     called_applied: list = field(default_factory=list)
+    #: What the Nx leg holds beyond the fields above (a run_nx.NxRun); None otherwise.
+    nx: Any = None
 
     @property
     def project(self) -> Path:
@@ -591,10 +612,159 @@ def _copy_called_workflows(
     return called, applied, records
 
 
-def prepare(
-    run: CensusRun, under_test: UnderTest, *, session: Session, out: Path, work: Path
+def _nx_blocks(run: CensusRun) -> list[tuple[str, str]]:
+    """The page's ``config kind=nx`` blocks as (save-as path, text), in page order.
+
+    The workspace is the whole page's, not one block's: Nx needs the project files
+    beside the nx.json that is the run's block.
+    """
+    checks = census.docs_checks()
+    blocks = []
+    for candidate in census.page(run.page).blocks:
+        marker = checks.ci_marker(candidate)
+        if marker is None or marker.kind != run.kind:
+            continue
+        if marker.save_as is None:
+            raise HarnessError(
+                f"{run.page}:{candidate.fence_line}: a config kind={run.kind} block "
+                "has no save-as=, so the workspace has no path to write it at"
+            )
+        blocks.append((marker.save_as, candidate.body))
+    return blocks
+
+
+def _identity_record(file: str, rule: str = "identity") -> dict[str, Any]:
+    """A rewrites.json entry for a file the Nx leg writes as the page shows it."""
+    return {
+        "file": file,
+        "rule": rule,
+        "old": None,
+        "new": None,
+        "count": 0,
+        "job": None,
+        "matrix": False,
+    }
+
+
+def _prepare_nx(
+    run: CensusRun,
+    under_test: UnderTest,
+    *,
+    session: Session,
+    context: Any,
+    result: Any,
+    out: Path,
+    work: Path,
+    composed: str,
+    path: str,
+    where: str,
+    control: str | None,
 ) -> Prepared:
-    """Compose, rewrite and commit ``run``'s pipeline into a new fixture."""
+    """The Nx leg's run: the page's workspace committed, and the ASH under test
+    installed into a virtual environment beside it.
+
+    The rewrite of an Nx block is the identity, and rewrites.json records each file the
+    page saves as written; the control's nx.json is the one that differs. Raises
+    HarnessError for blocks that make no workspace, an Nx tool that is not installed,
+    and an ASH environment that cannot be built.
+    """
+    if result.applied or result.text != composed:
+        raise HarnessError(f"{where}: the rewrite of an nx block changed it")
+    blocks = _nx_blocks(run)
+    try:
+        plan = run_nx.workspace_plan(blocks)
+        page_config = plan.files[run_nx.NX_CONFIG]
+        if control is not None:
+            if control != run_nx.STALE_CACHE:
+                raise ValueError(f"the nx leg has no control named {control!r}")
+            replaced = run_nx.stale_cache_config(page_config)
+            plan = run_nx.workspace_plan(blocks, replace={run_nx.NX_CONFIG: replaced})
+    except ValueError as error:
+        raise HarnessError(f"{where}: {error}") from error
+    records = []
+    for file in plan.saved:
+        record = _identity_record(file)
+        if control is not None and file == run_nx.NX_CONFIG:
+            inputs = json.loads(page_config)["targetDefaults"][run_nx.TARGET]["inputs"]
+            record.update(
+                rule=control,
+                old=json.dumps(inputs),
+                new=json.dumps(run_nx.STALE_INPUTS),
+                count=1,
+            )
+        records.append(record)
+    config = plan.files[run_nx.NX_CONFIG]
+    name = PurePosixPath(path).name
+    _write(out / f"composed-{name}", composed)
+    _write(out / name, config)
+    _write(out / "rewrites.json", json.dumps(records, indent=2) + "\n")
+    node_modules = run_nx.tool_node_modules(session.options.bin_dir)
+    if not node_modules.is_dir():
+        raise HarnessError(
+            f"{node_modules} does not exist; install the Nx tool first "
+            "(install_tools.py --runner nx)"
+        )
+    workspace = _harness("fixture").make_workspace_fixture(
+        work / "fixture",
+        files=plan.files,
+        links={"node_modules": node_modules},
+        message="Add the Nx workspace of the page",
+    )
+    venv = work / "ash-venv"
+    try:
+        install_log, provenance_log = run_nx.build_ash_environment(
+            python=run_nx.base_python(),
+            venv=venv,
+            requirement=context.install_spec,
+            work=work,
+            out=out,
+            tool_cache=session.tool_cache,
+            outer=os.environ,
+            timeout=session.options.launch_timeout,
+            record=lambda label, argv: _record(out, label, argv),
+        )
+    except run_nx.NxSetupError as error:
+        raise HarnessError(str(error)) from error
+    nx = run_nx.NxRun(
+        plan=plan,
+        root=Path(workspace.project),
+        tool_root=run_nx.tool_root(session.options.bin_dir),
+        venv=venv,
+        install_log=install_log,
+        provenance_log=provenance_log,
+        steps=run_nx.STEPS if control is None else run_nx.CONTROL_STEPS,
+        control=control,
+    )
+    return Prepared(
+        run=run,
+        under_test=under_test,
+        path=path,
+        composed=composed,
+        rewritten=config,
+        applied=[],
+        fixture=workspace,
+        out=out,
+        work=work,
+        expected={},
+        nx=nx,
+    )
+
+
+def prepare(
+    run: CensusRun,
+    under_test: UnderTest,
+    *,
+    session: Session,
+    out: Path,
+    work: Path,
+    control: str | None = None,
+) -> Prepared:
+    """Compose, rewrite and commit ``run``'s pipeline into a new fixture.
+
+    ``control`` is for the Nx leg alone: the name of a defect (run_nx.STALE_CACHE) to
+    plant in the workspace, which cache_control_problems then expects the judge to
+    report. No other leg plants one.
+    """
     checks = census.docs_checks()
     block = census.block(run)
     marker = checks.ci_marker(block)
@@ -605,10 +775,29 @@ def prepare(
         extends=getattr(marker, "extends", None),
     )
     where = f"{run.page}:{run.line}"
+    if control is not None and run.runner != "nx":
+        raise HarnessError(
+            f"{where}: {run.runner} has no control named {control!r}; only the nx "
+            "leg plants a defect in the workspace it runs"
+        )
     context = rewrite_context(run.runner, under_test, session.pins)
     result = _harness("rewrite").rewrite_pipeline(
         run.kind, composed, context, where=where
     )
+    if run.runner == "nx":
+        return _prepare_nx(
+            run,
+            under_test,
+            session=session,
+            context=context,
+            result=result,
+            out=out,
+            work=work,
+            composed=composed,
+            path=path,
+            where=where,
+            control=control,
+        )
     name = PurePosixPath(path).name
     _write(out / f"composed-{name}", composed)
     _write(out / name, result.text)
@@ -694,6 +883,8 @@ def launch(prepared: Prepared, session: Session) -> Launched:
         return _launch_codebuild(prepared, session)
     if runner == "circleci":
         return _launch_circleci(prepared, session)
+    if runner == "nx":
+        return _launch_nx(prepared, session)
     raise HarnessError(f"no launcher for {runner}")
 
 
@@ -1018,6 +1209,36 @@ def _launch_circleci(prepared: Prepared, session: Session) -> Launched:
     return Launched(log=log, code=code, steps=steps, timed_out=timed_out)
 
 
+def _launch_nx(prepared: Prepared, session: Session) -> Launched:
+    """Run the Nx leg's steps (run_nx.run_steps): one launch of nx each, with a log of
+    its own. ``steps`` holds each step's exit code, and ``log`` the logs joined under a
+    ``### <step name>`` header each."""
+    program = session.program(run_nx.NX_TOOL)
+    poisoned = session.poisoned_ash.parent if session.poisoned_ash else None
+    try:
+        node = run_nx.node_dir(os.environ, poisoned=poisoned)
+    except ValueError as error:
+        raise HarnessError(str(error)) from error
+    result = run_nx.run_steps(
+        prepared.nx,
+        program=program,
+        node=node,
+        work=prepared.work,
+        out=prepared.out,
+        tool_cache=session.tool_cache,
+        outer=os.environ,
+        git_home=Path(prepared.fixture.home),
+        timeout=session.options.launch_timeout,
+        record=lambda name, argv: _record(prepared.out, name, argv),
+    )
+    return Launched(
+        log=result.log,
+        code=result.code,
+        steps=result.steps,
+        timed_out=result.timed_out,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Which ASH the run installed
 # ---------------------------------------------------------------------------
@@ -1042,9 +1263,10 @@ def wheel_hash_problems(prepared: Prepared) -> list[str]:
 
     uv installs a wheel named with ``#sha256=`` in its URL without checking the file,
     and records the URL as given, so the record alone cannot say what the file held.
-    The file is the host's, also the one the container runners mount.
+    The file is the host's, also the one the container runners mount. The Nx leg's
+    install is the harness's own, from the same file, so it is held to the same check.
     """
-    if prepared.mechanism != "wheel":
+    if prepared.mechanism not in ("wheel", "harness"):
         return []
     wheel = prepared.under_test.wheel
     if wheel.is_symlink() or not wheel.is_file():
@@ -1266,15 +1488,50 @@ def provenance_problems(prepared: Prepared, log: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def nx_install_problems(prepared: Prepared) -> list[str]:
+    """The ASH the Nx tasks ran is the wheel under test, and nothing from an index.
+
+    The harness built its virtual environment from the wheel's file URI and sha256.
+    The install log must not show ASH fetched from a package index, and the
+    environment's own interpreter must have printed exactly one PEP 610 record, which
+    names that wheel with that sha256 (the wheel file itself is hashed again by
+    wheel_hash_problems).
+    """
+    nx = prepared.nx
+    problems = reports.index_download_problems(_read_text(nx.install_log))
+    records = _harness("provenance").direct_urls_in_log(_read_text(nx.provenance_log))
+    if len(records) != 1:
+        problems.append(
+            f"the print of the installed ASH's direct_url.json gave {len(records)} "
+            f"records in {nx.provenance_log}, expected exactly one"
+        )
+    for record in records:
+        problems += _record_problems(prepared, record, "wheel")
+    return problems
+
+
+def _nx_problems(
+    prepared: Prepared, launched: Launched, session: Session | None
+) -> list[str]:
+    """The Nx leg's run: what the cache did (run_nx.nx_problems), and which ASH ran."""
+    return (
+        run_nx.nx_problems(prepared, launched, session)
+        + nx_install_problems(prepared)
+        + wheel_hash_problems(prepared)
+    )
+
+
 def run_problems(
     prepared: Prepared, launched: Launched, session: Session | None
 ) -> list[str]:
     """Every way the run fails to show what the page says it does."""
     if launched.timed_out is not None:
         return [f"the run did not finish in time: {launched.timed_out}"]
+    runner = prepared.run.runner
+    if runner == "nx":
+        return _nx_problems(prepared, launched, session)
     log = launched.text()
     expected = prepared.expected
-    runner = prepared.run.runner
     if runner == "act":
         problems = _act_problems(prepared, launched, log, expected)
     elif runner == "gitlab-ci-local":
@@ -1942,6 +2199,34 @@ def control_problems(prepared: Prepared, launched: Launched) -> list[str]:
             f"{runner} reported success for a pipeline whose install failed"
         )
     return problems
+
+
+def cache_controls(runs: Iterable[CensusRun]) -> list[tuple[CensusRun, str]]:
+    """The first Nx block of each page, with the defect run_nx plants in its workspace.
+
+    One per page: the workspace is the whole page's, so a second Nx block of the page
+    would run the same workspace again. The other legs have no such control.
+    """
+    seen: set[str] = set()
+    controls = []
+    for run in runs:
+        if run.runner != "nx" or run.page in seen:
+            continue
+        seen.add(run.page)
+        controls.append((run, run_nx.STALE_CACHE))
+    return controls
+
+
+def cache_control_problems(prepared: Prepared, launched: Launched) -> list[str]:
+    """With a cache that serves a stale result, the judge must say so.
+
+    The workspace runs the first step and step 4 with the target's inputs left to
+    ``ash --version`` alone, so the second run is a hit although a hardcoded secret
+    was added; run_nx.nx_problems must report that hit (run_nx.stale_cache_problems).
+    A judge that returns nothing for it, or a run that never produced the stale hit,
+    fails the control.
+    """
+    return run_nx.stale_cache_problems(prepared, launched)
 
 
 def failure_message(problems: list[str], launched: Launched | None) -> str:

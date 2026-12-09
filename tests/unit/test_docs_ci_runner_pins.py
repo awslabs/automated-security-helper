@@ -6,10 +6,11 @@
 WHY THIS EXISTS
 ---------------
 The Docs CI Runners workflow downloads the runners (nektos/act, gitlab-ci-local,
-Jenkinsfile Runner, the AWS CodeBuild local agent script, the CircleCI CLI), pulls the
-images they run, and loads Jenkins plugins, on every run. Each comes from one committed
-manifest, tests/integration/docs/ci_runners/runners.toml, and install_tools.py checks
-every download against it. An entry without a sha256, a tag-only image, or a plugin
+Jenkinsfile Runner, the AWS CodeBuild local agent script, the CircleCI CLI), installs
+the Nx package its Nx leg runs, pulls the images they run, and loads Jenkins plugins, on
+every run. Each comes from one committed manifest,
+tests/integration/docs/ci_runners/runners.toml, and install_tools.py checks every
+download against it. An entry without a sha256, a tag-only image, or a plugin
 fetched through the update center's resolver would let a run use whatever those names
 point at that day, so this file fails the manifest instead.
 
@@ -19,6 +20,14 @@ The manifest's format:
   ``license``, ``source`` (where the checksum came from), and ``executable``, the
   program to run, as a relative POSIX path inside the tool's install directory (for a
   file that is not an archive, its file name);
+* ``[tools.<name>]`` of an npm package, the one tool that is not a download:
+  ``version`` (a plain MAJOR.MINOR.PATCH), ``integrity`` (``sha512-`` and the base64 of
+  64 bytes, as npm writes it into a lock file), ``registry`` (https), ``before`` (a UTC
+  instant, which holds the package's dependencies to what the registry published before
+  it), ``license``, ``source`` and ``executable`` (the link npm makes under
+  ``node_modules/.bin``), and no ``url`` and no ``sha256``. An entry that holds any of
+  ``integrity``, ``registry`` and ``before`` is an npm package entry, and every other
+  tool entry is a download;
 * ``[images.<name>]``: ``ref`` (``<name>@sha256:<64 hex>``, no tag), ``license`` (a
   license name, or "unknown"), ``source``; one of them is the Dockerfile's base image
   at its pinned digest;
@@ -42,17 +51,22 @@ No url in the manifest, the plugins files or the two scripts is plain http.
 WHAT THIS DOES NOT CHECK
 ------------------------
 That a checksum is the right one for its URL: that needs the network, and each entry
-says in ``source`` where its value was read. Nor that a plugin's ``dependencies`` are
+says in ``source`` where its value was read. Nor that an npm package's integrity is the
+one its registry publishes for that version. Nor that a plugin's ``dependencies`` are
 the ones its version declares: they are taken as recorded when the closure was
-resolved, and only checked against the closure here, not derived again.
+resolved, and only checked against the closure here, not derived again. Nor an npm
+package's dependencies: ``before`` holds them to what the registry published before an
+instant, and nothing pins them by hash.
 """
 
 from __future__ import annotations
 
 import ast
+import base64
 import importlib.util
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -76,6 +90,7 @@ LEG_RUNNERS = (
     "jenkinsfile-runner-bundled",
     "codebuild-agent",
     "circleci",
+    "nx",
 )
 SHA256 = re.compile(r"[0-9a-f]{64}")
 #: <registry host>/<path>@sha256:<digest>, or a Docker Hub <path>@sha256:<digest>; a tag
@@ -157,32 +172,330 @@ def _relative_posix_path(value) -> bool:
     return all(part not in ("", ".", "..") for part in value.split("/"))
 
 
+#: The keys only an npm package entry has. An entry that holds any of them is one, and
+#: is held to the npm rules and to none of the download rules; install_tools.py reads an
+#: entry the same way.
+NPM_KEYS = ("integrity", "registry", "before")
+#: An exact version: three numbers with no leading zero, and no range, tag or
+#: prerelease.
+PLAIN_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+#: sha512-, then the base64 of a 64-byte hash: 86 characters and ==.
+INTEGRITY = re.compile(r"sha512-([A-Za-z0-9+/]{86}==)")
+#: A UTC instant: a date, a time, an optional fraction of a second, and Z.
+INSTANT = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:\.[0-9]{1,9})?Z"
+)
+#: Where npm links the programs of the packages it installs.
+NPM_BIN_DIR = "node_modules/.bin/"
+
+
+def _is_npm_entry(entry: dict) -> bool:
+    return any(key in entry for key in NPM_KEYS)
+
+
+def _integrity_ok(value) -> bool:
+    match = INTEGRITY.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return False
+    try:
+        return len(base64.b64decode(match.group(1), validate=True)) == 64
+    except ValueError:
+        return False
+
+
+def _instant_ok(value) -> bool:
+    match = INSTANT.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return False
+    try:
+        datetime(*(int(part) for part in match.groups()))
+    except ValueError:
+        return False
+    return True
+
+
+def _registry_ok(value) -> bool:
+    """An https url that names a host and holds no space, credential, query or
+    fragment."""
+    if not _https(value) or "?" in value or "#" in value:
+        return False
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    return bool(parts.hostname) and parts.username is None and parts.password is None
+
+
+def _download_pin_problems(name: str, entry: dict) -> list[str]:
+    """What is wrong with a tool that is a download, pinned by sha256 to an https url."""
+    problems = []
+    if not _nonempty_str(entry.get("version")):
+        problems.append(f"tools.{name}: no version")
+    if not _https(entry.get("url")):
+        problems.append(f"tools.{name}: url {entry.get('url')!r} is not https")
+    if not (isinstance(entry.get("sha256"), str) and SHA256.fullmatch(entry["sha256"])):
+        problems.append(
+            f"tools.{name}: sha256 {entry.get('sha256')!r} is not 64 lowercase hex"
+        )
+    for key in ("license", "source"):
+        if not _nonempty_str(entry.get(key)):
+            problems.append(f"tools.{name}: no {key}")
+    return problems
+
+
+def _npm_pin_problems(name: str, entry: dict) -> list[str]:
+    """What is wrong with a tool that is an npm package: pinned by an exact version and
+    by the integrity of its tarball, from an https registry, with its dependencies held
+    to what the registry published before an instant. It has no url and no sha256."""
+    where = f"tools.{name}"
+    problems = []
+    for key in ("url", "sha256"):
+        if key in entry:
+            problems.append(f"{where}: an npm package entry has no {key}")
+    version = entry.get("version")
+    if not (isinstance(version, str) and PLAIN_VERSION.fullmatch(version)):
+        problems.append(
+            f"{where}: version {version!r} is not a plain MAJOR.MINOR.PATCH"
+        )
+    if not _integrity_ok(entry.get("integrity")):
+        problems.append(
+            f"{where}: integrity {entry.get('integrity')!r} is not sha512- and the"
+            " base64 of 64 bytes"
+        )
+    if not _registry_ok(entry.get("registry")):
+        problems.append(
+            f"{where}: registry {entry.get('registry')!r} is not an https url that"
+            " names a host, with no credential, query or fragment"
+        )
+    if not _instant_ok(entry.get("before")):
+        problems.append(
+            f"{where}: before {entry.get('before')!r} is not a UTC instant that exists"
+        )
+    for key in ("license", "source"):
+        if not _nonempty_str(entry.get(key)):
+            problems.append(f"{where}: no {key}")
+    executable = entry.get("executable")
+    if not (
+        _relative_posix_path(executable)
+        and executable.startswith(NPM_BIN_DIR)
+        and "/" not in executable[len(NPM_BIN_DIR) :]
+    ):
+        problems.append(
+            f"{where}: executable {executable!r} is not a link directly under"
+            f" {NPM_BIN_DIR}"
+        )
+    return problems
+
+
 def test_every_tool_is_pinned_by_sha256_to_an_https_url():
+    """Every tool that is a download. An npm package tool has no url and no sha256, and
+    the next test holds it to its own rules."""
     tools = _manifest().get("tools")
     assert isinstance(tools, dict) and tools, (
         "runners.toml has no [tools.<name>] tables"
     )
-    problems = []
-    for name, entry in tools.items():
-        if not _nonempty_str(entry.get("version")):
-            problems.append(f"tools.{name}: no version")
-        if not _https(entry.get("url")):
-            problems.append(f"tools.{name}: url {entry.get('url')!r} is not https")
-        if not (
-            isinstance(entry.get("sha256"), str) and SHA256.fullmatch(entry["sha256"])
-        ):
-            problems.append(
-                f"tools.{name}: sha256 {entry.get('sha256')!r} is not 64 lowercase hex"
-            )
-        for key in ("license", "source"):
-            if not _nonempty_str(entry.get(key)):
-                problems.append(f"tools.{name}: no {key}")
+    downloads = {
+        name: entry for name, entry in tools.items() if not _is_npm_entry(entry)
+    }
+    assert downloads, "runners.toml has no tool that is a download"
+    problems = [
+        problem
+        for name, entry in downloads.items()
+        for problem in _download_pin_problems(name, entry)
+    ]
     assert not problems, problems
+
+
+def _the_npm_pin_rules_flag_what_they_must_and_pass_what_they_must_not() -> None:
+    """Control for the npm rules, so that none of them can pass a manifest it should
+    refuse: a whole entry passes, each variation that is still right passes, and each
+    mistake is flagged with the key it is in named. The base64 values are made here and
+    not written out."""
+
+    def integrity(size: int, prefix: str = "sha512-") -> str:
+        return prefix + base64.b64encode(bytes(range(size))).decode()
+
+    whole = {
+        "version": "1.2.3",
+        "integrity": integrity(64),
+        "registry": "https://registry.example.invalid/",
+        "before": "2026-01-02T03:04:05.678Z",
+        "license": "MIT",
+        "source": "the registry's document for the version",
+        "executable": "node_modules/.bin/tool",
+    }
+    assert _npm_pin_problems("tool", whole) == []
+    right = {
+        "version": ["0.0.0", "10.20.30"],
+        "registry": [
+            "https://registry.example.invalid",
+            "https://registry.example.invalid:4873/npm/",
+        ],
+        "before": [
+            "2026-01-02T03:04:05Z",
+            "2026-01-02T03:04:05.5Z",
+            "2026-01-02T03:04:05.123456789Z",
+            "2028-02-29T00:00:00.000Z",
+        ],
+        "executable": ["node_modules/.bin/tool-2", "node_modules/.bin/t.js"],
+    }
+    for key, values in right.items():
+        for value in values:
+            problems = _npm_pin_problems("tool", dict(whole, **{key: value}))
+            assert problems == [], (key, value, problems)
+
+    user, secret = "someone", "something"
+    registry = whole["registry"]
+    wrong = {
+        "version": [
+            "1.2",
+            "1.2.3.4",
+            "^1.2.3",
+            "~1.2.3",
+            "1.2.x",
+            "1.2.3-beta.1",
+            "1.2.3+build",
+            "01.2.3",
+            "v1.2.3",
+            "latest",
+            "1.2.3 ",
+            "",
+            123,
+            None,
+        ],
+        "integrity": [
+            integrity(20, "sha1-"),
+            integrity(32, "sha256-"),
+            integrity(63),
+            integrity(65),
+            integrity(64, "SHA512-"),
+            integrity(64) + " ",
+            integrity(64)[:-2],
+            integrity(64, ""),
+            "",
+            123,
+            None,
+        ],
+        "registry": [
+            registry.replace("https:", "http:"),
+            registry.replace("https:", "ftp:"),
+            registry.replace("https://", ""),
+            "https://",
+            "https:///path",
+            f"https://{user}:{secret}@registry.example.invalid/",
+            f"https://{user}@registry.example.invalid/",
+            registry + "?token=1",
+            registry + "?",
+            registry + "#fragment",
+            registry + " ",
+            "https://registry .example.invalid/",
+            "",
+            7,
+            None,
+        ],
+        "before": [
+            "2026-13-01T16:00:00.000Z",
+            "2026-02-30T16:00:00.000Z",
+            "2027-02-29T16:00:00.000Z",
+            "2026-12-01T24:00:00.000Z",
+            "2026-12-01T16:60:00.000Z",
+            "2026-12-01 16:00:00.000Z",
+            "2026-12-01T16:00:00.000",
+            "2026-12-01T16:00:00.000+00:00",
+            "2026-12-01T16:00:00.1234567890Z",
+            "2026-12-01",
+            "yesterday",
+            "",
+            20261201,
+            None,
+        ],
+        "executable": [
+            "tool",
+            "node_modules/tool/bin/tool.js",
+            "node_modules/.bin/",
+            "node_modules/.bin/a/b",
+            "../node_modules/.bin/tool",
+            "/node_modules/.bin/tool",
+            "node_modules\\.bin\\tool",
+            "",
+            None,
+        ],
+        "license": ["", "  ", None],
+        "source": ["", "  ", None],
+    }
+    for key, values in wrong.items():
+        for value in values:
+            problems = _npm_pin_problems("tool", dict(whole, **{key: value}))
+            assert problems and all(key in problem for problem in problems), (
+                key,
+                value,
+                problems,
+            )
+    for key in wrong:
+        without = {k: v for k, v in whole.items() if k != key}
+        problems = _npm_pin_problems("tool", without)
+        assert problems and any(key in problem for problem in problems), (key, problems)
+    for key in ("url", "sha256"):
+        beside = dict(whole, **{key: "https://registry.example.invalid/x"})
+        problems = _npm_pin_problems("tool", beside)
+        assert any(f"no {key}" in problem for problem in problems), (key, problems)
+
+    # What makes an entry an npm package entry, and what leaves it a download.
+    for key in NPM_KEYS:
+        assert _is_npm_entry({key: whole[key]}), key
+    assert not _is_npm_entry({"version": "1", "url": "u", "sha256": "0" * 64})
+    assert not _is_npm_entry({})
+    assert _is_npm_entry({"url": "u", "sha256": "0" * 64, "registry": registry})
+    # An entry stripped of its npm keys is a download, and is flagged as one.
+    stripped = {k: v for k, v in whole.items() if k not in NPM_KEYS}
+    assert not _is_npm_entry(stripped)
+    assert _download_pin_problems("tool", stripped)
+
+
+def test_every_npm_package_tool_is_pinned_by_integrity_to_an_https_registry():
+    _the_npm_pin_rules_flag_what_they_must_and_pass_what_they_must_not()
+    tools = _manifest().get("tools")
+    assert isinstance(tools, dict) and tools, (
+        "runners.toml has no [tools.<name>] tables"
+    )
+    packages = {name: entry for name, entry in tools.items() if _is_npm_entry(entry)}
+    assert packages, (
+        "runners.toml has no npm package tool: a [tools.<name>] with integrity,"
+        " registry and before, for the Nx leg"
+    )
+    problems = [
+        problem
+        for name, entry in packages.items()
+        for problem in _npm_pin_problems(name, entry)
+    ]
+    assert not problems, problems
+
+
+#: The Nx package the Nx leg installs and runs, as runners.toml pins it. The integrity
+#: and the before instant are held by the rules above and not written out here: the
+#: install tests read the integrity from the manifest, and a pin that moves is one
+#: manifest edit and one edit of the version here.
+NX_VERSION = "24.1.0"
+NPM_REGISTRY = "https://registry.npmjs.org/"
+
+
+def test_the_nx_tool_is_the_pinned_nx_package_from_the_npm_registry():
+    entry = _manifest().get("tools", {}).get("nx")
+    assert isinstance(entry, dict), "runners.toml has no [tools.nx]"
+    assert _is_npm_entry(entry), "tools.nx is an npm package entry, not a download"
+    assert entry.get("version") == NX_VERSION
+    assert entry.get("registry") == NPM_REGISTRY
+    assert entry.get("license") == "MIT"
+    assert entry.get("executable") == f"{NPM_BIN_DIR}nx"
+    assert _npm_pin_problems("nx", entry) == []
 
 
 def test_every_tool_names_the_program_to_run_inside_its_install_dir():
     """install_tools.py installs each tool under <bin-dir>/<name>/ and checks that
-    ``executable`` is there; the runners' launchers run that path."""
+    ``executable`` is there; the runners' launchers run that path. An npm package tool
+    has no url, so its program is the link npm makes under node_modules/.bin, which
+    _npm_pin_problems holds it to."""
     for ok in (
         "act",
         "bin/jenkinsfile-runner",
@@ -212,6 +525,8 @@ def test_every_tool_names_the_program_to_run_inside_its_install_dir():
                 " without .."
             )
             continue
+        if _is_npm_entry(entry):
+            continue  # no url, so no file name to compare with
         file_name = urlsplit(str(entry.get("url", ""))).path.rsplit("/", 1)[-1]
         if not file_name.endswith(ARCHIVE_SUFFIXES) and executable != file_name:
             problems.append(
@@ -472,6 +787,15 @@ def test_install_tools_maps_every_leg_to_pins_in_the_manifest():
     assert "jenkins.cores.bundled" in pins["jenkinsfile-runner-bundled"]
 
 
+def test_install_tools_maps_the_nx_leg_to_the_nx_package_and_nothing_else():
+    """The Nx leg installs the pinned package and nothing more: it pulls no image and
+    takes no Jenkins core, so it needs no pull log and no Jenkins directory."""
+    module, _ = _install_tools()
+    pins = getattr(module, "RUNNER_PINS", None)
+    assert isinstance(pins, dict), "install_tools.py defines no RUNNER_PINS"
+    assert tuple(pins.get("nx", ())) == ("tools.nx",), pins.get("nx")
+
+
 #: Strings that would mean resolving a plugin or a dependency at run time.
 RESOLVERS = (
     "updates.jenkins.io",
@@ -508,6 +832,52 @@ def test_install_tools_resolves_nothing_at_run_time():
     found = sorted(
         {word for text in strings for word in RESOLVERS if word in text.lower()}
     )
+    assert not found, f"install_tools.py holds {found}"
+
+
+#: Words that would make the npm install global, run it through corepack, or run it as
+#: root: the Nx package goes into its own directory, with the npm the VM has.
+GLOBAL_INSTALL_WORDS = ("-g", "--global", "--location=global", "corepack", "sudo")
+
+
+def _global_install_words(source: str) -> list[str]:
+    """The GLOBAL_INSTALL_WORDS that are a word of a string constant of ``source``, as a
+    command line built from it would hold them. Docstrings and other bare string
+    statements are prose, like comments."""
+    tree = ast.parse(source)
+    prose = {
+        id(child.value)
+        for node in ast.walk(tree)
+        for child in ast.iter_child_nodes(node)
+        if isinstance(child, ast.Expr)
+        and isinstance(child.value, ast.Constant)
+        and isinstance(child.value.value, str)
+    }
+    return sorted(
+        {
+            word
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in prose
+            for word in node.value.split()
+            if word in GLOBAL_INSTALL_WORDS
+        }
+    )
+
+
+def test_install_tools_never_installs_globally_or_through_corepack_or_as_root():
+    prose_only = (
+        '"""A docstring that says never -g, never corepack, never sudo."""\n'
+        'ARGV = ["npm", "install", "--prefix", "p", "--save-exact", "nx@1.2.3"]\n'
+    )
+    assert _global_install_words(prose_only) == []
+    for word in GLOBAL_INSTALL_WORDS:
+        source = f'ARGV = ["npm", "install", {word!r}, "nx"]\n'
+        assert _global_install_words(source) == [word], word
+    assert _global_install_words('RUN = "sudo npm install nx"\n') == ["sudo"]
+    _module, path = _install_tools()
+    found = _global_install_words(path.read_text(encoding="utf-8"))
     assert not found, f"install_tools.py holds {found}"
 
 

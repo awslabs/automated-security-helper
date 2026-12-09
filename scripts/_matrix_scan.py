@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The scanner collector: the scanners matrix, the target kinds and offline behavior.
 
 Three families come out of this module, each built from the code and its registers:
