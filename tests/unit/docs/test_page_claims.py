@@ -105,6 +105,7 @@ RUN_IN_A_CONTAINER = "how-to/run-in-a-container.md"
 SCALE_LARGE_REPOS = "how-to/scale-large-repos.md"
 SANDBOX = "concepts/sandbox.md"
 CONFIGURE = "how-to/configure.md"
+TROUBLESHOOT = "how-to/troubleshoot.md"
 
 #: How a suppression's justification starts when the entry came from an MCP client.
 CLIENT_MARK = "(ASH, client-supplied config)"
@@ -114,6 +115,11 @@ CLIENT_MARK = "(ASH, client-supplied config)"
 _LINK = re.compile(r"\[([^\[\]]*)\]\([^)\s]*\)")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _ANCHOR = re.compile(r"\{#[^}]*\}")
+#: A heading line: one to six ``#``, a space, then the title.
+_HEADING = re.compile(r"^#{1,6} (?P<title>.*)$")
+#: An explicit id at the end of a heading, as in ``## Title {#the-id}``. The attr_list
+#: extension gives such a heading that id and no other.
+_EXPLICIT_ID = re.compile(r"\{#(?P<id>[^}\s]+)[^}]*\}\s*$")
 
 
 def _code_root() -> Path:
@@ -167,6 +173,34 @@ def _paragraphs(text: str) -> Iterable[Tuple[int, str, str]]:
         lines.append(line)
     if lines:
         yield start, heading, _normalize(" ".join(lines))
+
+
+def _heading_ids(text: str) -> Set[str]:
+    """The ids the headings of a page give, as the Markdown build assigns them.
+
+    Only a heading line counts: one to six ``#``, a space, and the title. A ``#`` line
+    inside a fenced block is a comment of the code shown there, so it gives no id. A
+    heading that ends in an explicit ``{#id}`` has that id and no other. Any other
+    heading has the slug of its title: lowercase, backticks and punctuation left
+    out, spaces joined with hyphens.
+    """
+    ids: Set[str] = set()
+    fenced = False
+    for line in text.splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        heading = None if fenced else _HEADING.match(line)
+        if heading is None:
+            continue
+        title = heading.group("title")
+        explicit = _EXPLICIT_ID.search(title)
+        if explicit is not None:
+            ids.add(explicit.group("id"))
+            continue
+        slug = _ANCHOR.sub("", title).replace("`", "").strip().lower()
+        ids.add(re.sub(r"[^\w\- ]", "", slug).replace(" ", "-"))
+    return ids
 
 
 def _closest_paragraph(text: str, sentence: str) -> Tuple[str, int]:
@@ -289,6 +323,12 @@ def _private_home(
     directories are unset, so nothing here can write to the real home. Child
     processes get a home of their own from ``_ash_environment`` as well.
 
+    ``ASH_CONFIG`` is unset too. ``resolve_config`` reads it in this process, so a
+    config that the machine running the tests names with it would otherwise take part
+    in a test that resolves a tree's config. The repository's conftest unsets it as
+    well, and a run with ``--confcutdir`` (see the top of this file) does not load that
+    conftest, so this file does it itself, as ``mcp_workspace_root`` does.
+
     uv reads UV_CACHE_DIR and UV_TOOL_DIR before the home directory, and a test
     runner may point both at a home of its own, which it then checks for files a tool
     left (tests/unit/conftest.py on the code tiers). So both point into this home too,
@@ -299,6 +339,7 @@ def _private_home(
         monkeypatch.setenv(name, str(home))
     for name in (
         "ASH_BIN_PATH",
+        "ASH_CONFIG",
         "XDG_BIN_HOME",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
@@ -378,20 +419,50 @@ def _builtin_plugin_package() -> Any:
     return ash_builtin
 
 
-def _shipped_plugin_configs(attribute: str) -> Dict[str, Any]:
+def _opt_in_plugin_modules() -> List[str]:
+    """The plugin modules under ``plugin_modules`` that a scan loads only when told to.
+
+    The one definition of "opt-in" the docs tests share. A module is opt-in when the
+    enablement registry says it does not load unnamed
+    (``plugins.enablement.loads_unnamed``, read from the manifests'
+    ``default_enabled``), whatever the module is called and whether or not a scanner
+    manifest names it. ``ash_aws_plugins`` is opt-in although its plugins are
+    reporters, which is why ``modules_needing_naming()``, the modules that scanner
+    manifests name, is not the answer. The paths are dotted and sorted.
+    ``loads_unnamed`` is read from the registry on each call, so a test that replaces
+    it there changes the answer.
+    """
+    import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugins.enablement import loads_unnamed
+
+    paths = (
+        f"{plugin_modules.__name__}.{module_info.name}"
+        for module_info in pkgutil.iter_modules(plugin_modules.__path__)
+    )
+    return sorted(path for path in paths if not loads_unnamed(path))
+
+
+def _shipped_plugin_configs(
+    attribute: str, *, opt_in_only: bool = False
+) -> Dict[str, Any]:
     """{plugin name: its config model} for each plugin ASH's own plugin modules list.
 
     ``attribute`` is ``ASH_SCANNERS``, ``ASH_CONVERTERS`` or ``ASH_REPORTERS``, the lists
     each module under ``automated_security_helper.plugin_modules`` exports.
+    ``opt_in_only`` leaves out the modules a scan loads without being told to, so the
+    plugins left are those of the modules ``_opt_in_plugin_modules`` lists: the shipped
+    modules a scan loads only when they are named.
     """
     import automated_security_helper.plugin_modules as plugin_modules
 
     _builtin_plugin_package()
+    opt_in = set(_opt_in_plugin_modules()) if opt_in_only else set()
     found: Dict[str, Any] = {}
     for module_info in pkgutil.iter_modules(plugin_modules.__path__):
-        module = importlib.import_module(
-            f"{plugin_modules.__name__}.{module_info.name}"
-        )
+        module_path = f"{plugin_modules.__name__}.{module_info.name}"
+        if opt_in_only and module_path not in opt_in:
+            continue
+        module = importlib.import_module(module_path)
         for plugin in getattr(module, attribute, []):
             config_class = typing.get_args(plugin.model_fields["config"].annotation)[0]
             found[config_class.model_fields["name"].default] = config_class
@@ -719,6 +790,44 @@ _DENIED_INTRO = (
     "value other than the server's own:"
 )
 
+#: mcp-server.md, the paragraph after the list: what each scanner whose whole section
+#: ASH always denies can send, in the terms of the comment above
+#: ``ALWAYS_DENIED_PATHS`` (config/ash_config.py), and the values of
+#: ``tool_config_trust.TIGHTENING_VALUES``, which a delivered config may still write.
+_WHAT_THE_SCANNERS_SEND = (
+    "The scanners can send the scanned source (`snyk-code`, and `ggshield`, which "
+    "sends each file's content to the GitGuardian API), dependency lists "
+    "(`npm-audit`), package lookups (`dependency-check`), candidate secrets "
+    "(`detect-secrets`, and `kingfisher` in an online scan with validation on), usage "
+    "metrics (`semgrep` and `opengrep`), and usage data (`trivy` and `trivy-repo`). "
+    "`zizmor`'s online audits call the GitHub API with the token in ASH's "
+    "environment. `kics` makes three requests of its own, which ASH turns off, so for "
+    "`kics` the denial is a second layer."
+)
+_THE_TIGHTENING_VALUES = (
+    "A delivered config can still set `metrics: off` for `opengrep` and `semgrep`, and "
+    "`disable_telemetry: true` for `trivy` and `trivy-repo`, because each of those "
+    "values only stops a send."
+)
+
+#: The scanners mcp-server.md names as sending data off the host: every scanner whose
+#: whole section is in ``ALWAYS_DENIED_PATHS``. The test below compares the two, so a
+#: scanner added to one and not the other fails there.
+_OFF_HOST_SCANNERS = (
+    "dependency-check",
+    "detect-secrets",
+    "ggshield",
+    "kics",
+    "kingfisher",
+    "npm-audit",
+    "opengrep",
+    "semgrep",
+    "snyk-code",
+    "trivy",
+    "trivy-repo",
+    "zizmor",
+)
+
 #: Each item of mcp-server.md's list, as written, with the fields it names as JSON
 #: pointers. Items that name an option for every scanner ("any scanner's ``offline``
 #: option") get the shipped scanners that have it, in the test.
@@ -750,10 +859,11 @@ _DENIED_ITEMS: Dict[str, Tuple[str, ...]] = {
     ),
     "options that limit how much a scanner reads or reports, or that turn on its own "
     "network calls, such as ferret-scan's `finding_limit` and `recursive`, gitleaks' "
-    "`max_target_megabytes`, and zizmor's `online_audits`": (
+    "`max_target_megabytes`, guarddog's `verify`, and zizmor's `online_audits`": (
         "/scanners/ferret-scan/options/finding_limit",
         "/scanners/ferret-scan/options/recursive",
         "/scanners/gitleaks/options/max_target_megabytes",
+        "/scanners/guarddog/options/verify",
         "/scanners/zizmor/options/online_audits",
     ),
     "any scanner's `offline` option": (),
@@ -792,6 +902,17 @@ _DENIED_ITEMS: Dict[str, Tuple[str, ...]] = {
         "/reporters/s3/options/key_prefix",
         "/reporters/s3/options/max_retries",
     ),
+    "any setting of the scanners that send data off the host, `dependency-check`, "
+    "`detect-secrets`, `ggshield`, `kics`, `kingfisher`, `npm-audit`, `opengrep`, "
+    "`semgrep`, `snyk-code`, `trivy`, `trivy-repo`, and `zizmor`, their `enabled` "
+    "included": tuple(
+        pointer
+        for name in _OFF_HOST_SCANNERS
+        for pointer in (
+            f"/scanners/{name}/enabled",
+            f"/scanners/{name}/options/scan_timeout",
+        )
+    ),
     "the `gitlab-sast` reporter's `exclude_suppressed`, which leaves suppressed findings "
     "out of its report": ("/reporters/gitlab-sast/options/exclude_suppressed",),
 }
@@ -822,6 +943,25 @@ def _client_value(field: str) -> Any:
     )
 
 
+def _a_value_the_server_lacks(trusted: Any, field: str) -> Any:
+    """``_client_value(field)``, except for the ``enabled`` of a scanner.
+
+    A delivered value equal to the server's is accepted, so ``true`` is refused only
+    where the trusted config does not hold it. A built-in scanner's ``enabled`` is on
+    in the trusted config everywhere but Windows, where opengrep and semgrep are off
+    by default. The value that is refused on every platform is the opposite of the
+    server's, and ``true`` for a plugin the trusted config has no section for, since
+    that differs from nothing.
+    """
+    segments = field.strip("/").split("/")
+    if len(segments) == 3 and segments[0] == "scanners" and segments[2] == "enabled":
+        section = trusted.get_plugin_config("scanner", segments[1])
+        held = section.get("enabled") if isinstance(section, dict) else None
+        if isinstance(held, bool):
+            return not held
+    return _client_value(field)
+
+
 @pytest.mark.unit
 def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
     mcp_workspace_root: Path,
@@ -838,6 +978,20 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
     added to the page without a field here fails too. And a file that writes the
     server's own value for a gate setting is accepted, since only a different value is
     refused.
+
+    The list names every setting of the reporters that send findings off the host, and
+    of every scanner whose whole section is in ``ALWAYS_DENIED_PATHS`` (the test
+    compares the names on the page with that tuple), their ``enabled`` included, and
+    guarddog's ``verify``, which downloads the packages a manifest names, among the
+    options that turn on a scanner's own network calls. A scanner's ``enabled`` is
+    written with the opposite of the server's value (``_a_value_the_server_lacks``),
+    since a value equal to the server's is accepted. The paragraph after the list says
+    ASH always denies the whole sections of those reporters and scanners, whatever
+    ``denied_paths`` list the server's config holds: each section is in
+    ``ALWAYS_DENIED_PATHS``, and a list that replaces the defaults has it too. It says
+    what each scanner can send in the terms of the comment above
+    ``ALWAYS_DENIED_PATHS``, and the values of ``TIGHTENING_VALUES`` a delivered config
+    may still write (the next test).
     """
     assert_on_page(MCP_SERVER, _DENIED_INTRO)
     for item in _DENIED_ITEMS:
@@ -852,12 +1006,36 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
         "`offline` option, each scanner's own config file, which version of a tool runs, "
         "every setting of the reporters that send findings off the host "
         "(`aws-security-hub`, `bedrock-summary-reporter`, `cloudwatch-logs`, and `s3`), "
-        "their `enabled` included, and the `gitlab-sast` reporter's `exclude_suppressed`;",
+        "their `enabled` included, every setting of the scanners that send data off the "
+        "host (`dependency-check`, `detect-secrets`, `ggshield`, `kics`, `kingfisher`, "
+        "`npm-audit`, `opengrep`, `semgrep`, `snyk-code`, `trivy`, `trivy-repo`, and "
+        "`zizmor`), their `enabled` included, and the `gitlab-sast` reporter's "
+        "`exclude_suppressed`;",
+    )
+    assert_on_page(
+        TRUST_MODEL,
+        "What a delivered config cannot set lists them and says what each scanner sends.",
     )
     assert_on_page(
         TRUST_MODEL,
         "If a delivered file sets any of them to a value other than the trusted one, ASH "
         "refuses the whole file rather than trimming it.",
+    )
+    assert_on_page(
+        MCP_SERVER,
+        "ASH always denies the whole sections of the reporters and scanners that send "
+        "data off the host: a `denied_paths` list of the server's own cannot lift them, "
+        "with `replace_default_denied_paths` set or not.",
+    )
+    assert_on_page(MCP_SERVER, _WHAT_THE_SCANNERS_SEND)
+    unnamed = [
+        name
+        for name in _OFF_HOST_SCANNERS
+        if f"`{name}`" not in _WHAT_THE_SCANNERS_SEND
+    ]
+    assert not unnamed, (
+        f"the paragraph on what the scanners send leaves out {unnamed}, which "
+        "_OFF_HOST_SCANNERS lists"
     )
 
     from automated_security_helper.config.client_config_policy import (
@@ -885,7 +1063,11 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
         for option in _EVERY_SCANNERS_OPTION
         if option in options
     ]
-    allowed = [f for f in fields if not refused(_document_setting(f, _client_value(f)))]
+    allowed = [
+        f
+        for f in fields
+        if not refused(_document_setting(f, _a_value_the_server_lacks(trusted, f)))
+    ]
     assert not allowed, (
         f"{MCP_SERVER} says a delivered config may not set these, and the default "
         f"policy lets it: {allowed}"
@@ -911,20 +1093,835 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
             f"a delivered config that writes the server's own {gate} is refused"
         )
 
+    # The sentence after the list: the whole section of each reporter and scanner it
+    # names is in ALWAYS_DENIED_PATHS, which RuntimeOverridesConfig adds to every
+    # denied_paths list, so a server whose own list replaces the defaults has it too
+    # (tests/unit/config/test_denied_paths_edits.py holds the adding itself).
+    from automated_security_helper.config.ash_config import (
+        ALWAYS_DENIED_PATHS,
+        RuntimeOverridesConfig,
+    )
+
+    own_list = RuntimeOverridesConfig(
+        denied_paths=["/project_name"], replace_default_denied_paths=True
+    )
+    for section in (
+        *(f"/reporters/{name}/**" for name in _OFF_HOST_REPORTERS),
+        *(f"/scanners/{name}/**" for name in _OFF_HOST_SCANNERS),
+    ):
+        assert section in ALWAYS_DENIED_PATHS, section
+        assert section in own_list.denied_paths, section
+
+    # And the other way round: every scanner whose whole section is always denied is
+    # one the page names, so a scanner added to ALWAYS_DENIED_PATHS fails here.
+    always_scanners = sorted(
+        match.group(1)
+        for entry in ALWAYS_DENIED_PATHS
+        if (match := re.fullmatch(r"/scanners/([^/*]+)/\*\*", entry))
+    )
+    assert always_scanners == sorted(_OFF_HOST_SCANNERS), (
+        f"ALWAYS_DENIED_PATHS holds the whole sections of {always_scanners}, and "
+        f"{MCP_SERVER} names {sorted(_OFF_HOST_SCANNERS)}"
+    )
+
 
 @pytest.mark.unit
-def test_a_delivered_config_may_still_disable_scanners_switch_reporters_and_raise_thresholds(
+def test_a_delivered_config_may_still_set_the_values_that_only_stop_a_scanner_sending(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set), the paragraph on the
+    scanners whose whole section ASH always denies.
+
+    ``tool_config_trust.TIGHTENING_VALUES`` lists four values that only stop a tool
+    sending usage data: ``metrics: off`` for opengrep and semgrep, and
+    ``disable_telemetry: true`` for trivy and trivy-repo. A delivered file that writes
+    one is not refused, though the whole section of each scanner is denied; any other
+    ``metrics`` value of opengrep or semgrep is. The paragraph names those four and no
+    other pair, and ``sorted(TIGHTENING_VALUES)`` has to equal them.
+
+    The first pair is also held by test_a_delivered_metrics_off_is_accepted_and_on_is_refused
+    in tests/unit/config/test_denied_paths_edits.py, and the comparison of the value as
+    JSON by tests/unit/config/test_client_config_policy_tightening_membership_is_compared_as_json.py.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.tool_config_trust import TIGHTENING_VALUES
+
+    assert_on_page(MCP_SERVER, _THE_TIGHTENING_VALUES)
+    assert sorted(TIGHTENING_VALUES) == [
+        ("opengrep", "metrics"),
+        ("semgrep", "metrics"),
+        ("trivy", "disable_telemetry"),
+        ("trivy-repo", "disable_telemetry"),
+    ]
+
+    rules = ccp.rules_from(AshConfig())
+
+    def refused_for(scanner: str, option: str, value: Any) -> List[str]:
+        """The fields a delivered file that sets one option is refused for."""
+        document = {"scanners": {scanner: {"options": {option: value}}}}
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    for (scanner, option), values in sorted(TIGHTENING_VALUES.items()):
+        for value in values:
+            assert refused_for(scanner, option, value) == [], (scanner, option, value)
+    for scanner in ("opengrep", "semgrep"):
+        assert refused_for(scanner, "metrics", "on") == [
+            f"scanners.{scanner}.options.metrics"
+        ]
+    # The control: any other option of each of the four sections is still denied.
+    for scanner in ("opengrep", "semgrep", "trivy", "trivy-repo"):
+        assert f"scanners.{scanner}.options.scan_timeout" in refused_for(
+            scanner, "scan_timeout", "client-value"
+        )
+
+
+_A_LIST_OF_THE_SERVERS_OWN = (
+    "A list of your own is added to the default list, so a default entry it leaves "
+    "out still applies. When the list holds some default entries and leaves others "
+    "out, ASH logs a warning that names the ones it leaves out. To use your list "
+    "exactly as written, set `replace_default_denied_paths: true` beside it. Each "
+    "default entry the list then leaves out stops applying, and ASH logs a warning "
+    "that names them, so keep every default entry you want, and compare your list "
+    "with the default again after you upgrade ASH. Start each entry with `/`: ASH "
+    "refuses a config whose list holds an entry that does not. A list equal to a "
+    "default that ASH has shipped, such as the one an earlier `ash config init` "
+    "wrote, still counts as the default, and gets every entry of the current default "
+    "list. Any other list is your own, even the default list with one entry added or "
+    "removed."
+)
+_WHAT_NO_LIST_LIFTS = (
+    "No list lifts the entries ASH always denies. ASH adds them to every list, with "
+    "`replace_default_denied_paths` set or not: the whole sections of the reporters "
+    "and scanners that send data off the host, the `sandbox`, `ash_plugin_modules` "
+    "and `default_scanners` sections, and the archive converter's extraction limits."
+)
+_THE_RECIPE_LEAD_IN = (
+    "To refuse delivered suppressions, ignore paths, and exclusions "
+    "(`global_settings.exclusions`), give the server's config a `denied_paths` list of "
+    "its own: the full default list, as `ash config init` writes it, followed by these "
+    "three entries, which say so explicitly:"
+)
+_THE_RECIPE_ENTRIES = (
+    "- /global_settings/suppressions/** - /global_settings/ignore_paths/** - "
+    "/global_settings/exclusions/**"
+)
+#: ``{replaces}`` stands for the sentence that says what a delivered config does to the
+#: server's module list (``_a_delivered_config_replaces_the_servers_module_list``).
+_WHAT_THE_LIST_DECIDES = (
+    "How a delivered config's suppressions, ignore paths, exclusions "
+    "(`global_settings.exclusions`), `sandbox` section and `ash_plugin_modules` list "
+    "are treated depends on the list you wrote, not on the entries ASH adds. A list "
+    "names one of them when it has an entry at it, above it, such as "
+    "`/global_settings/**`, or inside it, such as `/sandbox/mode`. The default entries "
+    "count when you write them into your own list. A delivered config is refused when "
+    "it sets a field your list names to any value other than the server's; for "
+    "`sandbox` and `ash_plugin_modules` that includes a tighter one. A field your list "
+    "does not name keeps the rule it has under the default list: delivered "
+    "suppressions, ignore paths and exclusions are applied and marked as "
+    "client-supplied, a delivered `sandbox` section may restrict the server's "
+    "settings but not widen them, and a delivered module list may add only the "
+    "modules the `ash_plugin_modules` item above allows. Whatever your list says, a "
+    "delivered config that asks for more `sandbox` access than the server's, or for "
+    "a plugin module that item keeps out, is refused. {replaces} To refuse every "
+    "module list other than the server's, name `/ash_plugin_modules` in your list. "
+    "The three entries in the example above are enough on their own, because a list "
+    "of your own is added to the default list and they name the three fields."
+)
+#: A plugin module of ASH's whose package is not in ``OFF_HOST_PLUGIN_SENDS``. That is
+#: the rule the tests below drive: the trust rule admits such a module into a delivered
+#: list whether or not the server's own list names it. Nothing here says what the
+#: module sends. ``config/plugin_module_trust.py`` leaves open whether this package
+#: joins the table, because guarddog's ``verify`` downloads the dependencies a scanned
+#: repository names.
+_GUARDDOG_MODULE = "automated_security_helper.plugin_modules.ash_guarddog_plugins"
+
+
+def _the_off_host_package_names(last: str) -> str:
+    """The off-host packages' names, in the order how-to/mcp-server.md lists them.
+
+    They are the values of ``_MCP_DENIED_PLUGIN_NAMES``, which
+    ``test_the_mcp_sentence_names_every_package_of_the_off_host_table`` holds to the
+    off-host table (``plugin_module_trust.OFF_HOST_PLUGIN_SENDS``): a package added to
+    the table fails that test until the dict names it, and the pins built from these
+    names then fail until the page says it. ``last`` is the word before the last name,
+    ``and`` or ``or``.
+    """
+    names = list(_MCP_DENIED_PLUGIN_NAMES.values())
+    return f"{', '.join(names[:-1])} {last} {names[-1]}"
+
+
+def _a_delivered_config_replaces_the_servers_module_list() -> str:
+    """The sentence of how-to/mcp-server.md that says what a delivered config does to
+    the server's module list.
+
+    The page says it twice: after the grants a delivered file may not ask for, and in
+    the section on a list of one's own. The code behind it is
+    ``confine_plugin_modules``: a delivered config holds the modules its own list names,
+    and the server's modules of the off-host packages. It is held by
+    test_a_delivered_module_list_loads_only_what_it_names_and_the_servers_off_host_modules
+    for a config that sets a list and by
+    test_a_delivered_config_with_no_module_list_still_replaces_the_servers for one that
+    sets none.
+    """
+    return (
+        "A delivered config replaces the server's module list, whether or not it sets "
+        "`ash_plugin_modules`: a module the server's own list names is not loaded "
+        "unless the delivered config names it too, except the modules of the "
+        f"{_the_off_host_package_names('and')} plugin packages, which stay loaded. The "
+        "scan's `dropped_plugin_modules` record does not list a module left out this "
+        "way."
+    )
+
+
+@pytest.mark.unit
+def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (Refuse delivered suppressions too).
+
+    A ``denied_paths`` list of the server's own is added to the default list, or used
+    as written with ``replace_default_denied_paths``; the entries in
+    ``ALWAYS_DENIED_PATHS`` are in either; an entry without a leading slash is refused.
+    The two warnings the page names, for a list that leaves default entries out and for
+    ``replace_default_denied_paths`` dropping them, are held by
+    tests/unit/config/test_denied_paths_edits.py.
+
+    A delivered config's suppressions, ignore paths, exclusions
+    (``global_settings.exclusions``), ``sandbox`` and ``ash_plugin_modules`` follow the
+    list as written (``exempt_paths``). The default entries ASH adds name nothing, and
+    an entry written at a field, above it or inside it names it, the default entries
+    among them when the operator writes them into the list. A field no entry names
+    keeps its rule under the default list: its suppressions, ignore paths and
+    exclusions are applied and marked, a ``sandbox`` request beyond the server's is
+    refused, and a module list adds only the modules ``plugin_module_trust`` admits
+    (an ASH plugin module whose package is not in ``OFF_HOST_PLUGIN_SENDS`` is
+    accepted; an off-host package the server's list does not name, and a module that
+    cannot be imported, are refused). A field an entry names is refused for any value
+    but the server's, a tighter ``sandbox`` value or module list included. The refusal
+    of more sandbox access, or of a module ``plugin_module_trust`` keeps out, does not
+    depend on the list (``_widenings``, which ``client_file_denials`` always runs).
+
+    The page's recipe is the full default list followed by three entries, one for each
+    of suppressions, ignore paths and exclusions. The three alone are enough, since a
+    list of the server's own is added to the default. The first two alone are what the
+    page gave before, and they leave exclusions applied.
+
+    The page also says that a delivered config replaces the server's module list,
+    whether or not it sets ``ash_plugin_modules``: a module the server's own list names
+    is not loaded unless the delivered config names it too, except the modules of the
+    AWS, Dependency-Check, ggshield, KICS, Kingfisher and Snyk plugin packages, which
+    stay loaded; and that ``dropped_plugin_modules`` does not list a module left out
+    this way. The three tests after this one hold the code behind it: a list that
+    leaves out a module of the server's is not refused, ``confine_plugin_modules``
+    keeps the server's off-host modules and no other module of its list, and it does so
+    for a config that sets no list at all.
+    """
+    from pydantic import ValidationError
+
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import (
+        ALWAYS_DENIED_PATHS,
+        AshConfig,
+        RuntimeOverridesConfig,
+    )
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+        off_host_package,
+    )
+
+    assert_on_page(MCP_SERVER, _A_LIST_OF_THE_SERVERS_OWN)
+    assert_on_page(MCP_SERVER, _WHAT_NO_LIST_LIFTS)
+    assert_on_page(MCP_SERVER, _THE_RECIPE_LEAD_IN)
+    assert_on_page(MCP_SERVER, _THE_RECIPE_ENTRIES)
+    replaces = _a_delivered_config_replaces_the_servers_module_list()
+    assert_on_page(MCP_SERVER, _WHAT_THE_LIST_DECIDES.format(replaces=replaces))
+
+    def server(**overrides: Any) -> Any:
+        """A trusted config whose ``runtime_overrides`` hold ``overrides``."""
+        return AshConfig.model_validate(
+            {
+                "sandbox": {"mode": "auto", "network_scanners": ["bandit"]},
+                "global_settings": {"mcp": {"runtime_overrides": overrides}},
+            }
+        )
+
+    def refused_for(document: Dict[str, Any], **overrides: Any) -> List[str]:
+        """The fields a delivered ``document`` is refused for under ``overrides``."""
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            ccp.rules_from(server(**overrides)),
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    default_list = list(RuntimeOverridesConfig().denied_paths)
+    added = {"denied_paths": ["/project_name"]}
+    replaced = {"denied_paths": ["/project_name"], "replace_default_denied_paths": True}
+    recipe = {
+        "denied_paths": [
+            "/global_settings/suppressions/**",
+            "/global_settings/ignore_paths/**",
+            "/global_settings/exclusions/**",
+        ]
+    }
+    # The recipe's first two entries alone: what the page gave before.
+    without_exclusions = {"denied_paths": recipe["denied_paths"][:2]}
+    # The recipe as the page words it: the full default list, then the three entries.
+    written_out = {"denied_paths": [*default_list, *recipe["denied_paths"]]}
+
+    # Added to the default list, or used as written; the always-denied entries in both.
+    adding = ccp.policy_of(server(**added))
+    assert "/project_name" in adding.denied_paths
+    assert all(entry in adding.denied_paths for entry in default_list)
+    replacing = ccp.policy_of(server(**replaced))
+    assert replacing.denied_paths == ["/project_name", *ALWAYS_DENIED_PATHS]
+    assert refused_for({"fail_on_findings": False}, **added) == ["fail_on_findings"]
+    assert refused_for({"fail_on_findings": False}, **replaced) == []
+    with pytest.raises(ValidationError, match="start with '/'"):
+        RuntimeOverridesConfig(denied_paths=["project_name"])
+
+    # No list lifts an always-denied section.
+    semgrep = {"scanners": {"semgrep": {"options": {"scan_timeout": "client-value"}}}}
+    for overrides in ({}, added, replaced):
+        assert "scanners.semgrep.options.scan_timeout" in refused_for(
+            semgrep, **overrides
+        )
+
+    # What a delivered config's five fields follow is the list as written.
+    every = set(ccp.RESTRICT_ONLY_PATHS + ccp.SUPPRESSION_PATHS)
+    assert set(ccp.exempt_paths(adding)) == every
+    assert set(ccp.exempt_paths(replacing)) == every
+    shipped = ccp.policy_of(server(denied_paths=default_list))
+    assert set(ccp.exempt_paths(shipped)) == every
+    copied = ccp.policy_of(server(denied_paths=[*default_list, "/project_name"]))
+    assert ccp.exempt_paths(copied) == ()
+    above = ccp.exempt_paths(
+        ccp.policy_of(server(denied_paths=["/global_settings/**"]))
+    )
+    assert not [path for path in above if path.startswith("/global_settings/")]
+    inside = ccp.exempt_paths(ccp.policy_of(server(denied_paths=["/sandbox/mode"])))
+    assert "/sandbox" not in inside and "/sandbox/**" not in inside
+    assert "/ash_plugin_modules" in inside
+    # An entry at the module list names it, as an entry inside the sandbox names that.
+    named = ccp.exempt_paths(
+        ccp.policy_of(server(denied_paths=["/ash_plugin_modules"]))
+    )
+    assert "/ash_plugin_modules" not in named and "/ash_plugin_modules/**" not in named
+    assert "/sandbox" in named
+    exempt = ccp.exempt_paths(ccp.policy_of(server(**recipe)))
+    assert not [
+        path
+        for path in exempt
+        if path.startswith(
+            (
+                "/global_settings/suppressions",
+                "/global_settings/ignore",
+                "/global_settings/exclusions",
+            )
+        )
+    ]
+    assert set(ccp.RESTRICT_ONLY_PATHS) <= set(exempt)
+    assert ccp.exempt_paths(ccp.policy_of(server(**written_out))) == ()
+
+    def refused_for_field(
+        field: str, document: Dict[str, Any], **overrides: Any
+    ) -> bool:
+        """Whether ``document`` is refused for ``global_settings.<field>``."""
+        return any(
+            key.startswith(f"global_settings.{field}")
+            for key in refused_for(document, **overrides)
+        )
+
+    # Delivered suppressions: applied unless the list names them.
+    suppression = {
+        "global_settings": {"suppressions": [{"path": "app.py", "reason": "delivered"}]}
+    }
+    assert refused_for(suppression) == []
+    assert refused_for(suppression, **added) == []
+    for overrides in (recipe, without_exclusions, written_out):
+        assert refused_for_field("suppressions", suppression, **overrides), overrides
+
+    # Delivered ignore paths follow the list the same way.
+    ignore_path = {
+        "global_settings": {
+            "ignore_paths": [{"path": "vendor/", "reason": "delivered"}]
+        }
+    }
+    assert refused_for(ignore_path) == []
+    assert refused_for(ignore_path, **added) == []
+    for overrides in (recipe, without_exclusions, written_out):
+        assert refused_for_field("ignore_paths", ignore_path, **overrides), overrides
+
+    # Delivered exclusions follow the list the same way: the recipe's first two entries
+    # do not name them, so they stay applied, and its third does, as does any other
+    # entry that names them.
+    exclusion = {
+        "global_settings": {
+            "exclusions": [{"rule_id": "B101", "path": "tests/", "reason": "x"}]
+        }
+    }
+    exclusion_paths = {"/global_settings/exclusions", "/global_settings/exclusions/**"}
+    kept = ccp.exempt_paths(ccp.policy_of(server(**without_exclusions)))
+    assert exclusion_paths <= set(kept)
+    assert refused_for(exclusion) == []
+    assert refused_for(exclusion, **added) == []
+    assert refused_for(exclusion, **without_exclusions) == []
+    for overrides in (
+        recipe,
+        written_out,
+        {"denied_paths": ["/global_settings/exclusions/**"]},
+    ):
+        assert refused_for_field("exclusions", exclusion, **overrides), overrides
+
+    # A sandbox request beyond the server's, and a module the trust rule keeps out, are
+    # refused whatever the list says. A module the rule admits is accepted unless the
+    # list names the field, and a tighter sandbox is refused only where the list names
+    # it.
+    widening = {"sandbox": {"extra_read_paths": ["/etc"]}}
+    module = {"ash_plugin_modules": ["no_such_mod_9q"]}
+    admitted = {"ash_plugin_modules": [_GUARDDOG_MODULE]}
+    tighter = {"sandbox": {"network_scanners": []}}
+    # The control module is one of ASH's own whose package is not in the off-host table
+    # (``off_host_package`` reads None), and the server's list (empty here) does not
+    # name it.
+    assert off_host_package(_GUARDDOG_MODULE) is None
+    assert _GUARDDOG_MODULE not in server().ash_plugin_modules
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
+    for overrides in ({}, added, replaced, {"denied_paths": ["/sandbox"]}):
+        assert "sandbox.extra_read_paths" in refused_for(widening, **overrides)
+    for overrides in ({}, added, replaced):
+        assert "ash_plugin_modules" in refused_for(module, **overrides)
+        # Each off-host package, which the server's list does not name, is refused.
+        for package in OFF_HOST_PLUGIN_SENDS:
+            keys = refused_for({"ash_plugin_modules": [package]}, **overrides)
+            assert "ash_plugin_modules" in keys, (package, overrides)
+        # The module the rule admits asks for nothing beyond it.
+        keys = refused_for(admitted, **overrides)
+        assert "ash_plugin_modules" not in keys, (overrides, keys)
+    # A list that names the field refuses any list but the server's, this one too.
+    assert "ash_plugin_modules" in refused_for(
+        admitted, denied_paths=["/ash_plugin_modules"]
+    )
+    assert refused_for(tighter) == []
+    assert refused_for(tighter, **added) == []
+    assert "sandbox.network_scanners" in refused_for(tighter, denied_paths=["/sandbox"])
+
+
+@pytest.mark.unit
+def test_a_delivered_module_list_that_leaves_out_the_servers_modules_is_not_refused(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set, and Refuse delivered
+    suppressions too) and trust-model.md (When a lower tier sets something it may not).
+
+    The pages say that a delivered config replaces the server's module list, so a
+    module the server's own list names is not loaded unless the delivered config names
+    it too. Under the default ``denied_paths`` that is admitted: ``_widenings`` judges
+    only the entries the delivered file names, and accepts an entry the server's list
+    also names, so a list that leaves out one of the server's modules, or all of them,
+    scans. The control is a module the trust rule keeps out, which the same list is
+    refused for. Which modules the scan then loads is the next test.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+    )
+
+    def refused_for(rules: Any, document: Dict[str, Any]) -> List[str]:
+        """The fields a delivered ``document`` is refused for under ``rules``."""
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
+    for package in OFF_HOST_PLUGIN_SENDS:
+        # The server's own list names a module of an off-host package and another one.
+        server_modules = [package, _GUARDDOG_MODULE]
+        rules = ccp.rules_from(
+            AshConfig.model_validate({"ash_plugin_modules": server_modules})
+        )
+        # A delivered list that leaves out one of them, or both, is not refused.
+        for delivered in ([_GUARDDOG_MODULE], [package], []):
+            found = refused_for(rules, {"ash_plugin_modules": delivered})
+            assert found == [], (package, delivered, found)
+        # The control: a module the trust rule keeps out is refused beside them.
+        found = refused_for(
+            rules, {"ash_plugin_modules": [_GUARDDOG_MODULE, "no_such_mod_9q"]}
+        )
+        assert found == ["ash_plugin_modules"], (package, found)
+
+
+@pytest.mark.unit
+def test_a_delivered_module_list_loads_only_what_it_names_and_the_servers_off_host_modules(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set, and Refuse delivered
+    suppressions too) and trust-model.md (When a lower tier sets something it may not).
+
+    The list a scan loads for a delivered config is the delivered list after
+    ``confine_plugin_modules``, not a merge with the server's: the server's own list is
+    only the trusted base its entries are checked against. ``confine_plugin_modules``
+    keeps each entry that list also names, and adds that list's modules of the off-host
+    packages (``OFF_HOST_PLUGIN_SENDS``) when the delivered list leaves them out,
+    because a config the server's operator did not write may not turn off the reporters
+    that send findings off the host, and a list without their package would. It adds no
+    other module of the trusted list.
+
+    Given a trusted list that holds a module of an off-host package and another module,
+    a delivered list that names neither is left holding the off-host module alone, and
+    a delivered list that names the other module is left holding it, then the off-host
+    module. The scan then runs ASH's built-in plugins and the plugins of the modules in
+    that list (``plugins.loader.scan_plugin_filter``), so a module the delivered list
+    leaves out takes no part in it.
+
+    A delivered config that sets no list at all is left holding the same modules, which
+    the next test holds.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+        confine_plugin_modules,
+    )
+
+    def loaded_for(trusted: List[str], delivered: List[str]) -> List[str]:
+        """The modules a delivered config is left holding after the confinement."""
+        config = AshConfig.model_validate({"ash_plugin_modules": delivered})
+        confine_plugin_modules(
+            config,
+            AshConfig.model_validate({"ash_plugin_modules": trusted}),
+            [],
+            tmp_path,
+            [tmp_path / "delivered.yaml"],
+            untrusted=True,
+            checkout_membership=False,
+            mixed_membership=False,
+            given_root_membership=False,
+            undecided_membership=False,
+        )
+        return list(config.ash_plugin_modules)
+
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
+    for package in OFF_HOST_PLUGIN_SENDS:
+        server = [package, _GUARDDOG_MODULE]
+        # The delivered list names neither of the server's modules: only the off-host
+        # module stays.
+        neither = loaded_for(server, [])
+        assert neither == [package], (package, neither)
+        # The control: a delivered list that names the other module keeps it, and the
+        # off-host module comes after it.
+        other = loaded_for(server, [_GUARDDOG_MODULE])
+        assert other == [_GUARDDOG_MODULE, package], (package, other)
+
+
+@pytest.mark.unit
+def test_a_delivered_config_with_no_module_list_still_replaces_the_servers(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set, and Refuse delivered
+    suppressions too) and trust-model.md (When a lower tier sets something it may not).
+
+    The pages say that a delivered config replaces the server's module list whether or
+    not it sets ``ash_plugin_modules``. The delivered file is the selected config and
+    the field defaults to an empty list (``AshConfig.ash_plugin_modules``), so a config
+    that sets no such key holds none of the modules the server's own list names, as one
+    that sets an empty list does (the test before this one).
+    ``confine_plugin_modules`` adds back only the server's modules of the off-host
+    packages (``OFF_HOST_PLUGIN_SENDS``). A module left out this way is no drop: the
+    record ``AshConfig._dropped_plugin_modules``, which the scan copies into
+    ``dropped_plugin_modules``, stays empty, as the pages say.
+
+    Given a server list that holds a module of an off-host package and another module,
+    a delivered config with no module list is left holding the off-host module alone.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+        confine_plugin_modules,
+    )
+
+    assert OFF_HOST_PLUGIN_SENDS, "the table of off-host packages is empty"
+    for package in OFF_HOST_PLUGIN_SENDS:
+        server = [package, _GUARDDOG_MODULE]
+        # The delivered config sets no ``ash_plugin_modules`` key, so the field holds
+        # its default.
+        config = AshConfig.model_validate({})
+        assert config.ash_plugin_modules == []
+        confine_plugin_modules(
+            config,
+            AshConfig.model_validate({"ash_plugin_modules": server}),
+            [],
+            tmp_path,
+            [tmp_path / "delivered.yaml"],
+            untrusted=True,
+            checkout_membership=False,
+            mixed_membership=False,
+            given_root_membership=False,
+            undecided_membership=False,
+        )
+        # Only the off-host module stays, and nothing is recorded for the other one.
+        assert list(config.ash_plugin_modules) == [package], package
+        assert config._dropped_plugin_modules == [], package
+
+
+@pytest.mark.unit
+def test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set), trust-model.md (What each
+    tier may set), plugins/index.md (Who may load a module) and scanner-sandbox.md
+    (Plugin modules).
+
+    The pages keep a delivered or repository-written list from adding a module of an
+    off-host package, and name one exception: a module the server's own list names, or
+    whose package it names. ``_widenings`` skips an entry the server's list names and
+    refuses a module of an off-host package only when that list does not name the
+    package (``off_host_package`` returns the package's full dotted name, the key of
+    ``OFF_HOST_PLUGIN_SENDS``). An entry it does not refuse for that reason still goes
+    to ``refusal_reason``, which accepts a module of ASH's own package.
+
+    So, under a server list that names the AWS package, a delivered list that adds a
+    module inside it is not refused, and one that adds a module inside the Snyk
+    package is, with the Snyk package's sentence. Under a server list that names one
+    module of the AWS package, the delivered list may add that module and no other
+    module inside the package. The control is a server list that names nothing: the
+    module of the AWS package is refused. ``confine_plugin_modules`` keeps the same
+    exception for a repository's list (``trusted_names`` in
+    ``config/plugin_module_trust.py``).
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+    )
+
+    aws = "automated_security_helper.plugin_modules.ash_aws_plugins"
+    snyk = "automated_security_helper.plugin_modules.ash_snyk_plugins"
+    assert aws in OFF_HOST_PLUGIN_SENDS and snyk in OFF_HOST_PLUGIN_SENDS
+    reporter = f"{aws}.s3_reporter"
+    other_reporter = f"{aws}.security_hub_reporter"
+
+    def denials(server_list: List[str], module: str) -> List[Any]:
+        """The denials a delivered list adding ``module`` meets under a server list."""
+        rules = ccp.rules_from(
+            AshConfig.model_validate({"ash_plugin_modules": server_list})
+        )
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": {"ash_plugin_modules": [module]}},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial for _, entries in found for denial in entries]
+
+    # The server's list names the package: a module inside it is not refused, and the
+    # package itself is not either.
+    assert denials([aws], reporter) == []
+    assert denials([aws], aws) == []
+    # A module inside another off-host package is refused, with that package's sentence.
+    [refused] = denials([aws], f"{snyk}.snyk_code_scanner")
+    assert refused.key == "ash_plugin_modules", refused
+    assert OFF_HOST_PLUGIN_SENDS[snyk] in refused.reason, refused.reason
+    # The server's list names one module, not the package: that module is not refused,
+    # and no other module inside the package is.
+    assert denials([reporter], reporter) == []
+    [refused] = denials([reporter], other_reporter)
+    assert OFF_HOST_PLUGIN_SENDS[aws] in refused.reason, refused.reason
+    # The control: a server list that names nothing refuses the module.
+    [refused] = denials([], reporter)
+    assert OFF_HOST_PLUGIN_SENDS[aws] in refused.reason, refused.reason
+
+
+_A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED = (
+    "Sandbox settings may restrict the server's own but not widen them, and a "
+    "delivered module list may add only what the table above allows: a delivered "
+    "file whose own `sandbox` section gives a scanner a network the server's config "
+    "does not, or lists an `extra_read_paths`, `read_path_scanners`, `env_scanners` "
+    "or `environment` entry that the server's config lacks, or sets a sandbox mode "
+    "other than the server's when the server's mode is not `off`, or whose own "
+    "`ash_plugin_modules` list loads a module the table above keeps out, is refused "
+    "the same way. A repository file that asks for the same things is not refused: "
+    "ASH drops them, logs a warning that names the file, and runs the scan. A "
+    "delivered config replaces the server's module list, whether or not it sets "
+    "`ash_plugin_modules`: a module the server's own list names is not loaded unless "
+    "the delivered config names it too, except the modules of ASH's off-host "
+    "packages, which stay loaded. The scan's `dropped_plugin_modules` record does "
+    "not list a module left out this way."
+)
+#: The paragraph that introduces the list of what a delivered file may not ask for.
+#: It says nothing of the server's module list: the sentence that does follows the
+#: list (``_THE_GRANTS_PARAGRAPH``), where "these ways" cannot be read to include it.
+_THE_DEFAULT_LIST_ON_SANDBOX_AND_MODULES = (
+    "Under the default `denied_paths`, a delivered config's sandbox settings may "
+    "restrict the server's own but not widen them, and its plugin module list may add "
+    "only the modules the last item below allows. A file whose own `sandbox` section "
+    "or `ash_plugin_modules` list asks for more in one of these ways is refused with "
+    "`config_field_denied`, naming the setting; an equal or tighter sandbox value, and "
+    "a module list that adds only what that item allows, scans:"
+)
+#: The paragraph that follows the list. The sentence about the server's module list
+#: comes right after it.
+_THE_GRANTS_PARAGRAPH = (
+    "Any other sandbox grant a delivered file asks for, such as a `read_path_scanners`, "
+    "`env_scanners` or `environment` entry the server's settings lack, is refused the "
+    "same way, with the setting named; an `environment` entry is named by its variable "
+    "and never by its value."
+)
+_THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE = (
+    "Under the MCP server's default policy, a delivered file whose own `sandbox` "
+    "section gives a scanner a network the server's settings do not, or lists an "
+    "`extra_read_paths`, `read_path_scanners`, `env_scanners` or `environment` entry "
+    "that the server's settings lack, or changes a sandbox mode other than `off` that "
+    "the server sets, is refused instead (What a delivered config cannot set)."
+)
+_THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE = (
+    "Under the default policy, a config file an MCP client delivered is refused "
+    "instead when its own `sandbox` section gives a scanner a network the server's "
+    "settings do not, or lists an `extra_read_paths`, `read_path_scanners`, "
+    "`env_scanners` or `environment` entry that the server's settings lack, or sets a "
+    "sandbox mode other than the server's when the server's mode is not `off`, or when "
+    "its own `ash_plugin_modules` list adds a module this check would drop; see What a "
+    "delivered config cannot set."
+)
+
+
+@pytest.mark.unit
+def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_dropped(
+    tmp_path: Path,
+) -> None:
+    """trust-model.md (When a lower tier sets something it may not), mcp-server.md
+    (What a delivered config cannot set), sandbox.md (Grants, and who may make them)
+    and troubleshoot.md (A setting in the repository's config file is ignored).
+
+    ``client_file_denials`` always runs the restrict-only check (``_widenings``). A
+    delivered file whose own ``sandbox`` section asks for any of the five grants
+    beyond the server's, or for a sandbox mode other than the server's when that mode
+    is not ``off``, or whose ``ash_plugin_modules`` list names a module the trust
+    checks keep out, is refused with the setting named. None of these is dropped from
+    it. The server here sets a sandbox mode and a ``network_scanners`` list of its
+    own, so every request below is beyond its settings. The controls are a request for
+    no more than the server gives, a file that asks for nothing, and a module list
+    that adds an ASH plugin module the trust rule admits, which scans.
+
+    A repository file that asks for the same things is not refused: ASH drops the
+    grants and the modules, logs a warning that names the file, and runs the scan.
+    That half is held by test_the_dropped_grants_warning_reads_as_the_pages_quote,
+    test_a_config_in_any_checkout_cannot_grant_and_the_warning_names_it, and the
+    plugin-modules case of
+    test_every_warning_that_ignores_a_repository_setting_says_how_to_keep_it.
+
+    The trust-model sentence also says that a delivered config replaces the server's
+    module list, whether or not it sets ``ash_plugin_modules``: a module the server's
+    own list names is not loaded unless the delivered config names it too, except the
+    modules of ASH's off-host packages, which stay loaded; and that
+    ``dropped_plugin_modules`` does not list a module left out this way. The
+    mcp-server.md sentence says the same after the paragraph on the other sandbox
+    grants, not in the paragraph that introduces the list, so that "one of these ways"
+    cannot be read to include it. The code half is the three tests after
+    test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+    )
+
+    assert_on_page(TRUST_MODEL, _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED)
+    assert_on_page(MCP_SERVER, _THE_DEFAULT_LIST_ON_SANDBOX_AND_MODULES)
+    replaces = _a_delivered_config_replaces_the_servers_module_list()
+    assert_on_page(MCP_SERVER, f"{_THE_GRANTS_PARAGRAPH} {replaces}")
+    assert_on_page(SANDBOX, _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE)
+    assert_on_page(TROUBLESHOOT, _THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE)
+
+    rules = ccp.rules_from(
+        AshConfig.model_validate(
+            {"sandbox": {"mode": "auto", "network_scanners": ["bandit"]}}
+        )
+    )
+
+    def refused_for(document: Dict[str, Any]) -> List[str]:
+        """The fields a delivered ``document`` is refused for."""
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    asked_for = {
+        "sandbox.network_scanners": {"sandbox": {"network_scanners": ["checkov"]}},
+        "sandbox.extra_read_paths": {"sandbox": {"extra_read_paths": ["/etc"]}},
+        "sandbox.read_path_scanners": {"sandbox": {"read_path_scanners": ["bandit"]}},
+        "sandbox.env_scanners": {"sandbox": {"env_scanners": ["bandit"]}},
+        "sandbox.environment": {"sandbox": {"environment": ["EXAMPLE_NAME"]}},
+        "sandbox.mode": {"sandbox": {"mode": "bwrap"}},
+        "ash_plugin_modules": {"ash_plugin_modules": ["no_such_mod_9q"]},
+    }
+    for field, document in asked_for.items():
+        assert refused_for(document) == [field], field
+
+    # Each of the three pages names the four grants that take a list, in backticks,
+    # beside the network and the mode: the four the code refuses above.
+    for sentence in (
+        _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED,
+        _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE,
+        _THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE,
+    ):
+        for grant in (
+            "extra_read_paths",
+            "read_path_scanners",
+            "env_scanners",
+            "environment",
+        ):
+            assert f"sandbox.{grant}" in asked_for, grant
+            assert f"`{grant}`" in sentence, (grant, sentence)
+
+    # The controls: no more than the server gives, and nothing asked for.
+    assert refused_for({"sandbox": {"network_scanners": []}}) == []
+    assert refused_for({"sandbox": {"network_scanners": ["bandit"]}}) == []
+    assert refused_for({"project_name": "delivered"}) == []
+    # A module the rule admits, which the server's config does not name, scans, and
+    # each off-host package the rule keeps out is refused with the setting named.
+    assert refused_for({"ash_plugin_modules": [_GUARDDOG_MODULE]}) == []
+    for package in OFF_HOST_PLUGIN_SENDS:
+        found = refused_for({"ash_plugin_modules": [package]})
+        assert found == ["ash_plugin_modules"], (package, found)
+
+
+@pytest.mark.unit
+def test_a_delivered_config_may_still_disable_a_local_scanner_switch_reporters_and_raise_thresholds(
     mcp_workspace_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """trust-model.md (When a lower tier sets something it may not), and mcp-server.md
     (What a delivered config cannot set).
 
     A tree under the MCP workspace root resolves with these settings, as a CLI scan of
-    it would, and each takes effect: a scanner off with a higher threshold, a higher
-    global threshold, the local reporters ``html``, ``sarif`` and ``yaml`` switched, and
-    ``github-ghas``'s ``exclude_suppressed`` turned off. ``gitlab-sast``'s
-    ``exclude_suppressed`` is the local option the page excepts, and turning it on
-    refuses the file, as turning ``cloudwatch-logs`` on does.
+    it would, and each takes effect: ``bandit``, a local scanner (one that sends no
+    data off the host, so its section is not always denied), off with a higher
+    threshold, a higher global threshold, the local reporters ``html``, ``sarif`` and
+    ``yaml`` switched, and ``github-ghas``'s ``exclude_suppressed`` turned off.
+    ``gitlab-sast``'s ``exclude_suppressed`` is the local option the page excepts, and
+    turning it on refuses the file, as turning ``cloudwatch-logs`` on does.
+
+    A scanner that sends data off the host cannot be disabled. Its whole section,
+    ``enabled`` included, is in ``ALWAYS_DENIED_PATHS``, so a delivered
+    ``enabled: false`` is refused wherever the server's own value is ``true``. That is
+    written below for each such scanner the default config turns on; the writes of
+    test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists put the opposite
+    of the server's value into every one of them on every platform.
 
     An off-host reporter's ``enabled: false`` is accepted and changes nothing: each of
     the four runs as the server's config says, or by its own default where that config
@@ -934,13 +1931,15 @@ def test_a_delivered_config_may_still_disable_scanners_switch_reporters_and_rais
     """
     assert_on_page(
         TRUST_MODEL,
-        "Under the default policy a delivered config can still disable scanners, turn the "
-        "reporters that write only local files on or off and set their options, apart from "
-        "`gitlab-sast`'s `exclude_suppressed`, and raise severity thresholds. It cannot "
-        "turn a reporter that sends findings off the host on or off: its `enabled: false` "
-        "for one of them is not refused, but it has no effect, and each runs as the "
-        "server's config says, or by the reporter's own default where that config sets "
-        "nothing.",
+        "Under the default policy a delivered config can still disable the scanners that "
+        "do not send data off the host, turn the reporters that write only local files "
+        "on or off and set their options, apart from `gitlab-sast`'s "
+        "`exclude_suppressed`, and raise severity thresholds. It cannot disable a "
+        "scanner that sends data off the host, because the default list denies the whole "
+        "section of each, `enabled` included. It cannot turn a reporter that sends "
+        "findings off the host on or off: its `enabled: false` for one of them is not "
+        "refused, but it has no effect, and each runs as the server's config says, or "
+        "by the reporter's own default where that config sets nothing.",
     )
     assert_on_page(
         TRUST_MODEL,
@@ -1010,6 +2009,29 @@ def test_a_delivered_config_may_still_disable_scanners_switch_reporters_and_rais
         )
         with pytest.raises(ASHConfigFieldDeniedError, match=match):
             resolve_config(source_dir=refused)
+
+    from automated_security_helper.config.client_config_policy import (
+        client_file_denials,
+        rules_from,
+    )
+
+    trusted = get_default_config()
+    rules = rules_from(trusted)
+    delivered = mcp_workspace_root / "disabling" / "source" / ".ash.yaml"
+    switched_on = []
+    for name in _OFF_HOST_SCANNERS:
+        section = trusted.get_plugin_config("scanner", name)
+        if not (isinstance(section, dict) and section.get("enabled") is True):
+            continue
+        switched_on.append(name)
+        assert client_file_denials(
+            {delivered: _document_setting(f"/scanners/{name}/enabled", False)},
+            rules,
+            scanned_root=delivered.parent,
+        ), f"a delivered enabled: false for {name} is not refused"
+    assert switched_on, (
+        "the default config turns on no scanner that sends data off the host"
+    )
 
     own_default = {
         name: model.model_fields["enabled"].default
@@ -3333,12 +4355,15 @@ def _client_supplied(suppression: Any) -> bool:
 def test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind(
     tmp_path: Path, mcp_workspace_root: Path
 ) -> None:
-    """trust-model.md (Client-supplied suppressions and ignore paths).
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions).
 
     The entries come from a delivered tree's config, resolved as a scan resolves it, so
     the mark is ASH's own. The same config in a tree outside the MCP workspace root is
     the control: its entries are the repository's, unmarked, and its ignore path drops
     the finding.
+
+    The kind of a rule+path exclusion, which the sentence also names, is held by
+    test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so.
     """
     assert_on_page(
         TRUST_MODEL,
@@ -3346,7 +4371,7 @@ def test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind(
         "`(ASH, client-supplied config)` and, for a scanner exclusion, names the entry it "
         "came from, such as `scanners.bandit.options.excluded_paths entry 'tests'`, and its "
         "properties carry `clientSupplied: true`. A suppression entry has `kind: inSource`; "
-        "an ignore path or scanner exclusion has `kind: external`;",
+        "an ignore path, rule+path exclusion, or scanner exclusion has `kind: external`;",
     )
 
     report, _ = _suppressed_results(
@@ -3382,6 +4407,509 @@ def test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind(
         or _client_supplied(suppression)
     ]
     assert not marked, f"a repository's own entries are marked as a client's: {marked}"
+
+
+#: A delivered config with one entry of each kind ``global_settings`` holds.
+_CLIENT_GLOBAL_ENTRIES: Dict[str, Any] = {
+    "project_name": "delivered",
+    "global_settings": {
+        "suppressions": [
+            {"rule_id": "B602", "path": "app.py", "reason": "a delivered suppression"}
+        ],
+        "ignore_paths": [
+            {"path": "vendor/lib.py", "reason": "a delivered ignore path"}
+        ],
+        "exclusions": [
+            {
+                "rule_id": "B105",
+                "path": "tests",
+                "reason": "a delivered rule+path exclusion",
+            }
+        ],
+    },
+}
+_THE_DEFAULT_LIST_ALSO_NAMES = (
+    "The default list also names `sandbox`, `ash_plugin_modules`, "
+    "`global_settings.mcp`, suppressions, ignore paths, and rule+path exclusions "
+    "(`global_settings.exclusions`), and delivered files are checked differently for "
+    "those."
+)
+_A_DELIVERED_FILES_MCP_SECTION = (
+    "A delivered file's `global_settings.mcp` section has no effect, and suppressions, "
+    "ignore paths, and rule+path exclusions are honored and marked, as described next."
+)
+_THE_CLIENT_SUPPLIED_HEADING = (
+    "## Client-supplied suppressions, ignore paths, and exclusions {#client-supplied}"
+)
+_WHICH_ENTRIES_THE_MARK_COVERS = (
+    "In a scan whose config includes an MCP-client file, or has the "
+    "`config_overrides` an MCP client sent to a workspace tool applied to it, each "
+    "suppression, ignore path, and rule+path exclusion (`global_settings.exclusions` "
+    "entry) that the file or the overrides set is marked `client_supplied: true`, "
+    "unless it matches an entry from an operator source."
+)
+#: The second sentence of that section: the scanner path exclusions are moved and
+#: marked as the entries are, so they are named by who sets them, as the first sentence
+#: names the entries.
+_THE_SCANNER_EXCLUSIONS_THE_MARK_COVERS = (
+    "Per-scanner path exclusions that the file or the overrides set (bandit "
+    "`excluded_paths`, checkov `skip_path`, semgrep and opengrep `exclude`, syft "
+    "`exclude`, ferret-scan `exclude_patterns`, and guarddog `excluded_paths`) are "
+    "taken out of the scanner's options and handled the same way."
+)
+_WHAT_THE_MARK_CHANGES_FOR_AN_EXCLUSION = (
+    "A rule+path exclusion the operator writes drops the finding it matches from the "
+    "results; a client-supplied one keeps the finding, marked suppressed."
+)
+_WHERE_THE_MARK_SHOWS_IN_THE_RESULTS = (
+    "`ash_aggregated_results.json`, on each entry of "
+    "`ash_config.global_settings.suppressions`, `ignore_paths`, and `exclusions`;"
+)
+_THE_MCP_PAGE_ON_DELIVERED_ENTRIES = (
+    "Suppressions, ignore paths, and exclusions (`global_settings.exclusions`) in a "
+    "delivered config are applied, and marked as coming from the client:"
+)
+_THE_MCP_PAGE_ON_A_DELIVERED_EXCLUSION = (
+    "A finding that a delivered `global_settings.exclusions` entry matches is kept and "
+    "marked suppressed too. An exclusion the operator wrote drops it from the results."
+)
+_THE_STEERING_GUIDE_ON_DELIVERED_ENTRIES = (
+    "Suppressions, ignore paths, and rule+path exclusions in delivered source are "
+    "applied and marked as client-supplied in the results."
+)
+
+
+def _delivered_global_entries(config: Any, field: str) -> List[Any]:
+    """The entries of ``global_settings.<field>`` that ``_CLIENT_GLOBAL_ENTRIES`` sets."""
+    return [
+        entry
+        for entry in getattr(config.global_settings, field)
+        if entry.reason.startswith("a delivered")
+    ]
+
+
+@pytest.mark.unit
+def test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so(
+    tmp_path: Path, mcp_workspace_root: Path
+) -> None:
+    """trust-model.md (When a lower tier sets something it may not, and Client-supplied
+    suppressions, ignore paths, and exclusions), mcp-server.md (the list of what a
+    delivered config's suppressions get) and genai-steering-guide.md (When the server
+    is remote).
+
+    The default ``denied_paths`` names ``global_settings.exclusions`` beside the
+    suppressions and the ignore paths, and a delivered file is checked differently for
+    all three: ``exempt_paths`` leaves them out of the denied-paths check, so a file
+    that sets one is not refused, and ``_mark_client_supplied`` marks each entry the
+    client's config supplies. A marked exclusion drops nothing: the finding it matches
+    stays in the SARIF, suppressed with ``kind: external``, a justification that starts
+    with ``(ASH, client-supplied config)`` and ``clientSupplied: true``. The control is
+    the same config in a tree outside the MCP workspace root: its entries are the
+    repository's, unmarked, and its ignore path and its exclusion drop their findings.
+
+    What a list of the server's own does to these three fields is held by
+    test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides,
+    and the kind and the justification of the other entries by
+    test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind.
+
+    The first sentence of the section also names the ``config_overrides`` an MCP client
+    sends to a workspace tool. What an override sets is held by
+    test_an_entry_a_clients_config_overrides_set_is_marked_where_the_pages_say_so.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import (
+        AshConfig,
+        RuntimeOverridesConfig,
+    )
+
+    for sentence in (
+        _THE_DEFAULT_LIST_ALSO_NAMES,
+        _A_DELIVERED_FILES_MCP_SECTION,
+        _THE_CLIENT_SUPPLIED_HEADING,
+        _WHICH_ENTRIES_THE_MARK_COVERS,
+        _THE_SCANNER_EXCLUSIONS_THE_MARK_COVERS,
+        _WHAT_THE_MARK_CHANGES_FOR_AN_EXCLUSION,
+        _WHERE_THE_MARK_SHOWS_IN_THE_RESULTS,
+    ):
+        assert_on_page(TRUST_MODEL, sentence)
+    assert_on_page(MCP_SERVER, _THE_MCP_PAGE_ON_DELIVERED_ENTRIES)
+    assert_on_page(MCP_SERVER, _THE_MCP_PAGE_ON_A_DELIVERED_EXCLUSION)
+    assert_on_page(STEERING_GUIDE, _THE_STEERING_GUIDE_ON_DELIVERED_ENTRIES)
+
+    fields = ("suppressions", "ignore_paths", "exclusions")
+
+    # The default list names all three, and a file that sets them is not refused.
+    default_list = RuntimeOverridesConfig().denied_paths
+    for field in fields:
+        assert f"/global_settings/{field}" in default_list, field
+    refused = ccp.client_file_denials(
+        {tmp_path / "delivered.yaml": _CLIENT_GLOBAL_ENTRIES},
+        ccp.rules_from(AshConfig()),
+        scanned_root=tmp_path,
+        all_delivered=True,
+    )
+    assert refused == []
+
+    # Resolved as a scan resolves a delivered tree, each entry carries the mark, and
+    # the exclusion keeps its finding, as the suppression and the ignore path do.
+    report, context = _suppressed_results(
+        _tree_with_config(mcp_workspace_root, _CLIENT_GLOBAL_ENTRIES)
+    )
+    for field in fields:
+        delivered = _delivered_global_entries(context.config, field)
+        assert [entry.client_supplied for entry in delivered] == [True], field
+    results = {result.ruleId: result for result in report.runs[0].results}
+    expected = {
+        "B602": ("inSource", "rule 'B602' in 'app.py'"),
+        "B101": ("external", "ignore path 'vendor/lib.py'"),
+        "B105": ("external", "Excluding finding on rule 'B105' under path 'tests'"),
+    }
+    for rule_id, (kind, names) in expected.items():
+        assert rule_id in results, f"{rule_id} is missing from the results"
+        [suppression] = results[rule_id].suppressions or [None]
+        assert suppression is not None, f"{rule_id} is not suppressed"
+        assert suppression.justification.startswith(CLIENT_MARK), (
+            suppression.justification
+        )
+        assert names in suppression.justification, suppression.justification
+        assert suppression.kind.value == kind, (rule_id, suppression.kind)
+        assert _client_supplied(suppression), rule_id
+
+    # The control: the same config in a repository's tree is the repository's own.
+    report, context = _suppressed_results(
+        _tree_with_config(tmp_path / "repository", _CLIENT_GLOBAL_ENTRIES)
+    )
+    for field in fields:
+        delivered = _delivered_global_entries(context.config, field)
+        assert [entry.client_supplied for entry in delivered] == [False], field
+    results = {result.ruleId: result for result in report.runs[0].results}
+    assert "B101" not in results and "B105" not in results
+    marked = [
+        rule_id
+        for rule_id, result in results.items()
+        for suppression in result.suppressions or []
+        if suppression.justification.startswith(CLIENT_MARK)
+        or _client_supplied(suppression)
+    ]
+    assert not marked, f"a repository's own entries are marked as a client's: {marked}"
+
+
+#: The sentences of trust-model.md and suppressions.md that say where ASH marks
+#: entries: the MCP-client files, the ``config_overrides`` an MCP client sends, a
+#: workspace policy file, and, in a scan with a delivered file, every entry that no
+#: operator file or server config holds. They also say that the runtime-override policy
+#: decides which overrides the server applies.
+_WHERE_ASH_MARKS_ENTRIES = (
+    "ASH marks entries in MCP-client files and in the `config_overrides` an MCP "
+    "client sends to the MCP workspace tools. In an `ash --workspace` scan it also "
+    "marks the entries of a workspace policy file under the MCP workspace root, and "
+    "under a remote MCP caller the entries of every policy file the MCP workspace "
+    "tools use, wherever the file sits; a policy file's entries are also checked "
+    "against the runtime-override policy as each project gets them. Workspace scans "
+    "over MCP says which policy file the MCP workspace tools use. In any scan whose "
+    "config includes a delivered file, ASH marks every entry that matches none in a "
+    "config file of the scan that no client delivered, or in the server's own "
+    "config, so an entry the operator's own `--config-overrides` add is marked too, "
+    "and an ignore path or exclusion it adds keeps its finding as a suppressed "
+    "finding instead of dropping it."
+)
+_THE_POLICY_HOLDS_A_CLIENTS_OVERRIDES = (
+    "The server holds an MCP client's `config_overrides` to the runtime-override "
+    "policy before it applies them, and the default list refuses overrides of "
+    "suppressions, ignore paths, and rule+path exclusions, so an override sets one "
+    "only where the operator's policy allows it."
+)
+_THE_SUPPRESSIONS_PAGE_ON_WHEN_ENTRIES_ARE_MARKED = (
+    "When a scan's config includes a file an MCP client delivered, or has the "
+    "`config_overrides` an MCP client sent to a workspace tool applied to it, each "
+    "suppression, ignore path, and rule+path exclusion that the file or the overrides "
+    "set is marked `client_supplied`, unless it matches an entry from an operator "
+    "source, and so are scanner exclusions that the file or the overrides set."
+)
+_THE_SUPPRESSIONS_PAGE_ON_WHICH_CONFIGS_ARE_MARKED = (
+    "ASH marks entries in configs an MCP client delivered and in the "
+    "`config_overrides` an MCP client sends to the workspace tools. In an `ash "
+    "--workspace` scan it also marks the entries of a workspace policy file under the "
+    "MCP workspace root, and under a remote MCP caller the entries of every policy "
+    "file the workspace tools use. In any scan whose config includes a delivered "
+    "file, it marks every entry that matches none in a config file of the scan that "
+    "no client delivered, or in the server's own config, so an entry the operator's "
+    "own `--config-overrides` add is marked too."
+)
+
+
+@pytest.mark.unit
+def test_an_entry_a_clients_config_overrides_set_is_marked_where_the_pages_say_so(
+    tmp_path: Path, mcp_workspace_root: Path
+) -> None:
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions) and
+    suppressions.md (Client-supplied entries).
+
+    ``resolve_ash_workspace`` and ``run_ash_workspace_scan`` take an MCP client's
+    overrides as ``config_overrides`` (``cli/mcp_server.py``). When a call has any,
+    the workspace code resolves each project with ``client_overrides`` set
+    (``cli/mcp/workspace.py``), and ``apply_client_config_rules`` marks each
+    suppression, ignore path and rule+path exclusion that no operator source holds,
+    though no file was delivered: none is here. The control is the same overrides
+    without ``client_overrides``, as the operator's ``--config-overrides`` resolve:
+    nothing is marked.
+
+    That an entry an operator's own file holds is not marked is held by
+    ``test_a_suppression_an_operator_file_adds_by_patch_is_not_marked`` and its control
+    in tests/unit/config/test_client_config_policy_refusals_and_provenance.py. The
+    sentence that opens the section, which names the overrides beside a delivered
+    file, is pinned in
+    test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so. Which
+    overrides the server applies at all is held by
+    test_the_default_policy_refuses_a_clients_overrides_of_the_three_kinds.
+
+    The pages also say where else the mark is set, and no test here drives those
+    cases; they are read from the code. In an ``ash --workspace`` scan a workspace
+    policy file under the MCP workspace root is the client's, and under a remote caller
+    every policy file the workspace tools use is
+    (``workspace/resolver._apply_workspace_policy``: ``remote_client or
+    config_is_client_supplied(path)``, with ``remote_client=caller_is_remote(...)``
+    passed by both tools). In any scan whose config includes a delivered file, an entry
+    counts as the operator's only when it equals one in a config file of the chain that
+    no client delivered or in the trusted base (``_mark_client_supplied``), and
+    ``resolve_config`` applies the operator's ``--config-overrides`` at load without
+    adding them to either, so an entry they add is marked.
+    """
+    from automated_security_helper.config.resolve_config import resolve_config
+
+    assert_on_page(TRUST_MODEL, _WHERE_ASH_MARKS_ENTRIES)
+    for sentence in (
+        _THE_SUPPRESSIONS_PAGE_ON_WHEN_ENTRIES_ARE_MARKED,
+        _THE_SUPPRESSIONS_PAGE_ON_WHICH_CONFIGS_ARE_MARKED,
+    ):
+        assert_on_page(SUPPRESSIONS_CONCEPT, sentence)
+
+    reason = "a client override"
+    entries = {
+        "suppressions": {"rule_id": "B602", "path": "app.py", "reason": reason},
+        "ignore_paths": {"path": "vendor/lib.py", "reason": reason},
+        "exclusions": {"rule_id": "B105", "path": "tests", "reason": reason},
+    }
+    overrides = [
+        f"global_settings.{field}+={json.dumps([entry])}"
+        for field, entry in entries.items()
+    ]
+    repository = tmp_path / "repository"
+    repository.mkdir()
+
+    def marks(**flags: Any) -> Dict[str, List[bool]]:
+        config = resolve_config(
+            source_dir=repository, config_overrides=overrides, **flags
+        )
+        return {
+            field: [
+                entry.client_supplied
+                for entry in getattr(config.global_settings, field)
+                if entry.reason == reason
+            ]
+            for field in entries
+        }
+
+    # An MCP client's overrides: each entry they set is marked, with no file delivered.
+    assert marks(client_overrides=True) == {field: [True] for field in entries}
+    # The control: the same overrides as the operator's own mark nothing.
+    assert marks() == {field: [False] for field in entries}
+
+
+@pytest.mark.unit
+def test_the_default_policy_refuses_a_clients_overrides_of_the_three_kinds() -> None:
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions).
+
+    ``cli/mcp/workspace._gate_client_overrides`` checks each override a workspace tool
+    is given with ``check_runtime_ops``, against the runtime-override policy of the
+    session's profile or, with none, the defaults. Runtime overrides are off by
+    default, so every override is refused
+    (``test_without_a_profile_that_allows_overrides_none_is_accepted`` in
+    tests/unit/cli/mcp/test_workspace_overrides_are_gated.py holds that through the
+    tools). A profile that turns them on and allows every path still refuses an ``add``
+    under ``global_settings.suppressions``, ``ignore_paths`` and ``exclusions``: the
+    default ``denied_paths`` name the three, and a denial wins over an allowed path.
+    The control is a profile that replaces the default list
+    (``replace_default_denied_paths``) with one that leaves the three out. It accepts
+    the same ops, so the denial and nothing else is what refused them.
+    """
+    from automated_security_helper.config.ash_config import (
+        AshConfig,
+        RuntimeOverridesConfig,
+    )
+    from automated_security_helper.config.client_config_policy import policy_of
+    from automated_security_helper.config.runtime_patch import (
+        RuntimePatchDeniedError,
+        check_runtime_ops,
+    )
+
+    assert_on_page(TRUST_MODEL, _THE_POLICY_HOLDS_A_CLIENTS_OVERRIDES)
+
+    def profile(**policy: Any) -> RuntimeOverridesConfig:
+        """The policy a profile with this ``runtime_overrides`` section gives."""
+        return policy_of(
+            AshConfig.model_validate(
+                {"global_settings": {"mcp": {"runtime_overrides": policy}}}
+            )
+        )
+
+    entries = {
+        "suppressions": {"rule_id": "B602", "path": "app.py", "reason": "r"},
+        "ignore_paths": {"path": "vendor/lib.py", "reason": "r"},
+        "exclusions": {"rule_id": "B105", "path": "tests", "reason": "r"},
+    }
+    ops = [
+        {"op": "add", "path": f"/global_settings/{field}/-", "value": entry}
+        for field, entry in entries.items()
+    ]
+    off = profile()
+    on = profile(enabled=True, allowed_paths=["/**"])
+    replaced = profile(
+        enabled=True,
+        allowed_paths=["/**"],
+        denied_paths=["/fail_on_findings"],
+        replace_default_denied_paths=True,
+    )
+    assert off.enabled is False and on.enabled is True
+    for op in ops:
+        for refusing in (off, on):
+            with pytest.raises(RuntimePatchDeniedError):
+                check_runtime_ops([op], allowlist=refusing, config=AshConfig())
+        check_runtime_ops([op], allowlist=replaced, config=AshConfig())
+
+
+# --------------------------------------------------------------------------- #
+# The pages that list what the client mark covers and what the flag lifts
+# --------------------------------------------------------------------------- #
+#
+# ``global_settings.exclusions`` holds the rule+path exclusions, and where a page lists
+# what is marked or lifted the code treats them as it treats suppressions and ignore
+# paths. A config an MCP client delivered has each suppression, ignore path and
+# exclusion it supplies marked ``client_supplied`` (``_mark_client_supplied``), and the
+# results' ``ash_config`` carries the flag on all three. The SARIF suppression of a
+# marked ignore path or exclusion has ``kind: external`` and the client mark in its
+# justification. ``--ignore-suppressions`` lifts the exclusions with the suppressions
+# and the ignore paths, and in a CLI scan a repository's own exclusions apply, unmarked,
+# as its suppressions and ignore paths do.
+
+#: (page, the sentence that names the rule+path exclusions among what the page lists).
+_RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED = [
+    pytest.param(
+        "concepts/glossary.md",
+        "The mark ASH puts on a suppression, ignore path, or rule+path exclusion that "
+        "comes from a config file an MCP client delivered, or from `config_overrides` "
+        "an MCP client sent to a workspace tool. In a scan that includes a delivered "
+        "file it also goes on every entry that matches none in a config file that no "
+        "client delivered or in the server's own config, an entry from the operator's "
+        "own `--config-overrides` included. Scanner exclusions that the file or the "
+        "overrides set are handled the same way. A client-supplied ignore path or "
+        "exclusion keeps the finding in the results as a suppressed finding instead "
+        "of dropping it.",
+        id="glossary-client-supplied",
+    ),
+    pytest.param(
+        "reference/output-files.md",
+        "### Suppressions, ignore paths, and exclusions in `ash_config` "
+        "{#suppressions-and-ignore-paths-in-ash_config}",
+        id="output-files-ash-config-heading",
+    ),
+    pytest.param(
+        "reference/output-files.md",
+        "Each entry under `ash_config.global_settings.suppressions`, "
+        "`ash_config.global_settings.ignore_paths`, and "
+        "`ash_config.global_settings.exclusions` (the rule+path exclusions) has a "
+        "`client_supplied` flag. ASH sets it to `true` on entries that came from the "
+        "config file of a tree an MCP client delivered, or from the `config_overrides` "
+        "an MCP client sent to a workspace tool, and marks the findings they hide in "
+        "the SARIF (below).",
+        id="output-files-ash-config",
+    ),
+    pytest.param(
+        "reference/output-files.md",
+        "| An ignore path, rule+path exclusion, or scanner exclusion from such a "
+        "config | `external` | `(ASH, client-supplied config)` |",
+        id="output-files-sarif-kinds",
+    ),
+    pytest.param(
+        "how-to/suppress-findings.md",
+        "When an MCP client delivers the config, or sends `config_overrides` to a "
+        "workspace tool, the suppressions, ignore paths, rule+path exclusions, and "
+        "scanner exclusions that the file or the overrides set are marked "
+        "client-supplied in the results; see Configuration trust model. ASH applies all "
+        "of them itself, so in a local scan with `--ignore-suppressions` none of them "
+        "applies, and the findings they would have marked are ordinary findings.",
+        id="suppress-findings-client-supplied",
+    ),
+    pytest.param(
+        TRUST_MODEL,
+        "disable scanners and reporters, and add suppressions, ignore paths, rule+path "
+        "exclusions, and per-scanner exclusions. None of this is marked.",
+        id="trust-model-repository-tier",
+    ),
+    pytest.param(
+        TRUST_MODEL,
+        "`--ignore-suppressions` stops the repository's suppressions, ignore paths, and "
+        "rule+path exclusions from applying.",
+        id="trust-model-flag-stops",
+    ),
+    pytest.param(
+        TRUST_MODEL,
+        "With `--ignore-suppressions`, every scanner reads the files under the "
+        "repository's ignore paths, and their findings come back; so do the findings "
+        "that the repository's rule+path exclusions would drop.",
+        id="trust-model-flag-brings-back",
+    ),
+    pytest.param(
+        SET_THE_GATE,
+        "Pass `--ignore-suppressions` to report findings that suppressions, ignore "
+        "paths, rule+path exclusions, and `ash-ignore` comments would hide.",
+        id="set-the-gate-ignore-suppressions",
+    ),
+    pytest.param(
+        RUN_IN_A_CONTAINER,
+        "`--ignore-suppressions` reaches the scan inside and works there as in a local "
+        "scan: it lifts suppressions, ignore paths, and rule+path exclusions for every "
+        "scanner, and ASH's own output directory stays out of the results",
+        id="run-in-a-container-flag-lifts",
+    ),
+    pytest.param(
+        "concepts/suppressions.md",
+        "In a CLI scan, a repository's own suppressions, ignore paths, rule+path "
+        "exclusions, and inline suppressions apply the same way yours do, which matters "
+        "when the repository is not yours; see Scanning untrusted code.",
+        id="suppressions-cli-scan",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "page, sentence", _RULE_PATH_EXCLUSIONS_AMONG_WHAT_IS_MARKED_OR_LIFTED
+)
+@pytest.mark.unit
+def test_the_pages_that_list_what_is_marked_or_lifted_name_rule_path_exclusions(
+    page: str, sentence: str
+) -> None:
+    """Page half, one cell per place: glossary.md (Client-supplied), output-files.md
+    (the ``client_supplied`` flag in ``ash_config``, and the table of the SARIF
+    suppressions a client's entries make), suppress-findings.md (See every finding),
+    trust-model.md (What the trust model does not protect against), set-the-gate.md
+    (Who can change the gate), run-in-a-container.md (Mounts and network) and
+    suppressions.md (Client-supplied entries).
+
+    Every cell names the rule+path exclusions (``global_settings.exclusions``) beside
+    the suppressions and the ignore paths where its page lists what the client mark
+    covers or what ``--ignore-suppressions`` lifts. The code half is held elsewhere.
+    test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so resolves a
+    delivered tree and a repository's: it marks each of the three kinds in the first,
+    leaves the three unmarked, and applied, in the second, and the SARIF suppression of
+    its exclusion has ``kind: external`` and the client mark in its justification.
+    ``TestExclusionScoping`` in tests/unit/utils/test_global_exclusions.py holds that
+    ``--ignore-suppressions`` lifts an exclusion
+    (``test_ignore_suppressions_lifts_exclusions_too``) and that a client-supplied one
+    marks the result instead of dropping it
+    (``test_a_client_supplied_exclusion_marks_instead_of_dropping``).
+    """
+    assert_on_page(page, sentence)
 
 
 def _one(items: Iterable[Any], what: str) -> Any:
@@ -3466,7 +4994,7 @@ def test_the_reports_that_show_justifications_carry_the_client_mark(
     reporter: str,
     justification_in: Callable[[str], str],
 ) -> None:
-    """trust-model.md (Client-supplied suppressions and ignore paths).
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions).
 
     One delivered suppression, applied as a scan applies it, rendered by each reporter
     the sentence names. For JUnit the mark is in the ``<skipped>`` element; GitLab SAST
@@ -3660,8 +5188,8 @@ def test_ignore_suppressions_reaches_the_scan_inside_the_container(
     assert_on_page(
         RUN_IN_A_CONTAINER,
         "`--ignore-suppressions` reaches the scan inside and works there as in a local "
-        "scan: it lifts suppressions and ignore paths for every scanner, and ASH's own "
-        "output directory stays out of the results",
+        "scan: it lifts suppressions, ignore paths, and rule+path exclusions for every "
+        "scanner, and ASH's own output directory stays out of the results",
     )
 
     finding = _bandit_finding("B602", "app.py")
@@ -13257,6 +14785,23 @@ def _instantiated_plugins(
     return found
 
 
+def _builtin_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attribute: str
+) -> List[Any]:
+    """Each built-in plugin ``attribute`` lists, built with its default config.
+
+    A plugin is built in when its module is not one ``_opt_in_plugin_modules`` lists,
+    the split ``_shipped_scanner_split`` makes: the enablement registry decides, not
+    the module's name.
+    """
+    opt_in = {path.rsplit(".", 1)[-1] for path in _opt_in_plugin_modules()}
+    return [
+        plugin
+        for module, plugin in _instantiated_plugins(tmp_path, monkeypatch, attribute)
+        if module not in opt_in
+    ]
+
+
 def _uv_package(spec: str) -> str:
     """The package of a uv requirement such as ``bandit[sarif,toml]>=1.7.0,<2.0.0``."""
     return re.split(r"[\[<>=!~ ]", spec, maxsplit=1)[0]
@@ -13311,11 +14856,13 @@ def test_the_pages_list_the_tools_ash_installs_with_uv(
 
     Each built-in scanner and converter is built with its default config, and the
     packages of the ``uv tool install`` commands it gives ``ash dependencies install``
-    are its uv tools. A scanner list must name exactly the built-in scanners that have
-    one; a list with nbconvert must name every package. A page's names are read against
-    the generated scanner and converter references as well as the code, so a scanner the
-    code lacks counts. The control is that the code installs at least one scanner with
-    uv and that each sentence lists at least three names.
+    are its uv tools. A plugin is built in when the enablement registry says its module
+    loads without being named, not by the module's name (``_builtin_plugins``). A
+    scanner list must name exactly the built-in scanners that have one; a list with
+    nbconvert must name every package. A page's names are read against the generated
+    scanner and converter references as well as the code, so a scanner the code lacks
+    counts. The control is that the code installs at least one scanner with uv and that
+    each sentence lists at least three names.
     """
     for page, sentence in _UV_SCANNER_SENTENCES + _UV_TOOL_SENTENCES:
         assert_on_page(page, sentence)
@@ -13328,9 +14875,7 @@ def test_the_pages_list_the_tools_ash_installs_with_uv(
     scanner_names: Set[str] = set()
     names = _uv_documented_names()
     for attribute in ("ASH_SCANNERS", "ASH_CONVERTERS"):
-        for module, plugin in _instantiated_plugins(tmp_path, monkeypatch, attribute):
-            if module != "ash_builtin":
-                continue
+        for plugin in _builtin_plugins(tmp_path, monkeypatch, attribute):
             names.add(plugin.config.name)
             if attribute == "ASH_SCANNERS":
                 scanner_names.add(plugin.config.name)
@@ -13361,6 +14906,60 @@ def test_the_pages_list_the_tools_ash_installs_with_uv(
             f"{page} lists {sorted(listed)}; ASH's built-in plugins install "
             f"{sorted(uv)} with uv"
         )
+
+
+@pytest.mark.unit
+def test_the_uv_tools_test_takes_its_built_in_plugins_from_the_registry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test above reads its plugins from ``_builtin_plugins``, which has to decide
+    "built in" as the alpha helpers do.
+
+    ``_shipped_scanner_split``, ``alpha_scanners`` and ``_shipped_plugin_configs`` take
+    the opt-in modules from ``_opt_in_plugin_modules``, which asks ``loads_unnamed``
+    about every module under ``plugin_modules``, and none decides by a module's name.
+    ``_builtin_plugins`` is held to the same definition. Planted: the registry says the
+    first alpha package loads unnamed, and that package's scanners join the built-in
+    ones while no other alpha scanner does. The control is the unplanted registry,
+    where the helper's scanners are the ones ``_shipped_scanner_split`` calls built in
+    and none of that package's is among them.
+    """
+    import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugins import enablement
+    from automated_security_helper.plugins.enablement import loads_unnamed
+
+    def builtin_scanners() -> Set[str]:
+        return {
+            plugin.config.name
+            for plugin in _builtin_plugins(tmp_path, monkeypatch, "ASH_SCANNERS")
+        }
+
+    # Must not flag: the registry as it is.
+    builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+    registered = alpha_scanners()
+    assert builtin and alpha, (sorted(builtin), sorted(alpha))
+    assert set(registered) == alpha, sorted(set(registered) ^ alpha)
+    unplanted = builtin_scanners()
+    assert unplanted == builtin, sorted(unplanted ^ builtin)
+    package = min(registered.values())
+    moved = {name for name, owner in registered.items() if owner == package}
+    mover_module = f"{plugin_modules.__name__}.{package}"
+    assert mover_module in _opt_in_plugin_modules()
+    assert not moved & unplanted, sorted(moved & unplanted)
+
+    # Must flag: the registry says that package loads unnamed.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            enablement,
+            "loads_unnamed",
+            lambda module: module == mover_module or loads_unnamed(module),
+        )
+        assert mover_module not in _opt_in_plugin_modules()
+        planted = builtin_scanners()
+    assert moved <= planted, sorted(planted)
+    assert planted == builtin | moved, sorted(planted ^ (builtin | moved))
+    # The patch ended with the block, and the answer is the registry's again.
+    assert mover_module in _opt_in_plugin_modules()
 
 
 # --------------------------------------------------------------------------- #
@@ -16038,7 +17637,7 @@ def test_report_and_merge_read_a_recorded_section_as_the_recording_scan_read_it(
     test adds a second spelling, ``CSV``, that turns csv off and gives it another
     extension. ``ash report --format csv`` and ``ash merge`` of those results, run
     from an empty directory outside the trees, must exit 0 and warn, naming ``'csv'
-    and 'CSV'`` and that ``'csv'`` is read, without the extension's value; ``ash
+    and 'CSV'`` and that ``'csv'`` wins, without the extension's value; ``ash
     merge`` writes ``reports/ash.csv``, the section the scan read. The controls
     record a ``CSV`` that agrees with ``csv``, and no second spelling: no warning.
     """
@@ -16065,7 +17664,7 @@ def test_report_and_merge_read_a_recorded_section_as_the_recording_scan_read_it(
     text = _squeezed(result.stdout + result.stderr)
     warning = _squeezed(
         "The recorded configuration's reporters section holds 'csv' and 'CSV' for one "
-        "plugin; the scan that recorded it read 'csv', so that is read here, not 'CSV'."
+        "plugin; where both set a key, 'csv' wins, and a key only 'CSV' sets is kept."
     )
 
     assert result.returncode == 0, _output_tail(result)
@@ -18137,6 +19736,27 @@ def _coverage_names(cell: str) -> Set[str]:
     }
 
 
+def _alpha_cell_notes(
+    rows: List[Dict[str, str]], scanner: str
+) -> Dict[str, Optional[str]]:
+    """{row: its note} for each By stack row whose Alpha plugins cell names ``scanner``.
+
+    A note is the text in parentheses right after the name, read from the cell as the
+    page writes it, with links unwrapped. ``_coverage_names`` deletes parenthesized
+    text before it matches, so a cell that lost its note still names the scanner, and
+    only this tells the two cells apart. A row that names the scanner with no note maps
+    to None.
+    """
+    found: Dict[str, Optional[str]] = {}
+    for row in rows:
+        cell = row["Alpha plugins"]
+        if scanner not in _coverage_names(cell):
+            continue
+        note = re.search(rf"(?<![\w-]){re.escape(scanner)} \(([^()]*)\)", cell)
+        found[row["What your repository has"]] = note.group(1) if note else None
+    return found
+
+
 @pytest.mark.unit
 def test_the_coverage_tables_name_every_shipped_scanner_by_where_it_comes_from(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -18145,8 +19765,10 @@ def test_the_coverage_tables_name_every_shipped_scanner_by_where_it_comes_from(
 
     The By stack table's built-in column must name exactly the scanners in ASH's
     built-in plugin module and its alpha column exactly the scanners of the
-    alpha plugin modules, and the By scanner table must have one row for each
-    shipped scanner. The control is that both columns and the table are non-empty.
+    alpha plugin modules, the ones a scan loads only when they are named (the split
+    is ``_shipped_scanner_split``, which asks the enablement registry), and the By
+    scanner table must have one row for each shipped scanner. The control is that
+    both columns and the table are non-empty.
     """
     assert_on_page(
         COVERAGE_PAGE,
@@ -18156,19 +19778,13 @@ def test_the_coverage_tables_name_every_shipped_scanner_by_where_it_comes_from(
         COVERAGE_PAGE,
         "| Scanner | Type | What it reads | `--python-only` | `--mode precommit` |",
     )
-    shipped = {
-        plugin.config.name: module == "ash_builtin"
-        for module, plugin in _instantiated_plugins(
-            tmp_path, monkeypatch, "ASH_SCANNERS"
-        )
-    }
+    expected_built_in, expected_alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+    shipped = expected_built_in | expected_alpha
     by_stack = _coverage_table(COVERAGE_PAGE, "## By stack")
     built_in = set().union(*(_coverage_names(r["Built-in scanners"]) for r in by_stack))
     alpha = set().union(*(_coverage_names(r["Alpha plugins"]) for r in by_stack))
     by_scanner = [r["Scanner"] for r in _coverage_table(COVERAGE_PAGE, "## By scanner")]
     assert built_in and alpha and by_scanner
-    expected_built_in = {name for name, builtin in shipped.items() if builtin}
-    expected_alpha = set(shipped) - expected_built_in
     assert built_in == expected_built_in, (
         f"By stack names as built-in but ASH does not ship built in: "
         f"{sorted(built_in - expected_built_in)}; ships built in but By stack does not "
@@ -18251,6 +19867,297 @@ def test_the_coverage_table_columns_match_each_scanner(
         marked,
         PRECOMMIT_MODE_SCANNERS,
     )
+
+
+#: How the Source code paragraph of the coverage page ends the sentence that lists the
+#: scanners which read the source directory themselves.
+_DIRECTORY_READERS_TAIL = " read the source directory themselves."
+
+
+def _source_directory_readers(page_text: str) -> Set[str]:
+    """The scanners the Source code paragraph in ``page_text`` says read the source
+    directory themselves.
+
+    The list is whatever precedes " read the source directory themselves." in its
+    sentence, so a name the page adds to it, in front, between or at the end, is a name
+    this returns.
+    """
+    paragraph = " ".join(
+        text for _, heading, text in _paragraphs(page_text) if heading == "Source code"
+    )
+    assert _DIRECTORY_READERS_TAIL in paragraph, paragraph
+    listed = paragraph.split(_DIRECTORY_READERS_TAIL)[0].rsplit(". ", 1)[-1]
+    return _coverage_names(listed)
+
+
+def _directory_reader_problems(
+    named: Set[str], by_scanner: Dict[str, Dict[str, str]]
+) -> Dict[str, str]:
+    """{scanner: what is wrong} for each name in ``named`` that has no By scanner row, or
+    whose row does not open with "Whole directory"."""
+    problems: Dict[str, str] = {}
+    for name in sorted(named):
+        row = by_scanner.get(name)
+        if row is None:
+            problems[name] = "has no By scanner row"
+        elif not row["What it reads"].startswith("Whole directory"):
+            problems[name] = row["What it reads"]
+    return problems
+
+
+@pytest.mark.unit
+def test_the_coverage_prose_names_every_sast_scanner_that_reads_the_directory() -> None:
+    """coverage.md (By scanner; Source code).
+
+    The Source code paragraph says which scanners read the source directory
+    themselves. The list is read off the page, and each scanner it names, wherever it
+    stands in the list, has a By scanner row that reads the whole directory. Every SAST
+    scanner whose row does is named, so a scanner added to that table without a word
+    in the paragraph, as gosec was, fails this test. The controls are that the
+    paragraph names scanners and that the table has SAST rows that read the whole
+    directory. snyk-code is not named, because ASH runs it on a copy of the scan set;
+    test_the_coverage_page_says_snyk_code_tests_a_copy_of_the_scan_set pins that.
+    """
+    assert_on_page(COVERAGE_PAGE, "read the source directory themselves.")
+    by_scanner = {
+        row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    named = _source_directory_readers(_page_text(COVERAGE_PAGE))
+    assert named, "the paragraph names no scanner: the probe read nothing"
+    problems = _directory_reader_problems(named, by_scanner)
+    assert not problems, problems
+    whole_sast = {
+        name
+        for name, row in by_scanner.items()
+        if row["Type"] == "SAST" and row["What it reads"].startswith("Whole directory")
+    }
+    assert whole_sast, "no SAST row reads the whole directory: the probe found nothing"
+    assert whole_sast <= named, sorted(whole_sast - named)
+
+
+@pytest.mark.unit
+def test_the_coverage_prose_check_takes_every_name_the_page_gives() -> None:
+    """The check above reads its names off the page, so a name the page adds is checked.
+
+    Planted, through the two helpers the check uses: a Source code paragraph with one
+    more name in front of the list. A name whose row opens "Selected files" is
+    reported, and so is a name with no By scanner row. The control is the list as the
+    page words it, whose five names all have rows that open "Whole directory".
+    """
+    by_scanner = {
+        name: {"What it reads": "Whole directory: the files on disk, not git history"}
+        for name in ("bandit", "semgrep", "opengrep", "checkov", "gosec")
+    }
+    by_scanner["actionlint"] = {
+        "What it reads": "Selected files: GitHub Actions workflows"
+    }
+
+    def page(listed: str) -> str:
+        return (
+            "### Source code\n\n"
+            f"{listed} read the source directory themselves. snyk-code reads a "
+            "temporary copy of the files in the scan set instead.\n"
+        )
+
+    as_worded = "bandit, semgrep, opengrep, checkov, and gosec"
+    # Must not flag: the list as the page words it.
+    named = _source_directory_readers(page(as_worded))
+    assert named == {"bandit", "semgrep", "opengrep", "checkov", "gosec"}, sorted(named)
+    assert _directory_reader_problems(named, by_scanner) == {}
+    # Must flag: one more name in front of the list, and its row reads selected files.
+    named = _source_directory_readers(page(f"actionlint, {as_worded}"))
+    assert "actionlint" in named, sorted(named)
+    assert _directory_reader_problems(named, by_scanner) == {
+        "actionlint": "Selected files: GitHub Actions workflows"
+    }
+    # Must flag: one more name in front of the list, with no By scanner row at all.
+    named = _source_directory_readers(page(f"gitleekz, {as_worded}"))
+    assert "gitleekz" in named, sorted(named)
+    assert _directory_reader_problems(named, by_scanner) == {
+        "gitleekz": "has no By scanner row"
+    }
+
+
+@pytest.mark.unit
+def test_the_coverage_page_says_snyk_code_tests_a_copy_of_the_scan_set() -> None:
+    """coverage.md (By scanner; Source code).
+
+    snyk-code does not walk the source directory: ASH copies the scan set's files to a
+    temporary directory and ``snyk code test`` runs on the copy. So its By scanner row
+    opens with "Selected files", the page's words for a scanner ASH picks the files
+    for, not "Whole directory", and still says the files go to Snyk's service. The
+    Source code paragraph leaves it out of the scanners that read the directory
+    themselves and says what it reads instead. The control is that the table has rows
+    that open with each of the two phrases, so the opening tells the scanners apart.
+    """
+    assert_on_page(
+        COVERAGE_PAGE,
+        '"Whole directory" means the tool walks the source directory itself and '
+        'applies its own rules for which files to read. "Selected files" means ASH '
+        "picks the files and passes them to the tool.",
+    )
+    by_scanner = {
+        row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    openings = [row["What it reads"] for row in by_scanner.values()]
+    assert any(cell.startswith("Whole directory") for cell in openings), openings
+    assert any(cell.startswith("Selected files") for cell in openings), openings
+    assert "snyk-code" in by_scanner, sorted(by_scanner)
+    reads = by_scanner["snyk-code"]["What it reads"]
+    assert not reads.startswith("Whole directory"), reads
+    assert reads.startswith("Selected files"), reads
+    assert "scan set" in reads, reads
+    assert "Snyk's service" in reads, reads
+    assert_on_page(
+        COVERAGE_PAGE,
+        "snyk-code reads a temporary copy of the files in the scan set instead.",
+    )
+    source_code = " ".join(
+        text
+        for _, heading, text in _paragraphs(_page_text(COVERAGE_PAGE))
+        if heading == "Source code"
+    )
+    sentence = " read the source directory themselves."
+    assert sentence in source_code, source_code
+    named = _coverage_names(source_code.split(sentence)[0])
+    assert "snyk-code" not in named, sorted(named)
+
+
+@pytest.mark.unit
+def test_the_coverage_page_lists_kics_for_cdk_apps_beside_cloudformation(
+    tmp_path: Path,
+) -> None:
+    """coverage.md (By stack; By scanner).
+
+    kics is given a copy of every regular file of the scan target except ASH's own
+    output directories, and runs over it whole (``--path=.``). It is told to leave the
+    tree's ``.gitignore`` unread (``--exclude-gitignore``) and is passed no
+    ``--exclude-paths``, so the templates ``cdk synth`` writes to ``cdk.out`` are read
+    whether or not the root ``.gitignore`` excludes that directory, which is what the
+    By scanner row means by "including files `.gitignore` excludes". The By stack table
+    therefore names kics for CDK apps, as it does for CloudFormation templates. The
+    argv of one run is read for the three flags, and the tables for the rows.
+    """
+    from automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner import (
+        KicsScanner,
+    )
+
+    scanner, source, _report = _alpha_scanner(KicsScanner, tmp_path)
+    output = tmp_path / "output"
+    # KicsScanner._build_arguments, the argv of one run: the copy is scanned whole
+    # (--path=.), the tree's .gitignore excludes nothing (--exclude-gitignore), and no
+    # path is excluded.
+    argv = scanner._build_arguments(
+        source, output, output / "kics-no-config.json", tmp_path / "assets"
+    )
+    assert "--path=." in argv and "--exclude-gitignore" in argv, argv
+    assert not any(token.startswith("--exclude-paths") for token in argv), argv
+    rows = _coverage_table(COVERAGE_PAGE, "## By stack")
+    named_in = set(_alpha_cell_notes(rows, "kics"))
+    assert {"CloudFormation templates", "AWS CDK apps"} <= named_in, sorted(named_in)
+    reads = {
+        row["Scanner"]: row["What it reads"]
+        for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    assert "including files `.gitignore` excludes" in reads["kics"], reads["kics"]
+
+
+#: The note after a scanner's name in the By stack table, for each scanner whose By
+#: scanner row says its files are sent to a service.
+_BY_STACK_SEND_NOTES = {
+    "ggshield": "sends the files to GitGuardian",
+    "snyk-code": "sends the files to Snyk's service",
+}
+
+
+def _scanners_that_send_files(by_scanner: Dict[str, Dict[str, str]]) -> Set[str]:
+    """The scanners whose By scanner row says the files are sent to a service."""
+    return {
+        name for name, row in by_scanner.items() if "sent to" in row["What it reads"]
+    }
+
+
+@pytest.mark.unit
+def test_the_by_stack_table_says_where_a_scanner_sends_the_files() -> None:
+    """coverage.md (By stack; By scanner).
+
+    A scanner whose By scanner row says its files are sent to a service carries a note
+    that says so wherever the By stack table names it: ggshield's entry says it sends
+    the files to GitGuardian, and each snyk-code entry says it sends the files to
+    Snyk's service, the service its By scanner row names. The controls are that the
+    scanners whose rows say "sent to" are exactly these two, so a third fails here
+    until its entries have the note, and that each of them is named in the table.
+    """
+    by_scanner = {
+        row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    sending = _scanners_that_send_files(by_scanner)
+    assert sending == set(_BY_STACK_SEND_NOTES), sorted(sending)
+    rows = _coverage_table(COVERAGE_PAGE, "## By stack")
+    for scanner, note in _BY_STACK_SEND_NOTES.items():
+        notes = _alpha_cell_notes(rows, scanner)
+        assert notes, f"no By stack row names {scanner}"
+        assert set(notes.values()) == {note}, (scanner, notes)
+    assert "Snyk's service" in by_scanner["snyk-code"]["What it reads"]
+    assert set(_alpha_cell_notes(rows, "snyk-code")) == {
+        "Python code",
+        "JavaScript and TypeScript code",
+        "Java, Go, Ruby, C#, PHP, and other languages",
+    }
+
+
+@pytest.mark.unit
+def test_the_by_stack_checks_read_the_note_from_the_raw_cell() -> None:
+    """The By stack checks read a scanner's note from the cell as the page writes it.
+
+    ``_coverage_names`` deletes parenthesized text, so a cell without its note names
+    the same scanners as the cell with it, and a check on the names cannot tell them
+    apart. Planted, through ``_alpha_cell_notes`` and ``_scanners_that_send_files``,
+    the helpers the By stack checks use: the dependency-check cell of the npm row with
+    and without the note that limits it (the cell without it would claim Yarn and
+    pnpm), the snyk-code cell with and without its send note, a CDK row that does and
+    does not name kics, and a By scanner table with a third scanner that sends its
+    files.
+    """
+
+    def row(heading: str, alpha: str) -> Dict[str, str]:
+        return {
+            "What your repository has": heading,
+            "Built-in scanners": "grype, trivy, syft",
+            "Alpha plugins": alpha,
+        }
+
+    npm = "npm, Yarn, and pnpm dependencies"
+    kept = row(npm, "dependency-check (`package-lock.json`), guarddog, trivy-repo")
+    lost = row(npm, "dependency-check, guarddog, trivy-repo")
+    assert _coverage_names(kept["Alpha plugins"]) == _coverage_names(
+        lost["Alpha plugins"]
+    )
+    # Must not flag: the cell as the page writes it. Must flag: the same cell without
+    # its note, which names the same scanners.
+    assert _alpha_cell_notes([kept], "dependency-check") == {npm: "`package-lock.json`"}
+    assert _alpha_cell_notes([lost], "dependency-check") == {npm: None}
+
+    python = "Python code"
+    sent = row(python, "snyk-code (sends the files to Snyk's service)")
+    silent = row(python, "snyk-code")
+    assert _alpha_cell_notes([sent], "snyk-code") == {
+        python: "sends the files to Snyk's service"
+    }
+    assert _alpha_cell_notes([silent], "snyk-code") == {python: None}
+
+    cdk = "AWS CDK apps"
+    assert set(_alpha_cell_notes([row(cdk, "kics, trivy-repo")], "kics")) == {cdk}
+    assert _alpha_cell_notes([row(cdk, "trivy-repo")], "kics") == {}
+
+    sending = _scanners_that_send_files(
+        {
+            "ggshield": {"What it reads": "Whole directory, sent to GitGuardian"},
+            "bandit": {"What it reads": "Whole directory: Python files"},
+            "newscan": {"What it reads": "Selected files: a copy, sent to a service"},
+        }
+    )
+    assert sending == {"ggshield", "newscan"}
 
 
 # --------------------------------------------------------------------------- #
@@ -22398,6 +24305,20 @@ _PLUGIN_MODULE_RULE_SENTENCE = (
     "plugin modules and installed modules outside the tree and outside every git "
     "checkout are imported (see What each tier may set)"
 )
+#: The exception to the off-host rule as the sandbox page and the plugins overview word
+#: it, in a sentence after the rule: a module the operator's own list names, or whose
+#: package it names, keeps the file's entry for it.
+_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION = (
+    "The exception is a module that the operator's own list names, or whose package "
+    "it names: ASH keeps the file's entry for it."
+)
+#: The trust page's table row says the same inside the sentence that names the rule.
+_THE_TRUST_ROW_ON_THE_OFF_HOST_PACKAGES = (
+    "Never one of ASH's off-host packages, `ash_aws_plugins`, "
+    "`ash_dependency_check_plugins`, `ash_ggshield_plugins`, `ash_kics_plugins`, "
+    "`ash_kingfisher_plugins` or `ash_snyk_plugins`, or any module inside one, unless "
+    "the operator's own list names the module or its package."
+)
 
 
 @pytest.mark.unit
@@ -22414,13 +24335,58 @@ def test_the_sandbox_page_states_the_plugin_module_rule_as_the_code_keeps_it() -
 
     That the code drops a module installed inside a checkout is held by
     test_a_home_directory_checkout_makes_every_config_under_it_repository_tier.
+
+    The page gives the same reason for the off-host packages that plugins/index.md
+    gives (see test_the_plugins_overview_names_every_package_a_repo_config_cannot_load):
+    their plugins send data off the host, in some cases with the operator's
+    credentials, or hold sends that ASH turns off.
+
+    Both pages also name the one exception to the off-host rule: a module the
+    operator's own list names, or whose package it names, keeps its entry. The trust
+    page's row says it inside the sentence, and the sandbox page in a sentence after
+    the reason. That the code keeps such an entry is held by
+    test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule.
     """
     assert_on_page(_SANDBOX_HOW_TO, _PLUGIN_MODULE_RULE_SENTENCE)
+    assert_on_page(
+        _SANDBOX_HOW_TO,
+        "because their plugins send findings, source or other data off the host, in "
+        "some cases with the operator's credentials, or hold sends that ASH turns off.",
+    )
     assert_on_page(
         TRUST_MODEL,
         "Only ASH's own plugin modules and modules installed outside every git "
         "checkout and the scanned directory.",
     )
+    assert_on_page(TRUST_MODEL, _THE_TRUST_ROW_ON_THE_OFF_HOST_PACKAGES)
+    assert_on_page(_SANDBOX_HOW_TO, _THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION)
+
+
+@pytest.mark.unit
+def test_the_sandbox_page_names_exactly_the_packages_of_the_off_host_table() -> None:
+    """scanner-sandbox.md (Plugin modules).
+
+    The sentence that lists ASH's own off-host packages, the ones a config file in the
+    scanned tree or a git checkout may not import at all, names them one by one. Nothing
+    checked the list: the test above pins the reason clause after it only. A package
+    added to the table fails here until the page names it, and a name on the page that
+    the table lacks fails it too, as the plugins overview's list does
+    (test_the_plugins_overview_names_every_package_a_repo_config_cannot_load).
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    listed = re.search(
+        r"ASH's own off-host packages, (.*?), are not imported from such a file at all",
+        _normalize(_page_text(_SANDBOX_HOW_TO)),
+    )
+    assert listed, "the sentence that lists the off-host packages changed"
+    named = set(re.findall(r"`(ash_[a-z0-9_]+_plugins)`", listed.group(1)))
+    table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}
+    assert table, "the off-host table is empty: the probe found nothing"
+    assert named, "the sentence names no package: the pattern read nothing"
+    assert named == table, (sorted(named - table), sorted(table - named))
 
 
 BETTERLEAKS_PLUGIN = "docs/plugins/alpha/betterleaks-plugin.md"
@@ -22785,62 +24751,132 @@ def test_betterleaks_is_pinned_where_the_page_says_with_both_digests_on_every_pl
 # --------------------------------------------------------------------------- #
 
 _HOMEPAGE = "index.md"
+#: The sentence as a reader sees it. ``assert_on_page`` drops link targets, so the text
+#: pins the words and the link texts only; the test reads the targets from the page.
 _HOMEPAGE_ALPHA_SENTENCE = (
-    "Six more scanners ship with ASH as alpha plugins: "
-    "[Betterleaks](docs/plugins/alpha/betterleaks-plugin.md) and "
-    "[Ferret Scan](docs/plugins/alpha/ferret-scan-plugin.md) for secrets, "
-    "[GuardDog](docs/plugins/alpha/guarddog-plugin.md) for malicious packages, "
-    "[hadolint](docs/plugins/alpha/hadolint-plugin.md) for Dockerfiles, "
-    "[Snyk Code](docs/plugins/alpha/snyk-plugin.md) for SAST, and "
-    "[Trivy](docs/plugins/alpha/trivy-plugin.md) for repository scanning. "
+    "More scanners ship with ASH as alpha plugins: Betterleaks, CredSweeper, "
+    "Ferret Scan, ggshield, Kingfisher and Secretlint for secrets, "
+    "Dependency-Check for vulnerable dependencies, gosec for Go source, "
+    "GuardDog for malicious packages, hadolint for Dockerfiles, "
+    "KICS for infrastructure as code, Polaris for Kubernetes manifests, "
+    "Snyk Code for SAST, and Trivy for repository scanning. "
     "A scan runs one only when its module is named in `ash_plugin_modules` or "
-    "`--ash-plugin-modules`. See the "
-    "[alpha plugins](docs/plugins/alpha/index.md) and the "
-    "[scanners reference](reference/scanners.md) for all 23 scanners."
+    "`--ash-plugin-modules`. See the alpha plugins and the scanners reference "
+    "for every scanner."
 )
 
 
 def _shipped_scanner_split(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Tuple[Set[str], Set[str]]:
-    """(built-in scanner names, alpha scanner names) the code ships."""
+    """(built-in scanner names, alpha scanner names) the code ships.
+
+    A scanner is alpha when its plugin module is one ``_opt_in_plugin_modules`` lists,
+    and built in otherwise: the enablement registry decides, not the module's name.
+    """
+    opt_in = {path.rsplit(".", 1)[-1] for path in _opt_in_plugin_modules()}
     builtin: Set[str] = set()
     alpha: Set[str] = set()
     for module, plugin in _instantiated_plugins(tmp_path, monkeypatch, "ASH_SCANNERS"):
-        (builtin if module == "ash_builtin" else alpha).add(plugin.config.name)
+        (alpha if module in opt_in else builtin).add(plugin.config.name)
     return builtin, alpha
 
 
+def alpha_scanners() -> Dict[str, str]:
+    """``{scanner name: its plugin module's package}`` for every alpha scanner ASH ships.
+
+    The scanners are the manifest registry's, and a scanner is alpha when its plugin
+    module is one ``_opt_in_plugin_modules`` lists, the modules the enablement
+    registry says a scan loads only when they are named. No list of the scanners is
+    kept beside the registry, so a scanner merged later is one more entry here and the
+    tests below ask the page for it. test_index_page_claims.py imports this function
+    too.
+    """
+    from automated_security_helper.plugin_manifests import scanner_manifests
+
+    opt_in = set(_opt_in_plugin_modules())
+    return {
+        manifest.name: manifest.plugin_module.rsplit(".", 1)[-1]
+        for manifest in scanner_manifests()
+        if manifest.plugin_module in opt_in
+    }
+
+
+def scanners_of_page(page: str, scanners: Iterable[str]) -> List[str]:
+    """The scanners among ``scanners`` that the alpha page ``page`` is named for.
+
+    A page's file name is its scanner's name followed by ``-plugin.md``, except that
+    ``dependency_check-plugin.md`` writes the hyphen of ``dependency-check`` as an
+    underscore, and that two pages drop the last word of their scanner's name:
+    ``snyk-plugin.md`` is ``snyk-code``'s and ``trivy-plugin.md`` is ``trivy-repo``'s.
+    So the stem of the file name, with underscores read as hyphens, is a scanner's name
+    or the start of one, which is what the match below tests.
+    """
+    stem = Path(page).name.removesuffix("-plugin.md").replace("_", "-")
+    return [name for name in scanners if name == stem or name.startswith(f"{stem}-")]
+
+
 @pytest.mark.unit
-def test_the_homepage_says_asha_ships_six_alpha_scanners_and_links_each(
+def test_the_homepage_names_and_links_every_alpha_scanner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """index.md (Scanners).
 
-    The sentence is on the page. Its count of six is the number of scanners the
-    vendored alpha plugin packages declare, which is every in-tree alpha
-    module; its 23 is built in plus alpha; and each link it carries resolves to
-    a page under docs/content, the alpha index and the scanners reference
-    included.
+    The sentence is on the page and states no count, so a scanner merged later cannot
+    make it wrong: it names and links each alpha scanner instead, and this test reads
+    which those are from the code. The alpha scanners are the scanners of the plugin
+    modules a scan loads only when they are named, as the manifest registry and the
+    plugin modules themselves both say. The links are read from the page's own
+    paragraph: ``assert_on_page`` drops a link's target, so a link to the wrong page
+    would match the pinned words. The paragraph links one page for each alpha scanner,
+    by the scanner's name, and each link's text names the scanner of the page it
+    links; it links none for a scanner that does not ship; the alpha index and the
+    scanners reference are the two links beside those; every link resolves to a page
+    under docs/content; and the scanners reference has a row for every scanner the
+    code ships, built in or alpha, which is what "every scanner" in the sentence says.
     """
-    from automated_security_helper.plugins.enablement import modules_needing_naming
-
     assert_on_page(_HOMEPAGE, _HOMEPAGE_ALPHA_SENTENCE)
     builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
-    assert len(modules_needing_naming()) == len(alpha) == 6, (
-        len(modules_needing_naming()),
+    assert builtin and alpha, (sorted(builtin), sorted(alpha))
+    registered_alpha = set(alpha_scanners())
+    assert registered_alpha == alpha, sorted(registered_alpha ^ alpha)
+    # The raw paragraph, whitespace-collapsed, as the plugins overview test reads its
+    # row: _normalize would drop the targets read here.
+    paragraph = re.search(
+        r"More scanners ship with ASH as alpha plugins:.*?for every scanner\.",
+        " ".join(_page_text(_HOMEPAGE).split()),
+    )
+    assert paragraph, "the alpha scanners sentence no longer has the linked form"
+    pairs = re.findall(r"\[([^\]]+)\]\(([^)#]+\.md)", paragraph.group(0))
+    links = [link for _text, link in pairs]
+    beside = ["docs/plugins/alpha/index.md", "reference/scanners.md"]
+    scanner_pages = [link for link in links if link not in beside]
+    assert all(link in links for link in beside), links
+    assert len(links) == len(set(links)) == len(alpha) + len(beside), (
+        links,
         sorted(alpha),
     )
-    assert len(builtin) + len(alpha) == 23, (len(builtin), len(alpha))
-    links = re.findall(r"\]\(([^)#]+\.md)", _HOMEPAGE_ALPHA_SENTENCE)
-    assert len(links) == 8, links
     for link in links:
         assert (CONTENT / link).is_file(), link
-    # Each alpha scanner's own page is one of the links, by its name.
-    linked = " ".join(links)
-    for name in alpha:
-        stem = name.split("-")[0]
-        assert stem in linked, (name, links)
+
+    # Each page the sentence links is one alpha scanner's, and each alpha scanner's own
+    # page is one of the links, by its name (scanners_of_page).
+    scanner_of = {link: scanners_of_page(link, alpha) for link in scanner_pages}
+    assert all(len(found) == 1 for found in scanner_of.values()), scanner_of
+    linked_for = sorted(name for found in scanner_of.values() for name in found)
+    assert linked_for == sorted(alpha), (linked_for, sorted(alpha))
+    # A link's text is its scanner's name, or the start of it ("Trivy" for trivy-repo):
+    # two links with their pages swapped name the same set of pages and fail here.
+    for text, link in pairs:
+        if link in scanner_pages:
+            words = text.lower().replace(" ", "-")
+            (name,) = scanner_of[link]
+            assert name == words or name.startswith(f"{words}-"), (text, link, name)
+    reference = {
+        row["Scanner"].strip("`")
+        for row in _coverage_table(SCANNERS_PAGE, "# Scanners reference")
+    }
+    assert reference == builtin | alpha, sorted(reference ^ (builtin | alpha))
 
 
 @pytest.mark.unit
@@ -22850,7 +24886,7 @@ def test_the_plugins_overview_names_every_alpha_scanner_and_no_other(
     """plugins/index.md (Where plugins come from).
 
     The alpha plugins row lists exactly the scanners the alpha plugin
-    modules ship, so a seventh module fails this test until the row names it.
+    modules ship, so a module merged later fails this test until the row names it.
     """
     _builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
     assert alpha
@@ -22864,6 +24900,2791 @@ def test_the_plugins_overview_names_every_alpha_scanner_and_no_other(
     assert row, "the alpha plugins row no longer has the listed form"
     named = set(re.findall(r"`([^`]+)`", row.group(1)))
     assert named == alpha, (sorted(named - alpha), sorted(alpha - named))
+
+
+@pytest.mark.unit
+def test_the_plugins_overview_names_every_package_a_repo_config_cannot_load() -> None:
+    """plugins/index.md (Who may load a module).
+
+    The sentence that says which plugin packages a config inside a git checkout or the
+    scanned directory, or one an MCP client delivered, may never add names exactly the
+    packages of the off-host table. A package added to the table fails this test until
+    the page names it, and a name on the page that the table lacks fails it too. The
+    table itself is held to what the plugins declare, in both directions, by
+    tests/unit/config/test_off_host_plugin_modules_from_repo_config.py.
+
+    The reason the sentence gives holds for each package of the table: aws sends
+    findings, snyk the scanned source, ggshield the scanned files, dependency-check
+    package lookups and an npm audit payload, and kingfisher candidate credentials, in
+    some cases with the operator's credentials (AWS, Snyk, GitGuardian, and the NVD key
+    dependency-check uses when one is set); kics holds sends that ASH turns off.
+
+    The sentence after it names the exception, as the sandbox page's does: a module the
+    operator's own list names, or whose package it names, keeps its entry. The code half
+    is test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    assert_on_page(
+        _PLUGINS_INDEX,
+        "because their plugins send findings, the scanned source or other data off "
+        "the host, in some cases with your credentials, or hold sends that ASH turns "
+        "off.",
+    )
+    assert_on_page(_PLUGINS_INDEX, _THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION)
+    listed = re.search(
+        r"may never add (.*?), or any module inside one",
+        _normalize(_page_text(_PLUGINS_INDEX)),
+    )
+    assert listed, "the sentence that lists the packages a config may never add changed"
+    named = set(re.findall(r"`([^`]+)`", listed.group(1)))
+    table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}
+    assert table, "the off-host table is empty: the probe found nothing"
+    assert named == table, (sorted(named - table), sorted(table - named))
+
+
+@pytest.mark.unit
+def test_the_plugins_overview_names_each_plugin_that_is_off_when_loaded() -> None:
+    """plugins/index.md (Where plugins come from).
+
+    The page says the plugins of the shipped modules are enabled as soon as their module
+    is loaded, and names the exceptions. The exceptions are the plugins whose config
+    class defaults ``enabled`` to false, read from the code over every scanner, reporter
+    and converter of the modules a scan loads only when they are named: the enablement
+    registry says which those are, not the name ``ash_builtin``. A plugin added later
+    that ships off fails this test until the page names it, and a name on the page that
+    ships on fails it too.
+
+    The defaults are keyed by plugin type and name, so a scanner and a reporter that
+    share a name are two entries, not one that the other overwrote; a name may hold
+    digits, hyphens and underscores.
+    """
+    assert_on_page(
+        _PLUGINS_INDEX,
+        "The plugins in the modules that ship with ASH are enabled as soon as their "
+        "module is loaded, so loading one adds its scanners to a default scan; set "
+        "`enabled: false` for a plugin in your config to turn it off.",
+    )
+    defaults = {
+        (attribute, name): config.model_fields["enabled"].default
+        for attribute in ("ASH_SCANNERS", "ASH_REPORTERS", "ASH_CONVERTERS")
+        for name, config in _shipped_plugin_configs(attribute, opt_in_only=True).items()
+    }
+    off = {name for (_, name), enabled in defaults.items() if enabled is False}
+    assert off and len(off) < len(defaults), (sorted(off), sorted(defaults))
+    exceptions = re.search(
+        r"The exceptions are (.*?)\. "
+        r"A third-party plugin's config class sets its own default",
+        _normalize(_page_text(_PLUGINS_INDEX)),
+    )
+    assert exceptions, "the sentence that names the plugins which ship off changed"
+    named = set(re.findall(r"`([a-z][a-z0-9_-]*)`", exceptions.group(1)))
+    assert named == off, (sorted(named - off), sorted(off - named))
+
+
+@pytest.mark.unit
+def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_when_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control for the test above: its set of opt-in plugins comes from the registry.
+
+    Every module under ``plugin_modules`` is either one a scan loads unnamed or one
+    that needs naming, by the registry's own answer, and the AWS reporters sit on the
+    opt-in side although no scanner manifest names their module (so
+    ``modules_needing_naming()`` would have dropped them, and with them the four
+    reporters the page lists). The helper's ``opt_in_only`` set is the complement of
+    ``loads_unnamed``, whatever the module is called. Two probes plant a registry
+    answer and read the set again. The registry says the AWS module loads unnamed, and
+    its four reporters, ``s3`` among them, leave the set while no other plugin does.
+    The registry says a scanner module loads unnamed, and that module's plugins leave
+    it. The unplanted set, with ``s3`` in it, is the control for both.
+    """
+    import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugin_manifests import scanner_manifests
+    from automated_security_helper.plugins import enablement
+    from automated_security_helper.plugins.enablement import (
+        loads_unnamed,
+        modules_needing_naming,
+    )
+
+    prefix = plugin_modules.__name__
+    modules = {
+        f"{prefix}.{module_info.name}"
+        for module_info in pkgutil.iter_modules(plugin_modules.__path__)
+    }
+    unnamed = {module for module in modules if loads_unnamed(module)}
+    assert unnamed, "no module loads unnamed: the probe read nothing"
+    assert set(modules_needing_naming()) <= modules - unnamed
+    assert f"{prefix}.ash_aws_plugins" in modules - unnamed
+    assert _opt_in_plugin_modules() == sorted(modules - unnamed)
+
+    opt_in = {
+        (attribute, name)
+        for attribute in ("ASH_SCANNERS", "ASH_REPORTERS", "ASH_CONVERTERS")
+        for name in _shipped_plugin_configs(attribute, opt_in_only=True)
+    }
+    every = {
+        (attribute, name)
+        for attribute in ("ASH_SCANNERS", "ASH_REPORTERS", "ASH_CONVERTERS")
+        for name in _shipped_plugin_configs(attribute)
+    }
+    assert ("ASH_REPORTERS", "s3") in opt_in, sorted(opt_in)
+    assert opt_in < every, "the unnamed modules' plugins are left out of the opt-in set"
+
+    # The claim itself: the opt-in set is the plugins of the modules that do not load
+    # unnamed, module by module, as ``loads_unnamed`` answers for each of them.
+    attributes = ("ASH_SCANNERS", "ASH_REPORTERS", "ASH_CONVERTERS")
+
+    def declared_by(module_path: str) -> Set[Tuple[str, str]]:
+        imported = importlib.import_module(module_path)
+        found: Set[Tuple[str, str]] = set()
+        for attribute in attributes:
+            for plugin in getattr(imported, attribute, []):
+                config_class = typing.get_args(
+                    plugin.model_fields["config"].annotation
+                )[0]
+                found.add((attribute, config_class.model_fields["name"].default))
+        return found
+
+    assert opt_in == set().union(
+        *(declared_by(module) for module in sorted(modules - unnamed))
+    )
+    # The probe: the registry says the AWS module loads unnamed, as no scanner manifest
+    # says of a module of reporters. The helper follows ``loads_unnamed``, so the four
+    # reporters leave the opt-in set, ``s3`` among them, and no other plugin does. A
+    # helper that kept them because of the module's name, or because no manifest
+    # names it, would leave ``s3`` here. The context ends the patch with the block.
+    aws_module = f"{prefix}.ash_aws_plugins"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            enablement,
+            "loads_unnamed",
+            lambda module: module == aws_module or loads_unnamed(module),
+        )
+        opt_in_without_aws = {
+            (attribute, name)
+            for attribute in attributes
+            for name in _shipped_plugin_configs(attribute, opt_in_only=True)
+        }
+    assert ("ASH_REPORTERS", "s3") not in opt_in_without_aws, sorted(opt_in_without_aws)
+    assert opt_in_without_aws == opt_in - declared_by(aws_module)
+    # And it follows the registry, whatever any module is called: when the registry
+    # says one more module loads unnamed, that module's plugins leave the opt-in set
+    # and no other plugin does.
+    mover = modules_needing_naming()[0]
+    flipped = tuple(
+        manifest.model_copy(update={"default_enabled": True})
+        if manifest.plugin_module == mover
+        else manifest
+        for manifest in scanner_manifests()
+    )
+    monkeypatch.setattr(enablement, "scanner_manifests", lambda: flipped)
+    assert loads_unnamed(mover), "the registry change did not reach loads_unnamed"
+    opt_in_after = {
+        (attribute, name)
+        for attribute in attributes
+        for name in _shipped_plugin_configs(attribute, opt_in_only=True)
+    }
+    assert opt_in_after == set().union(
+        *(declared_by(module) for module in sorted(modules - unnamed - {mover}))
+    )
+    assert opt_in_after < opt_in, "the module that now loads unnamed left nothing"
+
+
+@pytest.mark.unit
+def test_the_alpha_helpers_take_the_opt_in_modules_from_the_registry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The helpers that say which plugins are alpha all build on one definition.
+
+    ``_shipped_scanner_split`` (which the coverage test takes its split from),
+    ``alpha_scanners`` and ``_shipped_plugin_configs`` with ``opt_in_only`` each take
+    "opt-in" from ``_opt_in_plugin_modules``, which asks ``loads_unnamed`` about every
+    module under ``plugin_modules``. None decides by a module's name, and none by the
+    modules that scanner manifests name. Planted: the registry says one more module
+    loads unnamed, and that module's scanner leaves the alpha side of all three while
+    no other scanner does. The control is the unplanted registry, where the three
+    agree on the same alpha scanners and the module is among them.
+    """
+    import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugins import enablement
+    from automated_security_helper.plugins.enablement import loads_unnamed
+
+    # Must not flag: the registry as it is.
+    builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+    registered = alpha_scanners()
+    configured = set(_shipped_plugin_configs("ASH_SCANNERS", opt_in_only=True))
+    assert builtin and alpha, (sorted(builtin), sorted(alpha))
+    assert set(registered) == alpha == configured, (
+        sorted(registered),
+        sorted(alpha),
+        sorted(configured),
+    )
+    package = min(registered.values())
+    moved = {name for name, owner in registered.items() if owner == package}
+    mover_module = f"{plugin_modules.__name__}.{package}"
+    assert mover_module in _opt_in_plugin_modules()
+
+    # Must flag: the registry says that module loads unnamed.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            enablement,
+            "loads_unnamed",
+            lambda module: module == mover_module or loads_unnamed(module),
+        )
+        assert mover_module not in _opt_in_plugin_modules()
+        planted_builtin, planted_alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+        planted_registered = set(alpha_scanners())
+        planted_configured = set(
+            _shipped_plugin_configs("ASH_SCANNERS", opt_in_only=True)
+        )
+    assert moved <= planted_builtin, sorted(planted_builtin)
+    assert planted_alpha == alpha - moved, sorted(planted_alpha)
+    assert planted_registered == set(registered) - moved, sorted(planted_registered)
+    assert planted_configured == configured - moved, sorted(planted_configured)
+    # The patch ended with the block, and the answers are the registry's again.
+    assert set(alpha_scanners()) == set(registered)
+
+
+# --------------------------------------------------------------------------- #
+# The alpha scanners' own pages
+# --------------------------------------------------------------------------- #
+#
+# Each page below is held the way the Betterleaks page is: a few of its sentences
+# are pinned with assert_on_page, and the scanner module that makes each one true
+# is read for it, a constant, a table or the argv it builds, so a page reworded or a
+# module changed fails here. The comments name the symbol of the module a pin rests
+# on, never its line, which moves with every edit above it.
+
+CREDSWEEPER_PLUGIN = "docs/plugins/alpha/credsweeper-plugin.md"
+DEPENDENCY_CHECK_PLUGIN = "docs/plugins/alpha/dependency_check-plugin.md"
+GGSHIELD_PLUGIN = "docs/plugins/alpha/ggshield-plugin.md"
+GOSEC_PLUGIN = "docs/plugins/alpha/gosec-plugin.md"
+KICS_PLUGIN = "docs/plugins/alpha/kics-plugin.md"
+KINGFISHER_PLUGIN = "docs/plugins/alpha/kingfisher-plugin.md"
+POLARIS_PLUGIN = "docs/plugins/alpha/polaris-plugin.md"
+SECRETLINT_PLUGIN = "docs/plugins/alpha/secretlint-plugin.md"
+SNYK_PLUGIN = "docs/plugins/alpha/snyk-plugin.md"
+
+
+def _alpha_scanner(
+    scanner_class: Any, tmp_path: Path, config: Any = None
+) -> Tuple[Any, Path, Path]:
+    """(scanner, source directory, a report path) for ``scanner_class``, built as a scan
+    builds it, over an empty source directory under ``tmp_path``."""
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+
+    source = tmp_path / "src"
+    source.mkdir(parents=True, exist_ok=True)
+    context = PluginContext(
+        source_dir=source,
+        output_dir=tmp_path / "output",
+        work_dir=tmp_path / "output" / "converted",
+        config=AshConfig(project_name="page-claims"),
+    )
+    built = (
+        scanner_class(context=context)
+        if config is None
+        else scanner_class(context=context, config=config)
+    )
+    return built, source, tmp_path / "output" / "report.json"
+
+
+@pytest.mark.unit
+def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed_report(
+    tmp_path: Path,
+) -> None:
+    """credsweeper-plugin.md (Installing CredSweeper, What is scanned, Severity).
+
+    The version constraint and the Python range the page gives are the module's own.
+    The severity table is its confidence map, and a confidence it does not name, or
+    none, is rated HIGH. A run is given ``--hashed``, so the report the tool writes
+    holds no credential text, and ``--no-error``, so a completed scan exits 0.
+    """
+    from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweeper_scanner import (
+        CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT,
+        CredSweeperScanner,
+        rate_confidence,
+    )
+
+    scanner, source, report = _alpha_scanner(CredSweeperScanner, tmp_path)
+    # CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT, in credsweeper_scanner.py, is the
+    # constraint. The Python request is no constant of the module: it is the PIN row of
+    # the runtime-compat facet in the scanner's register row
+    # (CredSweeperScanner.operational_facets), which every installer reads
+    # through _get_tool_python_request. The page is held to what each of them gives
+    # here, so the range is written once, in the row, and this test holds no copy.
+    constraint = CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT
+    python_request = scanner._get_tool_python_request()
+    assert python_request, "the credsweeper register row declares no Python request"
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        f"The default version constraint is `{constraint}`, installed into a "
+        f"Python in `{python_request}`.",
+    )
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        "| strong | HIGH | error | | moderate | MEDIUM | warning | | weak | LOW | note |",
+    )
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        "A finding with no confidence, or one not in the table, is HIGH: the more "
+        "severe choice when the tool's rating cannot be read.",
+    )
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        "ASH passes `credsweeper --hashed`, so the report the tool writes holds no "
+        "credential text,",
+    )
+    # CONFIDENCE_MAP, UNKNOWN_CONFIDENCE and rate_confidence: the confidence map and
+    # the rating of one it does not name.
+    rated = [rate_confidence(name) for name in ("strong", "moderate", "weak")]
+    assert rated == [("HIGH", "error"), ("MEDIUM", "warning"), ("LOW", "note")]
+    assert rate_confidence(None) == ("HIGH", "error")
+    assert rate_confidence("unheard-of") == ("HIGH", "error")
+    # CredSweeperScanner._build_arguments, the argv of one run.
+    argv = scanner._build_arguments(source, report)
+    assert argv[:2] == ["credsweeper", "--path=."], argv
+    assert "--hashed" in argv and "--no-error" in argv, argv
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit_rule() -> (
+    None
+):
+    """dependency_check-plugin.md (the opening paragraph, Severity, Exit status).
+
+    The pinned release is the module's. The table of CVSS bands is the module's
+    ``severity_for_score`` at each edge of a band; a rule with only a CVSS v2 word
+    is rated by it, and one with neither is MEDIUM with level ``warning``. Only an
+    exit code of 0 is a finished run.
+    """
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
+        DEPENDENCY_CHECK_VERSION,
+        DependencyCheckScanner,
+        rate_rule,
+        severity_for_score,
+    )
+
+    # DEPENDENCY_CHECK_VERSION, the pinned release. The page is held to what the module
+    # gives, so the release is written once, in the module, and this test holds no copy.
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN, f"ASH pins release v{DEPENDENCY_CHECK_VERSION}."
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "| 9.0 to 10.0 | CRITICAL | error | | 7.0 to 8.9 | HIGH | error | "
+        "| 4.0 to 6.9 | MEDIUM | warning | | 0.1 to 3.9 | LOW | note | "
+        "| 0.0 | INFO | note |",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "With no v3 or v4 score, the CVSS v2 word names the rating: HIGH, MEDIUM or "
+        "LOW. With neither, the result is MEDIUM with level `warning`, which is what "
+        "the tool wrote.",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "Any other exit code fails the scan even when a report is on disk: 14 means "
+        "an analyzer did not finish, so the report may be partial, and 11 to 13 are "
+        "database, report and fatal analysis errors.",
+    )
+    # severity_for_score, the band each edge of the table falls in.
+    bands = {
+        10.0: ("CRITICAL", "error"),
+        9.0: ("CRITICAL", "error"),
+        8.9: ("HIGH", "error"),
+        7.0: ("HIGH", "error"),
+        6.9: ("MEDIUM", "warning"),
+        4.0: ("MEDIUM", "warning"),
+        3.9: ("LOW", "note"),
+        0.1: ("LOW", "note"),
+        0.0: ("INFO", "note"),
+    }
+    assert {score: severity_for_score(score) for score in bands} == bands
+    # rate_rule, a rule with a v3 or v4 score, with a v2 word only, and with neither.
+    assert rate_rule({"security-severity": "7.5"}) == ("HIGH", "error")
+    assert rate_rule({"cvssv2_severity": "LOW"}) == ("LOW", "note")
+    assert rate_rule({}) == ("MEDIUM", "warning")
+    # success_exit_codes, only 0 is a finished run.
+    assert DependencyCheckScanner.success_exit_codes == {0}
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_sends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dependency_check-plugin.md (What is scanned, What it sends).
+
+    The two variables that turn the tool's telemetry call off are the module's own,
+    and ASH sets both to ``true`` in the tool's environment. The MSBuild analyzer is
+    off, and the page says why and what that leaves unanalyzed. The yarn audit and
+    pnpm audit analyzers are off too: the page counts their registry requests with the
+    telemetry call and OSS Index as the four sends ASH turns off, each by the flag or
+    the environment the argument list shows, and says they are not among the sends
+    that stay on. The sends that stay on are the ones the module's text names, and the
+    two endpoints the page gives are the ones the module's text gives.
+    """
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner as module,
+    )
+
+    scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
+    # TELEMETRY_ENV_NAMES, the two names, and dependency_check_environment, which sets
+    # both to true.
+    first, second = module.TELEMETRY_ENV_NAMES
+    env = module.dependency_check_environment({first: "false", second: "0"})
+    assert (env[first], env[second]) == ("true", "true")
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        f"Unless `{first}` or `{second}` is `true` in its environment, the tool makes "
+        "a call to `https://dependency-check.gateway.scarf.sh/scan/`. ASH sets both to "
+        "`true` in the tool's environment, whatever your environment holds, and "
+        "passes both through the scanner sandbox by name.",
+    )
+    # sandbox_requirements, which names both so the sandbox passes them on.
+    assert {first, second} <= set(
+        module.DependencyCheckScanner.sandbox_requirements.env_names
+    )
+    # _build_arguments, the flag in the argument list of one run.
+    assert "--disableMSBuild" in scanner._build_arguments(source, report)
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "That search reads above the scan root and ASH cannot bound it, so the "
+        "analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not "
+        "analyzed.",
+    )
+    # _build_arguments, the flags of the sends ASH turns off in the argument list of one
+    # run: OSS Index, and the yarn audit and pnpm audit analyzers. With the telemetry
+    # call, which the environment turns off, they are the four sends the page counts.
+    argv = scanner._build_arguments(source, report)
+    for flag in ("--disableOssIndex", "--disableYarnAudit", "--disablePnpmAudit"):
+        assert argv.count(flag) == 1, (flag, argv)
+    assert_on_page(DEPENDENCY_CHECK_PLUGIN, "ASH turns off four of the tool's sends:")
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The yarn audit request. The yarn audit analyzer asks the package registry "
+        "about the packages in a `yarn.lock`, and it is off, as the flags above say.",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The pnpm audit request. The pnpm audit analyzer asks the package registry "
+        "about the packages in a pnpm lock file, and it is off, as the flags above say.",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The MSBuild search above the scan root is a read, not a send. It is off too, "
+        "as the flags above say. So are the other four analyzers that start a program; "
+        "what their programs would fetch is not counted above.",
+    )
+    # The sends that stay on, each as the page words it.
+    for sentence in (
+        (
+            "The tool updates its database, mostly from the NVD, before any analyzer "
+            "runs, and ASH does not stop it"
+        ),
+        (
+            "The central analyzer, which ASH leaves on, looks up the libraries the tool "
+            "finds at Maven Central. What those lookups carry was not read."
+        ),
+        (
+            "For a `package-lock.json`, the tool sends a payload built from it and the "
+            "`package.json` beside it to "
+            "`https://registry.npmjs.org/-/npm/v1/security/audits`."
+        ),
+    ):
+        assert_on_page(DEPENDENCY_CHECK_PLUGIN, sentence)
+    # The list of sends that stay on, between its lead-in and the next section. The
+    # control is that the list holds the sends above, and the check is that it holds
+    # neither package manager.
+    stays_on = _page_section(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The other sends stay on. They run whenever the module is loaded, and only the "
+        "operator can load it:",
+        "The plugin has no options of its own.",
+    )
+    assert "Maven Central" in stays_on, stays_on
+    # In any case: a list that wrote YARN or Pnpm would name a lookup the page says is off.
+    lowered = stays_on.lower()
+    assert "yarn" not in lowered and "pnpm" not in lowered, stays_on
+    # What the RetireJS analyzer fetches was not read, so the page names no lookup there.
+    assert "retire" not in lowered, stays_on
+    # The page and the module's text name the same two endpoints.
+    text = " ".join((module.__doc__ or "").split())
+    for endpoint in (
+        "https://dependency-check.gateway.scarf.sh/scan/",
+        "https://registry.npmjs.org/-/npm/v1/security/audits",
+    ):
+        assert endpoint in text, endpoint
+        assert_on_page(DEPENDENCY_CHECK_PLUGIN, endpoint)
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dependency_check-plugin.md (What is scanned).
+
+    Six analyzers of the tool start a program of their own in the scanned directory,
+    and ASH turns each off, so dependency-check starts none of the programs they run:
+    ``yarn``, ``pnpm``, ``bundle-audit``, ``mix_audit``, ``go`` and ``dotnet``. The
+    page names the flag of each and what the analyzer would have started and where,
+    says the two experimental ones are off in the tool too and that the npm analyzers
+    stay on, and says the yarn and pnpm lock files are not analyzed. The argv of one
+    run is read for the six flags, the module's text for the same six and for each
+    program, and the control is that NodeAudit's flag is in neither.
+    """
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner as module,
+    )
+
+    scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
+    flags = (
+        "--disableYarnAudit",
+        "--disablePnpmAudit",
+        "--disableBundleAudit",
+        "--disableMixAudit",
+        "--disableGolangMod",
+        "--disableAssembly",
+    )
+    # _build_arguments, each of the six flags once in the argument list of one run, and
+    # the flag of an analyzer that starts no program left out.
+    argv = scanner._build_arguments(source, report)
+    for flag in flags:
+        assert argv.count(flag) == 1, (flag, argv)
+    assert "--disableNodeAudit" not in argv, argv
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "`dependency-check --disableYarnAudit`, "
+        "`dependency-check --disablePnpmAudit`, "
+        "`dependency-check --disableBundleAudit`, "
+        "`dependency-check --disableMixAudit`, "
+        "`dependency-check --disableGolangMod` and "
+        "`dependency-check --disableAssembly`: "
+        "dependency-check starts none of `yarn`, `pnpm`, `bundle-audit`, `mix_audit`, "
+        "`go` and `dotnet`, the programs those six analyzers run. Each of these six "
+        "analyzers starts a program of its own, and that program reads its settings "
+        "and project files from the scanned directory, where ASH cannot bound what "
+        "they ask of it. What each would have started, and where: ASH runs the tool "
+        "from the source directory, so the tool's working directory is the source "
+        "directory.",
+    )
+    for sentence in (
+        (
+            "Yarn audit: `yarn --version` in the tool's working directory, then `yarn "
+            "audit` (`yarn npm audit` from yarn 2) in the directory of each "
+            "`yarn.lock`."
+        ),
+        (
+            "pnpm audit: `pnpm --help` in the tool's working directory, then `pnpm "
+            "audit` in the directory of each pnpm lock file."
+        ),
+        (
+            "Bundler audit: `bundle-audit version` in the tool's temporary directory, "
+            "then `bundle-audit check` in the directory of each `Gemfile.lock`."
+        ),
+        (
+            "Mix audit: `mix_audit --version` in the tool's temporary directory, then "
+            "`mix_audit` in the directory of each `mix.lock`. The tool leaves it off "
+            "until `dependency-check --enableExperimental`."
+        ),
+        (
+            "Go modules: `go mod edit` in the tool's temporary directory, then `go "
+            "list -json -m -mod=readonly all` in the directory of each `go.mod`. The "
+            "tool leaves it off until `dependency-check --enableExperimental`."
+        ),
+        (
+            ".NET assemblies: `dotnet --info` (only when no dotnet path is set), then "
+            "`dotnet` on the tool's GrokAssembly helper, once on its own and then over "
+            "each `.dll` and `.exe`, all in the tool's working directory."
+        ),
+        (
+            "ASH passes all six flags, the two experimental ones included, so a "
+            "change to the tool's defaults cannot turn them on. The yarn audit, pnpm "
+            "audit and Bundler audit analyzers are the ones that audit `yarn.lock`, "
+            "pnpm lock files and `Gemfile.lock`, and the assembly analyzer is the one "
+            "that analyzes `.dll` and `.exe` files, so those audits and that analysis "
+            "do not run. The npm analyzers stay on, because they start no program: "
+            "the npm audit request is listed under What it sends."
+        ),
+    ):
+        assert_on_page(DEPENDENCY_CHECK_PLUGIN, sentence)
+    # The module's text names the same six flags, and not NodeAudit's as one that is
+    # passed.
+    text = " ".join((module.__doc__ or "").split())
+    for flag in flags:
+        assert flag in text, flag
+    # The programs the six analyzers run, which the page and the module's text name.
+    page = _normalize(_page_text(DEPENDENCY_CHECK_PLUGIN))
+    for program in ("yarn", "pnpm", "bundle-audit", "mix_audit", "go", "dotnet"):
+        assert f"``{program}``" in text, program
+        assert f"`{program}`" in page, program
+    assert "``--disableNodeAudit`` is never passed" in text
+
+
+#: The sentence of the dependency-check page that names the lock files a
+#: ``package.json`` link is refused beside, as the page words it.
+_NODE_LOCK_FILES_SENTENCE = (
+    "the npm audit analyzer reads the `package.json` beside a `package-lock.json` "
+    "or `npm-shrinkwrap.json`, and the npm package analyzer reads `node_modules` "
+    "and the packages under it, below a directory that holds a `package.json` or "
+    "an npm lock file. The yarn audit analyzer reads the `package.json` beside a "
+    "`yarn.lock`, and the pnpm audit analyzer runs `pnpm audit` in the directory "
+    "of a `pnpm-lock.yaml`. ASH turns both off, and still refuses a `package.json` "
+    "link beside either lock file, because the source read did not survey the "
+    "tool's other analyzers for what they open beside a file."
+)
+
+
+def _lock_files_the_page_names(page_text: str) -> Set[str]:
+    """The lock files the sentence of the dependency-check page in ``page_text`` names.
+
+    The sentence runs from "the npm audit analyzer reads the `package.json` beside" to
+    "for what they open beside a file." and writes each file in code font. A name in
+    code font that holds "lock" or "shrinkwrap" is a lock file, so a name the page adds
+    to the sentence is a name this returns.
+    """
+    sentence = re.search(
+        r"the npm audit analyzer reads the `package\.json` beside .*? "
+        r"for what they open beside a file\.",
+        _normalize(page_text),
+    )
+    assert sentence, "the sentence that names the lock files changed"
+    return {
+        name
+        for name in re.findall(r"`([^`\s]+)`", sentence.group(0))
+        if re.search(r"lock|shrinkwrap", name)
+    }
+
+
+def _lock_file_drift(
+    constant: Iterable[str], page_text: str
+) -> Tuple[Set[str], Set[str]]:
+    """(lock files ``constant`` lists that the page does not name, lock files the page
+    names that ``constant`` does not list)."""
+    named = _lock_files_the_page_names(page_text)
+    listed = set(constant)
+    return listed - named, named - listed
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_names_the_lock_files_a_package_json_link_is_refused_beside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dependency_check-plugin.md (What is scanned, Links leaving the tree).
+
+    The module's ``NODE_LOCK_FILES`` is the list of lock files beside which a
+    ``package.json`` link is refused, and the page names each of them. ASH turns off
+    the yarn audit and pnpm audit analyzers, which read two of the four, so the page
+    says they are off and why the two lock files stay in the list: the source read did
+    not survey the tool's other analyzers for what they open beside a file. The names
+    are read off the page's sentence and compared with the constant itself, so a lock
+    file added to or dropped from the constant, or one the page names that the
+    constant lacks, fails here until the other says so. The argv of one run is read
+    for the two flags.
+    """
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner as module,
+    )
+
+    assert_on_page(DEPENDENCY_CHECK_PLUGIN, _NODE_LOCK_FILES_SENTENCE)
+    # NODE_LOCK_FILES, the lock files a package.json link is refused beside: the
+    # page's sentence names each of them and no other.
+    assert module.NODE_LOCK_FILES, (
+        "the constant lists no lock file: the probe read nothing"
+    )
+    lacks, adds = _lock_file_drift(
+        module.NODE_LOCK_FILES, _page_text(DEPENDENCY_CHECK_PLUGIN)
+    )
+    assert not lacks, f"the page does not name {sorted(lacks)}"
+    assert not adds, f"the page names {sorted(adds)}, which the constant lacks"
+    # _build_arguments, the two flags that turn those analyzers off.
+    scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert "--disableYarnAudit" in argv and "--disablePnpmAudit" in argv, argv
+
+
+@pytest.mark.unit
+def test_the_lock_file_check_compares_the_page_with_the_constant() -> None:
+    """The lock file check names the lock files the page gives and compares them with
+    the constant, in both directions.
+
+    Planted, through the helpers the check uses: the sentence as the page words it
+    against a constant of the same four names (the control, which passes), the
+    sentence with one name taken out, the constant with one name added, and the
+    sentence with a name the constant lacks.
+    """
+    constant = (
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+    )
+    # Must not flag: the page names exactly the constant.
+    assert _lock_file_drift(constant, _NODE_LOCK_FILES_SENTENCE) == (set(), set())
+    # Must flag: the sentence lacks one name of the constant.
+    without = _NODE_LOCK_FILES_SENTENCE.replace(
+        "a `pnpm-lock.yaml`", "a pnpm lock file"
+    )
+    assert without != _NODE_LOCK_FILES_SENTENCE
+    assert _lock_file_drift(constant, without) == ({"pnpm-lock.yaml"}, set())
+    # Must flag: the constant gained a name the sentence does not give.
+    assert _lock_file_drift((*constant, "bun.lock"), _NODE_LOCK_FILES_SENTENCE) == (
+        {"bun.lock"},
+        set(),
+    )
+    # Must flag: the sentence gives a name the constant lacks.
+    with_extra = _NODE_LOCK_FILES_SENTENCE.replace(
+        "beside a `yarn.lock`,", "beside a `yarn.lock` or `bun.lock`,"
+    )
+    assert with_extra != _NODE_LOCK_FILES_SENTENCE
+    assert _lock_file_drift(constant, with_extra) == (set(), {"bun.lock"})
+
+
+#: What the Alpha plugins cell of each By stack row that names dependency-check says
+#: it reads there, as the note in parentheses after the name.
+_DEPENDENCY_CHECK_BY_STACK = {
+    "npm, Yarn, and pnpm dependencies": "`package-lock.json`",
+    "Java, Go, Ruby, C#, PHP, and other languages": "Java and .NET archives only",
+}
+
+
+@pytest.mark.unit
+def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """coverage.md (By stack; By scanner) and dependency_check-plugin.md (the opening
+    paragraph).
+
+    ASH never passes ``--enableExperimental``, so the tool's experimental analyzers,
+    the Python and Go ones among them, are off: it reads no ``requirements.txt`` or
+    ``go.mod``, and it does not resolve the dependencies of a standalone ``pom.xml``.
+    ASH passes ``--disableYarnAudit``, ``--disablePnpmAudit`` and
+    ``--disableBundleAudit`` too, and those analyzers are the ones that audit
+    ``yarn.lock``, pnpm lock files and ``Gemfile.lock``; ``--disableAssembly`` stops
+    the assembly analysis of ``.dll`` and ``.exe`` files, and ``--disableMSBuild``
+    stops the reading of ``.csproj`` and ``.vbproj`` files. What is left is the
+    libraries it identifies in Java and .NET archives and in npm files, which is what
+    the By scanner row says. The By stack table therefore names dependency-check in
+    two rows, each with the note that limits it: the npm row, for its
+    ``package-lock.json`` alone, and the languages row, for Java and .NET archives
+    alone. A cell without its note would claim more, and the npm row would claim Yarn
+    and pnpm, which the two flags above turn off. ``_coverage_names`` deletes
+    parentheses, so the notes are read from the raw cell. The argv of one run is read
+    for the flags and the table for the rows that name the scanner; the control is
+    that exactly those two rows do, each with its note.
+    """
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
+        DependencyCheckScanner,
+    )
+
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "ASH leaves the tool's experimental analyzers off, so it reads neither "
+        "`requirements.txt` nor `go.mod`, and it does not resolve the dependencies a "
+        "standalone `pom.xml` declares.",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "It also turns off the analyzers that start a program of their own and the "
+        "MSBuild analyzer, so it does not audit `yarn.lock`, pnpm lock files or "
+        "`Gemfile.lock`, does not run the assembly analyzer over `.dll` and `.exe` "
+        "files, and does not read `.csproj` or `.vbproj` files.",
+    )
+    assert_on_page(
+        COVERAGE_PAGE,
+        "its experimental analyzers, the Python and Go ones among them, are off, and "
+        "it does not resolve the dependencies a standalone `pom.xml` declares",
+    )
+    assert_on_page(
+        COVERAGE_PAGE,
+        "the analyzers that start a program and the MSBuild analyzer are off too, so "
+        "it does not audit `yarn.lock`, pnpm lock files, or `Gemfile.lock`, does not "
+        "run the assembly analyzer over `.dll` and `.exe` files, and does not read "
+        "`.csproj` or `.vbproj` files",
+    )
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    scanner, source, report = _alpha_scanner(DependencyCheckScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert not any(token.startswith("--enableExperimental") for token in argv), argv
+    # _build_arguments, the flags of the analyzers the texts say are off, in the
+    # argument list of one run: the yarn audit, pnpm audit and Bundler audit analyzers,
+    # the assembly analyzer and the MSBuild analyzer.
+    for flag in (
+        "--disableYarnAudit",
+        "--disablePnpmAudit",
+        "--disableBundleAudit",
+        "--disableAssembly",
+        "--disableMSBuild",
+    ):
+        assert argv.count(flag) == 1, (flag, argv)
+    notes = _alpha_cell_notes(
+        _coverage_table(COVERAGE_PAGE, "## By stack"), "dependency-check"
+    )
+    assert notes == _DEPENDENCY_CHECK_BY_STACK, notes
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_says_a_sandbox_refuses_database_writes() -> None:
+    """dependency_check-plugin.md (Offline and air-gapped use).
+
+    The database lives inside the unpacked release, in a directory the tool runs
+    from. The sandbox gives the directories the ``dependency-check`` launcher runs
+    from read access only (``build_scanner_policy`` reads them through
+    ``_executable_prefix``, and the policy's one writable path is the scanner's
+    results directory), and the plugin declares no cache path for the sandbox to make
+    writable, so a write to the database is refused, not discarded, and a sandboxed
+    run cannot update it. The page no longer guesses that the sandbox discards the
+    writes and that every run then downloads the database again.
+
+    Fails before this commit, because the page said that persistence under a sandbox
+    that discards writes was not measured.
+    """
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "Under a scanner sandbox that location is read-only: the sandbox gives the "
+        "directories the `dependency-check` launcher runs from read access only, "
+        "and the plugin declares no cache path for the sandbox to make writable, "
+        "so the tool's writes to its database are refused, not discarded, and a "
+        "sandboxed run cannot update it.",
+    )
+
+
+@pytest.mark.unit
+def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the_exit_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ggshield-plugin.md (the opening paragraph, Enabling it, Exit status).
+
+    The pinned release is the module's. The scanner is off until it is enabled, and
+    even enabled it does not run without ``GITGUARDIAN_API_KEY``: with the variable
+    unset or blank the module gives a reason that names it, and with a value it gives
+    none. ggshield's exit codes 0 and 1 are both a finished run.
+    """
+    from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scanner import (
+        API_KEY_ENV,
+        GGSHIELD_DEFAULT_VERSION_CONSTRAINT,
+        GgshieldScanner,
+        GgshieldScannerConfig,
+    )
+
+    # GGSHIELD_DEFAULT_VERSION_CONSTRAINT, the pinned release, an exact ``==`` pin. The
+    # page is held to what the module gives, so the release is written once, in the
+    # module, and this test holds no copy.
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        f"ASH pins ggshield {GGSHIELD_DEFAULT_VERSION_CONSTRAINT.removeprefix('==')}.",
+    )
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "It stays off until you enable it, and it does not run without an API key.",
+    )
+    assert_on_page(GGSHIELD_PLUGIN, "A blank value counts as unset.")
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "ggshield exits 0 when it finds nothing and 1 when it finds secrets; ASH "
+        "accepts both.",
+    )
+    # GgshieldScannerConfig.enabled, off until the operator turns it on.
+    assert GgshieldScannerConfig().enabled is False
+    # API_KEY_ENV and _api_key_missing_reason, the reason a missing key gives, and the
+    # blank value read as unset.
+    assert API_KEY_ENV == "GITGUARDIAN_API_KEY"
+    scanner, _source, _report = _alpha_scanner(GgshieldScanner, tmp_path)
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    assert API_KEY_ENV in (scanner._api_key_missing_reason() or "")
+    monkeypatch.setenv(API_KEY_ENV, "   ")
+    assert API_KEY_ENV in (scanner._api_key_missing_reason() or "")
+    monkeypatch.setenv(API_KEY_ENV, "a-key-that-is-set")
+    assert scanner._api_key_missing_reason() is None
+    # GgshieldScanner.success_exit_codes, success is 0 and 1.
+    assert GgshieldScanner.success_exit_codes == {0, 1}
+
+
+@pytest.mark.unit
+def test_the_ggshield_page_names_the_environment_a_sandboxed_run_gets() -> None:
+    """ggshield-plugin.md (Enabling it, the gate).
+
+    Under the scanner sandbox ggshield gets the network its own declaration asks for
+    (``GgshieldScanner.sandbox_requirements``, ``network=True``), unless a
+    ``sandbox.network_scanners`` list leaves it out: the operator's list replaces
+    every scanner's declaration (``build_scanner_policy``), a list in a config file
+    the scanned tree could have written only takes a network away, and in both cases
+    the scanner is still started, without one (``scope`` says so in one INFO line for
+    the operator's list). Its environment is the sandbox's allowlist: the fixed
+    names, the ``LC_``, ``ASH_``, ``UV_`` and ``PYTHON`` prefixes, the variables
+    ``sandbox.environment`` lists (by default the proxy settings and the certificate
+    bundle paths), and what the scanner declares, the ``GITGUARDIAN_`` prefix and
+    ``GITGUARDIAN_API_KEY`` by name. ``filter_env`` of the sandbox policy builds it.
+    The page does not say the scanner gets only the ``GITGUARDIAN_`` variables, and
+    it does not give the network without that condition.
+
+    Fails before this commit, because the page gave the network with no condition.
+    """
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "Under `--sandbox` the scanner gets network access (it declares that it "
+        "needs one, but a `sandbox.network_scanners` list that leaves out "
+        "`ggshield` withholds the network from it: the operator's list replaces "
+        "the declarations, and a list in a config file inside a git checkout or "
+        "the scanned directory can only take a network away; ASH still starts the "
+        "scanner, without a network) and the sandbox's environment allowlist "
+        "(`PATH`, `TZ`, the locale, terminal and color settings, `VIRTUAL_ENV`, "
+        "`JAVA_HOME`, `GEM_HOME`, `GEM_PATH`, `SYSTEMROOT`, names starting with "
+        "`ASH_`, `UV_`, `PYTHON` or `LC_`, and the variables `sandbox.environment` "
+        "lists, by default the proxy settings and certificate bundle paths), plus "
+        "the `GITGUARDIAN_` variables it declares, `GITGUARDIAN_API_KEY` by name.",
+    )
+
+
+@pytest.mark.unit
+def test_the_gosec_page_names_the_command_it_runs_and_the_test_files_it_skips(
+    tmp_path: Path,
+) -> None:
+    """gosec-plugin.md (What is scanned, Configuration).
+
+    gosec is run over ``./...`` from the source directory, with ``-nosec=true`` so a
+    ``#nosec`` comment in the scanned tree hides nothing, and with no ``-tests``
+    unless ``include_tests`` is on, which it is not by default.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "gosec is run from the source directory over `./...`, so it scans the Go "
+        "packages of the module there.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH runs `gosec -fmt=sarif -out=<report> -nosec=true -stdout=true "
+        "-verbose=json -- ./...`.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "`-nosec=true` makes gosec ignore `#nosec` comments, so every finding "
+        "reaches ASH",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "`-stdout=true` with `-verbose=json` makes gosec print a JSON copy of its "
+        "report on its standard output, which ASH reads only for the list of files "
+        "whose package did not load.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "Test files (`_test.go`) are skipped unless `include_tests` is on.",
+    )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
+        GosecScanner,
+        GosecScannerConfig,
+        GosecScannerConfigOptions,
+    )
+
+    # GosecScanner._build_arguments, the argv of one run, and
+    # GosecScannerConfigOptions.include_tests, off by default.
+    scanner, source, report = _alpha_scanner(GosecScanner, tmp_path)
+    assert scanner._build_arguments(source, report) == [
+        "gosec",
+        "-fmt=sarif",
+        f"-out={report.as_posix()}",
+        "-nosec=true",
+        "-stdout=true",
+        "-verbose=json",
+        "--",
+        "./...",
+    ]
+    assert GosecScannerConfigOptions().include_tests is False
+    with_tests, source, report = _alpha_scanner(
+        GosecScanner,
+        tmp_path,
+        config=GosecScannerConfig(
+            options=GosecScannerConfigOptions(include_tests=True)
+        ),
+    )
+    assert "-tests=true" in with_tests._build_arguments(source, report)
+
+
+@pytest.mark.unit
+def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> None:
+    """gosec-plugin.md (What is scanned, Offline and air-gapped use) and the README
+    beside the module.
+
+    gosec loads packages through the go command, which fetches modules, checksums and
+    toolchains unless it is told not to. In a run without ``--sandbox``, ASH runs it
+    with the environment ``gosec_environment`` builds: GOPROXY, GOSUMDB and GOENV off,
+    GOTOOLCHAIN local, and GOPRIVATE and GONOPROXY set to ``none``, a pattern no module
+    path matches, because the go command reads ``$GOROOT/go.env`` whatever GOENV says
+    and takes a variable that is unset or empty from that file. A sandboxed run is by
+    default passed no network and no Go environment variable except ``GOWORK=off``,
+    and in an ``--offline`` run ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` as well, so
+    either way a scan downloads nothing. The module dependencies have to be in the
+    module cache or a vendor directory already. A sandboxed run also has the home
+    directory hidden and is passed neither ``GOMODCACHE`` nor ``GOPATH``, so the module
+    cache a ``go mod download`` filled is not the one it reads, and the page scopes
+    that remedy to a run without ``--sandbox``. The offline section says the same of
+    ``GOPROXY`` and ``GOTOOLCHAIN``, and the sentence about a go.work above the scanned
+    tree says it holds with ``--sandbox`` or without: ASH sets ``GOWORK=off`` for the
+    go command in either, and gosec names ``GOWORK`` among the variables the sandbox
+    passes. The page says so, says how it reads the packages that did not load from
+    gosec's JSON report, and says that a go.work or a local replace makes every link to
+    a directory leaving the tree a refusal. The page and the README name the directives
+    that make the go command read outside the tree with no link at all, which ASH does
+    not cover: a ``use`` line or a ``replace`` in a go.work, and a ``replace`` in a
+    go.mod, whose path is relative or absolute. What the scan does when the packages do
+    not load (it fails, naming both remedies) and the refusal of the links are held by
+    the scanner's own tests (test_gosec_scanner_behavior.py), which run the scan, and
+    what a sandboxed run is given (no network, no Go environment variable but
+    ``GOWORK=off``, and ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` as well in an
+    ``--offline`` run) by test_gosec_sandbox_requirements.py.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "In a run without `--sandbox`, ASH runs the `go` command that gosec starts "
+        "with `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local` and `GOENV=off`, and "
+        "with `GOPRIVATE` and `GONOPROXY` set to `none`, a pattern no module path "
+        "matches. The `go` command reads `$GOROOT/go.env` whatever `GOENV` says, and "
+        "takes a variable that is unset or empty in its environment from that file. "
+        "ASH sets both lists, so neither is taken from that file. By default, a "
+        "`--sandbox` run gets no network and no Go environment variable except the "
+        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use, and "
+        "in an `--offline` run `GOPROXY=off` and `GOTOOLCHAIN=local` as well. "
+        "Either way a gosec scan downloads nothing, online or offline.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The `go` command reads `$GOROOT/go.env` whatever `GOENV` says, and takes a "
+        "variable that is unset or empty in its environment from that file. ASH sets "
+        "both lists, so neither is taken from that file.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The module dependencies must already be in the local module cache (run "
+        "`go mod download` in the module before the scan; a `--sandbox` run does not "
+        "use that cache, because by default it is passed neither `GOMODCACHE` nor "
+        "`GOPATH` and does not see your home directory) or in a `vendor/` directory "
+        "(`go mod vendor`)",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH fails the scan with a message that names those two remedies; it is "
+        "never reported as a clean scan.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A `go` line in `go.mod` that is newer than the installed Go needs that Go "
+        "installed. In a run without `--sandbox`, `go env -w` settings are not read, "
+        "so a `GOMODCACHE` or `GOPATH` set only that way has to be set in the "
+        "environment instead.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH runs gosec with `-stdout=true` and `-verbose=json`, so beside the SARIF "
+        "it prints a JSON report whose `Golang errors` map has an entry for each file, "
+        "package directory or unnamed package that gosec recorded errors for while it "
+        "loaded or checked packages.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The scan fails when that map has an entry other than one ASH leaves out as "
+        "its own (below), or when ASH cannot read the report, whether or not gosec "
+        "reported findings.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A `go.work` in a directory above the scanned tree is not used, with "
+        "`--sandbox` or without: when the tree has no `go.work` of its own and a "
+        "directory above it holds one, ASH runs the `go` command with `GOWORK=off`, "
+        "and an operator's `GOWORK` other than `off` is removed.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The same holds when the tree has no `go.mod` at its root and the nearest "
+        "`go.mod` above it, the module its packages then belong to, has such a "
+        "`replace`; the error names that file.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "gosec itself needs no network. In a run without `--sandbox`, ASH runs the "
+        "`go` command with `GOPROXY=off` and `GOTOOLCHAIN=local`. By default, a "
+        "`--sandbox` run gets no network and no Go environment variable except the "
+        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use, and "
+        "in an `--offline` run `GOPROXY=off` and `GOTOOLCHAIN=local` as well. "
+        "Either way nothing is fetched, online or offline.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "Populate the module cache (`go mod download`; a `--sandbox` run does not use "
+        "that cache, because by default it is passed neither `GOMODCACHE` nor "
+        "`GOPATH` and does not see your home directory) or a `vendor/` directory "
+        "(`go mod vendor`) before the scan, online or offline.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH refuses every link to a directory that leaves the tree, whatever its name",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A local `replace`, in a `go.mod` or in a `go.work`, whose path leaves the "
+        "tree with no link at all (`replace m => ../elsewhere`) makes the `go` "
+        "command read outside the tree, and no link rule can see it, so ASH does "
+        "not cover that case.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A path in either directive may also be absolute (`use /elsewhere`, "
+        "`replace m => /elsewhere`); the `go` command reads it the same way, and ASH "
+        "does not cover it either.",
+    )
+
+    # The README that ships with the module says the same two things, so it is read
+    # here the way tests/unit/docs/test_plugin_readme_claims.py reads the other
+    # plugins' READMEs: from this tree, with whitespace collapsed.
+    readme = _normalize(
+        (
+            REPO_ROOT
+            / "automated_security_helper"
+            / "plugin_modules"
+            / "ash_gosec_plugins"
+            / "README.md"
+        ).read_text(encoding="utf-8")
+    )
+    for sentence in (
+        (
+            "In a run without `--sandbox`, ASH runs the `go` command that gosec "
+            "starts with `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local` and "
+            "`GOENV=off`, and with `GOPRIVATE` and `GONOPROXY` set to `none`, a "
+            "pattern no module path matches. The `go` command reads `$GOROOT/go.env` "
+            "whatever `GOENV` says, and takes a variable that is unset or empty in "
+            "its environment from that file. ASH sets both lists, so neither is "
+            "taken from that file. By default, a `--sandbox` run gets no network "
+            "and no Go environment variable except the `GOWORK=off` that keeps a "
+            "`go.work` above the scanned tree out of use, and in an `--offline` "
+            "run `GOPROXY=off` and `GOTOOLCHAIN=local` as well. Either way a scan "
+            "downloads nothing, online or offline."
+        ),
+        (
+            "The `go` command reads `$GOROOT/go.env` whatever `GOENV` says, and "
+            "takes a variable that is unset or empty in its environment from that "
+            "file. ASH sets both lists, so neither is taken from that file."
+        ),
+        (
+            "neither does it cover a path that leaves the tree with no link at all, "
+            "relative or absolute, in a `use` line or a `replace` of a `go.work` or "
+            "in a local `replace` of a `go.mod`, such as `use ../elsewhere` or "
+            "`replace m => ../elsewhere`: the `go` command reads module files "
+            "outside the tree, and no link rule can see it)"
+        ),
+        (
+            "A `go.work` in a directory above the scanned tree is not used, with "
+            "`--sandbox` or without: when the tree has no `go.work` of its own and a "
+            "directory above it holds one, ASH runs the `go` command with "
+            "`GOWORK=off`."
+        ),
+        (
+            "A `go` line newer than the installed Go needs that Go installed. In a "
+            "run without `--sandbox`, `go env -w` settings are not read, so a "
+            "`GOMODCACHE` or `GOPATH` set only that way has to be set in the "
+            "environment instead."
+        ),
+    ):
+        assert _normalize(sentence) in readme, (
+            "the gosec README no longer says what this test pins:\n"
+            f"  pinned: {_normalize(sentence)}"
+        )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
+        gosec_environment,
+    )
+
+    # gosec_environment, the environment the scan hands the tool: the six values, with
+    # the two private-module lists set to a pattern no module path matches, and the
+    # operator's other variables kept.
+    env = gosec_environment(
+        {
+            "GOPROXY": "https://proxy.example.invalid",
+            "GOSUMDB": "sum.example.invalid",
+            "GOTOOLCHAIN": "auto",
+            "GOENV": "/operator/go/env",
+            "GOPRIVATE": "*.example.invalid",
+            "GONOPROXY": "*.example.invalid",
+            "GOMODCACHE": "/operator/go/pkg/mod",
+        }
+    )
+    assert {name: env[name] for name in ("GOPROXY", "GOSUMDB", "GOENV")} == {
+        "GOPROXY": "off",
+        "GOSUMDB": "off",
+        "GOENV": "off",
+    }
+    assert env["GOTOOLCHAIN"] == "local"
+    assert {name: env[name] for name in ("GOPRIVATE", "GONOPROXY")} == {
+        "GOPRIVATE": "none",
+        "GONOPROXY": "none",
+    }
+    assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
+
+
+@pytest.mark.unit
+def test_the_gosec_page_says_what_becomes_of_gosecs_map_of_load_errors(
+    tmp_path: Path,
+) -> None:
+    """gosec-plugin.md (What is scanned).
+
+    gosec's JSON report maps each file, package directory or unnamed package it
+    recorded errors for to those errors. ASH writes the map to
+    ``gosec.golang-errors.json`` beside the SARIF, and the refusal gives that file's
+    path and the number of entries without naming any. An entry for a file ASH wrote
+    under one of its output directories inside the tree is left out the way the drop
+    leaves out a result there, and one for a file the repository committed there still
+    counts. Which output directory is this run's own is the output-directory
+    classification's answer, not a comparison of the path the run was given. The
+    scanner's own tests hold the scans (test_gosec_scanner_behavior.py and
+    test_gosec_committed_output_files_are_kept.py).
+
+    Red at the base: the page says the message counts the files of a list.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The scan fails when that map has an entry other than one ASH leaves out as "
+        "its own (below), or when ASH cannot read the report, whether or not gosec "
+        "reported findings.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "An entry for a file ASH wrote under an output directory inside the scanned "
+        "tree is left out the way a result in such a file is dropped, and so is an "
+        "entry for a package directory there that holds no file the repository "
+        "committed. An entry for a file the repository committed there, or for the "
+        "package directory that holds one, still counts.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH writes the whole map, with the errors, to `gosec.golang-errors.json` "
+        "beside the SARIF report. The report quotes source, so ASH keeps it out of "
+        "its logs and messages, and the message gives the number of entries and the "
+        "path of that file without naming the entries.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "If gosec exits 1 and every result in its report, and every entry in its map, "
+        "is in a file ASH wrote under an output directory inside the scanned tree, "
+        "ASH drops those results, leaves out those entries, and fails the scan with a "
+        "message that names the directories they were in.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH judges which output directory is this run's own by its classification of "
+        "its output directories, so the host's output directory in a container scan, "
+        "a workspace's output directory and a link or case spelling of this run's "
+        "directory all count as this run's, and so does a subdirectory of one of them "
+        "that ASH created.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "An entry for any other file or directory takes precedence: the scan then "
+        "fails with the message about the map, so the advice about the output "
+        "directory never hides it.",
+    )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
+        GOLANG_ERRORS_FILE_NAME,
+        load_errors_refusal,
+    )
+
+    # The file name the page gives is the one the scanner writes. The refusal carries
+    # that file's path and a count; the scanner's own tests plant a map and check
+    # that no key or error reaches the message.
+    assert GOLANG_ERRORS_FILE_NAME == "gosec.golang-errors.json"
+    map_file = tmp_path / GOLANG_ERRORS_FILE_NAME
+    message = load_errors_refusal(2, map_file)
+    assert map_file.as_posix() in message
+    assert "errors for 2 entries" in message
+
+
+@pytest.mark.unit
+def test_the_gosec_page_names_a_go_work_use_line_as_a_third_uncovered_case() -> None:
+    """gosec-plugin.md (What is scanned, Links leaving the tree).
+
+    A ``use`` line in a go.work names a module directory by file path, as the right
+    side of a ``replace`` in a go.mod does. ASH looks for a file named go.work only to
+    refuse the links to directories that leave the tree, and reads none of its lines,
+    so a ``use`` path that leaves the tree with no link at all makes the go command
+    read outside the tree where no link rule can see it. The page lists that beside
+    the cgo header and the local ``replace`` as the cases ASH does not cover: three.
+    The scanner's own tests hold the scan that goes on past such a go.work
+    (test_gosec_scanner_behavior.py).
+
+    Red at the base: the page says two cases are not covered and names no ``use``
+    line.
+    """
+    assert_on_page(GOSEC_PLUGIN, "Three cases are not covered.")
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A `use` line in a `go.work` whose path leaves the tree with no link at all "
+        "(`use ../elsewhere`) makes the `go` command read outside the tree in the "
+        "same way. ASH reads no `use` line: it looks for a `go.work` by its name, "
+        "only to refuse the links to directories that leave the tree, so it does not "
+        "cover that case either.",
+    )
+    assert "Two cases are not covered" not in _normalize(_page_text(GOSEC_PLUGIN))
+
+
+@pytest.mark.unit
+def test_the_gosec_page_does_not_say_ignore_files_apply_to_the_findings() -> None:
+    """gosec-plugin.md (What is scanned).
+
+    ASH's ignore files decide ASH's scan set. No step of a scan applies a
+    ``.gitignore`` or ``.ignore`` file to gosec's findings: what is applied to them
+    after the scan is ``global_settings.ignore_paths``, and what is dropped is the
+    results under ASH's own output directory. The page no longer says that ASH's
+    ignore files apply to the findings after the scan.
+
+    Red at the base: the sentence is on the page.
+    """
+    text = _normalize(_page_text(GOSEC_PLUGIN))
+    assert (
+        "ASH's ignore files and `global_settings.ignore_paths` apply to the findings "
+        "after the scan" not in text
+    )
+
+
+@pytest.mark.unit
+def test_the_gosec_page_says_what_ash_does_with_its_ignore_files() -> None:
+    """gosec-plugin.md (What is scanned).
+
+    ASH's ignore files decide ASH's scan set, not what gosec scans: gosec is run over
+    ``./...`` from the source directory and is given no exclusion, and no ignore file
+    is applied to its findings, so it can report a file an ignore file excludes. What
+    is applied to the findings after the scan is ``global_settings.ignore_paths``, and
+    what is dropped is the results under ASH's own output directory. The scanner's
+    own tests hold the report of a finding in a file an ignore file excludes
+    (test_gosec_scanner_behavior.py).
+
+    Red at the base: the page says that ASH's ignore files apply to the findings.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH's ignore files (`.gitignore` and `.ignore`) decide ASH's scan set, not "
+        "what gosec scans: gosec reads the source directory itself, ASH passes it no "
+        "exclusion, and ASH applies no ignore file to its findings, so gosec can "
+        "report a file an ignore file excludes.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "`global_settings.ignore_paths` apply to the findings after the scan, and "
+        "results under ASH's own output directory are dropped.",
+    )
+
+
+@pytest.mark.unit
+def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
+    tmp_path: Path,
+) -> None:
+    """kics-plugin.md (Configuration, Severity, Exit status).
+
+    KICS is run with its own secret detection off, with the tree's ``.gitignore`` not
+    excluding anything, and with ``--ignore-on-exit=results`` so that only an engine
+    error is a non-zero exit, and any exit but 0 fails the scan. Its three sends of
+    its own are off: the Sentry reporter by ``DISABLE_CRASH_REPORT=false`` with
+    ``SENTRY_DSN`` removed, the full-descriptions request by
+    ``--disable-full-descriptions``, and the version check by pointing
+    ``KICS_DESCRIPTIONS_ENDPOINT`` at a closed loopback port. The severity table is
+    the module's map, and the fallback when the JSON report cannot be read is its
+    level-to-severity map, ``error`` rated CRITICAL. (The install section of this
+    page is not pinned here.)
+    """
+    assert_on_page(
+        KICS_PLUGIN,
+        "A `.gitignore` in the tree does not exclude paths from the scan "
+        "(`kics scan --exclude-gitignore`).",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "KICS' own secret detection is off (`kics scan --disable-secrets`); use the "
+        "secret scanners.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "Only an engine error exits non-zero (126 for an engine error, 70 for a "
+        "remediation error, 130 for an interrupt), and any exit other than 0 fails "
+        "the scan even when a report is on disk.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "| CRITICAL | CRITICAL | `error` | `fail` | | HIGH | HIGH | `error` | `fail` "
+        "| | MEDIUM | MEDIUM | `warning` | `fail` | | LOW | LOW | `note` | `fail` "
+        "| | INFO | INFO | `none` | `informational` | | TRACE | INFO | `none` | "
+        "`informational` |",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "That level cannot tell CRITICAL from HIGH, so `error` becomes CRITICAL, the "
+        "more severe reading; `warning` becomes MEDIUM, `note` LOW and `none` INFO.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        'KICS reads the environment variable `DISABLE_CRASH_REPORT` as "crash '
+        'reporting enabled", so ASH sets it to `false`, which turns the reporter off.',
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "ASH also removes `SENTRY_DSN` from the environment it gives KICS, because "
+        "KICS' Sentry client falls back to that variable.",
+    )
+    assert_on_page(KICS_PLUGIN, "ASH passes `kics scan --disable-full-descriptions`.")
+    assert_on_page(
+        KICS_PLUGIN,
+        "KICS has no switch for this one, so ASH sets `KICS_DESCRIPTIONS_ENDPOINT` to "
+        "`http://127.0.0.1:9`, the loopback address on port 9, which is closed on an "
+        "ordinary host.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "ASH removes every `KICS_*` variable it inherits before it sets that one.",
+    )
+    from automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner import (
+        CLOSED_DESCRIPTIONS_ENDPOINT,
+        KICS_SEVERITY_MAP,
+        RULE_LEVEL_FALLBACK,
+        KicsScanner,
+        kics_environment,
+    )
+
+    # KicsScanner._build_arguments, the argv of one run, and success_exit_codes:
+    # only 0 succeeds.
+    scanner, source, _report = _alpha_scanner(KicsScanner, tmp_path)
+    output = tmp_path / "output"
+    argv = scanner._build_arguments(
+        source, output, output / "kics-no-config.json", tmp_path / "assets"
+    )
+    assert argv[:2] == ["kics", "scan"], argv
+    for flag in (
+        "--disable-secrets",
+        "--disable-full-descriptions",
+        "--exclude-gitignore",
+        "--ignore-on-exit=results",
+    ):
+        assert flag in argv, (flag, argv)
+    assert KicsScanner.success_exit_codes == {0}
+    # kics_environment, the page's three sends: the reporter off with the DSN gone,
+    # and the version check at the address the page names.
+    environment = kics_environment(
+        {"SENTRY_DSN": "https://publickey@sentry.example.invalid/1", "KICS_X": "x"}
+    )
+    assert environment["DISABLE_CRASH_REPORT"] == "false", environment
+    assert "SENTRY_DSN" not in environment and "KICS_X" not in environment
+    assert CLOSED_DESCRIPTIONS_ENDPOINT == "http://127.0.0.1:9"
+    assert environment["KICS_DESCRIPTIONS_ENDPOINT"] == "http://127.0.0.1:9"
+    # KICS_SEVERITY_MAP, the severity map, as the table on the page reads it.
+    shown = {
+        severity: (ash, getattr(level, "value", level), getattr(kind, "value", kind))
+        for severity, (ash, level, kind) in KICS_SEVERITY_MAP.items()
+    }
+    assert shown == {
+        "CRITICAL": ("CRITICAL", "error", "fail"),
+        "HIGH": ("HIGH", "error", "fail"),
+        "MEDIUM": ("MEDIUM", "warning", "fail"),
+        "LOW": ("LOW", "note", "fail"),
+        "INFO": ("INFO", "none", "informational"),
+        "TRACE": ("INFO", "none", "informational"),
+    }
+    # RULE_LEVEL_FALLBACK, the fallback by the rule's level.
+    assert RULE_LEVEL_FALLBACK == {
+        "error": "CRITICAL",
+        "warning": "MEDIUM",
+        "note": "LOW",
+        "none": "INFO",
+    }
+
+
+@pytest.mark.unit
+def test_the_kics_page_says_what_the_copy_is_and_what_it_leaves_out() -> None:
+    """kics-plugin.md (What is scanned: links, the copy, a file that names a path).
+
+    KICS is not given the scanned directory but a copy that holds no link. Each link
+    that leaves the directory is left out and listed with its path and a reason, and
+    named in one warning per run; a link that stays inside is not copied either, and
+    what it leads to is scanned at its own path. The copy is made under the temporary
+    directory, removed however the run ends, and never partial. A JSON or YAML file
+    whose value names an existing path outside the directory is left out too, and a
+    file over 16 MiB is not read. Findings keep the real tree's paths.
+    """
+    assert_on_page(
+        KICS_PLUGIN,
+        "So ASH does not give KICS the scanned directory. It gives it a copy that "
+        "holds no link, and KICS never sees one.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A link that leaves the directory is left out of the copy whatever it is "
+        "named, whether it leads to a file or to a directory, at any depth, whatever "
+        "a `.gitignore` says and under ASH's output directory too.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "It is listed as not scanned, with its path and the reason, and named in one "
+        "warning per run.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "The interpreter link of a virtual environment, a Nix `result` link and a "
+        "Bazel `bazel-*` link are described plainly there: they are not what KICS "
+        "scans, and nothing needs to change.",
+    )
+    assert_on_page(KICS_PLUGIN, "Leaving a link out does not change kics's status.")
+    assert_on_page(
+        KICS_PLUGIN,
+        "The copy is removed when the run ends, however it ends, and a later run "
+        "removes the copy a killed run left.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A link that stays inside the directory is not copied either: the file or "
+        "directory it leads to is copied at its own path, so KICS scans it there and "
+        "not under the link's name.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "If the temporary directory is inside the scanned directory or the output "
+        "directory, kics is `ERROR` and the error says to set `TMPDIR` to a "
+        "directory outside both.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A copy that cannot be written, a full disk for one, is `ERROR` too: ASH "
+        "does not run KICS on part of the tree.",
+    )
+    assert_on_page(KICS_PLUGIN, "The list names the file, not the value.")
+    assert_on_page(
+        KICS_PLUGIN,
+        "A value written as an absolute path is joined under the file's directory, as "
+        "KICS joins it, so it stays inside the directory and is no reason to leave a "
+        "file out.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A file ASH cannot parse is copied as it is, and a file over 16 MiB is not "
+        "read: it is left out and listed as one ASH did not check.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "KICS is run from inside the copy, so the paths in its reports are relative "
+        "to the directory's root, and no temporary-directory path appears in a report "
+        "or a finding.",
+    )
+    from automated_security_helper.plugin_modules.ash_kics_plugins import (
+        kics_scanner,
+    )
+
+    # The names and the limit the page gives are the module's.
+    assert kics_scanner._VALUE_SUFFIXES == (".json", ".yaml", ".yml")
+    assert kics_scanner._VALUE_CHECK_LIMIT == 16 * 1024 * 1024
+
+
+@pytest.mark.unit
+def test_the_kics_page_says_in_its_license_that_the_user_installs_kics() -> None:
+    """kics-plugin.md (License).
+
+    The License section is one paragraph: KICS is Apache-2.0 licensed, ASH does not
+    install or redistribute KICS or its queries, and the reader installs both as the
+    Installing KICS section describes. The old sentence, that ASH installs the
+    unmodified release binary and queries on request, is gone from the page, and the
+    heading the paragraph's link names is on it. The paragraph is read with its link
+    target, which ``assert_on_page`` drops.
+
+    Fails before this commit, because the page said ASH installs the release.
+    """
+    page = f"docs/content/{KICS_PLUGIN}"
+    text = _page_text(KICS_PLUGIN)
+    headings = [line for line in text.splitlines() if line.startswith("## ")]
+    assert "## License" in headings, f"{page} has no License section"
+    assert "## Installing KICS" in headings, f"{page} has no Installing KICS section"
+    old_sentence = "ASH installs the unmodified release binary and queries on request"
+    assert old_sentence not in _normalize(text), f"{page} still says ASH installs KICS"
+    section = text.split("\n## License\n", 1)[1].split("\n## ", 1)[0]
+    paragraph = (
+        "KICS is Apache-2.0 licensed. ASH does not install or redistribute KICS or "
+        "its queries: you install both yourself, as "
+        "[Installing KICS](#installing-kics) describes."
+    )
+    assert " ".join(section.split()) == paragraph, section
+
+
+@pytest.mark.unit
+def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is_off(
+    tmp_path: Path,
+) -> None:
+    """kingfisher-plugin.md (Installing Kingfisher, Live validation, Offline).
+
+    The release the page says ASH pins is the one in ``utils/tool_downloads.py``. The
+    exit codes 0, 200 and 205 are a finished run. Validation against the issuer's API
+    is off by default, which is a run with ``--no-validate``, and an offline scan
+    never validates whatever the option says.
+    """
+    from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
+
+    # TOOL_VERSIONS, in utils/tool_downloads.py, the pinned release. The page is held to
+    # what the table gives, so the release is written once, in the table, and this test
+    # holds no copy.
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        f"ASH pins Kingfisher {TOOL_VERSIONS['kingfisher']} in "
+        "`utils/tool_downloads.py`",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "With validation on, Kingfisher exits 205 when a credential is confirmed "
+        "live; ASH treats that as a successful scan, as it does 0 (nothing found) "
+        "and 200 (something found).",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "Validation is Kingfisher's default: it contacts the issuer of each "
+        "credential it matched (a cloud provider, a SaaS API) to see whether the "
+        "credential works. ASH turns it off, because that sends what may be a live "
+        "secret from the scanned tree to a third party, and the scanned repository "
+        "must not be able to cause that.",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "Set in a config inside one, it is ignored with a warning and Kingfisher "
+        "still runs with `kingfisher scan --no-validate`.",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "its whole section, `/scanners/kingfisher/**`, is denied to every client, as "
+        "for each scanner that can send data off the host. For a client the outcome is "
+        "a refusal: the denial refuses its setting first, so the setting never "
+        "reaches the scanner's own clause that ignores it with a warning, which stays "
+        "as a second layer.",
+    )
+    # build_scanner_policy (utils/sandbox/policy.py): under the sandbox a scanner has a
+    # network when its declaration says so or sandbox.network_scanners names it, and
+    # never in an offline scan. KingfisherScanner.sandbox_requirements declares none.
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "The scanner sandbox grants Kingfisher no network when it is on unless the "
+        "operator's `sandbox.network_scanners` names `kingfisher`, and "
+        "`sandbox.mode` is off by default, so validation requests go out once the "
+        "operator turns validation on, the scan is online, and either the sandbox "
+        "is off or `sandbox.network_scanners` names `kingfisher`. In an offline "
+        "scan Kingfisher never validates: ASH passes `kingfisher scan --no-validate` "
+        "whatever `validate_credentials` says.",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "Validation needs network access to each credential's issuer, so it never "
+        "runs in an offline scan: under `ash scan --offline`, with "
+        "`ASH_OFFLINE=YES`, or with `scanners.kingfisher.options.offline: true`, "
+        "ASH passes `kingfisher scan --no-validate` whatever `validate_credentials` "
+        "says, and one INFO line in the scan log says the option was not used.",
+    )
+    from automated_security_helper.config.ash_config import ALWAYS_DENIED_PATHS
+    from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
+        KingfisherScanner,
+        KingfisherScannerConfigOptions,
+    )
+
+    # ALWAYS_DENIED_PATHS: the whole section is denied to every client, whatever
+    # denied_paths a profile writes, because ASH adds these entries to every list.
+    # That is the list "denied to every client" rests on, which is why a client's
+    # setting is refused before the scanner reads it.
+    assert "/scanners/kingfisher/**" in ALWAYS_DENIED_PATHS
+
+    # NOTHING_FOUND_EXIT_CODE, FINDINGS_EXIT_CODE, VALIDATED_EXIT_CODE and
+    # KingfisherScanner.success_exit_codes, the exit codes of a finished run.
+    assert KingfisherScanner.success_exit_codes == {0, 200, 205}
+    # KingfisherScannerConfigOptions.validate_credentials, off by default, and the
+    # --no-validate that KingfisherScanner._build_arguments inserts while it is off.
+    # That it is inserted in an offline scan whatever the option says is pinned by
+    # TestOfflineValidation, in tests/unit/plugin_modules/ash_kingfisher_plugins/
+    # test_kingfisher_scanner_behavior.py.
+    assert KingfisherScannerConfigOptions().validate_credentials is False
+    # The option's own description says about the sandbox and about an offline scan
+    # what the page says. build_scanner_policy (utils/sandbox/policy.py) gives a
+    # scanner a network from its own declaration, which Kingfisher's strict default
+    # leaves empty, or from the operator's sandbox.network_scanners list when one is
+    # set, so the description names that list beside the sandbox being off by default.
+    field = KingfisherScannerConfigOptions.model_fields["validate_credentials"]
+    described = field.description or ""
+    grant_clause = (
+        "grants no network when it is on, unless the operator's "
+        "`sandbox.network_scanners` names `kingfisher`"
+    )
+    assert grant_clause in described, described
+    assert "`sandbox.mode` is off by default" in described, described
+    send_clause = (
+        "validation requests go out only when the operator turns validation on, "
+        "the scan is online, and either the sandbox is off or "
+        "`sandbox.network_scanners` names `kingfisher`"
+    )
+    assert send_clause in described, described
+    assert "In an offline scan Kingfisher never validates" in described, described
+    assert "`kingfisher scan --no-validate` whatever this option says" in (described), (
+        described
+    )
+    scanner, source, report = _alpha_scanner(KingfisherScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert argv[:2] == ["kingfisher", "scan"], argv
+    assert "--no-validate" in argv, argv
+
+
+@pytest.mark.unit
+def test_the_kingfisher_no_validate_check_has_a_control_where_the_flag_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for the ``--no-validate`` check in the Kingfisher page test above.
+
+    That check builds the scanner with validation off, so it would pass for a scanner
+    that put ``--no-validate`` on every argv whatever it was told, and a check that
+    cannot fail says nothing about the sentence it pins. This builds the scanner as
+    that check does, through ``_alpha_scanner``, and changes the two things the page
+    says decide the flag: ``validate_credentials`` is on, set by the operator (the
+    config carries a provenance that names no file inside the tree and no client
+    override), and the scan is online (``ASH_OFFLINE`` removed). The flag is then
+    absent, so the check above can tell the two runs apart. Nothing of the record of
+    dropped plugin modules is read here: the scanner is built and asked for its
+    arguments.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
+        KingfisherScanner,
+        KingfisherScannerConfig,
+        KingfisherScannerConfigOptions,
+    )
+    from automated_security_helper.utils.config_trust import record_provenance
+
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    scanner, source, report = _alpha_scanner(
+        KingfisherScanner,
+        tmp_path,
+        config=KingfisherScannerConfig(
+            enabled=True,
+            options=KingfisherScannerConfigOptions(validate_credentials=True),
+        ),
+    )
+    # Without a provenance, ``set_by_operator`` is False for every key, and the
+    # option would be refused as one a tree or a client set: the flag would stay and
+    # the control would pass for the reason the check above passes.
+    record_provenance(scanner.context.config, in_tree=[], trusted=AshConfig())
+
+    argv = scanner._build_arguments(source, report)
+
+    assert argv[:2] == ["kingfisher", "scan"], argv
+    assert "--no-validate" not in argv, argv
+
+
+def _context_snippet_after_masking(scanner: str, text: str) -> str:
+    """The text of a context region's snippet on one result of ``scanner``, after
+    ``mask_secrets_in_results`` ran over a report that holds that result alone."""
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+    from automated_security_helper.utils.secret_masking import mask_secrets_in_results
+
+    physical = {
+        "artifactLocation": {"uri": "app.py"},
+        "region": {"startLine": 3, "endLine": 3},
+        "contextRegion": {"startLine": 2, "snippet": {"text": text}},
+    }
+    result = {
+        "ruleId": "example-rule",
+        "level": "error",
+        "message": {"text": "example finding"},
+        "locations": [{"physicalLocation": physical}],
+        "properties": {"scanner_name": scanner, "tags": [scanner]},
+    }
+    run = {"tool": {"driver": {"name": scanner}}, "results": [result]}
+    model = AshAggregatedResults()
+    model.sarif = SarifReport.model_validate({"version": "2.1.0", "runs": [run]})
+    mask_secrets_in_results(model)
+    location = model.sarif.runs[0].results[0].locations[0]
+    return location.physicalLocation.root.contextRegion.snippet.text
+
+
+@pytest.mark.unit
+def test_the_kingfisher_page_names_the_pass_that_covers_the_other_snippets() -> None:
+    """kingfisher-plugin.md (What is scanned).
+
+    The page says what rewrites a snippet to ``REDACTED`` and what covers the
+    rest. The scanner's own pass rewrites a region snippet that is not in the
+    ``[REDACTED:<hash>]`` form (``TestReport``, in tests/unit/plugin_modules/
+    ash_kingfisher_plugins/test_kingfisher_scanner_behavior.py). Any other snippet
+    on a Kingfisher result, a context region's included, is masked whole by the
+    pass over the whole report, which reads every Kingfisher result as a secret
+    finding: each non-blank line of such a snippet is ``MASKED_LINE`` and a blank
+    line stays blank. The control is the same context under a scanner that reports
+    no secret, which is kept.
+    """
+    from automated_security_helper.utils.secret_masking import MASKED_LINE
+
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "ASH passes `kingfisher scan --redact`, which makes Kingfisher write the "
+        "matched text as `[REDACTED:<hash>]`, and rewrites a region snippet that is "
+        "not in that form to `REDACTED`. Any other snippet on a Kingfisher result, a "
+        "context region's snippet included, is masked whole by ASH's report-wide "
+        "secret masking before results are saved or reported.",
+    )
+    context = "example context line\n\nanother example context line\n"
+    masked = _context_snippet_after_masking("kingfisher", context)
+    assert masked.splitlines() == [MASKED_LINE, "", MASKED_LINE], masked
+    assert _context_snippet_after_masking("bandit", context) == context
+
+
+@pytest.mark.unit
+def test_the_ggshield_page_names_the_pass_that_covers_the_other_snippets() -> None:
+    """ggshield-plugin.md (What is scanned).
+
+    The page says what rewrites a snippet to ``REDACTED`` and what covers the
+    rest. The scanner's own pass (``_post_process_sarif``) overwrites a region
+    snippet and nothing else. Any other snippet on a ggshield result, a context
+    region's included, is masked whole by the pass over the whole report, which
+    reads every ggshield result as a secret finding: each non-blank line of such a
+    snippet is ``MASKED_LINE``, which is not ``REDACTED``, and a blank line stays
+    blank. ``TestAContextRegionOfAGgshieldOrKingfisherResult`` (tests/unit/utils/
+    test_secret_masking_more_locations.py) runs that pass over a ggshield result,
+    so this test holds the page to it: the sentence that says so is on the page,
+    and the one that said ASH overwrites any snippet text with ``REDACTED`` is not.
+    """
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "ASH overwrites a region snippet with `REDACTED`. Any other snippet on a "
+        "ggshield result, a context region's snippet included, is masked whole by "
+        "ASH's report-wide secret masking before results are saved or reported.",
+    )
+    page = f"docs/content/{GGSHIELD_PLUGIN}"
+    old_sentence = "ASH overwrites any snippet text with `REDACTED`."
+    text = _normalize(_page_text(GGSHIELD_PLUGIN))
+    assert old_sentence not in text, f"{page} still says ASH overwrites any snippet"
+
+
+# --------------------------------------------------------------------------- #
+# The five alpha pages whose module only the operator can load
+# --------------------------------------------------------------------------- #
+#
+# dependency-check, ggshield, KICS, Kingfisher and Snyk Code send data off the host,
+# so ``config/plugin_module_trust.OFF_HOST_PLUGIN_SENDS`` lists their packages and a
+# config file inside the scanned tree or any git checkout may not add them. A config
+# file in the scanned tree or a checkout has the entry dropped, with a warning, and
+# with ``fail_on_incomplete_scanners`` on, the default, the scan reports itself
+# incomplete, naming the entry. A config an MCP client delivers with such an entry is
+# refused as a whole under the server's default policy, which how-to/mcp-server.md
+# describes. Each page also names the three ways the operator loads the module: a
+# config file outside every checkout and the scanned directory (``--config``),
+# ``--ash-plugin-modules`` (the ``ASH_PLUGIN_MODULES`` variable is the same option's),
+# and ``--config-overrides`` with an ``ash_plugin_modules+=[...]`` entry (cli/scan.py).
+
+#: (page, the plugin package it is about, the repository's own config the page names).
+_OFF_HOST_PLUGIN_PAGES = [
+    pytest.param(
+        DEPENDENCY_CHECK_PLUGIN,
+        "automated_security_helper.plugin_modules.ash_dependency_check_plugins",
+        ".ash/.ash.yaml",
+        id="dependency_check",
+    ),
+    pytest.param(
+        GGSHIELD_PLUGIN,
+        "automated_security_helper.plugin_modules.ash_ggshield_plugins",
+        ".ash/.ash.yaml",
+        id="ggshield",
+    ),
+    pytest.param(
+        KICS_PLUGIN,
+        "automated_security_helper.plugin_modules.ash_kics_plugins",
+        ".ash/.ash.yaml",
+        id="kics",
+    ),
+    pytest.param(
+        KINGFISHER_PLUGIN,
+        "automated_security_helper.plugin_modules.ash_kingfisher_plugins",
+        ".ash/.ash.yaml",
+        id="kingfisher",
+    ),
+    pytest.param(
+        SNYK_PLUGIN,
+        "automated_security_helper.plugin_modules.ash_snyk_plugins",
+        ".ash.yaml",
+        id="snyk",
+    ),
+]
+
+#: Where the pages send the reader for what a delivered config may not set.
+_DELIVERED_CONFIG_LINK = (
+    "[What a delivered config cannot set]"
+    "(../../../how-to/mcp-server.md#what-a-delivered-config-cannot-set)"
+)
+
+#: The name the sentence of how-to/mcp-server.md uses for each package of the off-host
+#: table (``plugin_module_trust.OFF_HOST_PLUGIN_PACKAGES``), in the order it lists them.
+#: The pinned sentence is built from these values, and
+#: ``test_the_mcp_sentence_names_every_package_of_the_off_host_table`` holds the keys to
+#: the table.
+_MCP_DENIED_PLUGIN_NAMES = {
+    "automated_security_helper.plugin_modules.ash_aws_plugins": "AWS",
+    "automated_security_helper.plugin_modules.ash_dependency_check_plugins": (
+        "Dependency-Check"
+    ),
+    "automated_security_helper.plugin_modules.ash_ggshield_plugins": "ggshield",
+    "automated_security_helper.plugin_modules.ash_kics_plugins": "KICS",
+    "automated_security_helper.plugin_modules.ash_kingfisher_plugins": "Kingfisher",
+    "automated_security_helper.plugin_modules.ash_snyk_plugins": "Snyk",
+}
+
+
+def _config_of_a_tree_naming(tmp_path: Path, own_config: str, package: str) -> Any:
+    """The config ``resolve_config`` gives a scan of a tree whose own config file,
+    ``own_config`` inside it, lists ``package`` in ``ash_plugin_modules``."""
+    from automated_security_helper.config.resolve_config import resolve_config
+
+    source = tmp_path / "repo"
+    file = source / own_config
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        yaml.safe_dump({"project_name": "scanned", "ash_plugin_modules": [package]}),
+        encoding="utf-8",
+    )
+    return resolve_config(source_dir=source)
+
+
+@pytest.mark.parametrize("page, package, own_config", _OFF_HOST_PLUGIN_PAGES)
+@pytest.mark.unit
+def test_an_off_host_plugin_page_says_a_trees_config_entry_is_dropped_and_the_scan_incomplete(
+    tmp_path: Path, page: str, package: str, own_config: str
+) -> None:
+    """The five alpha pages (Enabling it, Basic Configuration): a config file inside
+    the scanned tree or any git checkout has its entry for the package dropped with a
+    warning, and the scan reports itself incomplete, naming the entry, with
+    ``fail_on_incomplete_scanners`` on, the default.
+
+    The code half reads the record ``confine_plugin_modules`` keeps and the verdict
+    ``scan_incompleteness`` draws from it. An empty result reads complete, so the
+    dropped entry is what makes the verdict incomplete with the gate on, and with the
+    gate off the entry alone does not.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_SENDS,
+    )
+    from automated_security_helper.interactions.run_ash_scan import (
+        scan_incompleteness,
+    )
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+
+    assert_on_page(
+        page,
+        "A config file inside the scanned tree or any git checkout, such as the "
+        f"repository's own `{own_config}`, cannot: an `ash_plugin_modules` entry "
+        "there that names the package, or a module inside it, is dropped with a "
+        "warning, and the scan reports itself incomplete, naming the entry (with "
+        "`fail_on_incomplete_scanners` on, the default).",
+    )
+
+    # ``plugin_module_trust.confine_plugin_modules`` drops the entry of a config
+    # inside the tree and keeps (entry, reason) on the config.
+    config = _config_of_a_tree_naming(tmp_path, own_config, package)
+    reason = OFF_HOST_PLUGIN_SENDS[package]
+    assert package not in config.ash_plugin_modules
+    assert config._dropped_plugin_modules == [(package, reason)]
+    # ``scan_incompleteness`` reads the record from the results' metadata, where the
+    # scan phase puts it. With the gate on the scan is incomplete and names the entry;
+    # with the gate off the entry alone does not make it incomplete.
+    # An empty result reads complete, so the dropped entry is what makes ``found`` true.
+    assert not scan_incompleteness(AshAggregatedResults(), gate=True)
+    results = AshAggregatedResults()
+    results.metadata.dropped_plugin_modules = dict(config._dropped_plugin_modules)
+    found = scan_incompleteness(results, gate=True)
+    assert found.dropped_plugin_modules == ((package, reason),)
+    assert found, "the dropped entry alone has to make the scan read incomplete"
+    assert not scan_incompleteness(results, gate=False), (
+        "with the gate off the dropped entry alone does not make the scan read incomplete"
+    )
+
+
+@pytest.mark.parametrize("page, package, own_config", _OFF_HOST_PLUGIN_PAGES)
+@pytest.mark.unit
+def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_links_the_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    page: str,
+    package: str,
+    own_config: str,
+) -> None:
+    """The five alpha pages: a config an MCP client delivers with such an entry is
+    refused whole under the server's default policy, and the page links the section of
+    how-to/mcp-server.md that says so.
+
+    The link is read from the page as written, and the section it names is read: the
+    file exists, it has the heading (``_heading_ids`` gives the ids), and it lists the
+    package among the modules a delivered config may never add. The code half is the
+    route a delivered file takes, ``apply_client_config_rules``.
+
+    The item also names two limits on that rule: the server's own list is the
+    exception (a module it names, or whose package it names, is not refused), and a
+    module whose file an MCP client delivered is refused too, even outside every git
+    checkout. The first is held by
+    test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule, the second
+    by tests/unit/config/test_plugin_module_trust_words_a_delivered_location_as_delivered.py.
+    Each page names the exception too, in the sentence after the one that says a
+    delivered config is refused whole.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.client_config_policy import (
+        apply_client_config_rules,
+        rules_from,
+    )
+    from automated_security_helper.core.exceptions import ASHConfigFieldDeniedError
+
+    assert_on_page(
+        page,
+        "A config an MCP client delivers with such an entry is refused whole under "
+        "the server's default policy (What a delivered config cannot set). "
+        f"{_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION}",
+    )
+
+    # The link, as the page writes it (a wrapped paragraph may break its text), to a
+    # file that exists, at a heading it has.
+    written = " ".join(_page_text(page).split())
+    assert _DELIVERED_CONFIG_LINK in written, (
+        f"docs/content/{page} does not link `{_DELIVERED_CONFIG_LINK}`"
+    )
+    link_target = _DELIVERED_CONFIG_LINK.rsplit("(", 1)[1].rstrip(")")
+    target, _, fragment = link_target.partition("#")
+    resolved = ((CONTENT / page).parent / target).resolve()
+    assert resolved == (CONTENT / MCP_SERVER).resolve(), resolved
+    slugs = _heading_ids(resolved.read_text(encoding="utf-8"))
+    assert fragment in slugs, (fragment, sorted(slugs)[:10])
+
+    # What that section says of the plugin modules a delivered config may add. The
+    # names are those of ``_MCP_DENIED_PLUGIN_NAMES``, which a test holds to the
+    # off-host table, in the order the sentence lists them.
+    denied = list(_MCP_DENIED_PLUGIN_NAMES.values())
+    assert_on_page(
+        MCP_SERVER,
+        "`ash_plugin_modules` may add only ASH's own plugin modules and modules "
+        "installed outside every git checkout and the scanned directory, and never "
+        f"the {', '.join(denied[:-1])} or {denied[-1]} plugin modules, or a module "
+        "inside one, unless the server's own list names the module or its package. A "
+        "module whose file an MCP client delivered is refused too, even when that "
+        "file sits outside every git checkout and the scanned directory.",
+    )
+
+    # The route a delivered file takes: ``resolve_config`` and the MCP tools call
+    # ``apply_client_config_rules`` for a file under the MCP workspace root, and with
+    # the shipped policy and ``DENIED_FIELD_HANDLING`` at its default the whole config
+    # is refused, naming the entry by its place in the list.
+    root = tmp_path / "ash-mcp"
+    delivered = root / "session-a" / "source" / "ash.yaml"
+    delivered.parent.mkdir(parents=True)
+    delivered.write_text("", encoding="utf-8")
+    monkeypatch.setenv("ASH_MCP_WORKSPACE_ROOT", str(root))
+    server = AshConfig.model_validate({})
+    with pytest.raises(ASHConfigFieldDeniedError) as refused:
+        apply_client_config_rules(
+            server,
+            {delivered: {"ash_plugin_modules": [package]}},
+            rules=rules_from(server),
+            trusted_config_path=None,
+            source_dir=None,
+            permit_base=None,
+            scanned_root=tmp_path,
+        )
+    assert "ash_plugin_modules" in str(refused.value), str(refused.value)
+    assert "entry number 1" in str(refused.value), str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param(
+            "## What a delivered config cannot set {#x}\n", {"x"}, id="explicit-id"
+        ),
+        pytest.param(
+            "```yaml\n# what a delivered config cannot set\n```\n",
+            set(),
+            id="comment-in-a-code-block",
+        ),
+        pytest.param("## Plain Title\n", {"plain-title"}, id="plain-title"),
+    ],
+)
+@pytest.mark.unit
+def test_heading_ids_reads_explicit_ids_and_skips_code_blocks(
+    text: str, expected: Set[str]
+) -> None:
+    """``_heading_ids``, with which the delivered-config test reads the headings of
+    how-to/mcp-server.md: a heading with an explicit ``{#id}`` has that id and not the
+    slug of its title, a ``#`` comment line inside a fenced code block is no heading,
+    and any other heading has the slug of its title (the control).
+    """
+    assert _heading_ids(text) == expected
+
+
+@pytest.mark.unit
+def test_the_off_host_page_list_is_every_alpha_package_in_the_off_host_table() -> None:
+    """``_OFF_HOST_PLUGIN_PAGES`` has a page for each alpha plugin package of the
+    off-host table, and for no other.
+
+    The table is ``plugin_module_trust.OFF_HOST_PLUGIN_PACKAGES``, which
+    ``test_the_community_caution_names_the_modules_only_the_operator_loads`` in
+    tests/unit/docs/test_index_page_claims.py reads too. A package is an alpha
+    scanner's when its last name is one of ``alpha_scanners().values()``.
+    ``ash_aws_plugins`` has reporters only, so it is in the table and has no alpha
+    page. A package added to the table whose plugins include an alpha scanner fails
+    here until the list names it, and a package in the list that the table lacks fails
+    too.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    alpha = set(alpha_scanners().values())
+    expected = {
+        package
+        for package in OFF_HOST_PLUGIN_PACKAGES
+        if package.rsplit(".", 1)[-1] in alpha
+    }
+    listed = {param.values[1] for param in _OFF_HOST_PLUGIN_PAGES}
+    assert expected, (sorted(alpha), "no alpha package is in the off-host table")
+    assert listed == expected, (sorted(listed - expected), sorted(expected - listed))
+
+
+@pytest.mark.unit
+def test_the_mcp_sentence_names_every_package_of_the_off_host_table() -> None:
+    """The sentence of how-to/mcp-server.md that lists the plugin modules a delivered
+    config may never add names each package of the off-host table
+    (``plugin_module_trust.OFF_HOST_PLUGIN_PACKAGES``), by the name
+    ``_MCP_DENIED_PLUGIN_NAMES`` gives it, and no other package.
+
+    The delivered-config test builds the sentence it pins from the values of that
+    dict. A package added to the table fails here until the dict names it, and the
+    delivered-config test then fails until the page says it.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    named = set(_MCP_DENIED_PLUGIN_NAMES)
+    table = set(OFF_HOST_PLUGIN_PACKAGES)
+    assert named == table, (sorted(table - named), sorted(named - table))
+
+
+@pytest.mark.parametrize("page, package, own_config", _OFF_HOST_PLUGIN_PAGES)
+@pytest.mark.unit
+def test_an_off_host_plugin_page_names_the_three_ways_the_operator_loads_the_module(
+    page: str, package: str, own_config: str
+) -> None:
+    """The five alpha pages: the operator names the module with ``--ash-plugin-modules``,
+    with ``--config-overrides 'ash_plugin_modules+=["<module>"]'``, or in a config file
+    outside every git checkout and the scanned directory, passed with ``--config``.
+
+    The page gives the ``--config-overrides`` route with the entry to write. The routes
+    are the options of cli/scan.py: ``ash_plugin_modules`` (the
+    ``--ash-plugin-modules`` option, which ``ASH_PLUGIN_MODULES`` also fills) and
+    ``config_overrides``. That each route loads the package for an operator, and that
+    no route in a file inside the tree does, is held by
+    tests/unit/config/test_off_host_plugin_reexports.py and
+    tests/unit/config/test_off_host_plugin_modules_from_repo_config.py.
+    """
+    override = f"`--config-overrides 'ash_plugin_modules+=[\"{package}\"]'`"
+    if page == SNYK_PLUGIN:
+        # The Snyk page shows the first and the third with a command and a file, and
+        # names all three in one sentence.
+        assert_on_page(page, "Load it with `--ash-plugin-modules`:")
+        assert_on_page(
+            page,
+            "A config file outside every git checkout and the scanned directory, "
+            "passed with `--config`, can list it too:",
+        )
+        assert_on_page(
+            page,
+            "the scanner is selected only when `--ash-plugin-modules`, "
+            f"`ASH_PLUGIN_MODULES`, {override} or a config file outside every git "
+            "checkout and the scanned directory, passed with `--config`, loads this "
+            "package or the package that lists it.",
+        )
+    else:
+        assert_on_page(
+            page,
+            "Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, "
+            f"{override}, or a config file outside every git checkout and the "
+            "scanned directory, passed with `--config`.",
+        )
+    # The options the pages name are the ones ``ash scan`` declares: the three routes,
+    # and the variable that fills the first.
+    import typer
+
+    from automated_security_helper.cli.main import app
+
+    scan = typer.main.get_command(app).commands["scan"]
+    declared = {name: option for option in scan.params for name in option.opts}
+    for name in ("--ash-plugin-modules", "--config-overrides", "--config"):
+        assert name in declared, (name, sorted(declared))
+    assert declared["--ash-plugin-modules"].envvar == "ASH_PLUGIN_MODULES"
+
+
+@pytest.mark.parametrize("page, package, own_config", _OFF_HOST_PLUGIN_PAGES)
+@pytest.mark.unit
+def test_no_off_host_plugin_page_still_says_the_entry_is_only_ignored(
+    page: str, package: str, own_config: str
+) -> None:
+    """The five alpha pages do not say the entry "is ignored with a warning naming
+    the entry", and the four that name a delivered config do not say it shares the fate
+    of one in the tree.
+
+    A delivered config is refused, not ignored, and an entry in a config in the tree is
+    dropped and also reported, so that sentence is wrong for both, and a page that held
+    it beside the current text would say two things about one entry.
+    """
+    text = _normalize(_page_text(page))
+    assert "is ignored with a warning naming the entry" not in text
+    assert "or one an MCP client delivers, cannot" not in text
+
+
+#: (page, the sentence that says what happens to a config file's entry for a module of
+#: an off-host package, and the sentence after it that names the exception). The five
+#: alpha pages are pinned above; plugins/index.md and the sandbox page carry the rule
+#: and the exception in ``test_the_plugins_overview_names_every_package_a_repo_config_cannot_load``
+#: and ``test_the_sandbox_page_states_the_plugin_module_rule_as_the_code_keeps_it``.
+_OFF_HOST_ENTRY_AND_ITS_EXCEPTION = [
+    pytest.param(
+        AWS_PLUGINS,
+        "Under its default policy, the MCP server refuses a config an MCP client "
+        "delivered whose `ash_plugin_modules` list names it; in any other case it drops "
+        "the entry the same way. "
+        f"{_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION}",
+        id="aws-reporters",
+    ),
+    pytest.param(
+        "how-to/choose-scanners.md",
+        "From any other config file they are ignored with a warning. "
+        f"{_THE_OPERATORS_OWN_LIST_IS_THE_EXCEPTION}",
+        id="choose-scanners",
+    ),
+]
+
+
+@pytest.mark.parametrize("page, sentence", _OFF_HOST_ENTRY_AND_ITS_EXCEPTION)
+@pytest.mark.unit
+def test_the_pages_that_say_an_off_host_entry_is_dropped_name_the_servers_own_list_as_the_exception(
+    page: str, sentence: str
+) -> None:
+    """plugins/aws.md (Enable) and how-to/choose-scanners.md (Choose the scanners).
+
+    Both pages say that a config file inside a git checkout or the scanned directory
+    has its entry for a module of an off-host package dropped, or ignored with a
+    warning. The sentence after it names the one exception: a module the operator's own
+    list names, or whose package it names, keeps the file's entry.
+
+    The code is the one the other pages' pins hold: ``confine_plugin_modules`` skips an
+    entry the trusted list names and refuses a module of an off-host package only when
+    that list does not name the package (``trusted_names`` in
+    ``config/plugin_module_trust.py``), as ``_widenings`` does for a delivered file
+    (test_the_servers_own_list_is_the_exception_to_the_off_host_module_rule).
+    """
+    assert_on_page(page, sentence)
+
+
+# --------------------------------------------------------------------------- #
+# The pages that list what makes a scan incomplete
+# --------------------------------------------------------------------------- #
+#
+# A plugin module that a config file in the scanned tree or a git checkout named, and
+# ASH dropped, and a plugin class that ASH left out because it is, or derives from, a
+# class of a package that sends data off the host, are two causes of an incomplete scan
+# that one record holds (``metadata.dropped_plugin_modules``). Both are behind
+# ``fail_on_incomplete_scanners`` as a scanner that did not run is: with the gate on the
+# exit code is 1, the MCP status ``incomplete`` and the summary says so; with it off the
+# scan passes and the summary names the drop in a note. The pages that list the causes
+# of an incomplete scan, the keys of the MCP progress payload, the fields of
+# ``ScanIncompleteness`` and the fields of the results' metadata say so.
+
+PYTHON_API = "reference/python-api.md"
+
+#: (page, the sentence that names the dropped module among what it lists).
+_DROPPED_MODULE_AMONG_THE_CAUSES = [
+    pytest.param(
+        EXIT_CODES,
+        "3. With `fail_on_incomplete_scanners` on: a selected scanner ERROR, MISSING, "
+        "or with lost targets; then no scanner ran; then a failed converter; then a "
+        "plugin module that a config in the scanned tree or a git checkout named and "
+        "ASH dropped, or ASH left out a plugin class that is, or derives from, a class "
+        "of a package that sends data off the host: 1.",
+        id="exit-codes-precedence",
+    ),
+    pytest.param(
+        EXIT_CODES,
+        "| 1 | The scan is incomplete: a selected scanner ended ERROR or MISSING or "
+        "lost some of its targets, no scanner ran (every selected scanner was "
+        "SKIPPED, also when none of them had a file to scan), a converter failed, a "
+        "plugin module that a config in the scanned tree or a git checkout named was "
+        "dropped, or ASH left out a plugin class that is, or derives from, a class of "
+        "a package that sends data off the host (with `fail_on_incomplete_scanners` "
+        "on, the default) |",
+        id="exit-codes-table",
+    ),
+    pytest.param(
+        SET_THE_GATE,
+        "| 2 | A selected scanner did not complete (ERROR, MISSING, or some targets "
+        "not scanned), no scanner ran, a converter failed, a plugin module named "
+        "in a config in the scanned tree or a git checkout was dropped, or ASH left "
+        "out a plugin class that is, or derives from, a class of a package that sends "
+        "data off the host | 1 | `fail_on_incomplete_scanners`, on by default |",
+        id="set-the-gate",
+    ),
+    pytest.param(
+        SET_THE_GATE,
+        "It also exits 1 when no scanner ran, a converter failed, a plugin module "
+        "that a config in the scanned tree or a git checkout named was dropped (the "
+        "scan drops it with a warning, and its plugins may not have run), or ASH "
+        "left out a plugin class that is, or derives from, a class of a package that "
+        "sends data off the host.",
+        id="set-the-gate-incomplete-section",
+    ),
+    pytest.param(
+        PYTHON_API,
+        "| incomplete scan: a scanner MISSING, ERROR, or with lost targets, no "
+        "scanner ran, a converter that lost inputs, a plugin module dropped from a "
+        "config in the scanned tree or a git checkout, or ASH left out a plugin "
+        "class that is, or derives from, a class of a package that sends data off "
+        "the host (with `fail_on_incomplete_scanners` on, the default); a rule that "
+        "could not be evaluated, or a scanner tool ASH could not stop (also with "
+        "`fail_on_incomplete_scanners` off); or a stale content database (with "
+        "`content_db_staleness: fail`, the default) |",
+        id="python-api-table",
+    ),
+    pytest.param(
+        PYTHON_API,
+        "`incompleteness.dropped_plugin_modules` lists `(module, reason)` pairs for "
+        "the plugin modules that have plugins ASH left out of the scan, so the "
+        "plugins of a recorded module may not have run;",
+        id="python-api-attribute",
+    ),
+    pytest.param(
+        PYTHON_API,
+        "ASH also prints its incomplete-scan message, even with `quiet=True`. A "
+        "module that the scan's config does not name is not recorded in "
+        "`incompleteness.dropped_plugin_modules`, which lists what ASH dropped, not "
+        "every module that did not load.",
+        id="python-api-not-every-module",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "| `completed` | The scan finished, and none of the causes in the next row "
+        "applies. With `fail_on_incomplete_scanners` on, the default, every selected "
+        "scanner ran. With `fail_on_incomplete_scanners: false`, a scan whose "
+        "scanners did not run, whose converter failed, or whose plugin modules were "
+        "dropped is `completed` too, with `coverage_complete: false`. | Read the "
+        "results and `coverage_complete`. When it is false, report the gaps and say "
+        "the coverage is partial. |",
+        id="steering-guide-completed",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "| `incomplete` | The scan finished and its results are readable, but its "
+        "coverage has a gap: a selected scanner did not run or did not finish "
+        "(ERROR, MISSING, or some targets lost), no scanner ran, a converter did "
+        "not run or lost some of its inputs, or ASH left plugins of a plugin module "
+        "out of the scan (with `fail_on_incomplete_scanners` on, the default); a "
+        "rule could not be evaluated, or a scanner tool ASH could not stop (also "
+        "with `fail_on_incomplete_scanners` off); or a content database was too old "
+        "(with `content_db_staleness: fail`, the default). | Read the results, "
+        "report the gaps named in `incomplete_scanners`, `no_scanner_ran`, "
+        "`incomplete_converters`, `dropped_plugin_modules` (when present), "
+        "`unevaluated_rules`, `could_not_stop` and `stale_content_databases`, and "
+        "say the coverage is partial. |",
+        id="steering-guide-status",
+    ),
+    pytest.param(
+        STEERING_GUIDE,
+        "| 1 | The scan is incomplete: a scanner was MISSING, ended in ERROR, or lost "
+        "some of its targets, no scanner ran, a converter failed, a plugin module "
+        "that a config in the scanned tree or a git checkout named was dropped, or "
+        "ASH left out a plugin class that is, or derives from, a class of a package "
+        "that sends data off the host (with `fail_on_incomplete_scanners` on, the "
+        "default); a rule could not be evaluated, or a scanner tool ASH could not "
+        "stop (also with `fail_on_incomplete_scanners` off); a content database was "
+        "too old (with `content_db_staleness: fail`, the default); or ASH itself "
+        "failed (whatever the options). |",
+        id="steering-guide-exit-code",
+    ),
+    pytest.param(
+        MCP_TOOLS,
+        "The run finished and its results are readable, but a selected scanner was "
+        "`MISSING` or `ERROR` (or lost targets), no scanner reached a verdict, a "
+        "converter did not run or could not convert some of its inputs, ASH left "
+        "plugins of a plugin module out of the scan, a rule could not be evaluated, "
+        "a scanner tool ASH could not stop, or a content database was past its "
+        "declared age bound. `incomplete_scanners` names each scanner and why, "
+        "`dropped_plugin_modules` (present only when ASH left plugins out of the "
+        "scan) each module and why, and `stale_content_databases` each stale "
+        "database.",
+        id="mcp-tools-incomplete",
+    ),
+    pytest.param(
+        MCP_TOOLS,
+        "`coverage_complete` is `null` while running and for `failed` or "
+        "`cancelled`; with `fail_on_incomplete_scanners: false`, scanners that did "
+        "not run or lost targets, no scanner reaching a verdict, a converter that "
+        "did not run or could not convert some of its inputs, and plugins ASH left "
+        "out of the scan leave the scan `completed` with "
+        "`coverage_complete: false`, while a rule that could not be evaluated, a "
+        "scanner tool ASH could not stop, and a content database past its declared "
+        "age bound still end it `incomplete`.",
+        id="mcp-tools-incomplete-gate-off",
+    ),
+    pytest.param(
+        OUTPUT_FILES,
+        "`dropped_plugin_modules` (the plugin modules that a config file in the "
+        "scanned tree or a git checkout named and ASH dropped, and the modules that "
+        "define a plugin class ASH left out because the class, or a class it "
+        "derives from, is from a package that sends data off the host and no module "
+        "the operator names loads it, each with the reason; a module the operator "
+        "also names is not listed; written only when there is one)",
+        id="output-files-metadata",
+    ),
+]
+
+
+@pytest.mark.parametrize("page, sentence", _DROPPED_MODULE_AMONG_THE_CAUSES)
+@pytest.mark.unit
+def test_the_pages_that_list_what_makes_a_scan_incomplete_name_a_dropped_plugin_module(
+    page: str, sentence: str
+) -> None:
+    """Page half, one cell per place: exit-codes.md (the table row and the precedence
+    list), set-the-gate.md (the order table and the incomplete-scans section),
+    python-api.md (the outcome table and the attributes of ``incompleteness``),
+    genai-steering-guide.md (the ``completed`` and ``incomplete`` rows of the status
+    table, and the exit-code table), mcp-tools.md (the ``incomplete`` paragraph under
+    ``get_scan_progress``, which scripts/generate_mcp_tool_reference.py writes) and
+    output-files.md (the fields of ``metadata``).
+
+    Every cell but ``python-api-not-every-module`` names the dropped plugin module among
+    what makes a scan incomplete. The six that list the causes one by one (the
+    exit-codes row and precedence list, the set-the-gate order table and
+    incomplete-scans section, the python-api outcome table and the steering guide's
+    exit-code table) name both kinds: a plugin module that a config in the scanned tree
+    or a git checkout named and ASH dropped, and a plugin class ASH left out that is,
+    or derives from, a class of a package that sends data off the host. The other cells
+    say that ASH left plugins out of the scan, and the metadata cell names both kinds
+    in its own words.
+
+    The python-api attribute cell and the set-the-gate incomplete-scans cell say that
+    the plugins of a recorded module may not have run. A drop is cleared only under
+    the module's exact name (``forget_dropped_plugin_modules_the_operator_loads``), so
+    a submodule of a package the operator names stays recorded although the package's
+    own import can run its plugins;
+    ``test_a_submodule_of_a_package_the_operator_names_stays_a_drop`` in
+    tests/unit/core/phases/test_scan_phase_expected_scanner_roster.py holds that. The
+    same words for the MCP progress tool are held by
+    ``TestTheDroppedModulesBulletSaysWhatARecordMeans`` in
+    tests/unit/cli/mcp/test_incomplete_scan_status.py.
+
+    The ``python-api-not-every-module`` cell says what the record does not hold: a
+    module that the scan's config does not name is not recorded, as when a delivered
+    config replaces the server's module list (how-to/mcp-server.md and
+    concepts/trust-model.md say so, and
+    test_a_delivered_config_with_no_module_list_still_replaces_the_servers holds it).
+
+    The python-api outcome table and the steering guide's exit-code table and
+    ``incomplete`` row also carry the condition under which each cause makes the scan
+    incomplete, as ``scan_incompleteness`` asks the questions: a scanner that did not
+    run, no scanner ran, a converter that lost inputs and a dropped plugin module with
+    ``fail_on_incomplete_scanners`` on, the default; a rule that could not be
+    evaluated and a scanner tool ASH could not stop with it on or off; a stale content
+    database with ``content_db_staleness: fail``, the default. The steering guide's
+    ``completed`` row says what a scan is with the gate on and with it off, and so
+    does the last sentence of the mcp-tools.md paragraph: the causes the gate turns
+    into ``completed``, and the ones that end the scan ``incomplete`` whatever it
+    says. That a scan whose scanners did not run is ``completed``, with
+    ``coverage_complete`` false, when the gate is off is held by
+    ``TestTheGateOffStillReportsTheGap`` in
+    tests/unit/cli/mcp/test_incomplete_scan_status.py. The code half is the next test.
+    """
+    assert_on_page(page, sentence)
+
+
+@pytest.mark.unit
+def test_what_those_pages_say_of_a_dropped_plugin_module_is_what_the_code_does(
+    tmp_path: Path,
+) -> None:
+    """The code half of the cells above, through the functions the pages describe.
+
+    ``ScanIncompleteness`` (python-api.md) carries ``(module, reason)`` pairs, which
+    alone make it truthy; its payload (mcp-tools.md, the steering guide) carries a
+    ``dropped_plugin_modules`` list of ``{module, reason}`` rows only when there is
+    one; the results' metadata (output-files.md) writes the key only when there is one;
+    and a scan whose tree's config named an off-host module exits 1 with the gate on
+    and 0 with it off (exit-codes.md, set-the-gate.md). The order the exit-codes
+    precedence list gives (the arm follows the failed converter and comes before the
+    unevaluated rules) is held by
+    tests/unit/interactions/test_every_exit_one_cause_is_logged.py.
+
+    The pages name two kinds of dropped module, and ``scan_incompleteness`` reads the
+    one record that holds both. A plugin class that ASH left out because it is, or
+    derives from, a class of an off-host package reaches
+    ``metadata.dropped_plugin_modules`` and the verdict (with the gate on and with it
+    off) in ``TestAnOffHostClassTheEngineLeftOutOfTheScan``
+    (``test_the_scan_records_the_dropped_class_and_why``,
+    ``test_the_gate_reads_the_scan_incomplete_and_names_the_module`` and
+    ``test_with_the_gate_off_the_scan_does_not_read_incomplete``) in
+    tests/unit/core/phases/test_scan_phase_expected_scanner_roster.py. A module the
+    operator also names is left out of the record by
+    ``forget_dropped_plugin_modules_the_operator_loads``, called as
+    core/execution_engine.py calls it, which ``TestAModuleTheOperatorAlsoNamesIsNoDrop``
+    (``test_the_scan_records_no_drop_for_it``) in that file and
+    ``test_a_pair_the_operator_names_whole_leaves_the_record`` in
+    tests/unit/config/test_dropped_plugin_modules_are_counted_by_module.py hold.
+    """
+    from automated_security_helper.interactions.run_ash_scan import (
+        _compute_exit_code,
+    )
+    from automated_security_helper.models.asharp_model import ReportMetadata
+    from automated_security_helper.utils.scan_completeness import ScanIncompleteness
+    from tests.unit.core.phases.test_scan_phase_expected_scanner_roster import (
+        OFF_HOST_MODULE,
+        _options_of,
+        _scan_of_a_tree_whose_config_names,
+    )
+
+    pair = ("zz_off_host_plugins", "its plugins send data off the host")
+    found = ScanIncompleteness(dropped_plugin_modules=(pair,))
+    assert found.dropped_plugin_modules == (pair,)
+    assert found, "a dropped module alone has to make the scan read incomplete"
+    assert not ScanIncompleteness()
+    assert found.to_payload()["dropped_plugin_modules"] == [
+        {"module": pair[0], "reason": pair[1]}
+    ]
+    assert "dropped_plugin_modules" not in ScanIncompleteness().to_payload()
+
+    assert "dropped_plugin_modules" not in ReportMetadata().model_dump(mode="json")
+    written = ReportMetadata(dropped_plugin_modules={pair[0]: pair[1]})
+    assert written.model_dump(mode="json")["dropped_plugin_modules"] == {
+        pair[0]: pair[1]
+    }
+
+    dropped = _scan_of_a_tree_whose_config_names(tmp_path, [OFF_HOST_MODULE])
+    assert _compute_exit_code(dropped, _options_of(tmp_path, gate=True)) == 1
+    assert _compute_exit_code(dropped, _options_of(tmp_path, gate=False)) == 0
+
+
+#: genai-steering-guide.md (Rules): the first rule, which holds for every cause the
+#: status and exit-code rows below it give, as the rows are pinned above.
+_THE_STEERING_GUIDES_FIRST_RULE = (
+    "Never report a project as clean unless its coverage is complete and there are "
+    "zero actionable findings. When a scan ended `incomplete`, has "
+    "`coverage_complete: false`, or exited with code 1, name each gap the results "
+    "give, and why: a scanner that did not run, a converter that failed, a plugin "
+    "module ASH dropped, a rule that could not be evaluated, a scanner tool ASH could "
+    "not stop, or a content database that was too old. If ASH itself failed, report "
+    "its error."
+)
+
+
+@pytest.mark.unit
+def test_the_steering_guides_first_rule_holds_for_every_cause_of_a_gap() -> None:
+    """genai-steering-guide.md (Rules).
+
+    The rule says a project is clean only when the coverage is complete and no finding
+    is actionable, and names each gap the results give for a scan that ended
+    ``incomplete``, has ``coverage_complete: false`` or exited 1. The status and exit-code
+    rows below it name the causes (the cells above), including those where every
+    scanner ran: a stale content database, a rule that could not be evaluated, a scanner
+    tool ASH could not stop. With ``fail_on_incomplete_scanners: false`` a scan whose
+    scanners did not run is ``completed`` with ``coverage_complete: false``, which
+    ``TestTheGateOffStillReportsTheGap`` in tests/unit/cli/mcp/test_incomplete_scan_status.py
+    holds.
+
+    The code half is the set of gaps ``coverage_has_gap`` reads, which the page names
+    by key in the ``incomplete`` row: each key alone is a gap, and none is a gap when
+    empty.
+    """
+    from automated_security_helper.core.resource_management.scan_tracking import (
+        coverage_has_gap,
+    )
+
+    assert_on_page(STEERING_GUIDE, _THE_STEERING_GUIDES_FIRST_RULE)
+
+    page = _normalize(_page_text(STEERING_GUIDE))
+    gaps: Dict[str, Any] = {
+        "incomplete_scanners": ["a scanner"],
+        "no_scanner_ran": True,
+        "incomplete_converters": ["a converter"],
+        "dropped_plugin_modules": ["a module"],
+        "unevaluated_rules": ["a rule"],
+        "could_not_stop": ["a scanner"],
+        "stale_content_databases": ["a database"],
+    }
+    for key, value in gaps.items():
+        assert f"`{key}`" in page, f"the steering guide no longer names {key}"
+        assert coverage_has_gap({key: value}), key
+        empty = [] if isinstance(value, list) else False
+        assert not coverage_has_gap({key: empty}), key
+    assert not coverage_has_gap({})
+    assert not coverage_has_gap(None)
+
+
+@pytest.mark.unit
+def test_the_order_table_names_a_scanner_tool_ash_could_not_stop() -> None:
+    """set-the-gate.md (What decides the exit code), and exit-codes.md (Precedence).
+
+    Row 3 of the order table is where the order puts the causes that are always checked,
+    whatever ``fail_on_incomplete_scanners`` says: a rule that could not be evaluated,
+    and a scanner tool ASH could not stop. exit-codes.md names the two together in its
+    fourth precedence step, which this test pins as the source of the row.
+
+    The page half of the claim only. A run whose scanner's tool ASH could not stop exits
+    1 with the gate on and with it off, the reason naming the process, in
+    tests/unit/interactions/test_a_child_ash_could_not_stop_fails_the_run.py;
+    ``ScanIncompleteness.could_not_stop`` is not behind the completeness gate
+    (utils/scan_completeness.py).
+    """
+    assert_on_page(
+        EXIT_CODES,
+        "4. A rule could not be evaluated, or a scanner tool ASH could not stop: 1.",
+    )
+    assert_on_page(
+        SET_THE_GATE,
+        "| 3 | A rule could not be evaluated, such as a cdk-nag rule that raised an "
+        "error on a template, or a scanner tool ASH could not stop | 1 | Always "
+        "checked |",
+    )
+
+
+@pytest.mark.unit
+def test_the_polaris_page_names_the_pin_the_ratings_and_that_the_tree_sets_no_config(
+    tmp_path: Path,
+) -> None:
+    """polaris-plugin.md (Installing Polaris, Configuration, Severity).
+
+    The release and the per-platform archive and executable digests the page says the
+    install module holds are there, one of each for every asset. ``danger`` is rated
+    HIGH and ``warning`` MEDIUM. The plugin has no option of its own, passes no
+    Polaris config file, and turns exemptions off.
+    """
+    from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_install import (
+        ARCHIVE_SHA256,
+        ASSETS,
+        MEMBER_SHA256,
+        POLARIS_VERSION,
+        pinned_asset,
+    )
+
+    # POLARIS_VERSION, in polaris_install.py, the pinned release. The page is held to
+    # what the module gives, so the release is written once, in the module, and this
+    # test holds no copy.
+    assert_on_page(
+        POLARIS_PLUGIN,
+        f"ASH pins Polaris {POLARIS_VERSION} in the plugin's own install module "
+        "(`ash_polaris_plugins/polaris_install.py`: the version, one release asset "
+        "per platform, a SHA256 for each archive and for the executable inside it, "
+        "taken from the release's `checksums.txt`).",
+    )
+    assert_on_page(
+        POLARIS_PLUGIN,
+        "Polaris `danger` is HIGH (SARIF level `error`); `warning` is MEDIUM (level "
+        "`warning`).",
+    )
+    assert_on_page(
+        POLARIS_PLUGIN,
+        "The plugin has no options of its own, only the shared ones "
+        "(`severity_threshold`, `scan_timeout`, `offline`). It passes no Polaris "
+        "config file,",
+    )
+    from automated_security_helper.base.options import ScannerOptionsBase
+    from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_scanner import (
+        POLARIS_SEVERITY_MAP,
+        PolarisScanner,
+        PolarisScannerConfigOptions,
+    )
+
+    # ASSETS, ARCHIVE_SHA256 and MEMBER_SHA256, in polaris_install.py: a digest of both
+    # kinds per asset.
+    assert ASSETS, "the install module pins no asset"
+    assert set(ARCHIVE_SHA256) == set(MEMBER_SHA256) == set(ASSETS.values())
+    for (platform_name, arch), filename in sorted(ASSETS.items()):
+        url, archive, member, _install_as = pinned_asset(platform_name, arch)
+        assert url.endswith(f"/{POLARIS_VERSION}/{filename}"), url
+        assert archive and member and archive != member, (platform_name, arch)
+    # POLARIS_SEVERITY_MAP, the ratings.
+    assert POLARIS_SEVERITY_MAP == {
+        "danger": ("HIGH", "error"),
+        "warning": ("MEDIUM", "warning"),
+    }
+    # PolarisScannerConfigOptions, no option beyond the shared ones, and
+    # PolarisScanner._build_arguments, the argv of one run.
+    assert set(PolarisScannerConfigOptions.model_fields) == set(
+        ScannerOptionsBase.model_fields
+    )
+    # The option names the page quotes are those fields: a field added to or renamed in
+    # ScannerOptionsBase makes the page wrong, and fails here.
+    quoted = re.search(
+        r"only the shared ones \(([^)]*)\)", _normalize(_page_text(POLARIS_PLUGIN))
+    )
+    assert quoted, "the Polaris page no longer lists the shared options"
+    named = set(re.findall(r"`([a-z_]+)`", quoted.group(1)))
+    assert named == set(ScannerOptionsBase.model_fields), (
+        sorted(named - set(ScannerOptionsBase.model_fields)),
+        sorted(set(ScannerOptionsBase.model_fields) - named),
+    )
+    scanner, source, report = _alpha_scanner(PolarisScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert argv[:3] == ["polaris", "audit", "--audit-path=."], argv
+    assert "--disallow-exemptions=true" in argv, argv
+    assert not [token for token in argv if token.startswith("--config")], argv
+
+
+@pytest.mark.unit
+def test_the_secretlint_page_names_the_pin_the_rating_table_and_the_exit_rule(
+    tmp_path: Path,
+) -> None:
+    """secretlint-plugin.md (the opening paragraph, Severity, Exit status).
+
+    The pinned release is the module's. The table rates the SARIF level ``error``
+    CRITICAL, ``warning`` MEDIUM and ``note`` LOW, and a level it does not name is
+    rated CRITICAL. ASH always passes ``--output``, with which only 0 is a finished
+    run.
+    """
+    from automated_security_helper.plugin_modules.ash_secretlint_plugins.secretlint_scanner import (
+        SECRETLINT_VERSION,
+        SEVERITY_MAP,
+        UNKNOWN_LEVEL_RATING,
+        SecretlintScanner,
+    )
+
+    # SECRETLINT_VERSION, the pinned release. The page is held to what the module gives,
+    # so the release is written once, in the module, and this test holds no copy.
+    assert_on_page(SECRETLINT_PLUGIN, f"ASH pins version {SECRETLINT_VERSION}.")
+    assert_on_page(
+        SECRETLINT_PLUGIN,
+        "| `error` | CRITICAL | | `warning` | MEDIUM | | `note` | LOW |",
+    )
+    assert_on_page(
+        SECRETLINT_PLUGIN,
+        "a level not in this table is rated CRITICAL, the more severe choice.",
+    )
+    assert_on_page(
+        SECRETLINT_PLUGIN,
+        "ASH always passes `--output`, so only 0 is a successful run, and any other "
+        "code fails the scan even if a report is on disk.",
+    )
+    # SEVERITY_MAP and UNKNOWN_LEVEL_RATING, the rating of each level, and of one the
+    # table does not name.
+    rated = {
+        level: (getattr(sarif, "value", sarif), severity)
+        for level, (sarif, severity) in SEVERITY_MAP.items()
+    }
+    assert rated == {
+        "error": ("error", "CRITICAL"),
+        "warning": ("warning", "MEDIUM"),
+        "note": ("note", "LOW"),
+    }
+    assert UNKNOWN_LEVEL_RATING == SEVERITY_MAP["error"]
+    # SecretlintScanner.success_exit_codes, only 0 succeeds, and _build_arguments, the
+    # argv that makes a finding exit 0.
+    assert SecretlintScanner.success_exit_codes == {0}
+    scanner, source, report = _alpha_scanner(SecretlintScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert f"--output={report.as_posix()}" in argv, argv
+    assert "--no-maskSecrets" not in argv, argv
 
 
 # --------------------------------------------------------------------------- #

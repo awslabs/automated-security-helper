@@ -1796,6 +1796,7 @@ class WorkspaceAggregator:
         project_name: Optional[str] = None,
         secret_value_shapes: Optional[Sequence[Any]] = None,
         plugin_load_errors: Optional[Mapping[str, str]] = None,
+        dropped_plugin_modules: Optional[Mapping[str, str]] = None,
         support_notices: Optional[Iterable[Optional[Iterable[Any]]]] = None,
     ) -> Path:
         """Stream the unified results file and return its path.
@@ -1814,6 +1815,10 @@ class WorkspaceAggregator:
         ``metadata.plugin_load_errors``), written to ``metadata`` when there are
         any. The completeness gate reads a module missing from it as one that
         loaded.
+
+        ``dropped_plugin_modules`` are the plugin modules any project's config named
+        and ASH dropped (each project's ``metadata.dropped_plugin_modules``, combined
+        the same way), written to ``metadata`` when there are any.
 
         ``support_notices`` holds each project's ``metadata.support_notices`` (None
         for a project that recorded none), in workspace-file order. They are written
@@ -1861,6 +1866,8 @@ class WorkspaceAggregator:
             metadata["ignore_file_exclusions"] = ignore_file_exclusions
         if plugin_load_errors:
             metadata["plugin_load_errors"] = dict(plugin_load_errors)
+        if dropped_plugin_modules:
+            metadata["dropped_plugin_modules"] = dict(dropped_plugin_modules)
         # The projects added, in workspace-file order as the notices are, name the
         # projects a warning of a notice they read differently speaks of.
         per_project = list(support_notices or ())

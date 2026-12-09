@@ -2806,9 +2806,10 @@ def exclude_output_dir_results(
     """Remove the results located in ASH's output directory, and change nothing else.
 
     What a scan applies to SARIF in place of ``apply_suppressions_to_sarif`` when
-    ``--ignore-suppressions`` is set. The flag lifts suppressions and ignore paths,
-    and the output directory is neither: it holds ASH's own reports, which are left
-    out of every scan. ``apply_suppressions_to_sarif`` removes those results first,
+    ``--ignore-suppressions`` is set. The flag lifts suppressions, ignore paths and
+    rule+path exclusions, and the output directory is none of them: it holds ASH's
+    own reports, which are left out of every scan. ``apply_suppressions_to_sarif``
+    removes those results first,
     and every caller skips it under the flag, so without this a scanner that reads
     the whole tree reported ASH's files as findings. Results under the output
     directory's work directory, where converters write files to be scanned, are

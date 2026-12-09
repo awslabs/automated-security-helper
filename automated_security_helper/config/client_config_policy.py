@@ -31,10 +31,12 @@ the defaults, resolves. A ``patch`` op is refused whatever it writes.
 ``/sandbox`` and ``/ash_plugin_modules`` are not checked here. For a
 client-delivered file both are already restrict-only: ``sandbox_grants`` keeps
 its grants out and lets its mode only turn the sandbox on, and
-``plugin_module_trust`` keeps only installed modules outside the scanned tree and
-outside every git checkout (a virtualenv inside a checkout counts as inside), and
-no package that sends findings or source off the host. Refusing them as well would
-refuse a file that tightens the sandbox.
+``plugin_module_trust`` lets its module list add a module the trusted list does
+not name only when ``refusal_reason`` accepts it, and never a module of a package
+that sends data off the host or holds sends that ASH turns off
+(``plugin_module_trust.OFF_HOST_PLUGIN_SENDS``) unless the trusted list names the
+module or its package (``_widenings`` has the whole rule). Refusing them as well
+would refuse a file that tightens the sandbox.
 
 The rules are a ``ClientConfigRules``: the policy and the trusted config it came
 from. The MCP tools pass the session's, taken from the registered profile the
@@ -47,8 +49,9 @@ The check is keyed on where a file is, not on who calls: a CLI resolve of a file
 under the MCP workspace root is checked too. A file is judged by every path it
 was reached by (``config_sources.ResolvedConfigDocument.names``) and every
 symlink on the way, so a file outside the root that a delivered link reaches is
-checked as a delivered file, and its suppressions, ignore paths and scanner
-exclusions are marked and moved as a delivered file's are.
+checked as a delivered file, and its suppressions, ignore paths, rule+path
+exclusions and scanner exclusions are marked and moved as a delivered file's
+are.
 
 Rejected alternatives
 ---------------------
@@ -101,13 +104,14 @@ if TYPE_CHECKING:
         RepositorySettings,
     )
 
-#: Decision point 1: whether a delivered repository's own suppressions and ignore
-#: paths are honored, as the CLI honors a repository's. True (the decision taken)
-#: exempts ``global_settings.suppressions`` and ``global_settings.ignore_paths``
-#: from the default ``denied_paths`` for a delivered config, and marks each entry
-#: it supplies ``client_supplied`` so results show it came from the client. An
-#: operator who lists either in the profile's own ``denied_paths`` still has it
-#: refused. False checks them like any other denied field.
+#: Decision point 1: whether a delivered repository's own suppressions, ignore
+#: paths and rule+path exclusions are honored, as the CLI honors a repository's.
+#: True (the decision taken) exempts ``global_settings.suppressions``,
+#: ``global_settings.ignore_paths`` and ``global_settings.exclusions`` from the
+#: default ``denied_paths`` for a delivered config, and marks each entry it
+#: supplies ``client_supplied`` so results show it came from the client. An
+#: operator who lists any of them in the profile's own ``denied_paths`` still has
+#: it refused. False checks them like any other denied field.
 HONOR_DELIVERED_SUPPRESSIONS: bool = True
 
 #: Decision point 2: what happens to a delivered config that sets a denied field.
@@ -514,6 +518,25 @@ SHIPPED_DEFAULT_DENIED_PATHS = (
         "/scanners/mcp-config/options/flag_env_secrets",
     },
 )
+#: The default after the whole sections of dependency-check, ggshield, kics and
+#: kingfisher joined it: dependency-check looks packages up off the host, ggshield
+#: sends the content of every file, kingfisher sends a credential it validates, and
+#: kics has three sends of its own (error reports, a full-descriptions request and a
+#: version check) that ASH turns off. A client's runtime override may therefore
+#: neither configure, enable nor disable one. For kics the denial is a second layer:
+#: the switches follow KICS's source and the binary's traffic was not captured. No
+#: release has shipped this list, so it is one entry; the next change after a
+#: release that ships it appends its own.
+SHIPPED_DEFAULT_DENIED_PATHS = (
+    *SHIPPED_DEFAULT_DENIED_PATHS,
+    SHIPPED_DEFAULT_DENIED_PATHS[-1]
+    | {
+        "/scanners/dependency-check/**",
+        "/scanners/ggshield/**",
+        "/scanners/kics/**",
+        "/scanners/kingfisher/**",
+    },
+)
 #: The default after mcp-config's prefix lists and local-only option joined it:
 #: each decides whether a check runs, and a client's file replaces the
 #: operator's value for a scan, so a client may not change them. The list before
@@ -556,20 +579,21 @@ class _OptionDefaults(Mapping[Tuple[str, str], Any]):
 
 
 #: Defaults of the denied options of scanners that come from a plugin package
-#: (betterleaks, ferret-scan, guarddog, hadolint, snyk-code, trivy-repo). The trusted config
+#: (every scanner that does not load by default). The trusted config
 #: carries a built-in scanner's defaults, so a delivered value equal to one is
 #: accepted as no change; it need not carry a plugin's section at all, so
 #: without this a delivered file that wrote such a default would be refused.
-#: Used only where the trusted config has no value of its own. snyk-code's and
-#: trivy-repo's whole sections are denied (``ALWAYS_DENIED_PATHS``), so every
-#: one of their options is listed. For ferret-scan, guarddog and hadolint the
-#: denied options are listed: those named in the default ``denied_paths`` and
-#: the ones the ``/scanners/*/options/offline`` and ``tool_version`` globs reach
-#: (hadolint has no ``tool_version`` option). A list default is compared with
-#: ``==``, so a delivered list holding the same items in another order is not
-#: the default.
+#: Used only where the trusted config has no value of its own. The whole sections
+#: of dependency-check, ggshield, kics, kingfisher, snyk-code and trivy-repo are
+#: denied (``ALWAYS_DENIED_PATHS``), so every one of their options is listed. For
+#: every other such scanner the denied options are listed: those named in the
+#: default ``denied_paths`` and the ones the ``/scanners/*/options/offline`` and
+#: ``tool_version`` globs reach (a scanner whose model has no ``tool_version``
+#: option lists none). A list default is compared with ``==``, so a delivered list
+#: holding the same items in another order is not the default.
 #: ``test_the_plugin_option_defaults_are_the_plugins`` derives the list from the
-#: default ``denied_paths`` and checks each value against the plugin's model.
+#: default ``denied_paths`` and the options model each such manifest names, and
+#: checks each value against that model.
 #: Declared by each such scanner's manifest (``denied_option_defaults``), where the
 #: values sit beside the plugin that owns them, and read here by scanner name and
 #: option. A scanner whose plugin loads by default (``default_enabled``) declares
@@ -786,11 +810,11 @@ def exempt_paths(policy: RuntimeOverridesConfig) -> Tuple[str, ...]:
 
     ``sandbox`` and ``ash_plugin_modules``, which are checked against the trusted
     base instead (``_widenings``), and, with ``HONOR_DELIVERED_SUPPRESSIONS``, the
-    suppressions and ignore paths, which apply marked. Under a default
-    ``denied_paths`` all of them. Under the operator's own list, each that the
-    list itself names (the pointer, an entry above it, or one inside it, such as
-    ``/sandbox/mode``) is decided there instead, for the whole field. Value
-    patterns apply to them either way.
+    suppressions, ignore paths and rule+path exclusions (``SUPPRESSION_PATHS``),
+    which apply marked. Under a default ``denied_paths`` all of them. Under the
+    operator's own list, each that the list itself names (the pointer, an entry
+    above it, or one inside it, such as ``/sandbox/mode``) is decided there
+    instead, for the whole field. Value patterns apply to them either way.
     """
     candidates = RESTRICT_ONLY_PATHS + (
         SUPPRESSION_PATHS if HONOR_DELIVERED_SUPPRESSIONS else ()
@@ -1169,17 +1193,24 @@ def _scanner_gets_network(name: str, trusted: Any) -> bool:
     return bool(answers) and all(answers)
 
 
+def _entry_number(position: int) -> str:
+    """How a denial names an entry of a delivered list by its place alone: ``entry
+    number 3`` for the third, counting from one. Nothing of the entry is in it."""
+    return f"entry number {position}"
+
+
 def _environment_entry_label(entry: Any, position: int) -> str:
     """How a denial names a delivered ``sandbox.environment`` *entry* (number
     *position*, counting from one): its variable name when it starts with one, its
     position otherwise, and its type when it is not text. Never the value: the
     reason is returned to the client, and an entry that does not start with a name
-    may be a secret written without it."""
+    may be a secret written without it. Only this list is named so; every other
+    list ``_widenings`` judges names its entries by ``_entry_number`` alone."""
     from automated_security_helper.utils.sandbox.policy import entry_variable_name
 
     if not isinstance(entry, str):
         return f"an entry of type {type(entry).__name__}"
-    return entry_variable_name(entry) or f"entry number {position}"
+    return entry_variable_name(entry) or _entry_number(position)
 
 
 def _widenings(
@@ -1193,11 +1224,36 @@ def _widenings(
     """What a delivered ``document`` asks for under ``sandbox`` and ``ash_plugin_modules``
     beyond the trusted ``base``.
 
-    Those two are exempt from the default ``denied_paths`` because their own
-    limits (``sandbox_grants``, ``plugin_module_trust``) keep a delivered file
-    restrict-only, accepting a value that is equal or tighter. A value that asks
-    for more used to be dropped by those limits with only a log line; it is now
-    a denial, so the file is refused like any other that sets a denied field.
+    Those two are exempt from the default ``denied_paths`` because each has a limit
+    of its own for a delivered file. ``sandbox_grants`` keeps the sandbox equal to
+    or tighter than the trusted base's. ``plugin_module_trust`` lets a delivered
+    module list add a module the trusted list does not name only when
+    ``refusal_reason`` accepts it, and never a module of an off-host package
+    (``OFF_HOST_PLUGIN_SENDS``) that the trusted list names neither as the module
+    nor as its package. A value beyond a limit is a denial, so the file is refused
+    like any other that sets a denied field.
+
+    Each reason is returned to the client that delivered ``document``. It names each
+    refused entry of ``network_scanners``, ``extra_read_paths``,
+    ``read_path_scanners``, ``env_scanners`` and ``ash_plugin_modules`` by its place
+    alone (``_entry_number``: ``entry number 3`` for the third entry, counting from
+    one), whatever the entry is, so that name holds no text of the entry and cannot
+    return a value the entry equals. The place is the entry's index in the list
+    ``document`` holds. For ``ash_plugin_modules`` it is the index in the list
+    ``split_plugin_modules`` makes, which splits each entry on commas, drops blanks
+    and repeats, and counts the modules the trusted config also lists (they are not
+    refused, but they hold a place): ``["a,b"]`` makes ``a`` entry number 1 and
+    ``b`` entry number 2. A ``sandbox.environment`` entry is named otherwise
+    (``_environment_entry_label``): by the variable name it starts with, by its
+    place when it starts with none, and by its type when it is not text.
+
+    The rest of a reason is the server's own text. For ``ash_plugin_modules`` each
+    place is followed, in parentheses, by what the server says of the module: a
+    fixed sentence for an off-host package (``OFF_HOST_PLUGIN_SENDS``), or the
+    ``refusal_reason`` sentence, which can say where the module is. That path can
+    hold the module's name. The ``refusal_reason`` sentence, and the sandbox mode
+    the reason for ``sandbox.mode`` names, are redacted with the values the trusted
+    config read from the environment.
     """
     from automated_security_helper.config.config_validator import redact_values
     from automated_security_helper.config.plugin_module_trust import (
@@ -1209,17 +1265,42 @@ def _widenings(
     from automated_security_helper.config.runtime_patch import DocumentDenial, _walk
     from automated_security_helper.utils.error_text import config_environment_values
 
+    # Every reason below is returned to the client that delivered the document.
+    # A refused entry of network_scanners, extra_read_paths, read_path_scanners,
+    # env_scanners or ash_plugin_modules is named by its place (entry number N)
+    # and by nothing it says, so none of its text is returned, whatever the entry
+    # is and whether or not it equals a value the trusted config read from the
+    # environment. A sandbox.environment entry is named by the variable name it
+    # starts with, by its place when it starts with none, and by its type when it
+    # is not text. What the server writes about its own settings can be a value
+    # its config read from the environment (its sandbox mode, where a module is),
+    # so that text, and only that text, passes through shown, which redacts those
+    # values.
+    environment_values = config_environment_values(base)
+
+    def shown(text: str) -> str:
+        return redact_values(text, environment_values)
+
+    def refused_labels(
+        entries: Sequence[Any], is_refused: Callable[[Any], bool]
+    ) -> List[str]:
+        """The label of each entry ``is_refused`` picks: its place in ``entries``,
+        counting from one (``_entry_number``), and nothing of the entry."""
+        return [
+            _entry_number(position)
+            for position, entry in enumerate(entries, start=1)
+            if is_refused(entry)
+        ]
+
     found: List[Any] = []
     trusted = base.sandbox
     present, section = _walk(document, ["sandbox"])
     if sandbox and present and isinstance(section, dict):
         listed, network = _walk(section, ["network_scanners"])
         if listed and isinstance(network, list):
-            extra = [
-                str(name)
-                for name in network
-                if not _scanner_gets_network(str(name), trusted)
-            ]
+            extra = refused_labels(
+                network, lambda name: not _scanner_gets_network(str(name), trusted)
+            )
             if extra:
                 found.append(
                     DocumentDenial(
@@ -1245,9 +1326,9 @@ def _widenings(
             )
         listed, paths = _walk(section, ["extra_read_paths"])
         if listed and isinstance(paths, list):
-            extra = [
-                str(path) for path in paths if path not in trusted.extra_read_paths
-            ]
+            extra = refused_labels(
+                paths, lambda path: path not in trusted.extra_read_paths
+            )
             if extra:
                 found.append(
                     DocumentDenial(
@@ -1260,9 +1341,9 @@ def _widenings(
                 )
         listed, scanners = _walk(section, ["read_path_scanners"])
         if listed and isinstance(scanners, list):
-            extra = [
-                str(name) for name in scanners if name not in trusted.read_path_scanners
-            ]
+            extra = refused_labels(
+                scanners, lambda name: name not in trusted.read_path_scanners
+            )
             if extra:
                 found.append(
                     DocumentDenial(
@@ -1275,7 +1356,9 @@ def _widenings(
                 )
         listed, scanners = _walk(section, ["env_scanners"])
         if listed and isinstance(scanners, list):
-            extra = [str(name) for name in scanners if name not in trusted.env_scanners]
+            extra = refused_labels(
+                scanners, lambda name: name not in trusted.env_scanners
+            )
             if extra:
                 found.append(
                     DocumentDenial(
@@ -1315,9 +1398,7 @@ def _widenings(
             # The server's mode can be a value its config read from the
             # environment, and this reason is returned to the client. Named by
             # its value: the repr of a member is not the mode's spelling.
-            server_mode = redact_values(
-                repr(SandboxMode(trusted.mode).value), config_environment_values(base)
-            )
+            server_mode = shown(repr(SandboxMode(trusted.mode).value))
             found.append(
                 DocumentDenial(
                     "sandbox.mode",
@@ -1332,16 +1413,21 @@ def _widenings(
         refused: List[str] = []
         # Once for the whole list, not once per name.
         invalidate_import_caches()
-        for name in split_plugin_modules(named):
+        for position, name in enumerate(split_plugin_modules(named), start=1):
             if name in trusted_names:
                 continue
+            # The place is the module's index in split_plugin_modules' list, which
+            # holds a place for each trusted module too, so it is not the index in
+            # the document's own list. The module's name is not in the label.
+            label = _entry_number(position)
             package = off_host_package(name)
             if package is not None and package not in trusted_names:
-                refused.append(f"{name!r} ({OFF_HOST_PLUGIN_SENDS[package]})")
+                refused.append(f"{label} ({OFF_HOST_PLUGIN_SENDS[package]})")
                 continue
             reason = refusal_reason(name, scanned_root, invalidate_caches=False)
             if reason is not None:
-                refused.append(f"{name!r} ({reason})")
+                # The reason can name where the module is, which is a host path.
+                refused.append(f"{label} ({shown(reason)})")
         if refused:
             found.append(
                 DocumentDenial(
@@ -1372,10 +1458,10 @@ def apply_client_config_rules(
 
     Refuses or drops them according to ``DENIED_FIELD_HANDLING``; a refusal names
     the denied fields of every such file. ``rules`` None takes the trusted base's.
-    The suppressions and ignore paths the operator did not supply are marked
-    ``client_supplied``, and the scanner exclusions the operator did not supply
-    are moved out of the scanners' options to be applied to their results instead
-    (``config/client_scanner_exclusions.py``).
+    The suppressions, ignore paths and rule+path exclusions the operator did not
+    supply are marked ``client_supplied``, and the scanner exclusions the operator
+    did not supply are moved out of the scanners' options to be applied to their
+    results instead (``config/client_scanner_exclusions.py``).
     ``scanned_root`` is the tree being scanned (the source directory when None).
     ``all_delivered`` counts every file of the chain as delivered, for a config
     path a client named (``resolve_config``'s ``untrusted_config``), wherever
@@ -1458,12 +1544,12 @@ def clear_client_supplied_marks(config: AshConfig) -> AshConfig:
     """``config`` with every ``client_supplied`` a config file or override set cleared.
 
     Only ASH marks an entry: ``_mark_client_supplied`` sets it, after this, on
-    the suppressions and ignore paths a client's config supplied. A value
-    written in a config file, of any tier, or set by an override is not
-    evidence of where the entry came from, so it is cleared on every
-    suppression and ignore path, including entries in a scanner's own options
-    (bandit's ``excluded_paths``, checkov's ``skip_path``) and in a plugin
-    section kept as plain data.
+    the suppressions, ignore paths and rule+path exclusions a client's config
+    supplied. A value written in a config file, of any tier, or set by an
+    override is not evidence of where the entry came from, so it is cleared on
+    every suppression, ignore path and rule+path exclusion, including entries in
+    a scanner's own options (bandit's ``excluded_paths``, checkov's
+    ``skip_path``) and in a plugin section kept as plain data.
     """
     from pydantic import BaseModel as _Model
 
@@ -1497,7 +1583,8 @@ def _mark_client_supplied(
     base: AshConfig,
     is_delivered: Optional[Callable[[Path], bool]] = None,
 ) -> AshConfig:
-    """Mark every effective suppression and ignore path the operator did not supply.
+    """Mark every effective suppression, ignore path and rule+path exclusion the
+    operator did not supply.
 
     Run on the merged result, so it does not matter how an entry got there: a
     plain list, a ``patch`` append, a ``global-settings`` spelling over a base.

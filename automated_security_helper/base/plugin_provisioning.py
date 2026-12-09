@@ -392,6 +392,31 @@ _CHECKOV = Provisioning(
     )
 )
 
+#: CredSweeper installs as a uv tool with an environment of its own. The specifier is
+#: the plugin's default version constraint (a test holds the two equal). The python
+#: marker is the cap of the scanner's runtime-compatibility row (``>=3.11,<3.14``); the
+#: scanner names no platform it cannot install on, so there is no platform marker.
+#: Membership in an extra is held for a maintainer decision, so the pin is excluded.
+_CREDSWEEPER = Provisioning(
+    pypi_pins=(
+        PypiPin(
+            distribution="credsweeper",
+            specifier=">=1.19.6,<2.0.0",
+            runtime="uv-tool",
+            python_marker="python_version < '3.14'",
+            excluded=Exclusion(
+                reason=ExclusionReason.OWNER_HOLD,
+                detail="membership in an extra waits on a maintainer decision",
+                measured="not a measurement: the pin is held for that decision",
+            ),
+            note=(
+                "the specifier is the plugin's default version constraint; the "
+                "marker is the cap of the scanner's runtime-compatibility row"
+            ),
+        ),
+    )
+)
+
 #: ferret-scan is a PyPI package installed into the environment ASH runs in. The
 #: specifier is the plugin's default version constraint (a test holds the two equal).
 #: Membership in an extra is held for a maintainer decision, so the pin is excluded.
@@ -411,7 +436,38 @@ _FERRET_SCAN = Provisioning(
     )
 )
 
+#: ggshield installs as a uv tool with an environment of its own. The specifier is the
+#: plugin's default version constraint (a test holds the two equal). The scanner
+#: declares no runtime-compatibility row and no platform it cannot install on, so the
+#: pin carries no marker. Membership in an extra is held for a maintainer decision, so
+#: the pin is excluded.
+_GGSHIELD = Provisioning(
+    pypi_pins=(
+        PypiPin(
+            distribution="ggshield",
+            specifier="==1.56.1",
+            runtime="uv-tool",
+            excluded=Exclusion(
+                reason=ExclusionReason.OWNER_HOLD,
+                detail="membership in an extra waits on a maintainer decision",
+                measured="not a measurement: the pin is held for that decision",
+            ),
+            note="the specifier is the plugin's default version constraint",
+        ),
+    )
+)
+
 _GITLEAKS = Provisioning(tool_pins=(ToolPin("gitleaks", "v8.30.1"),))
+
+# The alpha Go SAST scanner. Its register already declares the pinned shape
+# (runtime PINNED_BINARY, all six platforms); the archive digests are the ones the
+# release's own gosec_2.30.0_checksums.txt publishes, re-verified by download.
+_GOSEC = Provisioning(tool_pins=(ToolPin("gosec", "v2.30.0"),))
+
+# The alpha secret scanner from MongoDB. Its release names its assets without a
+# version (kingfisher-linux-x64.tgz in every release), so tool_downloads also
+# records the version its digests were taken at (_DIGESTS_TAKEN_AT).
+_KINGFISHER = Provisioning(tool_pins=(ToolPin("kingfisher", "v2.19.1"),))
 
 # The Go toolchain syft or grype may run: no module proxy, no toolchain download. On a Go
 # module, syft (golang.use-packages-lib, on by default) and grype run the Go toolchain found
@@ -716,11 +772,15 @@ PROVISIONING: Mapping[str, Provisioning] = MappingProxyType(
         "betterleaks": _BETTERLEAKS,
         "cfn-guard": _CFN_GUARD,
         "checkov": _CHECKOV,
+        "credsweeper": _CREDSWEEPER,
         "ferret-scan": _FERRET_SCAN,
+        "ggshield": _GGSHIELD,
         "gitleaks": _GITLEAKS,
+        "gosec": _GOSEC,
         "grype": _GRYPE,
         "guarddog": _GUARDDOG,
         "hadolint": _HADOLINT,
+        "kingfisher": _KINGFISHER,
         "npm-audit": _NPM_AUDIT,
         "opengrep": _OPENGREP,
         "semgrep": _SEMGREP,

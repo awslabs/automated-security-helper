@@ -85,15 +85,30 @@ def _blank(value: Optional[str]) -> bool:
 
 
 class FetchKind(str, Enum):
-    """What the scanner reaches the network for, as ASH invokes it."""
+    """What the scanner reaches the network for, as ASH invokes it.
 
-    #: Nothing found at the adapter's bytes.
+    A send of the tool's own that ASH turns off is declared as well, as
+    ``Fetched.VENDOR_REPORT`` under ``CONTENT_FETCH``: the register names what the
+    tool would send, not only what ASH lets out.
+    """
+
+    #: Nothing found at the adapter's bytes, and no send of the tool's own that ASH
+    #: turns off. A scanner that declares ``Fetched.VENDOR_REPORT`` is
+    #: ``CONTENT_FETCH``.
     NONE = "none"
     #: Only the tool's own update check or telemetry, which ASH kills by
-    #: environment (``OFFLINE_TOOL_ENVIRONMENT``).
+    #: environment (``OFFLINE_TOOL_ENVIRONMENT``) and which carries nothing derived
+    #: from the scan. A send that does carry something from the scan (an error
+    #: report with file and query names, the ids of the queries that fired) is
+    #: ``Fetched.VENDOR_REPORT`` under ``CONTENT_FETCH``, whether or not ASH turns
+    #: it off.
     TOOL_UPDATES_ONLY = "tool_updates_only"
-    #: Rulesets, vulnerability databases, advisories, package metadata,
-    #: policies, module sources, issuer verification.
+    #: Every named exchange except the upload of the scanned source. Most fetch
+    #: content: rulesets, vulnerability databases, advisories, policies, module
+    #: sources, package downloads, an image's digest. Some send something derived
+    #: from the scan, and are declared under this kind too: package metadata, issuer
+    #: verification, and a vendor report (``Fetched.VENDOR_REPORT``), which a scanner
+    #: declares whether or not ASH turns the send off.
     CONTENT_FETCH = "content_fetch"
     #: The scanned source itself leaves the host. Never to be read as a mere
     #: ruleset fetch.
@@ -101,7 +116,11 @@ class FetchKind(str, Enum):
 
 
 class Fetched(str, Enum):
-    """The named artifacts a content fetch or an upload moves."""
+    """The named artifacts an exchange moves.
+
+    Content the tool fetches, something derived from the scan that it sends out, or
+    the scanned source itself, uploaded (``FetchKind.SERVICE_UPLOAD``).
+    """
 
     RULESET_REGISTRY = "ruleset_registry"
     VULN_DB = "vuln_db"
@@ -113,6 +132,23 @@ class Fetched(str, Enum):
     MODULE_SOURCES = "module_sources"
     ISSUER_VERIFICATION = "issuer_verification"
     SOURCE_UPLOAD = "source_upload"
+    #: Something derived from the scan that the tool sends to its own vendor, not
+    #: content it fetches: an error or crash report carrying file and query names
+    #: and error text, a request that names the queries that fired, a telemetry
+    #: call whose contents ASH has not read. It is not
+    #: ``FetchKind.TOOL_UPDATES_ONLY``, which is an update check or telemetry that
+    #: carries nothing from the scan. A row declares it whether or not ASH turns the
+    #: send off. The two shipped rows that declare it, KICS and dependency-check,
+    #: name sends that ASH turns off through settings it passes the tool: each row's
+    #: ``source`` names those settings, and its ``unconfirmed`` says they were read
+    #: from the tool's source and that no run captured the tool's traffic. The
+    #: off-host table in ``config/plugin_module_trust.py`` is held to these
+    #: declarations by
+    #: ``tests/unit/config/test_off_host_plugin_modules_from_repo_config.py``: a
+    #: package outside ``ash_builtin`` whose scanner declares this member, or
+    #: ``SOURCE_UPLOAD``, ``PACKAGE_METADATA`` or ``ISSUER_VERIFICATION``, must be
+    #: listed there.
+    VENDOR_REPORT = "vendor_report"
     #: A registry read for the digest a tag-only image reference points at
     #: (``crane digest``, ``utils/image_digest_resolver.py``): the manifest's
     #: digest, no layer. Declared by the scanners that read images, whose scan

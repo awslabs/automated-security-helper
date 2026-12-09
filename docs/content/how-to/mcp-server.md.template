@@ -598,7 +598,7 @@ than the server's own:
   `scanners` and `ignore_unfixed`
 - options that limit how much a scanner reads or reports, or that turn on its own network
   calls, such as ferret-scan's `finding_limit` and `recursive`, gitleaks'
-  `max_target_megabytes`, and zizmor's `online_audits`
+  `max_target_megabytes`, guarddog's `verify`, and zizmor's `online_audits`
 - any scanner's `offline` option
 - options that name a scanner's own config file or another file or program its tool reads:
   every scanner's `config_file`, and others such as trivy's `ignore_file`, gitleaks'
@@ -607,6 +607,9 @@ than the server's own:
   opengrep's `version` and `sha256`
 - any setting of the reporters that send findings off the host, `aws-security-hub`,
   `bedrock-summary-reporter`, `cloudwatch-logs`, and `s3`, their `enabled` included
+- any setting of the scanners that send data off the host, `dependency-check`,
+  `detect-secrets`, `ggshield`, `kics`, `kingfisher`, `npm-audit`, `opengrep`, `semgrep`,
+  `snyk-code`, `trivy`, `trivy-repo`, and `zizmor`, their `enabled` included
 - the `gitlab-sast` reporter's `exclude_suppressed`, which leaves suppressed findings out of
   its report
 
@@ -616,6 +619,19 @@ shows it. `validate_config` reports each such field as an error of type
 `denied_by_runtime_policy`; for `config_content`, only when a remote client calls it. A
 delivered workspace whose project config sets one fails to resolve. To scan, the client removes
 those fields and delivers the config again.
+
+ASH always denies the whole sections of the reporters and scanners that send data off the
+host: a `denied_paths` list of the server's own cannot lift them, with
+`replace_default_denied_paths` set or not. The scanners can send the scanned source
+(`snyk-code`, and `ggshield`, which sends each file's content to the GitGuardian API),
+dependency lists (`npm-audit`), package lookups (`dependency-check`), candidate secrets
+(`detect-secrets`, and `kingfisher` in an online scan with validation on), usage metrics
+(`semgrep` and `opengrep`), and usage data (`trivy` and `trivy-repo`). `zizmor`'s online
+audits call the GitHub API with the token in ASH's environment. `kics` makes three requests
+of its own, which ASH turns off, so for `kics` the denial is a second layer. A delivered
+config can still set `metrics: off` for `opengrep` and `semgrep`, and
+`disable_telemetry: true` for `trivy` and `trivy-repo`, because each of those values only
+stops a send.
 
 A delivered config cannot turn a reporter that sends findings off the host on or off. Its
 `enabled: false` for one of the four is not refused, but it has no effect: each runs as the
@@ -631,10 +647,12 @@ load, or has two sections that ASH reads as the same plugin, a config with an MC
 refused with `config_policy_unreadable`. A file that does not load stops the server when it
 starts, so a call meets that case only when the file changed after the server started. A scan that reads no such file is unaffected.
 
-Under the default `denied_paths`, a delivered config's sandbox settings and plugin modules may
-restrict the server's own but not widen them. A file whose own `sandbox` section or
-`ash_plugin_modules` list asks for more in one of these ways is refused with
-`config_field_denied`, naming the setting; an equal or tighter value scans:
+Under the default `denied_paths`, a delivered config's sandbox settings may restrict the
+server's own but not widen them, and its plugin module list may add only the modules the
+last item below allows. A file whose own `sandbox` section or `ash_plugin_modules`
+list asks for more in one of these ways is refused with `config_field_denied`, naming the
+setting; an equal or tighter sandbox value, and a module list that adds only what that item
+allows, scans:
 
 - `sandbox.network_scanners` may list only scanners the server's settings give a network. A
   shorter list takes the network away from the scanners it leaves out.
@@ -644,13 +662,22 @@ restrict the server's own but not widen them. A file whose own `sandbox` section
   firejail, so there a `bwrap` or `firejail` mode leaves the scanners it would wrap MISSING;
   see [Deploy ASH on AWS](deploy-on-aws.md#before).
 - `ash_plugin_modules` may add only ASH's own plugin modules and modules installed outside
-  every git checkout and the scanned directory, and never the AWS or Snyk plugin modules,
-  or a module inside either.
+  every git checkout and the scanned directory, and never the AWS, Dependency-Check,
+  ggshield, KICS, Kingfisher or Snyk plugin modules, or a module inside one, unless the
+  server's own list names the module or its package. A module whose file an MCP client
+  delivered is refused too, even when that file sits outside every git checkout and the
+  scanned directory.
 
 Any other sandbox grant a delivered file asks for, such as a `read_path_scanners`,
 `env_scanners` or `environment` entry the server's settings lack, is refused the same
 way, with the setting named; an `environment` entry is named by its variable and
 never by its value.
+
+A delivered config replaces the server's module list, whether or not it sets
+`ash_plugin_modules`: a module the server's own list names is not loaded unless the
+delivered config names it too, except the modules of the AWS, Dependency-Check,
+ggshield, KICS, Kingfisher and Snyk plugin packages, which stay loaded. The scan's
+`dropped_plugin_modules` record does not list a module left out this way.
 
 The server's settings are the ones in the file `ASH_CONFIG` names, and that file grants nothing
 when it is inside a git checkout, or inside the directory a scan covers, so keep it outside
@@ -672,8 +699,8 @@ environment is not the client's. The resolved config shows such a value as `<fro
 with `raw` the reference appears as the file wrote it. For how a scan's results record such a
 value, see [Read values from the environment](configure.md#environment).
 
-Suppressions and ignore paths in a delivered config are applied, and marked as coming from the
-client:
+Suppressions, ignore paths, and exclusions (`global_settings.exclusions`) in a delivered config
+are applied, and marked as coming from the client:
 
 - Each entry from a delivered config file that the operator did not also supply has
   `client_supplied: true` in the results' copy of the config.
@@ -681,6 +708,8 @@ client:
   suppression carries `properties.clientSupplied: true`.
 - Files under a delivered ignore path are still scanned. Their findings are kept and marked
   suppressed instead of being dropped.
+- A finding that a delivered `global_settings.exclusions` entry matches is kept and marked
+  suppressed too. An exclusion the operator wrote drops it from the results.
 - Path exclusions in scanner options, such as bandit's and guarddog's `excluded_paths`, are
   taken out of the options and handled the same way, and a delivered `scanners.trivy-repo.options.ignore_file`
   becomes marked suppressions instead of being passed to trivy. [Configuration trust
@@ -691,28 +720,54 @@ suppressed findings affect the exit code and each report.
 
 ### Refuse delivered suppressions too
 
-To refuse delivered suppressions and ignore paths, give the server's config a `denied_paths`
-list of its own: the full default list, as `ash config init` writes it, followed by these two
-entries, which say so explicitly:
+To refuse delivered suppressions, ignore paths, and exclusions (`global_settings.exclusions`),
+give the server's config a `denied_paths` list of its own: the full default list, as
+`ash config init` writes it, followed by these three entries, which say so explicitly:
 
-<!-- doctest: config kind=other reason="two entries to append to the default denied_paths list, not a config on their own" -->
+<!-- doctest: config kind=other reason="three entries to append to the default denied_paths list, not a config on their own" -->
 ```yaml
 - /global_settings/suppressions/**
 - /global_settings/ignore_paths/**
+- /global_settings/exclusions/**
 ```
 
-A list of your own replaces the default list and is applied exactly as written, so keep every
-default entry, start each one with `/`, and compare your list with the default again after you
-upgrade ASH. A list equal to a default that ASH has shipped, such as the one an earlier
-`ash config init` wrote, still counts as the default, and gets every entry of the current
-default list. Any other list is your own, even the default list with one entry added or
-removed, and every entry in it applies as written. While it keeps the default's
-`/global_settings/suppressions` and `/global_settings/ignore_paths` entries, delivered
-suppressions and ignore paths are refused. While it keeps the `/sandbox` and
-`/ash_plugin_modules` entries, a delivered config that sets either to any value other than the
-server's is refused, even a tighter one. If your list leaves the `/sandbox` and `/ash_plugin_modules` entries out, ASH does not
-refuse a delivered file that asks for more: it drops the grants and modules instead, as it does
-for a repository's config.
+A list of your own is added to the default list, so a default entry it leaves out still
+applies. When the list holds some default entries and leaves others out, ASH logs a warning
+that names the ones it leaves out. To use your list exactly as written, set
+`replace_default_denied_paths: true` beside it. Each default entry the list then leaves out
+stops applying, and ASH logs a warning that names them, so keep every default entry you want,
+and compare your list with the default again after you upgrade ASH. Start each entry with `/`:
+ASH refuses a config whose list holds an entry that does not. A list equal to a default that
+ASH has shipped, such as the one an earlier `ash config init` wrote, still counts as the
+default, and gets every entry of the current default list. Any other list is your own, even
+the default list with one entry added or removed.
+
+No list lifts the entries ASH always denies. ASH adds them to every list, with
+`replace_default_denied_paths` set or not: the whole sections of the reporters and scanners
+that send data off the host, the `sandbox`, `ash_plugin_modules` and `default_scanners`
+sections, and the archive converter's extraction limits.
+
+How a delivered config's suppressions, ignore paths, exclusions
+(`global_settings.exclusions`), `sandbox` section and `ash_plugin_modules` list are treated
+depends on the list you wrote, not on the entries ASH adds. A list names one of them when
+it has an entry at it, above it, such as `/global_settings/**`, or inside it, such as
+`/sandbox/mode`. The default entries count when
+you write them into your own list. A delivered config is refused when it sets a field your
+list names to any value other than the server's; for `sandbox` and `ash_plugin_modules` that
+includes a tighter one. A field your list does not name keeps the rule it has under the
+default list: delivered suppressions, ignore paths and exclusions are applied and marked
+as client-supplied, a delivered `sandbox` section may restrict the server's settings but not
+widen them, and a delivered module list may add only the modules the `ash_plugin_modules`
+item above allows. Whatever your list says, a delivered config that asks for more `sandbox`
+access than the server's, or for a plugin module that item keeps out, is refused. A
+delivered config replaces the server's module list, whether or not it sets
+`ash_plugin_modules`: a module the server's own list names is not loaded unless the
+delivered config names it too, except the modules of the AWS, Dependency-Check, ggshield,
+KICS, Kingfisher and Snyk plugin packages, which stay loaded. The scan's
+`dropped_plugin_modules` record does not list a module left out this way. To refuse every
+module list other than the server's, name `/ash_plugin_modules` in your
+list. The three entries in the example above are enough on their own, because a list of
+your own is added to the default list and they name the three fields.
 
 An entry matches a key spelled with `-` or `_`. Under `/scanners`, `/reporters`, and
 `/converters`, an entry for a plugin's section also matches every spelling ASH reads as that

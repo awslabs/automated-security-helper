@@ -461,7 +461,7 @@ def test_the_image_loads_the_alpha_modules_of_the_scanners_that_bring_a_tool() -
     }
     copies = _alpha_modules_in_the_dockerfile()
 
-    assert len(expected) == 3, sorted(expected)
+    assert len(expected) == 7, sorted(expected)
     assert copies, "the Dockerfile names no alpha plugin modules"
     for copy in copies:
         assert copy == expected

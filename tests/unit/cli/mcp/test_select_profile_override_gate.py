@@ -544,6 +544,17 @@ _DENIED_CASES: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {
     # The scanners that send data off the host, each refused whole: an option the
     # narrower detect-secrets entries leave open, metrics turned on, a scanner
     # turned off, and an add-on scanner's section added.
+    #
+    # The dependency-check, ggshield, kics and kingfisher cases are written at
+    # ``enabled``, which no other entry reaches: a write at the section itself is an
+    # ancestor of ``/scanners/*/options/offline``, so that entry refuses it whether
+    # or not the scanner's own entry is in the list, and a patch at ``enabled`` is
+    # refused by the scanner's own entry alone. So each of the four fails if its
+    # ``/scanners/<name>/**`` entry is removed, and passes while the entry stands.
+    "/scanners/dependency-check/**": (
+        {"op": "add", "path": "/scanners/dependency-check/enabled", "value": True},
+        {"scanners": {"dependency-check": {"enabled": True}}},
+    ),
     "/scanners/detect-secrets/**": (
         {
             "op": "replace",
@@ -555,6 +566,23 @@ _DENIED_CASES: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {
                 "detect-secrets": {"options": {"skip_generated_lockfiles": False}}
             }
         },
+    ),
+    "/scanners/ggshield/**": (
+        {"op": "add", "path": "/scanners/ggshield/enabled", "value": True},
+        {"scanners": {"ggshield": {"enabled": True}}},
+    ),
+    # Written at ``enabled``, which no other entry reaches: a write at the section
+    # itself is an ancestor of ``/scanners/*/options/offline``, so that entry
+    # refuses it whether or not this one is in the list, and a patch at
+    # ``enabled`` is refused by this entry alone. It fails if this entry is
+    # removed and passes while it stands, as the three cases around it do.
+    "/scanners/kics/**": (
+        {"op": "add", "path": "/scanners/kics/enabled", "value": True},
+        {"scanners": {"kics": {"enabled": True}}},
+    ),
+    "/scanners/kingfisher/**": (
+        {"op": "add", "path": "/scanners/kingfisher/enabled", "value": True},
+        {"scanners": {"kingfisher": {"enabled": True}}},
     ),
     "/scanners/npm-audit/**": (
         {"op": "replace", "path": "/scanners/npm_audit/enabled", "value": False},
@@ -1380,15 +1408,20 @@ def test_override_yaml_is_refused_by_every_shipped_denied_path(
     added_section = patch_op["path"] + "/"
     if entry.startswith(added_section):
         covering = first_denied_under(added_section)
-    # The override restates the profile, which configures no ferret-scan,
-    # guarddog, hadolint, snyk-code or trivy-repo section, so its patch adds that
-    # whole section and the first denied entry under it is the one named.
+    # The override restates the profile, which configures no betterleaks,
+    # dependency-check, ferret-scan, ggshield, guarddog, hadolint, kics, kingfisher,
+    # snyk-code or trivy-repo section, so its patch adds that whole section and the
+    # first denied entry under it is the one named.
     section = "/".join(entry.split("/")[:3]) + "/"
     plugin_section = section in (
         "/scanners/betterleaks/",
+        "/scanners/dependency-check/",
         "/scanners/ferret-scan/",
+        "/scanners/ggshield/",
         "/scanners/guarddog/",
         "/scanners/hadolint/",
+        "/scanners/kics/",
+        "/scanners/kingfisher/",
         "/scanners/snyk-code/",
         "/scanners/trivy-repo/",
     )

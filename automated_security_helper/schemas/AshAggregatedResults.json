@@ -1842,7 +1842,11 @@
                   "/reporters/s3/**",
                   "/reporters/bedrock-summary-reporter/**",
                   "/reporters/gitlab-sast/options/exclude_suppressed",
+                  "/scanners/dependency-check/**",
                   "/scanners/detect-secrets/**",
+                  "/scanners/ggshield/**",
+                  "/scanners/kics/**",
+                  "/scanners/kingfisher/**",
                   "/scanners/npm-audit/**",
                   "/scanners/opengrep/**",
                   "/scanners/semgrep/**",
@@ -2576,7 +2580,11 @@
                 "/reporters/s3/**",
                 "/reporters/bedrock-summary-reporter/**",
                 "/reporters/gitlab-sast/options/exclude_suppressed",
+                "/scanners/dependency-check/**",
                 "/scanners/detect-secrets/**",
+                "/scanners/ggshield/**",
+                "/scanners/kics/**",
+                "/scanners/kingfisher/**",
                 "/scanners/npm-audit/**",
                 "/scanners/opengrep/**",
                 "/scanners/semgrep/**",
@@ -2657,7 +2665,7 @@
       "properties": {
         "client_supplied": {
           "default": false,
-          "description": "Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored.",
+          "description": "Set by ASH: True when the entry came from an MCP client, so results show which suppressions, ignore paths and rule+path exclusions came from the client. When a client delivered a config file or sent config overrides, a config entry counts as the client's if it matches none from an operator source; a workspace policy entry counts when a client delivered the policy file. A value written in a file or set by an override is ignored.",
           "title": "Client Supplied",
           "type": "boolean"
         },
@@ -2876,7 +2884,11 @@
               "/reporters/s3/**",
               "/reporters/bedrock-summary-reporter/**",
               "/reporters/gitlab-sast/options/exclude_suppressed",
+              "/scanners/dependency-check/**",
               "/scanners/detect-secrets/**",
+              "/scanners/ggshield/**",
+              "/scanners/kics/**",
+              "/scanners/kingfisher/**",
               "/scanners/npm-audit/**",
               "/scanners/opengrep/**",
               "/scanners/semgrep/**",
@@ -2905,7 +2917,7 @@
       "properties": {
         "client_supplied": {
           "default": false,
-          "description": "Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored.",
+          "description": "Set by ASH: True when the entry came from an MCP client, so results show which suppressions, ignore paths and rule+path exclusions came from the client. When a client delivered a config file or sent config overrides, a config entry counts as the client's if it matches none from an operator source; a workspace policy entry counts when a client delivered the policy file. A value written in a file or set by an override is ignored.",
           "title": "Client Supplied",
           "type": "boolean"
         },
@@ -10856,7 +10868,7 @@
       "properties": {
         "client_supplied": {
           "default": false,
-          "description": "Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored.",
+          "description": "Set by ASH: True when the entry came from an MCP client, so results show which suppressions, ignore paths and rule+path exclusions came from the client. When a client delivered a config file or sent config overrides, a config entry counts as the client's if it matches none from an operator source; a workspace policy entry counts when a client delivered the policy file. A value written in a file or set by an override is ignored.",
           "title": "Client Supplied",
           "type": "boolean"
         },
@@ -13458,7 +13470,7 @@
     },
     "MCPResourceManagementConfig": {
       "additionalProperties": false,
-      "description": "Configuration model for MCP resource management settings.\n\nThe MCP server enforces two of these: ``max_concurrent_scans`` and\n``scan_timeout_seconds``. It reads them from the operator's config (the file\n``ASH_CONFIG`` names, else these defaults), never from the config of a scan,\nwhich can be the scanned repository's own or a client's. The other fields are\naccepted so that existing configs keep validating, and nothing reads them.\nNothing ever read this section: the resource manager that had limits of the\nsame names took them from its constructor's defaults, and was later removed\nas dead code.",
+      "description": "Configuration model for MCP resource management settings.\n\nThe MCP server enforces three of these: ``max_concurrent_scans``,\n``max_concurrent_scans_per_session`` and\n``scan_timeout_seconds``. It reads them from the operator's config (the file\n``ASH_CONFIG`` names, else these defaults), never from the config of a scan,\nwhich can be the scanned repository's own or a client's. The other fields are\naccepted so that existing configs keep validating, and nothing reads them.\nThe resource manager that once had limits of the same names took them from\nits constructor's defaults and was later removed as dead code.",
       "properties": {
         "enable_health_checks": {
           "default": true,
@@ -17921,6 +17933,14 @@
           "description": "Description of the tool/scan",
           "title": "Description"
         },
+        "dropped_plugin_modules": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Plugin modules ASH dropped or left out of the scan, each mapped to why. A key is either a plugin module that a config file in the scanned tree or a git checkout named and ASH dropped (the module as the file wrote it; the reason says why ASH would not load it, for example that it sends data off the host, that it lies inside the scanned tree, or that it is not installed), or the module that defines a plugin class ASH left out because the class, or a class it derives from, is from a package that sends data off the host and no module the operator names loads it (the reason says what that package sends). An entry the file read from the environment, and a module inside one, is shown as `<value>`; each such module is its own key, the later ones numbered `<value>#2`, `<value>#3`. A module that a config file named is not recorded when the operator also names it with `--ash-plugin-modules` or `ASH_PLUGIN_MODULES`, because the scan imports it as the operator's and its plugins ran. The match is on the module's exact name, so a submodule of a package the operator names stays recorded although the package's own import can run its plugins. The module that defines a plugin class ASH left out is not recorded when the operator names that module or a package around it. Non-empty means the run may be missing plugins, and with `fail_on_incomplete_scanners` on the scan reads as incomplete. Absent when nothing was dropped. `ash merge` records every shard's drops, each module once.",
+          "title": "Dropped Plugin Modules",
+          "type": "object"
+        },
         "execution_discrepancy_report": {
           "additionalProperties": true,
           "description": "Discrepancy report for ASH execution",
@@ -20282,7 +20302,7 @@
           "type": "array"
         },
         "denied_paths": {
-          "description": "JSON-Pointer glob patterns that are never allowed (denied wins over allowed). Each entry starts with '/'. The defaults block the fields that decide whether a scan fails, what it runs and reports, where findings are sent, the scanner sandbox, the run history's recording and retention, and this policy. A list equal to a default ASH has shipped counts as the current default list. Any other list is added to the current defaults, unless replace_default_denied_paths is true. When it is added, a list that holds some default entries and leaves others out still gets them, and a warning names the ones it leaves out. Whatever the list, and with replace_default_denied_paths too, the entries ASH always denies (the scanner sandbox, ash_plugin_modules, the detect-secrets verification, plugin and baseline settings, the archive converter's extraction limits, and the sections of the plugins that send data off the host: the s3, aws-security-hub, cloudwatch-logs and bedrock-summary-reporter reporters and the detect-secrets, npm-audit, opengrep, semgrep, snyk-code, trivy, trivy-repo and zizmor scanners) are added to it.",
+          "description": "JSON-Pointer glob patterns that are never allowed (denied wins over allowed). Each entry starts with '/'. The defaults block the fields that decide whether a scan fails, what it runs and reports, where findings are sent, the scanner sandbox, the run history's recording and retention, and this policy. A list equal to a default ASH has shipped counts as the current default list. Any other list is added to the current defaults, unless replace_default_denied_paths is true. When it is added, a list that holds some default entries and leaves others out still gets them, and a warning names the ones it leaves out. Whatever the list, and with replace_default_denied_paths too, the entries ASH always denies (the scanner sandbox, ash_plugin_modules, the detect-secrets verification, plugin and baseline settings, the archive converter's extraction limits, and the sections of the plugins that send data off the host: the s3, aws-security-hub, cloudwatch-logs and bedrock-summary-reporter reporters and the dependency-check, detect-secrets, ggshield, kics, kingfisher, npm-audit, opengrep, semgrep, snyk-code, trivy, trivy-repo and zizmor scanners) are added to it.",
           "items": {
             "type": "string"
           },
@@ -20460,7 +20480,7 @@
             }
           ],
           "default": null,
-          "description": "Scanners allowed a network when the scan is online. Null (the default) uses each scanner's declared need: semgrep, opengrep, grype, trivy, npm-audit and snyk-code fetch rules, databases or audit data. A list replaces those defaults. Under --offline no scanner gets a network. Honored only from --config-overrides or a config file outside every git checkout and the scanned directory; set by any other config file, a list can only remove network.",
+          "description": "Scanners allowed a network when the scan is online. Null (the default) uses each scanner's declared need: semgrep, opengrep, grype, trivy, trivy-repo, npm-audit and dependency-check fetch rules, databases or audit data; snyk-code and ggshield send the files they scan to a service. A list replaces those defaults. Under --offline no scanner gets a network. Honored only from --config-overrides or a config file outside every git checkout and the scanned directory; set by any other config file, a list can only remove network.",
           "title": "Network Scanners"
         },
         "read_path_scanners": {
@@ -27926,6 +27946,14 @@
           "title": "Display Label",
           "type": "string"
         },
+        "dropped_plugin_modules": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Plugin modules ASH dropped or left out of this project's scan, each mapped to why, as the project's own results record them in metadata.dropped_plugin_modules: a plugin module that a config file in this project's tree or a git checkout named and ASH dropped, or the module that defines a plugin class ASH left out because the class, or a class it derives from, is from a package that sends data off the host and no module the operator names loads it. A key is a module's name as the results show it. A module that an entry read from the environment names, or that lies inside one it names, is shown as `<value>`, and when several modules have the same shown name each is its own key: the first keeps the name and each later one is numbered, as `<value>#2` and `<value>#3`. A module that a config file named is not recorded when the operator also names it with `--ash-plugin-modules` or `ASH_PLUGIN_MODULES`, because the scan imports it as the operator's. The match is on the module's exact name, so a submodule of a package the operator names stays recorded although the package's own import can run its plugins. The module that defines a plugin class ASH left out is not recorded when the operator names that module or a package around it. The plugins of a recorded module may not have run. Populated whether or not the completeness gate is on, for the same reason incomplete_scanners is: with fail_on_incomplete_scanners on, such a module fails the project (scan_incomplete), as `ash --source-dir P` exits 1 on it. Empty in a workspace file written before the field existed.",
+          "title": "Dropped Plugin Modules",
+          "type": "object"
+        },
         "duration_seconds": {
           "default": 0.0,
           "description": "Wall clock spent on this project.",
@@ -28077,7 +28105,7 @@
         },
         "scan_incomplete": {
           "default": false,
-          "description": "Whether the completeness facts above fail this project -- the incomplete scanners or converters it names, or having run no scanner at all. Stored rather than derived from them for the same reason exceeds_threshold is: fail_on_incomplete_scanners can be off, in which case a project has scanners that did not run and still passes. Always true for an unevaluated rule or a tool ASH could not stop: no setting silences those in `ash --source-dir P` either. A stale content database under a fail policy fails the project too, except when its scanner is one only the workspace policy added and policy_scanners_gate is off: then it is still listed in stale_content_databases but does not decide this flag, as that scanner's MISSING tool does not.",
+          "description": "Whether the completeness facts above fail this project -- the incomplete scanners or converters it names, a plugin module its config named and ASH dropped, or having run no scanner at all. Stored rather than derived from them for the same reason exceeds_threshold is: fail_on_incomplete_scanners can be off, in which case a project has scanners that did not run and still passes. Always true for an unevaluated rule or a tool ASH could not stop: no setting silences those in `ash --source-dir P` either. A stale content database under a fail policy fails the project too, except when its scanner is one only the workspace policy added and policy_scanners_gate is off: then it is still listed in stale_content_databases but does not decide this flag, as that scanner's MISSING tool does not.",
           "title": "Scan Incomplete",
           "type": "boolean"
         },

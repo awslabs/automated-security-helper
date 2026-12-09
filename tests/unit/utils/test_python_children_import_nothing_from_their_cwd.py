@@ -343,6 +343,15 @@ def test_the_helper_adds_no_directory_of_the_child_to_sys_path(tmp_path):
 #: ``[sys.executable, -m, venv, <path>]`` to ``_create_virtualenv``, which runs it
 #: through ``_run_install_command`` -> ``cli.dependencies.run_command``, the route
 #: that starts every Python install command through ``python_child``.
+#:
+#: ``_install_commands`` (dependency-check) and ``polaris_install_commands`` (Polaris)
+#: build the install command of a tool the shared builders above cannot install:
+#: dependency-check is a platform-independent release zip that its script unpacks
+#: beside the bin directory and wraps in a launcher, and Polaris is one member of a
+#: release archive, checked against the pins in its own module. Each returns a
+#: ``CustomCommand`` that only ``ash dependencies install`` runs, through
+#: ``run_command``, so the script starts in the empty directory ``python_child``
+#: made for it. dependency-check's script writes its download into that directory.
 RAW_PYTHON_ARGV_ALLOWED = {
     ("utils/python_installer.py", "python_package_install_command"),
     ("utils/download_utils.py", "refusing_install_command"),
@@ -361,6 +370,14 @@ RAW_PYTHON_ARGV_ALLOWED = {
     ("cli/dependencies.py", "_with_path_imported"),
     ("utils/cdk_nag_worker.py", "_run_child"),
     ("utils/install_providers.py", "venv_create_command"),
+    (
+        "plugin_modules/ash_dependency_check_plugins/dependency_check_scanner.py",
+        "_install_commands",
+    ),
+    (
+        "plugin_modules/ash_polaris_plugins/polaris_install.py",
+        "polaris_install_commands",
+    ),
 }
 
 #: Spawn helpers a Python child may be handed to.

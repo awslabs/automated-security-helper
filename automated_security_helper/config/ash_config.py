@@ -907,12 +907,40 @@ class _PluginConfigSegment(RedactedSection):
             variant_value = data.pop(key)
             if target in data:
                 if _recorded_variant_clashes(info, variant_value, data[target]):
+                    # Two mappings (a model counts as the mapping it dumps to) are
+                    # merged key by key below; for any other pair the merge takes
+                    # the declared spelling's value whole. The warning says which.
+                    # Each side is read as the merge dumps it (the variant whole,
+                    # the declared spelling with only the fields it was built
+                    # with), so the test below sees what the merge will. These
+                    # dumps only choose the sentence; the merge dumps again.
+                    variant_dumped = (
+                        variant_value.model_dump()
+                        if isinstance(variant_value, BaseModel)
+                        else variant_value
+                    )
+                    declared_dumped = (
+                        data[target].model_dump(exclude_unset=True)
+                        if isinstance(data[target], BaseModel)
+                        else data[target]
+                    )
+                    if isinstance(variant_dumped, dict) and isinstance(
+                        declared_dumped, dict
+                    ):
+                        outcome = (
+                            f"where both set a key, '{target}' wins, and a key only "
+                            f"'{key}' sets is kept."
+                        )
+                    else:
+                        outcome = (
+                            f"they are not both mappings, so '{target}' is read "
+                            f"whole and nothing of '{key}' is kept."
+                        )
                     ASH_LOGGER.warning(
                         "The recorded configuration's "
                         f"{cls.__name__[: -len('ConfigSegment')].lower()}s "
                         f"section holds '{target}' and '{key}' for one plugin; "
-                        f"the scan that recorded it read '{target}', so that is "
-                        f"read here, not '{key}'."
+                        f"{outcome}"
                     )
                 data[target] = _merge_config_values(variant_value, data[target])
             else:
@@ -1048,14 +1076,14 @@ else:
 class MCPResourceManagementConfig(RedactedSection):
     """Configuration model for MCP resource management settings.
 
-    The MCP server enforces two of these: ``max_concurrent_scans`` and
+    The MCP server enforces three of these: ``max_concurrent_scans``,
+    ``max_concurrent_scans_per_session`` and
     ``scan_timeout_seconds``. It reads them from the operator's config (the file
     ``ASH_CONFIG`` names, else these defaults), never from the config of a scan,
     which can be the scanned repository's own or a client's. The other fields are
     accepted so that existing configs keep validating, and nothing reads them.
-    Nothing ever read this section: the resource manager that had limits of the
-    same names took them from its constructor's defaults, and was later removed
-    as dead code.
+    The resource manager that once had limits of the same names took them from
+    its constructor's defaults and was later removed as dead code.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1255,10 +1283,15 @@ ARCHIVE_LIMIT_RUNTIME_PATHS: Tuple[str, ...] = tuple(
 #: section itself; a reporter's ``enabled: false`` is accepted and takes no effect,
 #: see reporter_trust; a workspace scan's ``scanners`` and ``excluded_scanners``
 #: arguments can still leave a scanner out of a run, never add one): the reporters
-#: that send the results, and the scanners that send the source (snyk-code),
-#: dependency lists (npm-audit), candidate secrets (detect-secrets), usage metrics
-#: (semgrep, opengrep) or usage data (trivy, trivy-repo), or that call the GitHub
-#: API with the token in ASH's environment (zizmor's online audits).
+#: that send the results, and the scanners that send the source (snyk-code, and
+#: ggshield, which sends each file's content to the GitGuardian API), dependency
+#: lists (npm-audit) or package lookups (dependency-check), candidate secrets
+#: (detect-secrets, and kingfisher in an online scan with validation on), usage
+#: metrics (semgrep, opengrep), usage data (trivy, trivy-repo) or the three sends
+#: KICS makes of its own (kics: Sentry error reports, a full-descriptions request and
+#: a version check, each turned off by ASH, so for kics this denial and the module
+#: refusal in config/plugin_module_trust.py are defense in depth), or that call the
+#: GitHub API with the token in ASH's environment (zizmor's online audits).
 #: tests/unit/config/test_off_host_plugins_are_operator_only.py lists what each one
 #: sends and classifies every plugin.
 #:
@@ -1281,7 +1314,11 @@ ALWAYS_DENIED_PATHS = (
     "/reporters/aws-security-hub/**",
     "/reporters/cloudwatch-logs/**",
     "/reporters/bedrock-summary-reporter/**",
+    "/scanners/dependency-check/**",
     "/scanners/detect-secrets/**",
+    "/scanners/ggshield/**",
+    "/scanners/kics/**",
+    "/scanners/kingfisher/**",
     "/scanners/npm-audit/**",
     "/scanners/opengrep/**",
     "/scanners/semgrep/**",
@@ -1339,8 +1376,9 @@ class RuntimeOverridesConfig(RedactedSection):
                 "baseline settings, the archive converter's extraction limits, and the "
                 "sections of the plugins that send data off the host: the s3, "
                 "aws-security-hub, cloudwatch-logs and bedrock-summary-reporter "
-                "reporters and the detect-secrets, npm-audit, opengrep, semgrep, "
-                "snyk-code, trivy, trivy-repo and zizmor scanners) are added to it."
+                "reporters and the dependency-check, detect-secrets, ggshield, "
+                "kics, kingfisher, npm-audit, opengrep, semgrep, snyk-code, trivy, "
+                "trivy-repo and zizmor scanners) are added to it."
             )
         ),
     ] = [
@@ -1559,11 +1597,18 @@ class RuntimeOverridesConfig(RedactedSection):
         # from it (off by default; GHAS's is on by default and off reports more).
         "/reporters/gitlab-sast/options/exclude_suppressed",
         # The scanners that send data off the host, whole, for the same reason: the
-        # source (snyk-code), dependency lists (npm-audit), candidate secrets
-        # (detect-secrets), usage metrics (semgrep, opengrep) or usage data (trivy,
-        # trivy-repo), or the GitHub token (zizmor's online audits). Also in
-        # ALWAYS_DENIED_PATHS.
+        # source (snyk-code, ggshield), dependency lists (npm-audit) or package
+        # lookups (dependency-check), candidate secrets (detect-secrets, and
+        # kingfisher in an online scan with validation on), usage metrics (semgrep,
+        # opengrep), usage data (trivy, trivy-repo) or the three sends KICS makes of
+        # its own (Sentry error reports, a full-descriptions request and a version
+        # check, each turned off by ASH, so for kics this is defense in depth), or the
+        # GitHub token (zizmor's online audits). Also in ALWAYS_DENIED_PATHS.
+        "/scanners/dependency-check/**",
         "/scanners/detect-secrets/**",
+        "/scanners/ggshield/**",
+        "/scanners/kics/**",
+        "/scanners/kingfisher/**",
         "/scanners/npm-audit/**",
         "/scanners/opengrep/**",
         "/scanners/semgrep/**",
@@ -1817,7 +1862,9 @@ class SandboxConfig(RedactedSection):
             description=(
                 "Scanners allowed a network when the scan is online. Null (the default) "
                 "uses each scanner's declared need: semgrep, opengrep, grype, trivy, "
-                "npm-audit and snyk-code fetch rules, databases or audit data. A list "
+                "trivy-repo, npm-audit and dependency-check fetch rules, databases or "
+                "audit data; snyk-code and ggshield send the files they scan to a "
+                "service. A list "
                 "replaces those defaults. Under --offline no scanner gets a network. "
                 "Honored only from --config-overrides or a config file outside every "
                 "git checkout and the scanned directory; set by any other config file, "
@@ -2566,6 +2613,27 @@ class AshConfig(RedactedSection):
 
     # Internal field to track config resolution warnings (not serialized)
     _resolution_warnings: List[str] = PrivateAttr(default_factory=list)
+    # The ``ash_plugin_modules`` entries ``confine_plugin_modules`` dropped from this
+    # config, each as (the module as the file wrote it, an entry the file read from
+    # the environment shown as ``<value>``; the reason the warning gives), and the
+    # off-host plugin classes the scan's engine left out of its selection
+    # (``record_dropped_off_host_plugins``), each as (the module that defines the
+    # class, shown as the run shows its modules; what the off-host package sends).
+    # The warning is all a drop used to leave: the scan phase copies this record into
+    # the results' metadata (``dropped_plugin_modules``), where the completeness
+    # verdict reads it, so a scan that lost a package's plugins no longer reads as
+    # complete. Not serialized, and no config file can set it.
+    _dropped_plugin_modules: List[Tuple[str, str]] = PrivateAttr(default_factory=list)
+    # The module names behind the pairs above, by pair, as they are really spelled.
+    # A pair shows an entry the file read from the environment as ``<value>``, so the
+    # engine matches the modules the operator names against these names and not
+    # against the pair (``forget_dropped_plugin_modules_the_operator_loads``).
+    # Private on purpose: nothing prints it, so a value read from the environment
+    # reaches the results, the summary and the logs no more than the pairs show it.
+    # Not serialized, and no config file can set it.
+    _dropped_plugin_module_real_names: Dict[Tuple[str, str], List[str]] = PrivateAttr(
+        default_factory=dict
+    )
     # The sections of one plugin name this config has already said a lookup
     # reads one of (get_plugin_config), so a lookup repeated for each use of a
     # section warns once.

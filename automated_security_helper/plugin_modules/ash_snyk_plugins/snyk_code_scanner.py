@@ -41,23 +41,25 @@ from automated_security_helper.schemas.sarif_schema_model import (
 )
 from automated_security_helper.utils.display_text import escape_controls
 from automated_security_helper.utils.log import VERBOSE_LEVEL
-from automated_security_helper.utils.get_scan_set import (
-    file_links_leaving_tree,
-    honors_ignore_files,
-)
+from automated_security_helper.utils.get_scan_set import honors_ignore_files
 from automated_security_helper.base.uv_tool_mixin import (
     guarded_values_read,
     tool_name,
 )
 from automated_security_helper.utils.error_text import text_without_values
 from automated_security_helper.utils.get_shortest_name import get_shortest_name
-from automated_security_helper.utils.link_exclusions import walked_files
+from automated_security_helper.utils.link_exclusions import (
+    links_leaving_refusal,
+    walked_files,
+)
 from automated_security_helper.utils.sarif_utils import (
     attach_scanner_details,
     ignore_paths_for_locations,
 )
+from automated_security_helper.utils.scan_output_dirs import (
+    earlier_output_upload_refusal,
+)
 from automated_security_helper.utils.scanned_tree import (
-    REASON_LINK_LEAVES_TREE,
     TreeInputRefused,
     open_in_scanned_tree,
     relative_display,
@@ -214,13 +216,6 @@ def _hold(directory: Path) -> int | None:
     return fd
 
 
-def _scan_set_name(name: str) -> str:
-    """A scan-set line as the path it names: without the one line ending a cached
-    list leaves, and nothing more. ``rstrip`` took every trailing newline, so a file
-    whose name ends in one was copied under a different name, or skipped."""
-    return name.removesuffix("\n")
-
-
 def _sweep_abandoned_copies(
     temp_root: Path, older_than: float, *, keep: Iterable[Path] = ()
 ) -> None:
@@ -347,8 +342,12 @@ class SnykCodeScannerConfigOptions(ScannerOptionsBase):
             "the scanned tree: the exclude.code and exclude.global entries of a "
             ".snyk file and the rules of a .dcignore file, which leave the files "
             "they name out of the analysis. snyk has no option that stops it "
-            "reading them, so while this is false and the tree has one, snyk-code "
-            f"does not run and its error names the files. {SET_BY_THE_OPERATOR}"
+            "reading them, so while this is false and an exclusion file reaches "
+            "what snyk is given, snyk-code does not run and its error names the "
+            "files. For the source target snyk is given a copy of the scan set, so "
+            "a file in the tree but outside the scan set does not stop the run; for "
+            "converted files it is given the directory ASH wrote them to. "
+            f"{SET_BY_THE_OPERATOR}"
         ),
     ] = False
 
@@ -780,10 +779,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         ``snyk code test`` uploads the files it reads to Snyk and has no option
         that leaves out a path, so an ignored file would leave the host. The other
         scanners are told to leave such a file out, or ASH drops its findings; for
-        an upload that is not enough. The files are every file snyk is given
-        (``walked_files``, which walks as the tools do): the source directory for
-        the source target, and the work directory, wherever it is, for the
-        converted one. Each is matched exactly as ASH matches the location snyk
+        an upload that is not enough. The files are those ``walked_files`` lists
+        (it walks as the tools do): the source directory for the source target, and
+        the work directory, wherever it is, for the converted one. snyk is given a
+        copy of the scan set for the source target, so that walk takes in files the
+        copy leaves out, and one of them can still be refused: the check fails
+        closed. Each file is matched exactly as ASH matches the location snyk
         reports for a finding in it, its path below the directory snyk tests
         (``sarif_utils.ignore_paths_for_locations``, the findings step's own
         matching). So a converted file is matched by its path below the work
@@ -855,17 +856,14 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             ScannerError: Naming the first such link. snyk is then not run on
                 ``target``.
         """
-        directory_links: List[str] = []
-        links = sorted(
-            file_links_leaving_tree(target, directory_links=directory_links)
-            + directory_links
+        refusal = links_leaving_refusal(
+            target,
+            "snyk code test",
+            "snyk has no option that leaves out one path, so it might upload the "
+            "file it points at.",
         )
-        if links:
-            raise ScannerError(
-                f"Not running snyk code test on {Path(target).as_posix()}: "
-                f"{links[0]!r}: {REASON_LINK_LEAVES_TREE}, and snyk has no option "
-                "that leaves out one path, so it might upload the file it points at."
-            )
+        if refusal is not None:
+            raise ScannerError(refusal)
 
     def _execute_scan(self, target, target_type, global_ignore_paths):  # type: ignore[override]
         """Abstract stub — SnykCodeScanner overrides scan() directly; this is unreachable."""
@@ -885,10 +883,15 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         """Run ``snyk code test`` on the target and return its SARIF report.
 
         Neither target is run when it holds ASH's output directory, a link that
-        leaves it, or a file ``global_ignore_paths`` matches (the ``_refuse_*``
-        methods below). For the source target, snyk then tests a copy of the scan
-        set that leaves out ``global_ignore_paths`` (see :meth:`_stage_source`), so
-        what ASH excludes is not sent to Snyk.
+        leaves it, or a file the ignore paths match (the ``_refuse_*`` methods
+        below). Those are ``global_ignore_paths``, and under ``--ignore-suppressions``,
+        when the executor hands none, the operator's ignore paths of the config
+        (:meth:`_upload_ignore_paths`). For the source target, snyk then tests a copy of
+        the scan set that leaves out those ignore paths (see :meth:`_stage_source`), so
+        what ASH excludes is not sent to Snyk. The source target is refused too, before
+        the copy is made, when the files the copy would try to send hold a file of an
+        earlier run's output (``.ash/ash_output``): one under a directory git cannot
+        speak for, or one that git does not list as tracked under a directory it names.
 
         Args:
             target: Target file or directory to scan
@@ -955,6 +958,9 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             return False
 
         honor_gitignore = honors_ignore_files(getattr(self.context, "config", None))
+        # The ignore paths that keep a file from being uploaded, which
+        # --ignore-suppressions does not lift (_upload_ignore_paths).
+        upload_ignore_paths = self._upload_ignore_paths(global_ignore_paths)
         # No exit code until snyk returns one, as the template's scan() has it: a
         # target refused before the tool starts reports no exit code, not the 0
         # set above. The refusals below are the first such path, the tree
@@ -986,7 +992,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                     raise ScannerError(self._exclusion_refusal(excluding, Path(target)))
             self._refuse_output_dir_inside(Path(target))
             self._refuse_links_leaving(Path(target))
-            self._refuse_ignored_files(Path(target), global_ignore_paths)
+            self._refuse_ignored_files(Path(target), upload_ignore_paths)
         except ScannerError:
             # The run is over for this target as much as for one that failed: the
             # executor records end_time, and one left from the previous target
@@ -1009,7 +1015,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
 
             tested = target
             if target_type == TargetType.SOURCE:
-                staged = self._stage_source(target, global_ignore_paths or [], cleanup)
+                staged = self._stage_source(target, upload_ignore_paths, cleanup)
                 if staged is None:
                     # _stage_source has said why: every file is left out, or there
                     # is none. Nothing was evaluated, so the row grades SKIPPED,
@@ -1235,10 +1241,22 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         killed run skips that, so each run first removes the copies killed runs
         left (``_sweep_abandoned_copies``) and holds a lock on its own.
 
+        The files to send are listed once, before anything is copied: the scan set
+        less the files outside the scanned directory, the files under an ignore path
+        and, when the ignore files are not honored, every ``.gitignore``, which snyk
+        would apply to the copy. ``earlier_output_upload_refusal`` is given that list,
+        and the copy loop walks it, so the refusal counts the files the loop copies. A
+        link and a file that cannot be read are told apart only by opening them, so
+        they stay in the count, which fails closed.
+
         Raises:
             ScannerError: The copy could not be written (a full disk, say), or every
                 file that would have been sent was refused. Snyk would otherwise
                 test part of the tree, or nothing, and report a complete scan.
+                Or ``earlier_output_upload_refusal`` refused the run: a file of an
+                earlier run's output is among the files to send, under a directory
+                git cannot speak for or under one it names but does not list the
+                file as tracked. Raised before the copy directory is made.
 
         Returns:
             The copy, or None when no file is left to send: every file is under an
@@ -1285,6 +1303,73 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             # Never the scan's own directories, whatever they are named.
             keep=(root, Path(context_output_dir)),
         )
+        # The files the copy would try to send, listed once and before anything is
+        # copied: the scan set less every name the copy leaves out by its name alone,
+        # which are the files outside the scanned directory, the files under an ignore
+        # path and, when the ignore files are not honored, every .gitignore (snyk would
+        # apply it to the copy). The refusal below and the copy loop both read this
+        # list, so the refusal counts what the loop copies, and they cannot disagree.
+        # The switch is read from the config at the call, the shape every scan-set
+        # consumer passes (tests/unit/utils/test_scan_set_ignore_file_switch.py reads
+        # the call's own argument, so a local name does not stand in for it). The copy
+        # loop reads it again below, for the .gitignore it skips.
+        honor_gitignore = honors_ignore_files(getattr(self.context, "config", None))
+        listed = list(
+            scan_set(
+                source=str(root),
+                output=str(context_output_dir),
+                honor_ignore_files=honors_ignore_files(
+                    getattr(self.context, "config", None)
+                ),
+                run_id=getattr(self.context, "run_id", None),
+                workspace_output_dir=getattr(
+                    self.context, "workspace_output_dir", None
+                ),
+            )
+        )
+        to_copy: List[tuple[Path, Path]] = []
+        outside: List[Path] = []
+        gitignores: List[Path] = []
+        ignored = 0
+        for name in listed:
+            # The name exactly as scan_set gives it, with nothing stripped: a walk
+            # returns each file's own name, and a recorded list is read back with only
+            # its separators removed. "a.js " is its own file, and so is a name that
+            # ends in a newline.
+            path = Path(name)
+            try:
+                relative = path.relative_to(root)
+            except ValueError:
+                outside.append(path)
+                continue
+            if any(
+                ignore_path_matches(relative.as_posix(), getattr(entry, "path", entry))
+                for entry in ignore_paths
+            ):
+                ignored += 1
+                continue
+            if not honor_gitignore and path.name == ".gitignore":
+                gitignores.append(relative)
+                continue
+            to_copy.append((path, relative))
+        # An earlier run's output directory is among the files to send when git could
+        # not speak for it (outside a checkout, say), so its reports and logs would be
+        # copied and sent, and when git names it but does not list one of them as
+        # tracked there (the walk's own git call can have failed). The run is
+        # refused before anything is copied, as ggshield's is
+        # (earlier_output_upload_refusal). A link and a file that cannot be read are
+        # told apart only by opening them, so they stay in the count, and that fails
+        # closed.
+        earlier_output_refusal = earlier_output_upload_refusal(
+            root,
+            [relative.as_posix() for _, relative in to_copy],
+            output_dir=getattr(self.context, "output_dir", None),
+            workspace_output_dir=getattr(self.context, "workspace_output_dir", None),
+            tool="snyk-code",
+            service="Snyk",
+        )
+        if earlier_output_refusal is not None:
+            raise ScannerError(earlier_output_refusal)
         staged = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX))
         # Registered first, so it is released last: the copy is removed while the
         # lock still says it is in use.
@@ -1292,14 +1377,13 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         if held is not None:
             cleanup.callback(os.close, held)
         cleanup.callback(shutil.rmtree, staged, ignore_errors=True)
-        # ASH's own output is not tested for here: the scan set already leaves it
-        # out, keeping only the files git tracks in ASH's output directories
-        # (utils/scan_output_dirs.py). Those are the repository's own files, and
-        # a repository must not be able to hide one from Snyk by committing it
-        # under the output directory, as a test here that left out every file
-        # under the output directory let it do.
-        copied = ignored = refused = 0
-        honor_gitignore = honors_ignore_files(getattr(self.context, "config", None))
+        # ASH's own output is left out by the scan set where git can speak for it: it
+        # keeps only the files git tracks in ASH's output directories
+        # (utils/scan_output_dirs.py), which are the repository's own, and a
+        # repository must not be able to hide one from Snyk by committing it under the
+        # output directory. Where git cannot (outside a checkout), or does not list a
+        # file there as tracked, the run was refused above, before the copy.
+        copied = refused = 0
 
         def _not_copied(shown: str | Path, why: object) -> None:
             # Logged, and recorded: snyk never evaluates a file left out here, so
@@ -1315,50 +1399,30 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         # The same rules the run's own scan set was built under, so a copy built
         # when the run's list is not read back leaves out what that list left out:
         # the ignore files as the config says, and the workspace's output directory.
-        # The switch is read from the config at the call, the shape every scan-set
-        # consumer passes (tests/unit/utils/test_scan_set_ignore_file_switch.py).
-        # A link open_in_scanned_tree refuses is judged after the loop, against the
-        # files the copy actually holds (copied_names): a link to a copied file is
-        # tested under that file's own name (_aliased_in_copy); a link to a file an
-        # ignore path or the .gitignore skip left out of the copy is not.
+        # What the list above set aside is recorded here, after the refusal: the
+        # names outside the scanned directory, and the .gitignore files snyk would
+        # apply. The loop walks to_copy, the list the refusal counted. A link
+        # open_in_scanned_tree refuses is judged after the loop, against the files
+        # the copy actually holds (copied_names): a link to a copied file is tested
+        # under that file's own name (_aliased_in_copy); a link to a file an ignore
+        # path or the .gitignore skip left out of the copy is not.
         copied_names: Set[str] = set()
         deferred_links: List[tuple[Path, Path, str]] = []
-        for name in scan_set(
-            source=str(root),
-            output=str(context_output_dir),
-            honor_ignore_files=honors_ignore_files(
-                getattr(self.context, "config", None)
-            ),
-            run_id=getattr(self.context, "run_id", None),
-            workspace_output_dir=getattr(self.context, "workspace_output_dir", None),
-        ):
-            # Only the line ending a cached list leaves: "a.js " is its own file,
-            # and so is a name that ends in a newline (_scan_set_name).
-            path = Path(_scan_set_name(name))
-            try:
-                relative = path.relative_to(root)
-            except ValueError:
-                _not_copied(path.as_posix(), "it is outside the scanned directory")
-                refused += 1
-                continue
-            if any(
-                ignore_path_matches(relative.as_posix(), getattr(entry, "path", entry))
-                for entry in ignore_paths
-            ):
-                ignored += 1
-                continue
-            if not honor_gitignore and path.name == ".gitignore":
-                # snyk applies a .gitignore it finds in the copy and has no option
-                # not to. The scan set does not honor it here, so the files it
-                # names are in the copy and are to be tested; the file itself is
-                # not something snyk code test reads.
-                self._plugin_log(
-                    f"{relative.as_posix()} not copied for Snyk: honor_ignore_files "
-                    "is false, and snyk would apply it to the copy",
-                    target_type=TargetType.SOURCE,
-                    level=logging.DEBUG,
-                )
-                continue
+        for path in outside:
+            _not_copied(path.as_posix(), "it is outside the scanned directory")
+            refused += 1
+        for relative in gitignores:
+            # snyk applies a .gitignore it finds in the copy and has no option
+            # not to. The scan set does not honor it here, so the files it
+            # names are in the copy and are to be tested; the file itself is
+            # not something snyk code test reads.
+            self._plugin_log(
+                f"{relative.as_posix()} not copied for Snyk: honor_ignore_files "
+                "is false, and snyk would apply it to the copy",
+                target_type=TargetType.SOURCE,
+                level=logging.DEBUG,
+            )
+        for path, relative in to_copy:
             # Reading the source may fail for one file (refused, unreadable), which
             # skips it. Writing the copy may not: a write that fails, a full disk
             # for one, would leave Snyk testing part of the tree as if it were all.

@@ -2186,3 +2186,88 @@ def test_a_name_ending_in_whitespace_is_copied_under_its_own_name(
     assert seen["files"] == ["a.js", "a.js "], seen["files"]
     messages = " ".join(record.getMessage() for record in caplog.records)
     assert "Testing a copy of 2 files" in messages, messages
+
+
+def records_tested_contents(seen):
+    """``records_tested_files``, with the text of each file too, read while the copy
+    exists: it is removed when the run ends."""
+    record_files = records_tested_files(seen)
+
+    def _side_effect(self, command, **kwargs):
+        response = record_files(self, command, **kwargs)
+        seen["contents"] = {
+            name: (seen["tested"] / name).read_text(encoding="utf-8")
+            for name in seen["files"]
+        }
+        return response
+
+    return _side_effect
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows file names cannot hold a newline",
+)
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "newline_name",
+    ["a.js\n", "a.js\n\n"],
+    ids=["one-newline", "two-newlines"],
+)
+def test_a_name_ending_in_newlines_is_copied_under_its_own_name(
+    scanner, snyk_on_path, plugin_context, subprocess_double, caplog, newline_name
+):
+    """``a.js`` followed by a newline is a different file from ``a.js``, and so is
+    ``a.js`` followed by two.
+
+    One trailing newline was taken off every scan-set name, as if it were the line
+    ending of a cached list. The first name was read as ``a.js``: that file was
+    copied twice, the other never, and the log counted two copied files for one
+    name. The second was read as a name that is no file: it was refused, and
+    recorded as not evaluated under that name.
+    """
+    source = plugin_context.source_dir
+    (source / "a.js").write_text("const a = 1;\n", encoding="utf-8")
+    (source / newline_name).write_text("const b = 2;\n", encoding="utf-8")
+    seen = {}
+    subprocess_double.side_effect = records_tested_contents(seen)
+
+    with caplog.at_level(logging.INFO):
+        scanner.scan(target=source, target_type="source")
+
+    expected = {
+        "a.js": "const a = 1;\n",
+        newline_name: "const b = 2;\n",
+    }
+    assert seen["contents"] == expected, seen["contents"]
+    messages = " ".join(record.getMessage() for record in caplog.records)
+    assert "Testing a copy of 2 files" in messages, messages
+    assert scanner.unevaluated_targets == []
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows file names cannot hold a newline",
+)
+@pytest.mark.unit
+def test_a_lone_name_ending_in_a_newline_is_copied_not_refused(
+    scanner, snyk_on_path, populated_source, subprocess_double, caplog
+):
+    """The same strip, with no ``b.js`` for it to land on.
+
+    The name was read as ``b.js``, which is no file: the copy was refused and the
+    file recorded as not evaluated under that name, so the run graded ERROR naming
+    a file that does not exist, and the file that does was never sent.
+    """
+    (populated_source / "b.js\n").write_text("const b = 2;\n", encoding="utf-8")
+    seen = {}
+    subprocess_double.side_effect = records_tested_contents(seen)
+
+    with caplog.at_level(logging.INFO):
+        scanner.scan(target=populated_source, target_type="source")
+
+    assert sorted(seen["contents"]) == ["app.js", "b.js\n"], seen["contents"]
+    assert seen["contents"]["b.js\n"] == "const b = 2;\n"
+    messages = " ".join(record.getMessage() for record in caplog.records)
+    assert "Testing a copy of 2 files" in messages, messages
+    assert scanner.unevaluated_targets == []

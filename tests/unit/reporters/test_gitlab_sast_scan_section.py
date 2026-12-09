@@ -45,6 +45,10 @@ from automated_security_helper.schemas.sarif_schema_model import (
 )
 from automated_security_helper.utils.content_db_staleness import ContentDbAgeRecord
 from automated_security_helper.utils.sarif_utils import get_finding_id
+from tests.utils.dropped_plugin_modules import (
+    record_of_a_submodule_of_an_operator_package,
+    record_of_two_modules_shown_as_value,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -296,6 +300,22 @@ def _answering(facts: run_ash_scan.ScanIncompleteness):
     return fake
 
 
+#: The two kinds of key ``dropped_plugin_modules`` holds: a plugin module a config
+#: the operator did not write named and ASH dropped, and the module that defines a
+#: plugin class ASH left out of the scan. The record carries a module and a reason
+#: either way, so the report says only what holds of both.
+_NAMED_MODULE = ("zz_off_host_plugins", "its plugins send data off the host")
+_LEFT_OUT_CLASS_MODULE = (
+    "acme_ash_plugins.s3_variant",
+    "its reporters send findings off the host",
+)
+_BOTH_KINDS_OF_KEY = pytest.mark.parametrize(
+    "row",
+    [_NAMED_MODULE, _LEFT_OUT_CLASS_MODULE],
+    ids=["named-module", "left-out-class"],
+)
+
+
 class TestScanStatusReportsEveryArmOfTheExitCode:
     """``scan.status`` read two of the exit code's arms (incomplete scanners and
     no scanner having run), so a scan that exited 1 because a rule was not
@@ -342,6 +362,58 @@ class TestScanStatusReportsEveryArmOfTheExitCode:
         self, reporter, monkeypatch
     ):
         facts, expected = _OTHER_ARMS["converter-did-not-run"]
+        monkeypatch.setattr(run_ash_scan, "scan_incompleteness", _answering(facts))
+        model = _model()
+        model.ash_config = AshConfig(
+            project_name="scan-status-test", fail_on_incomplete_scanners=False
+        )
+
+        report = json.loads(reporter.report(model))
+
+        assert report["scan"]["status"] == "success"
+        assert report["scan"]["messages"] == [{"level": "warn", "value": expected}]
+
+    @staticmethod
+    def _a_dropped_plugin_module(row):
+        """One ``ScanIncompleteness`` whose only cause is *row*, a (module, reason)
+        pair of ``dropped_plugin_modules`` (a plugin module a config the operator did
+        not write named and ASH dropped, or the module that defines a plugin class ASH
+        left out of the scan), with the message the report gives it. Built in the
+        test, not in ``_OTHER_ARMS``, so a tree that does not have the field fails
+        this cell and not the import of the whole file."""
+        module, reason = row
+        facts = run_ash_scan.ScanIncompleteness(dropped_plugin_modules=(row,))
+        expected = (
+            f"ASH left plugins of plugin module {module} out of the scan ({reason}); "
+            "those plugins may not have run, so what they would have found may be "
+            "absent from this report."
+        )
+        return facts, expected
+
+    @_BOTH_KINDS_OF_KEY
+    def test_a_dropped_plugin_module_is_a_failure_with_its_own_message(
+        self, reporter, monkeypatch, row
+    ):
+        """Red until the wording change: the message says the module was not loaded."""
+        facts, expected = self._a_dropped_plugin_module(row)
+        monkeypatch.setattr(run_ash_scan, "scan_incompleteness", _answering(facts))
+        model = _model(_result("B105", "x = 's'"))
+        model.ash_config = AshConfig(project_name="scan-status-test")
+
+        report = json.loads(reporter.report(model))
+
+        assert len(report["vulnerabilities"]) == 1
+        assert report["scan"]["status"] == "failure"
+        assert report["scan"]["messages"] == [{"level": "warn", "value": expected}]
+
+    @_BOTH_KINDS_OF_KEY
+    def test_a_dropped_plugin_module_behind_the_gate_keeps_success_with_the_gate_off(
+        self, reporter, monkeypatch, row
+    ):
+        """It is a gated arm, as a scanner that did not run is: the status follows
+        the gate, and the message is still there to say what the report lacks.
+        Red until the wording change: the message says the module was not loaded."""
+        facts, expected = self._a_dropped_plugin_module(row)
         monkeypatch.setattr(run_ash_scan, "scan_incompleteness", _answering(facts))
         model = _model()
         model.ash_config = AshConfig(
@@ -463,6 +535,45 @@ class TestACoverageThatCannotBeReadIsNotVouchedFor:
 
         assert report["scan"]["status"] == "failure"
         assert report["scan"]["messages"] == [_COVERAGE_UNREAD]
+
+
+class TestADroppedPluginModuleGetsOneMessageThatSaysOnlyWhatHolds:
+    """The record holds a row per module, so two modules an environment entry names
+    get two messages. A row can also be a module whose plugins ran (a config file
+    names a submodule of a package the operator names with --ash-plugin-modules, and
+    that option clears a module a config file named only under its exact name), so a
+    message does not say the plugins of a listed module did not run."""
+
+    @staticmethod
+    def _messages_of(record):
+        facts = run_ash_scan.ScanIncompleteness(
+            dropped_plugin_modules=tuple(record.items())
+        )
+        return [m["value"] for m in GitLabSASTReporter._coverage_messages(facts)]
+
+    def test_two_modules_shown_as_value_get_two_messages(self):
+        """Red at the base: the two modules shared one row, so one message."""
+        messages = self._messages_of(record_of_two_modules_shown_as_value())
+
+        assert len(messages) == 2, messages
+        assert messages[0].startswith(
+            "ASH left plugins of plugin module <value> out of the scan ("
+        ), messages
+        assert messages[1].startswith(
+            "ASH left plugins of plugin module <value>#2 out of the scan ("
+        ), messages
+
+    def test_a_module_the_operators_package_can_load_is_not_said_not_to_have_run(
+        self,
+    ):
+        """Red at the base: the message says its plugins did not run."""
+        (message,) = self._messages_of(record_of_a_submodule_of_an_operator_package())
+
+        assert "plugins did not run" not in message, message
+        assert message.endswith(
+            "those plugins may not have run, so what they would have found may be "
+            "absent from this report."
+        ), message
 
 
 class TestScanTimestampsAreUtc:
