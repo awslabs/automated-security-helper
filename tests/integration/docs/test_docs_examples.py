@@ -158,8 +158,14 @@ def test_the_docs_have_runnable_examples(request):
 
 @pytest.mark.e2e
 def test_doc_examples_run(page, session, tmp_path, request, lane_prerequisites):
+    # Set by the docs examples job, which then reads the coverage this run collects
+    # (scripts/docs_feature_coverage.py); unset, the runner measures nothing and
+    # writes no record.
     results = runner.PageRunner(
-        page, tmp_path, docs_root=docs_root_of(request.config)
+        page,
+        tmp_path,
+        docs_root=docs_root_of(request.config),
+        coverage=runner.DocsCoverage.from_environment(),
     ).run(session=session)
     assert results, (
         f"{page.rel} session {session} was selected for a block to run or save but "
