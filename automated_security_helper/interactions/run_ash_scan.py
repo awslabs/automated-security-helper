@@ -7032,10 +7032,11 @@ def _gating_actionable_count(
                 results, metric.scanner_name
             )
             for severity in Severity:
-                # Default 0: a Severity member whose bucket is not a field of
-                # dict_result_counts (a later SUPPRESSED-like member) must
-                # count nothing, not crash exit-code computation.
-                count = getattr(counts, severity.bucket, 0)
+                # Every Severity member is counted, and each count is read from
+                # the counts object without a fallback: a member whose field the
+                # object lacks raises an AttributeError naming the field, so no
+                # member is counted as zero for want of it.
+                count = getattr(counts, severity.bucket)
                 if count and severity_fails_threshold(
                     severity.value, threshold_for(metric.scanner_name)
                 ):
