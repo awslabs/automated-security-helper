@@ -3000,6 +3000,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3084,6 +3100,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3092,6 +3164,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3148,6 +3276,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3956,7 +4196,7 @@ SOFTWARE.
 </tr>
 <tr>
 <td>1</td>
-<td>The scan is incomplete: a selected scanner ended ERROR or MISSING or lost some of its targets, no scanner ran (every selected scanner was SKIPPED, also when none of them had a file to scan), or a converter failed (with <code>fail_on_incomplete_scanners</code> on, the default)</td>
+<td>The scan is incomplete: a selected scanner ended ERROR or MISSING or lost some of its targets, no scanner ran (every selected scanner was SKIPPED, also when none of them had a file to scan), a converter failed, a plugin module that a config in the scanned tree or a git checkout named was dropped, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host (with <code>fail_on_incomplete_scanners</code> on, the default)</td>
 </tr>
 <tr>
 <td>1</td>
@@ -4064,7 +4304,7 @@ SOFTWARE.
 <ol>
 <li>A usage error in the command line itself, such as an unknown option, an invalid value, or a missing required option: 5.</li>
 <li>A check before scanning: the shard and workspace options, workspace resolution, the source directory, an output directory that is a link or is reached through one, then an output directory that is not a directory, cannot be entered or written, or has a file on the way to it, <code>--use-existing</code>, <code>--output-formats</code>, an output directory that cannot be created for another reason, such as a parent directory that cannot be written, the config, then the scanner selection, which ASH checks when the scan phase starts. Each exits as the table above says: 3, 4 or 5, except <code>--use-existing</code> with no results to use, which exits 1 as the table says, and which is checked before <code>--output-formats</code> and the config, so a command that also carries one of those mistakes reports the missing results first.</li>
-<li>With <code>fail_on_incomplete_scanners</code> on: a selected scanner ERROR, MISSING, or with lost targets; then no scanner ran; then a failed converter: 1.</li>
+<li>With <code>fail_on_incomplete_scanners</code> on: a selected scanner ERROR, MISSING, or with lost targets; then no scanner ran; then a failed converter; then a plugin module that a config in the scanned tree or a git checkout named and ASH dropped, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host: 1.</li>
 <li>A rule could not be evaluated, or a scanner tool ASH could not stop: 1.</li>
 <li>A stale content database under <code>content_db_staleness: fail</code>: 1.</li>
 <li><code>fail_on_findings</code> off: 0.</li>

@@ -3159,6 +3159,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3243,6 +3259,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3251,6 +3323,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3307,6 +3435,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -4404,7 +4644,7 @@ SOFTWARE.
 <p><code>is_complete</code> is <code>true</code> once the scan has ended, whatever the ending: <code>completed</code>, <code>incomplete</code>, <code>failed</code> or <code>cancelled</code>. It is decided by the scan's state alone, never by a results file on disk, which can be a previous scan's. <code>results_available</code> is <code>true</code> for <code>completed</code> and <code>incomplete</code>, the scans whose results <code>get_scan_results</code> can read, and <code>false</code> for one of them whose results file cannot be read (the scan ended without writing its final results, or the file is not valid JSON): <code>error_message</code> then names the file and <code>coverage_complete</code> is <code>null</code>.</p>
 <p>A later scan can take the output tree over. <code>output_superseded</code> is <code>true</code> once a later scan of the same directory has written <code>output_directory</code>; <code>superseded_by</code> lists those scans' ids, oldest first, and is empty otherwise. Nothing below is read from the files then: this scan's results are gone, and <code>get_scan_results</code> on that directory reads the newest scan's. <code>exit_code</code> and <code>exit_code_meaning</code> are the ASH exit code of a run that ended with one and its documented meaning, <code>null</code> for every other ending and while the scan runs.</p>
 <p>A failed or cancelled scan leaves the previous scan's results in place. ASH puts them back in <code>output_directory</code>, and <code>output_holds_previous_results</code> is then <code>true</code> and the scanner fields are empty, because those files are not this scan's. <code>get_scan_results</code> on that directory reads the previous scan's results.</p>
-<p><code>incomplete</code> is terminal, with partial coverage. The run finished and its results are readable, but a selected scanner was <code>MISSING</code> or <code>ERROR</code> (or lost targets), no scanner reached a verdict, a converter did not run or could not convert some of its inputs, a rule could not be evaluated, or a content database was past its declared age bound. <code>incomplete_scanners</code> names each scanner and why, and <code>stale_content_databases</code> each stale database. The findings are real but partial, so read them, and do not report the target as clean. <code>failed</code> means the run crashed, left no readable results, or ran past the server's <code>scan_timeout_seconds</code>. <code>coverage_complete</code> is <code>null</code> while running and for <code>failed</code> or <code>cancelled</code>; with <code>fail_on_incomplete_scanners: false</code> a scan is <code>completed</code> with <code>coverage_complete: false</code> when scanners did not run.</p>
+<p><code>incomplete</code> is terminal, with partial coverage. The run finished and its results are readable, but a selected scanner was <code>MISSING</code> or <code>ERROR</code> (or lost targets), no scanner reached a verdict, a converter did not run or could not convert some of its inputs, ASH left plugins of a plugin module out of the scan, a rule could not be evaluated, a scanner tool ASH could not stop, or a content database was past its declared age bound. <code>incomplete_scanners</code> names each scanner and why, <code>dropped_plugin_modules</code> (present only when ASH left plugins out of the scan) each module and why, and <code>stale_content_databases</code> each stale database. The findings are real but partial, so read them, and do not report the target as clean. <code>failed</code> means the run crashed, left no readable results, or ran past the server's <code>scan_timeout_seconds</code>. <code>coverage_complete</code> is <code>null</code> while running and for <code>failed</code> or <code>cancelled</code>; with <code>fail_on_incomplete_scanners: false</code>, scanners that did not run or lost targets, no scanner reaching a verdict, a converter that did not run or could not convert some of its inputs, and plugins ASH left out of the scan leave the scan <code>completed</code> with <code>coverage_complete: false</code>, while a rule that could not be evaluated, a scanner tool ASH could not stop, and a content database past its declared age bound still end it <code>incomplete</code>.</p>
 <p>Status enum: the documented values are <code>pending | running | completed | incomplete | failed | cancelled</code>, the registry entry's own state and nothing else. The registry uses <code>pending</code> briefly while a scan is queued and <code>running</code> once execution begins; treat both as "not done yet", and read <code>is_complete</code> rather than comparing the string.</p>
 <p>On failure, <code>error_type</code> is one of <code>invalid_session_id</code>, <code>scan_not_found</code> and <code>session_identity_required</code>, or the class name of an exception.</p>
 <h2 id="get_scan_results">get_scan_results<a class="headerlink" href="#get_scan_results" title="Permanent link">&para;</a></h2>

@@ -2978,6 +2978,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3062,6 +3078,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3070,6 +3142,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3126,6 +3254,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3914,17 +4154,17 @@ shows how to turn them on and off.</p>
 <tr>
 <td>Python code</td>
 <td>bandit, semgrep, opengrep</td>
-<td>snyk-code</td>
+<td>snyk-code (sends the files to Snyk's service)</td>
 </tr>
 <tr>
 <td>JavaScript and TypeScript code</td>
 <td>semgrep, opengrep</td>
-<td>snyk-code</td>
+<td>snyk-code (sends the files to Snyk's service)</td>
 </tr>
 <tr>
 <td>Java, Go, Ruby, C#, PHP, and other languages</td>
 <td>semgrep, opengrep (as far as their rules cover the language)</td>
-<td>snyk-code</td>
+<td>dependency-check (Java and .NET archives only), gosec (Go only), snyk-code (sends the files to Snyk's service)</td>
 </tr>
 <tr>
 <td>Python dependencies (<code>requirements.txt</code>, lockfiles)</td>
@@ -3934,7 +4174,7 @@ shows how to turn them on and off.</p>
 <tr>
 <td>npm, Yarn, and pnpm dependencies</td>
 <td>npm-audit, grype, trivy, syft</td>
-<td>guarddog, trivy-repo</td>
+<td>dependency-check (<code>package-lock.json</code>), guarddog, trivy-repo</td>
 </tr>
 <tr>
 <td>Other dependency manifests and lockfiles (<code>go.mod</code>, <code>pom.xml</code>, and the others grype and trivy recognize)</td>
@@ -3944,17 +4184,17 @@ shows how to turn them on and off.</p>
 <tr>
 <td>CloudFormation templates</td>
 <td>cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov</td>
-<td>trivy-repo</td>
+<td>kics, trivy-repo</td>
 </tr>
 <tr>
 <td>AWS CDK apps</td>
 <td>cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov (on the templates <code>cdk synth</code> writes to <code>cdk.out</code>); bandit, semgrep, opengrep (on the app code; bandit reads only Python)</td>
-<td>trivy-repo</td>
+<td>kics, trivy-repo</td>
 </tr>
 <tr>
 <td>Terraform</td>
 <td>checkov</td>
-<td>trivy-repo</td>
+<td>kics, trivy-repo</td>
 </tr>
 <tr>
 <td>Terraform plans as JSON (<code>terraform show -json</code>)</td>
@@ -3969,12 +4209,12 @@ shows how to turn them on and off.</p>
 <tr>
 <td>Kubernetes manifests and the other formats checkov supports</td>
 <td>checkov</td>
-<td>trivy-repo</td>
+<td>kics, polaris, trivy-repo</td>
 </tr>
 <tr>
 <td>Dockerfiles</td>
 <td>checkov</td>
-<td>hadolint, trivy-repo</td>
+<td>hadolint, kics, trivy-repo</td>
 </tr>
 <tr>
 <td>GitHub Actions workflows</td>
@@ -3989,7 +4229,7 @@ shows how to turn them on and off.</p>
 <tr>
 <td>Secrets, in any file</td>
 <td>detect-secrets, gitleaks</td>
-<td>betterleaks, ferret-scan (sensitive data), trivy-repo</td>
+<td>betterleaks, credsweeper, ferret-scan (sensitive data), ggshield (sends the files to GitGuardian), kingfisher, secretlint, trivy-repo</td>
 </tr>
 <tr>
 <td>A software bill of materials</td>
@@ -4169,9 +4409,37 @@ them to the tool.</p>
 <td>no</td>
 </tr>
 <tr>
+<td>credsweeper</td>
+<td>Secrets</td>
+<td>Whole directory: the files on disk, not git history</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>dependency-check</td>
+<td>SCA</td>
+<td>Whole directory: the libraries it identifies from file names, hashes, and package manifests (Java and .NET archives and npm files); its experimental analyzers, the Python and Go ones among them, are off, and it does not resolve the dependencies a standalone <code>pom.xml</code> declares; the analyzers that start a program and the MSBuild analyzer are off too, so it does not audit <code>yarn.lock</code>, pnpm lock files, or <code>Gemfile.lock</code>, does not run the assembly analyzer over <code>.dll</code> and <code>.exe</code> files, and does not read <code>.csproj</code> or <code>.vbproj</code> files</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
 <td>ferret-scan</td>
 <td>Secrets</td>
 <td>Whole directory, including files <code>.gitignore</code> excludes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>ggshield</td>
+<td>Secrets</td>
+<td>Whole directory, sent to GitGuardian's service</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>gosec</td>
+<td>SAST</td>
+<td>Whole directory: the Go packages of the module there (<code>./...</code>), without <code>_test.go</code> files unless <code>include_tests</code> is on</td>
 <td>no</td>
 <td>no</td>
 </tr>
@@ -4190,9 +4458,37 @@ them to the tool.</p>
 <td>no</td>
 </tr>
 <tr>
+<td>kics</td>
+<td>IaC</td>
+<td>Whole directory: the infrastructure-as-code files it has queries for, including files <code>.gitignore</code> excludes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>kingfisher</td>
+<td>Secrets</td>
+<td>Whole directory: the files on disk, not git history</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>polaris</td>
+<td>IaC</td>
+<td>Whole directory: the Kubernetes YAML files, audited as manifests with no cluster access</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>secretlint</td>
+<td>Secrets</td>
+<td>Whole directory, including files <code>.gitignore</code> excludes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
 <td>snyk-code</td>
 <td>SAST</td>
-<td>Whole directory, sent to Snyk's service</td>
+<td>Selected files: a temporary copy of the files in the scan set, sent to Snyk's service</td>
 <td>no</td>
 <td>no</td>
 </tr>
@@ -4254,7 +4550,8 @@ kind of catalog and reports no findings.</p>
 <code>conda-lock.yaml</code>). gitleaks runs <code>gitleaks dir</code> on the source directory, so it reads
 the files on disk and not the git history.</p>
 <h3 id="source-code">Source code<a class="headerlink" href="#source-code" title="Permanent link">&para;</a></h3>
-<p>bandit, semgrep, opengrep, checkov, and snyk-code read the source directory themselves.
+<p>bandit, semgrep, opengrep, checkov, and gosec read the source directory themselves.
+snyk-code reads a temporary copy of the files in the scan set instead.
 semgrep and opengrep always use ASH's bundled rules. Online they add the ruleset in
 their <code>config</code> option, <code>p/ci</code> by default (<code>scanners.semgrep.options.config</code>); offline
 they add the rules cached in the directory <code>SEMGREP_RULES_CACHE_DIR</code> or

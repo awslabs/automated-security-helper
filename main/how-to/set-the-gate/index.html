@@ -2967,6 +2967,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3051,6 +3067,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3059,6 +3131,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3115,6 +3243,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3893,13 +4133,13 @@ SOFTWARE.
 </tr>
 <tr>
 <td>2</td>
-<td>A selected scanner did not complete (ERROR, MISSING, or some targets not scanned), no scanner ran, or a converter failed</td>
+<td>A selected scanner did not complete (ERROR, MISSING, or some targets not scanned), no scanner ran, a converter failed, a plugin module named in a config in the scanned tree or a git checkout was dropped, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host</td>
 <td>1</td>
 <td><code>fail_on_incomplete_scanners</code>, on by default</td>
 </tr>
 <tr>
 <td>3</td>
-<td>A rule could not be evaluated, such as a cdk-nag rule that raised an error on a template</td>
+<td>A rule could not be evaluated, such as a cdk-nag rule that raised an error on a template, or a scanner tool ASH could not stop</td>
 <td>1</td>
 <td>Always checked</td>
 </tr>
@@ -3995,7 +4235,7 @@ SOFTWARE.
 <p>Matching has a tradeoff that comes with the option. For findings without usable fingerprints, if one old finding is fixed and another appears with the same scanner, rule, file, package, message and severity, the new finding can be treated as the old one, and the gate does not count it. A new finding with a different message is not matched. Use a baseline from a trusted, regularly refreshed full scan, and read the coverage warnings it produces.</p>
 <p><code>--baseline</code> works with <code>--mode local</code> and <code>--mode precommit</code> only; it exits 5 with <code>--use-existing</code>, <code>--express</code>, container or Nix mode, a workspace, shards, or <code>--phases</code> that leave out both scan and report (<a href="../../reference/exit-codes/#scan">Exit codes</a>). It can be combined with <a href="../scale-large-repos/#changed-files"><code>--changed-files-only</code></a>. <a href="../ci/github-actions/#baseline">Gate on new findings</a> shows how to fetch a baseline in GitHub Actions.</p>
 <h2 id="incomplete">Incomplete scans<a class="headerlink" href="#incomplete" title="Permanent link">&para;</a></h2>
-<p>With <code>fail_on_incomplete_scanners</code> on, the default, a scan exits 1 when a scanner it selected did not finish: ERROR (it failed, or its tool could not start, as when a sandbox the configuration asks for cannot be provided), MISSING (its tool is not installed), or a scanner that lost some of its targets. It also exits 1 when no scanner ran or a converter failed. The message names each scanner and its status.</p>
+<p>With <code>fail_on_incomplete_scanners</code> on, the default, a scan exits 1 when a scanner it selected did not finish: ERROR (it failed, or its tool could not start, as when a sandbox the configuration asks for cannot be provided), MISSING (its tool is not installed), or a scanner that lost some of its targets. It also exits 1 when no scanner ran, a converter failed, a plugin module that a config in the scanned tree or a git checkout named was dropped (the scan drops it with a warning, and its plugins may not have run), or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host. The message names each scanner and its status, and each dropped module and why.</p>
 <p>Turn a scanner you cannot run off, or exclude it, rather than turning this gate off: a SKIPPED scanner is recorded as not measured, and the gate stays on for the others. <code>fail_on_incomplete_scanners: false</code> or <code>--no-fail-on-incomplete-scanners</code> accepts an incomplete scan; with it off, a scan in which no scanner ran, or in which no selected scanner had a file to scan, exits 0.</p>
 <h2 id="content-databases">Stale content databases<a class="headerlink" href="#content-databases" title="Permanent link">&para;</a></h2>
 <p>grype, trivy, and the offline semgrep and opengrep rulesets read databases that age. ASH measures each one after the scanner runs, treats a database it cannot date as stale, and fails the scan when one is past its age bound; <a href="../../concepts/content-databases/#which-scanners-use-one">Content databases</a> lists the databases and their bounds.</p>
@@ -4014,7 +4254,7 @@ SOFTWARE.
 <ul>
 <li>Pass your own config with <code>--config</code>, from a file the repository's authors cannot change. In a scan of one directory, ASH then does not read the repository's config at all. In workspace mode, every setting your <code>--config</code> makes is final for every project (<a href="../scale-large-repos/#workspaces">Scan a multi-project workspace</a>).</li>
 <li>Pass the gate flags explicitly. <code>--fail-on-findings</code>, <code>--fail-on-incomplete-scanners</code>, and <code>--no-allow-stale-content-db</code> take precedence over any config file, and <code>--config-overrides</code> beats the file for the global threshold. A per-scanner threshold in the repository's config still replaces the global one for its scanner, which is why the first point matters.</li>
-<li>Pass <code>--ignore-suppressions</code> to report findings that suppressions, ignore paths, and <code>ash-ignore</code> comments would hide. It lifts yours as well as the repository's, and every scanner reads the files under an ignore path. In container mode it reaches the scan inside the container and works there as in a local scan. To drop only the repository's ignore paths, pass <code>--config-overrides 'global_settings.ignore_paths=[]'</code> instead.</li>
+<li>Pass <code>--ignore-suppressions</code> to report findings that suppressions, ignore paths, rule+path exclusions, and <code>ash-ignore</code> comments would hide. It lifts yours as well as the repository's, and every scanner reads the files under an ignore path. In container mode it reaches the scan inside the container and works there as in a local scan. To drop only the repository's ignore paths, pass <code>--config-overrides 'global_settings.ignore_paths=[]'</code> instead.</li>
 </ul>
 <p>The repository still affects the results in other ways. Its inline suppressions apply: ASH's <code>ash-ignore</code> comments unless you pass <code>--ignore-suppressions</code>, and the scanners' own comments, such as bandit's <code># nosec</code> (set <code>scanners.bandit.options.ignore_nosec: true</code> in your config to ignore those). Its <code>.gitignore</code> and <code>.ignore</code> files also remove files from the set that several scanners read, with or without <code>--ignore-suppressions</code>; <a href="../../reference/coverage/#what-decides-the-files">Coverage</a> lists which scanners use that set. <a href="../../concepts/trust-model/#not-protected">Configuration trust model</a> lists the rest.</p>
 <p>A config file that an MCP client delivers to the ASH MCP server cannot set <code>fail_on_findings</code>, <code>fail_on_incomplete_scanners</code>, <code>content_db_staleness</code>, or <code>content_db_staleness_overrides</code> to a value other than the server's own: the server refuses the whole file. Under the server's default policy such a file can still raise thresholds and turn scanners off. <a href="../../concepts/trust-model/#denied-settings">Configuration trust model</a> covers both tiers.</p>

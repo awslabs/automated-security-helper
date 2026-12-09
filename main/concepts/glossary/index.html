@@ -3324,6 +3324,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3408,6 +3424,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3416,6 +3488,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3472,6 +3600,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -4600,7 +4840,7 @@ SOFTWARE.
 <h2 id="aws-plugins">AWS plugins<a class="headerlink" href="#aws-plugins" title="Permanent link">&para;</a></h2>
 <p>The <code>ash_aws_plugins</code> package, which ships with ASH and holds reporters that send results to AWS services. It loads only when the operator names it in a plugin module list; a repository config cannot. See <a href="../../plugins/aws/">AWS reporters</a>.</p>
 <h2 id="client-supplied">Client-supplied<a class="headerlink" href="#client-supplied" title="Permanent link">&para;</a></h2>
-<p>The mark ASH puts on a suppression or ignore path set by a config file an MCP client delivered, rather than by the operator. A client-supplied ignore path keeps the finding in the results as a suppressed finding instead of dropping it. See <a href="../trust-model/#client-supplied">Configuration trust model</a>.</p>
+<p>The mark ASH puts on a suppression, ignore path, or rule+path exclusion that comes from a config file an MCP client delivered, or from <code>config_overrides</code> an MCP client sent to a workspace tool. In a scan that includes a delivered file it also goes on every entry that matches none in a config file that no client delivered or in the server's own config, an entry from the operator's own <code>--config-overrides</code> included. Scanner exclusions that the file or the overrides set are handled the same way. A client-supplied ignore path or exclusion keeps the finding in the results as a suppressed finding instead of dropping it. See <a href="../trust-model/#client-supplied">Configuration trust model</a>.</p>
 <h2 id="content-database">Content database<a class="headerlink" href="#content-database" title="Permanent link">&para;</a></h2>
 <p>Data a scanner downloads and matches code against: grype's and trivy's vulnerability databases, and the rulesets semgrep and opengrep use offline. Each has an age bound, and by default a scan fails when one is older than its bound. See <a href="../content-databases/">Content databases</a>.</p>
 <h2 id="converter">Converter<a class="headerlink" href="#converter" title="Permanent link">&para;</a></h2>

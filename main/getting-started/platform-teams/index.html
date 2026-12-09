@@ -2956,6 +2956,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3040,6 +3056,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3048,6 +3120,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3104,6 +3232,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3884,11 +4124,16 @@ in it that only an operator may make, such as sandbox grants and the AWS reporte
 destinations and credentials. Such a config can turn on plugin modules that are already
 installed outside every git checkout and the scanned directory, such as in
 site-packages. It can't load plugin code from the repository or any other checkout, load
-<code>ash_aws_plugins</code> or <code>ash_snyk_plugins</code> unless an operator source names them, or turn on
-a reporter that sends findings off the host. It logs that only to <code>ash.log</code>, and the warning says how to keep the setting: put it in a
-config file outside every git checkout and the scanned directory, or pass it with
-<code>--config-overrides</code>
-(<a href="../../concepts/trust-model/#how-the-tier-is-decided">Configuration trust model</a>). This
+one of ASH's off-host packages (<code>ash_aws_plugins</code>, <code>ash_dependency_check_plugins</code>,
+<code>ash_ggshield_plugins</code>, <code>ash_kics_plugins</code>, <code>ash_kingfisher_plugins</code> or
+<code>ash_snyk_plugins</code>) unless an operator source names it, or turn on
+a reporter that sends findings off the host. ASH logs each of these as a warning that
+says how to keep the setting: put it in a config file outside every git checkout and
+the scanned directory, or pass it with <code>--config-overrides</code>
+(<a href="../../concepts/trust-model/#how-the-tier-is-decided">Configuration trust model</a>). A
+plugin module that ASH drops is also recorded in the scan's results, and while
+<code>fail_on_incomplete_scanners</code> is on, as it is by default and in the config below, the
+scan prints an error that names the module and exits 1. This
 tutorial uses <code>$HOME/ash-operator/ash.yaml</code>; on shared runners, a path such as
 <code>/etc/ash/ash.yaml</code> is a better choice.</p>
 <!-- doctest: run fixture=empty -->

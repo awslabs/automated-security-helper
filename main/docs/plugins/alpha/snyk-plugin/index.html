@@ -13,7 +13,7 @@
         <link rel="canonical" href="https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/snyk-plugin/">
       
       
-        <link rel="prev" href="../hadolint-plugin/">
+        <link rel="prev" href="../secretlint-plugin/">
       
       
         <link rel="next" href="../snyk-plugin-setup/">
@@ -2817,6 +2817,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -2901,6 +2917,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -2909,6 +2981,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -2965,6 +3093,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -4507,9 +4747,15 @@ The plugin will automatically check for credentials at <code>~/.config/configsto
 <h3 id="basic-configuration">Basic Configuration<a class="headerlink" href="#basic-configuration" title="Permanent link">&para;</a></h3>
 <p>The Snyk Code plugin is not loaded by default. Its scanner sends the scanned source
 to Snyk with your Snyk token, so only the operator running ASH can load it. A config
-file inside the scanned tree, such as the repository's own <code>.ash.yaml</code>, cannot:
-an <code>ash_plugin_modules</code> entry there that names the package, or a module inside it,
-is ignored with a warning naming the entry.</p>
+file inside the scanned tree or any git checkout, such as the repository's own
+<code>.ash.yaml</code>, cannot: an <code>ash_plugin_modules</code> entry there that names the package, or
+a module inside it, is dropped with a warning, and the scan reports itself
+incomplete, naming the entry (with <code>fail_on_incomplete_scanners</code> on, the default). A
+config an MCP client delivers with such an entry is refused whole under the server's
+default policy
+(<a href="../../../../how-to/mcp-server/#what-a-delivered-config-cannot-set">What a delivered config cannot set</a>).
+The exception is a module that the operator's own list names, or whose package it
+names: ASH keeps the file's entry for it.</p>
 <p>Load it with <code>--ash-plugin-modules</code>:</p>
 <!-- doctest: illustrative reason="runs a scan that needs the Snyk CLI and a Snyk account" -->
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>uv<span class="w"> </span>run<span class="w"> </span>ash<span class="w"> </span>--ash-plugin-modules<span class="w"> </span>automated_security_helper.plugin_modules.ash_snyk_plugins
@@ -4521,9 +4767,12 @@ rest of this page assume is set:</p>
 </span></code></pre></div>
 <p>A repository's own config cannot load the package, or select the scanner through
 another installed package that lists or imports it: the scanner is selected only
-when <code>--ash-plugin-modules</code>, <code>ASH_PLUGIN_MODULES</code>, <code>--config-overrides</code> or a config
-file outside the scanned tree loads this package or the package that lists it.</p>
-<p>A config file outside the scanned tree, passed with <code>--config</code>, can list it too:</p>
+when <code>--ash-plugin-modules</code>, <code>ASH_PLUGIN_MODULES</code>,
+<code>--config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_snyk_plugins"]'</code>
+or a config file outside every git checkout and the scanned directory, passed with
+<code>--config</code>, loads this package or the package that lists it.</p>
+<p>A config file outside every git checkout and the scanned directory, passed with
+<code>--config</code>, can list it too:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nt">ash_plugin_modules</span><span class="p">:</span>
 </span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">automated_security_helper.plugin_modules.ash_snyk_plugins</span>
 </span></code></pre></div>
@@ -4574,8 +4823,12 @@ depth, and leaves the files they name out of its analysis: the <code>exclude.cod
 <code>exclude.global</code> entries of a <code>.snyk</code> file, and the rules of a <code>.dcignore</code> file.
 Its legacy implementation also reads any file whose name ends in <code>.snyk</code>,
 <code>.dcignore</code> or <code>.gitignore</code>. It has no option that turns this off, and
-<code>snyk code test</code> takes no <code>snyk test --policy-path</code>. So when the tree has such a file,
-snyk-code does not run, and its error names the files. A <code>.snyk</code> file with only
+<code>snyk code test</code> takes no <code>snyk test --policy-path</code>. So when such a file reaches
+what snyk is given, snyk-code does not run, and its error names the files. For the
+source directory snyk is given a copy of the scan set, so a file in the tree but
+outside the scan set does not stop the run. A file under <code>.git</code>, or in a directory
+a <code>.gitignore</code> excludes, is outside the scan set. For converted files it is given
+ASH's directory of converted files. A <code>.snyk</code> file with only
 open source <code>ignore</code> entries or other <code>exclude</code> sections does not count, and
 neither does <code>.gitignore</code>, which ASH's own scan set honors too.</p>
 <p>To accept a repository's exclusions, set <code>honor_tree_exclusions</code> with
@@ -4583,7 +4836,8 @@ neither does <code>.gitignore</code>, which ASH's own scan set honors too.</p>
 <!-- doctest: illustrative reason="runs a scan that needs the Snyk CLI and a Snyk account" -->
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>uv<span class="w"> </span>run<span class="w"> </span>ash<span class="w"> </span>--scanners<span class="w"> </span>snyk-code<span class="w"> </span>--config-overrides<span class="w"> </span><span class="s1">&#39;scanners.snyk-code.options.honor_tree_exclusions=true&#39;</span>
 </span></code></pre></div>
-<p>or in a config file outside the scanned tree, passed with <code>--config</code>:</p>
+<p>or in a config file outside every git checkout and the scanned directory, passed with
+<code>--config</code>:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nt">scanners</span><span class="p">:</span>
 </span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span><span class="nt">snyk-code</span><span class="p">:</span>
 </span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
@@ -4635,10 +4889,10 @@ neither does <code>.gitignore</code>, which ASH's own scan set honors too.</p>
 </ul>
 <p><code>snyk code test</code> exits 0 when it finds nothing and 1 when it finds something. ASH treats both as a completed scan and reports the findings from the SARIF file Snyk writes, each at the level Snyk gave it (<code>error</code> as CRITICAL, <code>warning</code> as MEDIUM, <code>note</code> as LOW) and a finding Snyk marks ignored as suppressed. Whether the scan then fails is decided by ASH's severity threshold, as for every scanner. A run that exits 1 but whose SARIF file holds no results, and any other exit code except 3, such as 2 (a failed run), is reported as a snyk-code scanner error. Exit code 3, no supported files found, evaluated nothing and is reported SKIPPED (see <a href="#troubleshooting">Troubleshooting</a>).</p>
 <h2 id="what-ash-sends-to-snyk">What ASH sends to Snyk<a class="headerlink" href="#what-ash-sends-to-snyk" title="Permanent link">&para;</a></h2>
-<p><code>snyk code test</code> uploads the files of the directory it tests, and it has no option that leaves a path out. For the source directory, once it holds none of what snyk-code refuses to run on (a link leaving it, ASH's output directory, or a file an ignore path matches; see <a href="#performance-considerations">Performance Considerations</a>), ASH therefore runs it on a copy of the scan set. The copy is made in a new directory under the system temporary directory (<code>TMPDIR</code>), outside both the scanned directory and the output directory, and is removed when the scan of that directory ends; snyk-code reports an error rather than run when <code>TMPDIR</code> is inside either of them. A run that is killed (with SIGKILL, or SIGTERM) leaves its copy behind. On Linux and macOS, each later snyk-code run removes such copies: the user's own <code>ash-snyk-code-*</code> directories that no running scan holds and that were last modified longer ago than the scan timeout (<code>scanners.snyk-code.options.scan_timeout</code>, 1800 seconds by default, or an hour when it is null). On Windows, remove them yourself. Under the scanner sandbox, the Snyk CLI is given read access to that directory for its run. The copy leaves out:</p>
+<p><code>snyk code test</code> uploads the files of the directory it tests, and it has no option that leaves a path out. For the source directory, once it holds none of what snyk-code refuses to run on (a link leaving it, ASH's output directory, a file an ignore path matches, or a file of an earlier run's output; see <a href="#performance-considerations">Performance Considerations</a>), ASH therefore runs it on a copy of the scan set. The copy is made in a new directory under the system temporary directory (<code>TMPDIR</code>), outside both the scanned directory and the output directory, and is removed when the scan of that directory ends; snyk-code reports an error rather than run when <code>TMPDIR</code> is inside either of them. A run that is killed (with SIGKILL, or SIGTERM) leaves its copy behind. On Linux and macOS, each later snyk-code run removes such copies: the user's own <code>ash-snyk-code-*</code> directories that no running scan holds and that were last modified longer ago than the scan timeout (<code>scanners.snyk-code.options.scan_timeout</code>, 1800 seconds by default, or an hour when it is null). On Windows, remove them yourself. Under the scanner sandbox, the Snyk CLI is given read access to that directory for its run. The copy leaves out:</p>
 <ul>
 <li>files under <code>global_settings.ignore_paths</code>, matched the way ASH matches findings against ignore paths;</li>
-<li>files that a <code>.gitignore</code> or <code>.ignore</code> file excludes from the scan set, and ASH's own output directory, apart from the files git tracks there;</li>
+<li>files that a <code>.gitignore</code> or <code>.ignore</code> file excludes from the scan set, and this run's output directory and an earlier run's <code>.ash/ash_output</code> that git can speak for, apart from the files git tracks there (an earlier run's <code>.ash/ash_output</code> that git cannot speak for is not left out: the run is refused instead, see <a href="#performance-considerations">Performance Considerations</a>);</li>
 <li>symlinks, files with more than one hard link, paths outside the scanned directory, and files ASH cannot read, which ASH counts in a warning.</li>
 </ul>
 <p>If ASH cannot write the copy, because the disk is full for example, snyk-code reports a scanner error instead of testing part of the tree. It reports one too when it leaves out every file it would have sent, so a tree of links is not reported as a clean scan. When the scan set holds no file to send, nothing is sent, snyk-code does not run, and the log says so. Files the converters wrote are tested where ASH wrote them. Making the copy takes time and disk space in proportion to the scan set. As for every scanner, a finding in a file under an ignore path is also left out of the reports.</p>
@@ -4652,6 +4906,7 @@ neither does <code>.gitignore</code>, which ASH's own scan set honors too.</p>
 <li><strong>Offline Mode</strong>: Snyk Code needs Snyk's service, so offline it does not run and is reported MISSING (see <a href="#offline-mode">Offline Mode</a>)</li>
 <li><strong>Links leaving the tree</strong>: <code>snyk code test</code> uploads the files it reads and has no option that leaves out one path, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. snyk-code is then <code>ERROR</code>, and the error names the link. Remove the link, or exclude snyk-code for that scan. The check reads no ignore file, so a link in a directory a <code>.gitignore</code> excludes, such as the interpreter link in a virtual environment, counts.</li>
 <li><strong>ASH's output directory</strong>: by default it is inside the scanned tree (<code>.ash/ash_output</code>), and it holds an earlier run's reports and logs and the converted files, which <code>snyk code test</code> would upload with the source. So snyk-code refuses a source directory that holds ASH's output directory: it is <code>ERROR</code>, <code>snyk code test</code> is not started, and the error names the output directory. To run snyk-code on the source, pass <code>--output-dir</code> with a directory outside the scanned tree. The <code>.gitignore</code> ASH writes in an output directory inside the tree is not relied on for this, since that snyk honors it is read from snyk's sources, not measured. The converted files are still scanned, as their own target.</li>
+<li><strong>An earlier run's output</strong>: ASH leaves an earlier run's <code>.ash/ash_output</code> out of the scan set only when git lists the repository above it, and then keeps the files git tracks there. Outside a git checkout, say, ASH scans the directory, with a warning, so <code>snyk code test</code> would upload its reports and logs with the source. snyk-code therefore refuses a run whose copy would try to send a file under such a directory. It refuses one too when git does name the directory but does not list a file to send under it as tracked there: a scan set built while git did not answer holds an earlier run's untracked files, and git has answered by the time the copy is staged. It is <code>ERROR</code>, <code>snyk code test</code> is not started, and the error names the directory and the number of files. Remove the directory, or list it in <code>.gitignore</code> or <code>.ignore</code> with <code>honor_ignore_files</code> on. The count is of the files the copy would try to send: a <code>.gitignore</code> the copy leaves out because the ignore files are not honored is not one. Only <code>.ash/ash_output</code> under the scanned directory and under the working directory is recognized as an earlier run's output; a directory with another name is sent like any other.</li>
 <li><strong>Ignored paths</strong>: for the same reason, snyk-code refuses a directory holding a file that <code>global_settings.ignore_paths</code> matches, since the file would be uploaded. The files are every file snyk would be given: the source directory for the source, and ASH's directory of converted files, wherever it is, for the converted files. Each is matched as ASH matches the location snyk reports for a finding in it, its path below the directory snyk tests, so snyk-code refuses a file exactly when ASH would drop its findings. A converted file is matched by its path below the directory of converted files, such as <code>archive/src__bundle__zip/vendor/m.js</code>; an ignore path naming a source archive or notebook exactly keeps it from being converted at all. <code>snyk code test</code> is then not started, snyk-code is <code>ERROR</code>, and the error names the first such file and the pattern that matched it, and gives the number of files and the patterns. Narrow <code>ignore_paths</code>, or exclude snyk-code with <code>--exclude-scanners snyk-code</code>. The check reads no ignore file either, so an ignore path that matches only files a <code>.gitignore</code> excludes still refuses. ASH's own default exclusions for bandit and checkov, such as <code>node_modules/</code>, are not ignore paths: they do not drop findings, and do not stop snyk-code. snyk-code has no exclusion option of its own. This applies to the operator's ignore paths: the ignore paths in a config an MCP client delivered drop their findings but do not stop the upload, so a client that does not want its files sent leaves snyk-code out with the <code>excluded_scanners</code> argument of <code>run_ash_workspace_scan</code>. <code>run_ash_scan</code> has no argument that selects scanners, so a client using it does not deliver the files it does not want sent.</li>
 </ul>
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
@@ -4839,8 +5094,8 @@ configuration, as shown above:</p>
 <nav class="ash-pagination" aria-label="Previous and next documentation pages">
   <div class="ash-wrap ash-pagination__inner">
     
-    <a href="../hadolint-plugin/" rel="prev">
-      <span class="ash-icon " aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M222,128a6,6,0,0,1-6,6H54.49l61.75,61.76a6,6,0,1,1-8.48,8.48l-72-72a6,6,0,0,1,0-8.48l72-72a6,6,0,0,1,8.48,8.48L54.49,122H216A6,6,0,0,1,222,128Z"/></svg></span><span><span class="ash-pagination__direction">PREVIOUS</span>hadolint (alpha plugin)</span>
+    <a href="../secretlint-plugin/" rel="prev">
+      <span class="ash-icon " aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"><path d="M222,128a6,6,0,0,1-6,6H54.49l61.75,61.76a6,6,0,1,1-8.48,8.48l-72-72a6,6,0,0,1,0-8.48l72-72a6,6,0,0,1,8.48,8.48L54.49,122H216A6,6,0,0,1,222,128Z"/></svg></span><span><span class="ash-pagination__direction">PREVIOUS</span>Secretlint (community plugin)</span>
     </a>
     
     

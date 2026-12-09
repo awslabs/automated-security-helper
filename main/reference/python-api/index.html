@@ -2906,6 +2906,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -2990,6 +3006,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -2998,6 +3070,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3054,6 +3182,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3793,7 +4033,7 @@ SOFTWARE.
 <td>raises <code>SystemExit(2)</code>, with no results attached</td>
 </tr>
 <tr>
-<td>incomplete scan: a scanner MISSING, ERROR, or with lost targets, no scanner ran, a converter that lost inputs, a rule that could not be evaluated, or a stale content database</td>
+<td>incomplete scan: a scanner MISSING, ERROR, or with lost targets, no scanner ran, a converter that lost inputs, a plugin module dropped from a config in the scanned tree or a git checkout, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host (with <code>fail_on_incomplete_scanners</code> on, the default); a rule that could not be evaluated, or a scanner tool ASH could not stop (also with <code>fail_on_incomplete_scanners</code> off); or a stale content database (with <code>content_db_staleness: fail</code>, the default)</td>
 <td>raises <code>ScanIncompleteExit</code>, a <code>SystemExit</code> with code 1 whose <code>incompleteness</code> says why and whose <code>results</code> holds the model</td>
 </tr>
 <tr>
@@ -3840,7 +4080,7 @@ SOFTWARE.
 </span><span id="__span-2-19"><a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;exit code&quot;</span><span class="p">,</span> <span class="n">stopped</span><span class="o">.</span><span class="n">code</span><span class="p">)</span>
 </span><span id="__span-2-20"><a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>    <span class="n">results</span> <span class="o">=</span> <span class="kc">None</span>
 </span></code></pre></div>
-<p>When bandit is not installed, this prints <code>incomplete: (('bandit', 'MISSING'),)</code>. <code>incompleteness.scanners</code> lists <code>(name, status)</code> pairs; <code>incompleteness.converters</code> lists <code>(name, reason)</code> pairs; <code>incompleteness.stale_content_databases</code> lists the databases past their age bound; <code>incompleteness.unevaluated_rules</code> lists the rules that could not be evaluated; and <code>incompleteness.no_scanner_ran</code> is <code>True</code> when no scanner reached a verdict, as when every scanner was skipped. ASH also prints its incomplete-scan message, even with <code>quiet=True</code>.</p>
+<p>When bandit is not installed, this prints <code>incomplete: (('bandit', 'MISSING'),)</code>. <code>incompleteness.scanners</code> lists <code>(name, status)</code> pairs; <code>incompleteness.converters</code> lists <code>(name, reason)</code> pairs; <code>incompleteness.dropped_plugin_modules</code> lists <code>(module, reason)</code> pairs for the plugin modules that have plugins ASH left out of the scan, so the plugins of a recorded module may not have run; <code>incompleteness.stale_content_databases</code> lists the databases past their age bound; <code>incompleteness.unevaluated_rules</code> lists the rules that could not be evaluated; and <code>incompleteness.no_scanner_ran</code> is <code>True</code> when no scanner reached a verdict, as when every scanner was skipped. ASH also prints its incomplete-scan message, even with <code>quiet=True</code>. A module that the scan's config does not name is not recorded in <code>incompleteness.dropped_plugin_modules</code>, which lists what ASH dropped, not every module that did not load.</p>
 <p>A scanner name that matches no scanner stops the call before any scanner runs, so a misspelled name is never reported as a clean scan:</p>
 <!-- doctest: run expect-exit=5 -->
 <div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">automated_security_helper.interactions.run_ash_scan</span><span class="w"> </span><span class="kn">import</span> <span class="n">run_ash_scan</span>

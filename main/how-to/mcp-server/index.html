@@ -3078,6 +3078,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3162,6 +3178,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3170,6 +3242,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3226,6 +3354,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -4671,7 +4911,7 @@ than the server's own:</p>
   <code>scanners</code> and <code>ignore_unfixed</code></li>
 <li>options that limit how much a scanner reads or reports, or that turn on its own network
   calls, such as ferret-scan's <code>finding_limit</code> and <code>recursive</code>, gitleaks'
-  <code>max_target_megabytes</code>, and zizmor's <code>online_audits</code></li>
+  <code>max_target_megabytes</code>, guarddog's <code>verify</code>, and zizmor's <code>online_audits</code></li>
 <li>any scanner's <code>offline</code> option</li>
 <li>options that name a scanner's own config file or another file or program its tool reads:
   every scanner's <code>config_file</code>, and others such as trivy's <code>ignore_file</code>, gitleaks'
@@ -4680,6 +4920,9 @@ than the server's own:</p>
   opengrep's <code>version</code> and <code>sha256</code></li>
 <li>any setting of the reporters that send findings off the host, <code>aws-security-hub</code>,
   <code>bedrock-summary-reporter</code>, <code>cloudwatch-logs</code>, and <code>s3</code>, their <code>enabled</code> included</li>
+<li>any setting of the scanners that send data off the host, <code>dependency-check</code>,
+  <code>detect-secrets</code>, <code>ggshield</code>, <code>kics</code>, <code>kingfisher</code>, <code>npm-audit</code>, <code>opengrep</code>, <code>semgrep</code>,
+  <code>snyk-code</code>, <code>trivy</code>, <code>trivy-repo</code>, and <code>zizmor</code>, their <code>enabled</code> included</li>
 <li>the <code>gitlab-sast</code> reporter's <code>exclude_suppressed</code>, which leaves suppressed findings out of
   its report</li>
 </ul>
@@ -4689,6 +4932,18 @@ shows it. <code>validate_config</code> reports each such field as an error of ty
 <code>denied_by_runtime_policy</code>; for <code>config_content</code>, only when a remote client calls it. A
 delivered workspace whose project config sets one fails to resolve. To scan, the client removes
 those fields and delivers the config again.</p>
+<p>ASH always denies the whole sections of the reporters and scanners that send data off the
+host: a <code>denied_paths</code> list of the server's own cannot lift them, with
+<code>replace_default_denied_paths</code> set or not. The scanners can send the scanned source
+(<code>snyk-code</code>, and <code>ggshield</code>, which sends each file's content to the GitGuardian API),
+dependency lists (<code>npm-audit</code>), package lookups (<code>dependency-check</code>), candidate secrets
+(<code>detect-secrets</code>, and <code>kingfisher</code> in an online scan with validation on), usage metrics
+(<code>semgrep</code> and <code>opengrep</code>), and usage data (<code>trivy</code> and <code>trivy-repo</code>). <code>zizmor</code>'s online
+audits call the GitHub API with the token in ASH's environment. <code>kics</code> makes three requests
+of its own, which ASH turns off, so for <code>kics</code> the denial is a second layer. A delivered
+config can still set <code>metrics: off</code> for <code>opengrep</code> and <code>semgrep</code>, and
+<code>disable_telemetry: true</code> for <code>trivy</code> and <code>trivy-repo</code>, because each of those values only
+stops a send.</p>
 <p>A delivered config cannot turn a reporter that sends findings off the host on or off. Its
 <code>enabled: false</code> for one of the four is not refused, but it has no effect: each runs as the
 server's config says, or by the reporter's own default where that config sets nothing. The
@@ -4701,10 +4956,12 @@ their options, apart from <code>gitlab-sast</code>'s <code>exclude_suppressed</c
 load, or has two sections that ASH reads as the same plugin, a config with an MCP-client file is
 refused with <code>config_policy_unreadable</code>. A file that does not load stops the server when it
 starts, so a call meets that case only when the file changed after the server started. A scan that reads no such file is unaffected.</p>
-<p>Under the default <code>denied_paths</code>, a delivered config's sandbox settings and plugin modules may
-restrict the server's own but not widen them. A file whose own <code>sandbox</code> section or
-<code>ash_plugin_modules</code> list asks for more in one of these ways is refused with
-<code>config_field_denied</code>, naming the setting; an equal or tighter value scans:</p>
+<p>Under the default <code>denied_paths</code>, a delivered config's sandbox settings may restrict the
+server's own but not widen them, and its plugin module list may add only the modules the
+last item below allows. A file whose own <code>sandbox</code> section or <code>ash_plugin_modules</code>
+list asks for more in one of these ways is refused with <code>config_field_denied</code>, naming the
+setting; an equal or tighter sandbox value, and a module list that adds only what that item
+allows, scans:</p>
 <ul>
 <li><code>sandbox.network_scanners</code> may list only scanners the server's settings give a network. A
   shorter list takes the network away from the scanners it leaves out.</li>
@@ -4714,13 +4971,21 @@ restrict the server's own but not widen them. A file whose own <code>sandbox</co
   firejail, so there a <code>bwrap</code> or <code>firejail</code> mode leaves the scanners it would wrap MISSING;
   see <a href="../deploy-on-aws/#before">Deploy ASH on AWS</a>.</li>
 <li><code>ash_plugin_modules</code> may add only ASH's own plugin modules and modules installed outside
-  every git checkout and the scanned directory, and never the AWS or Snyk plugin modules,
-  or a module inside either.</li>
+  every git checkout and the scanned directory, and never the AWS, Dependency-Check,
+  ggshield, KICS, Kingfisher or Snyk plugin modules, or a module inside one, unless the
+  server's own list names the module or its package. A module whose file an MCP client
+  delivered is refused too, even when that file sits outside every git checkout and the
+  scanned directory.</li>
 </ul>
 <p>Any other sandbox grant a delivered file asks for, such as a <code>read_path_scanners</code>,
 <code>env_scanners</code> or <code>environment</code> entry the server's settings lack, is refused the same
 way, with the setting named; an <code>environment</code> entry is named by its variable and
 never by its value.</p>
+<p>A delivered config replaces the server's module list, whether or not it sets
+<code>ash_plugin_modules</code>: a module the server's own list names is not loaded unless the
+delivered config names it too, except the modules of the AWS, Dependency-Check,
+ggshield, KICS, Kingfisher and Snyk plugin packages, which stay loaded. The scan's
+<code>dropped_plugin_modules</code> record does not list a module left out this way.</p>
 <p>The server's settings are the ones in the file <code>ASH_CONFIG</code> names, and that file grants nothing
 when it is inside a git checkout, or inside the directory a scan covers, so keep it outside
 every checkout. A delivered config's
@@ -4738,8 +5003,8 @@ refuses such a config too, with exit code 3. The refusal covers the file a clien
 environment is not the client's. The resolved config shows such a value as <code>&lt;from ${VAR}&gt;</code>, and
 with <code>raw</code> the reference appears as the file wrote it. For how a scan's results record such a
 value, see <a href="../configure/#environment">Read values from the environment</a>.</p>
-<p>Suppressions and ignore paths in a delivered config are applied, and marked as coming from the
-client:</p>
+<p>Suppressions, ignore paths, and exclusions (<code>global_settings.exclusions</code>) in a delivered config
+are applied, and marked as coming from the client:</p>
 <ul>
 <li>Each entry from a delivered config file that the operator did not also supply has
   <code>client_supplied: true</code> in the results' copy of the config.</li>
@@ -4747,6 +5012,8 @@ client:</p>
   suppression carries <code>properties.clientSupplied: true</code>.</li>
 <li>Files under a delivered ignore path are still scanned. Their findings are kept and marked
   suppressed instead of being dropped.</li>
+<li>A finding that a delivered <code>global_settings.exclusions</code> entry matches is kept and marked
+  suppressed too. An exclusion the operator wrote drops it from the results.</li>
 <li>Path exclusions in scanner options, such as bandit's and guarddog's <code>excluded_paths</code>, are
   taken out of the options and handled the same way, and a delivered <code>scanners.trivy-repo.options.ignore_file</code>
   becomes marked suppressions instead of being passed to trivy. <a href="../../concepts/trust-model/#client-supplied">Configuration trust
@@ -4755,25 +5022,49 @@ client:</p>
 <p><a href="../../concepts/suppressions/">Suppressions, ignore paths, and scanner exclusions</a> explains how
 suppressed findings affect the exit code and each report.</p>
 <h3 id="refuse-delivered-suppressions-too">Refuse delivered suppressions too<a class="headerlink" href="#refuse-delivered-suppressions-too" title="Permanent link">&para;</a></h3>
-<p>To refuse delivered suppressions and ignore paths, give the server's config a <code>denied_paths</code>
-list of its own: the full default list, as <code>ash config init</code> writes it, followed by these two
-entries, which say so explicitly:</p>
-<!-- doctest: config kind=other reason="two entries to append to the default denied_paths list, not a config on their own" -->
+<p>To refuse delivered suppressions, ignore paths, and exclusions (<code>global_settings.exclusions</code>),
+give the server's config a <code>denied_paths</code> list of its own: the full default list, as
+<code>ash config init</code> writes it, followed by these three entries, which say so explicitly:</p>
+<!-- doctest: config kind=other reason="three entries to append to the default denied_paths list, not a config on their own" -->
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/global_settings/suppressions/**</span>
 </span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/global_settings/ignore_paths/**</span>
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/global_settings/exclusions/**</span>
 </span></code></pre></div>
-<p>A list of your own replaces the default list and is applied exactly as written, so keep every
-default entry, start each one with <code>/</code>, and compare your list with the default again after you
-upgrade ASH. A list equal to a default that ASH has shipped, such as the one an earlier
-<code>ash config init</code> wrote, still counts as the default, and gets every entry of the current
-default list. Any other list is your own, even the default list with one entry added or
-removed, and every entry in it applies as written. While it keeps the default's
-<code>/global_settings/suppressions</code> and <code>/global_settings/ignore_paths</code> entries, delivered
-suppressions and ignore paths are refused. While it keeps the <code>/sandbox</code> and
-<code>/ash_plugin_modules</code> entries, a delivered config that sets either to any value other than the
-server's is refused, even a tighter one. If your list leaves the <code>/sandbox</code> and <code>/ash_plugin_modules</code> entries out, ASH does not
-refuse a delivered file that asks for more: it drops the grants and modules instead, as it does
-for a repository's config.</p>
+<p>A list of your own is added to the default list, so a default entry it leaves out still
+applies. When the list holds some default entries and leaves others out, ASH logs a warning
+that names the ones it leaves out. To use your list exactly as written, set
+<code>replace_default_denied_paths: true</code> beside it. Each default entry the list then leaves out
+stops applying, and ASH logs a warning that names them, so keep every default entry you want,
+and compare your list with the default again after you upgrade ASH. Start each entry with <code>/</code>:
+ASH refuses a config whose list holds an entry that does not. A list equal to a default that
+ASH has shipped, such as the one an earlier <code>ash config init</code> wrote, still counts as the
+default, and gets every entry of the current default list. Any other list is your own, even
+the default list with one entry added or removed.</p>
+<p>No list lifts the entries ASH always denies. ASH adds them to every list, with
+<code>replace_default_denied_paths</code> set or not: the whole sections of the reporters and scanners
+that send data off the host, the <code>sandbox</code>, <code>ash_plugin_modules</code> and <code>default_scanners</code>
+sections, and the archive converter's extraction limits.</p>
+<p>How a delivered config's suppressions, ignore paths, exclusions
+(<code>global_settings.exclusions</code>), <code>sandbox</code> section and <code>ash_plugin_modules</code> list are treated
+depends on the list you wrote, not on the entries ASH adds. A list names one of them when
+it has an entry at it, above it, such as <code>/global_settings/**</code>, or inside it, such as
+<code>/sandbox/mode</code>. The default entries count when
+you write them into your own list. A delivered config is refused when it sets a field your
+list names to any value other than the server's; for <code>sandbox</code> and <code>ash_plugin_modules</code> that
+includes a tighter one. A field your list does not name keeps the rule it has under the
+default list: delivered suppressions, ignore paths and exclusions are applied and marked
+as client-supplied, a delivered <code>sandbox</code> section may restrict the server's settings but not
+widen them, and a delivered module list may add only the modules the <code>ash_plugin_modules</code>
+item above allows. Whatever your list says, a delivered config that asks for more <code>sandbox</code>
+access than the server's, or for a plugin module that item keeps out, is refused. A
+delivered config replaces the server's module list, whether or not it sets
+<code>ash_plugin_modules</code>: a module the server's own list names is not loaded unless the
+delivered config names it too, except the modules of the AWS, Dependency-Check, ggshield,
+KICS, Kingfisher and Snyk plugin packages, which stay loaded. The scan's
+<code>dropped_plugin_modules</code> record does not list a module left out this way. To refuse every
+module list other than the server's, name <code>/ash_plugin_modules</code> in your
+list. The three entries in the example above are enough on their own, because a list of
+your own is added to the default list and they name the three fields.</p>
 <p>An entry matches a key spelled with <code>-</code> or <code>_</code>. Under <code>/scanners</code>, <code>/reporters</code>, and
 <code>/converters</code>, an entry for a plugin's section also matches every spelling ASH reads as that
 plugin. A glob in the plugin segment matches every key it matches as written, and also the other

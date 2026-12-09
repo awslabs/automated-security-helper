@@ -2873,6 +2873,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -2957,6 +2973,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -2965,6 +3037,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3021,6 +3149,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -4118,6 +4358,50 @@ SOFTWARE.
 <td>unread</td>
 </tr>
 <tr>
+<td><a id="credsweeper"></a><a href="../../docs/plugins/alpha/credsweeper-plugin/"><code>credsweeper</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_credsweeper_plugins</code></td>
+<td>Python tool run with uv</td>
+<td>no</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>not in image: its 1.19.7 wheel depends on pyjks, whose twofish 0.3.0 dependency is an sdist-only C extension, and the image carries no compiler, so the image does not install it</td>
+<td>none</td>
+<td>none</td>
+<td>installed in docs-examples</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>not measured</td>
+<td>not measured</td>
+</tr>
+<tr>
+<td><a id="dependency-check"></a><a href="../../docs/plugins/alpha/dependency_check-plugin/"><code>dependency-check</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_dependency_check_plugins</code></td>
+<td>install commands the plugin declares</td>
+<td>yes</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>not in image: it is a Java program and the image build installs no Java runtime, so the image does not carry it</td>
+<td><code>java</code></td>
+<td>none</td>
+<td>installed in docs-examples</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>not measured</td>
+<td>not measured</td>
+</tr>
+<tr>
 <td><a id="ferret-scan"></a><a href="../../docs/plugins/alpha/ferret-scan-plugin/"><code>ferret-scan</code></a></td>
 <td>alpha</td>
 <td>loads only when its module is listed</td>
@@ -4138,6 +4422,50 @@ SOFTWARE.
 <td>package-defined (not declared)</td>
 <td>not measured</td>
 <td>not measured</td>
+</tr>
+<tr>
+<td><a id="ggshield"></a><a href="../../docs/plugins/alpha/ggshield-plugin/"><code>ggshield</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_ggshield_plugins</code></td>
+<td>Python tool run with uv</td>
+<td>no</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>in image</td>
+<td>none</td>
+<td>auth token</td>
+<td>installed in docs-examples</td>
+<td>off by default</td>
+<td>off by default</td>
+<td>off by default</td>
+<td>off by default</td>
+<td>off by default</td>
+<td>off by default</td>
+<td>not measured</td>
+<td>not measured</td>
+</tr>
+<tr>
+<td><a id="gosec"></a><a href="../../docs/plugins/alpha/gosec-plugin/"><code>gosec</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_gosec_plugins</code></td>
+<td>pinned binary that ASH downloads</td>
+<td>yes</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>in image</td>
+<td><code>go</code></td>
+<td>manifest</td>
+<td>installed in docs-examples</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>unread</td>
+<td>unread</td>
 </tr>
 <tr>
 <td><a id="guarddog"></a><a href="../../docs/plugins/alpha/guarddog-plugin/"><code>guarddog</code></a></td>
@@ -4182,6 +4510,94 @@ SOFTWARE.
 <td>no asset</td>
 <td>unread</td>
 <td>unread</td>
+</tr>
+<tr>
+<td><a id="kics"></a><a href="../../docs/plugins/alpha/kics-plugin/"><code>kics</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_kics_plugins</code></td>
+<td>you install it yourself</td>
+<td>no</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>not in image: the user installs it: ASH has no download rows for kics yet, because its queries and libraries assets need a tree-unpack install step the download table cannot express, so the image does not carry it</td>
+<td><code>kics</code></td>
+<td>none</td>
+<td>exempt: no ASH install path (USER_INSTALLED_CLI); the user installs KICS, because utils/tool_downloads.py has no kics download rows yet, so no docs session can run it</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>not measured</td>
+<td>not measured</td>
+</tr>
+<tr>
+<td><a id="kingfisher"></a><a href="../../docs/plugins/alpha/kingfisher-plugin/"><code>kingfisher</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_kingfisher_plugins</code></td>
+<td>pinned binary that ASH downloads</td>
+<td>yes</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>in image</td>
+<td>none</td>
+<td>none</td>
+<td>installed in docs-examples</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>provisioned</td>
+<td>unread</td>
+<td>unread</td>
+</tr>
+<tr>
+<td><a id="polaris"></a><a href="../../docs/plugins/alpha/polaris-plugin/"><code>polaris</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_polaris_plugins</code></td>
+<td>install commands the plugin declares</td>
+<td>yes</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>in image</td>
+<td><code>polaris</code></td>
+<td>manifest</td>
+<td>installed in docs-examples</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>not measured</td>
+<td>not measured</td>
+</tr>
+<tr>
+<td><a id="secretlint"></a><a href="../../docs/plugins/alpha/secretlint-plugin/"><code>secretlint</code></a></td>
+<td>alpha</td>
+<td>loads only when its module is listed</td>
+<td><code>automated_security_helper.plugin_modules.ash_secretlint_plugins</code></td>
+<td>install commands the plugin declares</td>
+<td>yes</td>
+<td>not declared</td>
+<td>not declared</td>
+<td>not in image: its npm packages are installed by the dependencies install command only when its module is loaded, and the image build's ASH_ALPHA_PLUGIN_MODULES does not list ash_secretlint_plugins, so the image does not carry it</td>
+<td><code>secretlint</code>, <code>node</code></td>
+<td>Node.js runtime</td>
+<td>installed in docs-examples</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>package-defined (not declared)</td>
+<td>not measured</td>
+<td>not measured</td>
 </tr>
 <tr>
 <td><a id="snyk-code"></a><a href="../../docs/plugins/alpha/snyk-plugin/"><code>snyk-code</code></a></td>

@@ -2815,6 +2815,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -2899,6 +2915,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -2907,6 +2979,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -2963,6 +3091,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3700,7 +3940,7 @@ SOFTWARE.
 <tr>
 <td>Plugin modules that ship with ASH, under <code>automated_security_helper.plugin_modules</code></td>
 <td>when a module list names them (for the MCP server, see <a href="#what-a-plugin-can-do">What a plugin can do</a>)</td>
-<td>the <a href="../docs/plugins/alpha/">alpha plugins</a> (<code>betterleaks</code>, <code>ferret-scan</code>, <code>guarddog</code>, <code>hadolint</code>, <code>snyk-code</code>, and <code>trivy-repo</code>) and the <a href="aws/">AWS reporters</a></td>
+<td>the <a href="../docs/plugins/alpha/">alpha plugins</a> (<code>betterleaks</code>, <code>credsweeper</code>, <code>dependency-check</code>, <code>ferret-scan</code>, <code>ggshield</code>, <code>gosec</code>, <code>guarddog</code>, <code>hadolint</code>, <code>kics</code>, <code>kingfisher</code>, <code>polaris</code>, <code>secretlint</code>, <code>snyk-code</code>, and <code>trivy-repo</code>) and the <a href="aws/">AWS reporters</a></td>
 </tr>
 <tr>
 <td>Third-party packages</td>
@@ -3727,7 +3967,7 @@ SOFTWARE.
 <p>To check what a module provides before you scan with it, list the plugins with the module loaded. <code>ferret-scan</code> then appears in the scanners table:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>ash<span class="w"> </span>plugin<span class="w"> </span>list<span class="w"> </span>--ash-plugin-modules<span class="w"> </span>automated_security_helper.plugin_modules.ash_ferret_plugins
 </span></code></pre></div>
-<p>The plugins in the modules that ship with ASH are enabled as soon as their module is loaded, so loading one adds its scanners to a default scan; set <code>enabled: false</code> for a plugin in your config to turn it off. The exceptions are the four AWS reporters, which stay off until the operator turns each one on (<a href="aws/#enable">AWS reporters</a>). A third-party plugin's config class sets its own default. ASH imports the names from every source together, in order, and a name given twice is imported once. Every source splits an entry on commas, so <code>"a_ash_plugins, b_ash_plugins"</code> names two modules. This lists the scanners of two alpha modules named in one value:</p>
+<p>The plugins in the modules that ship with ASH are enabled as soon as their module is loaded, so loading one adds its scanners to a default scan; set <code>enabled: false</code> for a plugin in your config to turn it off. The exceptions are <code>ggshield</code>, which stays off until its section of the config sets <code>enabled: true</code> (<a href="../docs/plugins/alpha/ggshield-plugin/#enabling-it">ggshield plugin</a>), and the AWS reporters <code>aws-security-hub</code>, <code>bedrock-summary-reporter</code>, <code>cloudwatch-logs</code> and <code>s3</code>, which stay off until the operator turns each one on (<a href="aws/#enable">AWS reporters</a>). Your own config can turn <code>ggshield</code> on, and so can a config file inside the scanned tree or a git checkout, such as a repository's own <code>.ash.yaml</code>: only loading its module is limited to the operator. Under its default policy, the MCP server refuses a delivered config that turns it on. A third-party plugin's config class sets its own default. ASH imports the names from every source together, in order, and a name given twice is imported once. Every source splits an entry on commas, so <code>"a_ash_plugins, b_ash_plugins"</code> names two modules. This lists the scanners of two alpha modules named in one value:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>ash<span class="w"> </span>plugin<span class="w"> </span>list<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>--ash-plugin-modules<span class="w"> </span><span class="s2">&quot;automated_security_helper.plugin_modules.ash_ferret_plugins, automated_security_helper.plugin_modules.ash_trivy_plugins&quot;</span><span class="w"> </span><span class="se">\</span>
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span>-o<span class="w"> </span><span class="s2">&quot;ferret-scan|trivy-repo&quot;</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="w"> </span>-u
@@ -3740,7 +3980,7 @@ SOFTWARE.
 <p>ASH sorts configuration by who controls it, as the <a href="../concepts/trust-model/#tiers">Configuration trust model</a> describes, and module loading follows the same tiers:</p>
 <ul>
 <li>You, the operator, may name any plugin module, wherever it is installed: with <code>--ash-plugin-modules</code>, <code>ASH_PLUGIN_MODULES</code>, <code>--config-overrides</code>, a config file outside every git checkout and the scanned directory, or the Python API.</li>
-<li>A config file inside a git checkout or the scanned directory (a repository's own <code>.ash.yaml</code>, for example, or a config kept in an ops repository), or a file an MCP client delivered, may add only ASH's own plugin modules and modules installed outside every git checkout and the scanned directory. A third-party package in a virtual environment inside a checkout counts as inside it. Such a file may never add <code>ash_aws_plugins</code> or <code>ash_snyk_plugins</code>, or any module inside either, such as <code>automated_security_helper.plugin_modules.ash_aws_plugins.s3_reporter</code>, because their plugins send findings or the scanned source to a remote service with your credentials.</li>
+<li>A config file inside a git checkout or the scanned directory (a repository's own <code>.ash.yaml</code>, for example, or a config kept in an ops repository), or a file an MCP client delivered, may add only ASH's own plugin modules and modules installed outside every git checkout and the scanned directory. A third-party package in a virtual environment inside a checkout counts as inside it. Such a file may never add <code>ash_aws_plugins</code>, <code>ash_dependency_check_plugins</code>, <code>ash_ggshield_plugins</code>, <code>ash_kics_plugins</code>, <code>ash_kingfisher_plugins</code> or <code>ash_snyk_plugins</code>, or any module inside one, such as <code>automated_security_helper.plugin_modules.ash_aws_plugins.s3_reporter</code>, because their plugins send findings, the scanned source or other data off the host, in some cases with your credentials, or hold sends that ASH turns off. The exception is a module that the operator's own list names, or whose package it names: ASH keeps the file's entry for it.</li>
 </ul>
 <p>Every source, yours included, is held to ASH's plugin namespace: a module path that starts with <code>automated_security_helper.</code> or <code>ash_plugins</code>, or whose top-level package ends in <code>_ash_plugins</code>. A name outside it, ASH's plugin root itself, a namespace package, or a name that is not a dotted path of Python identifiers stops the scan with exit code 3 before anything is scanned, whatever its source, and so does a module you name that fails to import. A scan uses only the modules it names.</p>
 <p>From a repository's file, ASH drops every entry it cannot find or will not import, names them in one warning, and runs the scan without them. For a module installed inside a checkout, the warning says where Python found it and which checkout it is in. ASH checks where each module is without importing it, so a dropped entry runs no code. To load a dropped module anyway, name it from an operator source, or install it outside every git checkout and the scanned directory. Under its default policy, the MCP server refuses a delivered config whose <code>ash_plugin_modules</code> list has such an entry instead of dropping it (<a href="../how-to/mcp-server/#what-a-delivered-config-cannot-set">What a delivered config cannot set</a>).</p>

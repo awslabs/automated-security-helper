@@ -3000,6 +3000,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3084,6 +3100,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3092,6 +3164,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3148,6 +3276,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -4064,9 +4304,27 @@ machine that has those two tools, without the network:</p>
 </span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>ERROR (2) Exiting due to 2 actionable findings found in ASH scan
 </span></code></pre></div>
 <p>The rows of the other scanners show SKIPPED, because <code>--scanners</code> leaves them out.</p>
-<p>A default scan runs the built-in scanners. Six more ship as alpha plugin modules
-that a scan runs once <code>ash_plugin_modules</code> names them; the
-<a href="../../docs/plugins/alpha/">alpha plugins</a> page lists them.</p>
+<p>A default scan runs the built-in scanners. More ship as alpha plugin modules:
+<a href="../../docs/plugins/alpha/betterleaks-plugin/">Betterleaks</a>,
+<a href="../../docs/plugins/alpha/credsweeper-plugin/">CredSweeper</a>,
+<a href="../../docs/plugins/alpha/ferret-scan-plugin/">Ferret Scan</a>,
+<a href="../../docs/plugins/alpha/ggshield-plugin/">ggshield</a>,
+<a href="../../docs/plugins/alpha/kingfisher-plugin/">Kingfisher</a> and
+<a href="../../docs/plugins/alpha/secretlint-plugin/">Secretlint</a> for secrets,
+<a href="../../docs/plugins/alpha/dependency_check-plugin/">Dependency-Check</a> for
+vulnerable dependencies, <a href="../../docs/plugins/alpha/gosec-plugin/">gosec</a> for Go
+source, <a href="../../docs/plugins/alpha/guarddog-plugin/">GuardDog</a> for malicious
+packages, <a href="../../docs/plugins/alpha/hadolint-plugin/">hadolint</a> for Dockerfiles,
+<a href="../../docs/plugins/alpha/kics-plugin/">KICS</a> for infrastructure as code,
+<a href="../../docs/plugins/alpha/polaris-plugin/">Polaris</a> for Kubernetes manifests,
+<a href="../../docs/plugins/alpha/snyk-plugin/">Snyk Code</a> for SAST, and
+<a href="../../docs/plugins/alpha/trivy-plugin/">Trivy</a> for repository scanning. A scan runs
+one only when <code>ash_plugin_modules</code> or <code>--ash-plugin-modules</code> names its module; the
+<a href="../../docs/plugins/alpha/">alpha plugins</a> page lists them. A repository's own
+config file can't name the modules of Dependency-Check, ggshield, KICS, Kingfisher or
+Snyk Code, so pass those with <code>--ash-plugin-modules</code>. ggshield also stays off until you
+turn its scanner on with <code>enabled: true</code>, because it sends the scanned files to
+GitGuardian.</p>
 <p>The full scan takes a minute or two the first time, most of it grype downloading its
 vulnerability database. Later scans of this project take about 20 seconds. The scan
 prints a summary table, then where it wrote the results:</p>

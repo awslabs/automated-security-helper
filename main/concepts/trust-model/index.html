@@ -1912,7 +1912,7 @@ SOFTWARE.
   <a href="#client-supplied" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Client-supplied suppressions and ignore paths
+        Client-supplied suppressions, ignore paths, and exclusions
       
     </span>
   </a>
@@ -2945,6 +2945,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3029,6 +3045,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3037,6 +3109,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3093,6 +3221,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3739,7 +3979,7 @@ SOFTWARE.
   <a href="#client-supplied" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Client-supplied suppressions and ignore paths
+        Client-supplied suppressions, ignore paths, and exclusions
       
     </span>
   </a>
@@ -3912,7 +4152,7 @@ SOFTWARE.
 <tr>
 <td>Plugin module lists, <code>ash_plugin_modules</code></td>
 <td>Honored</td>
-<td>Only ASH's own plugin modules and modules installed outside every git checkout and the scanned directory. A third-party package in a virtual environment inside a checkout counts as inside it. Never <code>ash_aws_plugins</code> or <code>ash_snyk_plugins</code>, or any module inside either, whose plugins send findings or source off the host.</td>
+<td>Only ASH's own plugin modules and modules installed outside every git checkout and the scanned directory. A third-party package in a virtual environment inside a checkout counts as inside it. Never one of ASH's off-host packages, <code>ash_aws_plugins</code>, <code>ash_dependency_check_plugins</code>, <code>ash_ggshield_plugins</code>, <code>ash_kics_plugins</code>, <code>ash_kingfisher_plugins</code> or <code>ash_snyk_plugins</code>, or any module inside one, unless the operator's own list names the module or its package. Their plugins send findings, source or other data off the host, or hold sends that ASH turns off.</td>
 </tr>
 <tr>
 <td>Where the AWS reporters send results, and with which credentials: the region, profile, and account of <code>aws-security-hub</code>; the region, profile, model, and output files of <code>bedrock-summary-reporter</code>; the region, log group, and stream of <code>cloudwatch-logs</code>; the region, profile, bucket, and key prefix of <code>s3</code>; and whether each of these reporters runs</td>
@@ -3962,7 +4202,7 @@ SOFTWARE.
 <div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>Ignoring sandbox.network_scanners, sandbox.extra_read_paths from /work/repo/.ash.yaml: the file is inside the scanned tree, so the repository being scanned wrote it. A network_scanners list there still removes network from scanners it does not name, and a sandbox mode there still applies when nothing else turns the sandbox on. To keep a setting, move the file outside every git checkout, or pass the setting with --config-overrides. A file inside the scanned directory has to move out of it as well.
 </span></code></pre></div>
 <p>Here the repository's config gave grype a network and a read path. To give grype a network yourself, pass <code>--config-overrides 'sandbox.network_scanners=[grype]'</code>.</p>
-<p>An MCP-client file is also checked against the server's runtime-override policy, the <code>denied_paths</code> and <code>denied_value_patterns</code> of <code>global_settings.mcp.runtime_overrides</code>, whether or not <code>runtime_overrides.enabled</code> is set. The policy comes from the server's own configuration: the file <code>ASH_CONFIG</code> names when the server starts, or the built-in defaults when <code>ASH_CONFIG</code> is unset or empty. An <code>ASH_CONFIG</code> that names a path that is not a file, or a file that does not load, stops <code>ash mcp</code> from starting, with exit code 3. By default the list covers the gate settings (<code>fail_on_findings</code>, <code>fail_on_incomplete_scanners</code>, <code>content_db_staleness</code> and its overrides, and <code>content_db_staleness_offline_image_default</code>), the scanner options that drop findings by rule ID, by a baseline, or by a whole category, options that limit how much a scanner reads or that turn on its own network calls, each scanner's <code>offline</code> option, each scanner's own config file, which version of a tool runs, every setting of the reporters that send findings off the host (<code>aws-security-hub</code>, <code>bedrock-summary-reporter</code>, <code>cloudwatch-logs</code>, and <code>s3</code>), their <code>enabled</code> included, and the <code>gitlab-sast</code> reporter's <code>exclude_suppressed</code>; <a href="../../how-to/mcp-server/#what-a-delivered-config-cannot-set">What a delivered config cannot set</a> lists them. If a delivered file sets any of them to a value other than the trusted one, ASH refuses the whole file rather than trimming it. The error names each field, the MCP tools report it with <code>error_type: config_field_denied</code>, and on the CLI it is a configuration error (exit 3). If the policy itself cannot be read, because the file <code>ASH_CONFIG</code> names exists but does not load, or has two sections that ASH reads as the same plugin, a config with an MCP-client file is refused with <code>config_policy_unreadable</code>. The server meets that case only when the file changed after it started.</p>
+<p>An MCP-client file is also checked against the server's runtime-override policy, the <code>denied_paths</code> and <code>denied_value_patterns</code> of <code>global_settings.mcp.runtime_overrides</code>, whether or not <code>runtime_overrides.enabled</code> is set. The policy comes from the server's own configuration: the file <code>ASH_CONFIG</code> names when the server starts, or the built-in defaults when <code>ASH_CONFIG</code> is unset or empty. An <code>ASH_CONFIG</code> that names a path that is not a file, or a file that does not load, stops <code>ash mcp</code> from starting, with exit code 3. By default the list covers the gate settings (<code>fail_on_findings</code>, <code>fail_on_incomplete_scanners</code>, <code>content_db_staleness</code> and its overrides, and <code>content_db_staleness_offline_image_default</code>), the scanner options that drop findings by rule ID, by a baseline, or by a whole category, options that limit how much a scanner reads or that turn on its own network calls, each scanner's <code>offline</code> option, each scanner's own config file, which version of a tool runs, every setting of the reporters that send findings off the host (<code>aws-security-hub</code>, <code>bedrock-summary-reporter</code>, <code>cloudwatch-logs</code>, and <code>s3</code>), their <code>enabled</code> included, every setting of the scanners that send data off the host (<code>dependency-check</code>, <code>detect-secrets</code>, <code>ggshield</code>, <code>kics</code>, <code>kingfisher</code>, <code>npm-audit</code>, <code>opengrep</code>, <code>semgrep</code>, <code>snyk-code</code>, <code>trivy</code>, <code>trivy-repo</code>, and <code>zizmor</code>), their <code>enabled</code> included, and the <code>gitlab-sast</code> reporter's <code>exclude_suppressed</code>; <a href="../../how-to/mcp-server/#what-a-delivered-config-cannot-set">What a delivered config cannot set</a> lists them and says what each scanner sends. If a delivered file sets any of them to a value other than the trusted one, ASH refuses the whole file rather than trimming it. The error names each field, the MCP tools report it with <code>error_type: config_field_denied</code>, and on the CLI it is a configuration error (exit 3). If the policy itself cannot be read, because the file <code>ASH_CONFIG</code> names exists but does not load, or has two sections that ASH reads as the same plugin, a config with an MCP-client file is refused with <code>config_policy_unreadable</code>. The server meets that case only when the file changed after it started.</p>
 <p>The check follows where the file is, not whether a server is running. In this example the parent directory is the workspace root, so the scanned directory is a delivered tree, and its config turns off <code>fail_on_findings</code>:</p>
 <!-- doctest: save-as=.ash.yaml -->
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">project_name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">delivered</span>
@@ -3976,24 +4216,24 @@ SOFTWARE.
 <!-- doctest: run expect-exit=0 -->
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>ash<span class="w"> </span>--source-dir<span class="w"> </span>.<span class="w"> </span>--scanners<span class="w"> </span>detect-secrets<span class="w"> </span>--offline<span class="w"> </span>--no-progress
 </span></code></pre></div>
-<p>The default list also names <code>sandbox</code>, <code>ash_plugin_modules</code>, <code>global_settings.mcp</code>, suppressions, and ignore paths, and delivered files are checked differently for those. Sandbox settings and plugin modules may restrict the server's own but not widen them: a delivered file whose own <code>sandbox</code> section gives a scanner a network or an <code>extra_read_paths</code> entry the server's config does not, or sets a sandbox mode other than the server's when the server's mode is not <code>off</code>, or whose own <code>ash_plugin_modules</code> list loads a module the table above keeps out, is refused the same way. Any other sandbox grant or module a delivered file asks for is dropped, as for a repository file. A delivered file's <code>global_settings.mcp</code> section has no effect, and suppressions and ignore paths are honored and marked, as described next. Under the default policy a delivered config can still disable scanners, turn the reporters that write only local files on or off and set their options, apart from <code>gitlab-sast</code>'s <code>exclude_suppressed</code>, and raise severity thresholds. It cannot turn a reporter that sends findings off the host on or off: its <code>enabled: false</code> for one of them is not refused, but it has no effect, and each runs as the server's config says, or by the reporter's own default where that config sets nothing. <a href="../../how-to/mcp-server/">Run the MCP server</a> covers running the server.</p>
-<h2 id="client-supplied">Client-supplied suppressions and ignore paths<a class="headerlink" href="#client-supplied" title="Permanent link">&para;</a></h2>
-<p>In a scan whose config includes an MCP-client file, each suppression and ignore path that file sets is marked <code>client_supplied: true</code>, unless it matches an entry from an operator source. Per-scanner path exclusions that file sets (bandit <code>excluded_paths</code>, checkov <code>skip_path</code>, semgrep and opengrep <code>exclude</code>, syft <code>exclude</code>, ferret-scan <code>exclude_patterns</code>, and guarddog <code>excluded_paths</code>) are taken out of the scanner's options and handled the same way. Each is matched the way its scanner reads it: a bandit entry as the <code>**/&lt;path&gt;/**</code> glob ASH passes bandit, against the file's absolute path; a checkov entry as a regular expression found in, or a substring of, the absolute path of the file or of a directory above it; a guarddog entry as a path pattern matched against the whole path of the file relative to the scanned directory, as GuardDog's own filter does, so a directory name alone matches no file; and the others as globs that match the path or any directory in it. A finding the matching misses is reported unsuppressed, never hidden. A delivered <code>scanners.trivy-repo.options.ignore_file</code> is not passed to trivy. When it is a regular file inside the scanned tree, each unexpired ID in it suppresses and marks the trivy-repo findings with that rule ID; any other file, including a symbolic link, is not read.</p>
-<p>The mark changes what the entry does. A client-supplied ignore path or exclusion does not keep files from being scanned or converted. The files are scanned, and each finding the entry would have hidden is kept in the results as a suppressed finding. Like every suppressed finding, it does not count toward <code>fail_on_findings</code>.</p>
+<p>The default list also names <code>sandbox</code>, <code>ash_plugin_modules</code>, <code>global_settings.mcp</code>, suppressions, ignore paths, and rule+path exclusions (<code>global_settings.exclusions</code>), and delivered files are checked differently for those. Sandbox settings may restrict the server's own but not widen them, and a delivered module list may add only what the table above allows: a delivered file whose own <code>sandbox</code> section gives a scanner a network the server's config does not, or lists an <code>extra_read_paths</code>, <code>read_path_scanners</code>, <code>env_scanners</code> or <code>environment</code> entry that the server's config lacks, or sets a sandbox mode other than the server's when the server's mode is not <code>off</code>, or whose own <code>ash_plugin_modules</code> list loads a module the table above keeps out, is refused the same way. A repository file that asks for the same things is not refused: ASH drops them, logs a warning that names the file, and runs the scan. A delivered config replaces the server's module list, whether or not it sets <code>ash_plugin_modules</code>: a module the server's own list names is not loaded unless the delivered config names it too, except the modules of ASH's off-host packages, which stay loaded. The scan's <code>dropped_plugin_modules</code> record does not list a module left out this way. A delivered file's <code>global_settings.mcp</code> section has no effect, and suppressions, ignore paths, and rule+path exclusions are honored and marked, as described next. Under the default policy a delivered config can still disable the scanners that do not send data off the host, turn the reporters that write only local files on or off and set their options, apart from <code>gitlab-sast</code>'s <code>exclude_suppressed</code>, and raise severity thresholds. It cannot disable a scanner that sends data off the host, because the default list denies the whole section of each, <code>enabled</code> included. It cannot turn a reporter that sends findings off the host on or off: its <code>enabled: false</code> for one of them is not refused, but it has no effect, and each runs as the server's config says, or by the reporter's own default where that config sets nothing. <a href="../../how-to/mcp-server/">Run the MCP server</a> covers running the server.</p>
+<h2 id="client-supplied">Client-supplied suppressions, ignore paths, and exclusions<a class="headerlink" href="#client-supplied" title="Permanent link">&para;</a></h2>
+<p>In a scan whose config includes an MCP-client file, or has the <code>config_overrides</code> an MCP client sent to a workspace tool applied to it, each suppression, ignore path, and rule+path exclusion (<code>global_settings.exclusions</code> entry) that the file or the overrides set is marked <code>client_supplied: true</code>, unless it matches an entry from an operator source. Per-scanner path exclusions that the file or the overrides set (bandit <code>excluded_paths</code>, checkov <code>skip_path</code>, semgrep and opengrep <code>exclude</code>, syft <code>exclude</code>, ferret-scan <code>exclude_patterns</code>, and guarddog <code>excluded_paths</code>) are taken out of the scanner's options and handled the same way. Each is matched the way its scanner reads it: a bandit entry as the <code>**/&lt;path&gt;/**</code> glob ASH passes bandit, against the file's absolute path; a checkov entry as a regular expression found in, or a substring of, the absolute path of the file or of a directory above it; a guarddog entry as a path pattern matched against the whole path of the file relative to the scanned directory, as GuardDog's own filter does, so a directory name alone matches no file; and the others as globs that match the path or any directory in it. A finding the matching misses is reported unsuppressed, never hidden. A delivered <code>scanners.trivy-repo.options.ignore_file</code> is not passed to trivy. When it is a regular file inside the scanned tree, each unexpired ID in it suppresses and marks the trivy-repo findings with that rule ID; any other file, including a symbolic link, is not read.</p>
+<p>The mark changes what the entry does. A client-supplied ignore path or exclusion does not keep files from being scanned or converted. The files are scanned, and each finding the entry would have hidden is kept in the results as a suppressed finding. Like every suppressed finding, it does not count toward <code>fail_on_findings</code>. A rule+path exclusion the operator writes drops the finding it matches from the results; a client-supplied one keeps the finding, marked suppressed.</p>
 <p>The mark shows up in:</p>
 <ul>
-<li><code>ash_aggregated_results.json</code>, on each entry of <code>ash_config.global_settings.suppressions</code> and <code>ignore_paths</code>;</li>
-<li>the SARIF, where the suppression's justification starts with <code>(ASH, client-supplied config)</code> and, for a scanner exclusion, names the entry it came from, such as <code>scanners.bandit.options.excluded_paths entry 'tests'</code>, and its properties carry <code>clientSupplied: true</code>. A suppression entry has <code>kind: inSource</code>; an ignore path or scanner exclusion has <code>kind: external</code>;</li>
+<li><code>ash_aggregated_results.json</code>, on each entry of <code>ash_config.global_settings.suppressions</code>, <code>ignore_paths</code>, and <code>exclusions</code>;</li>
+<li>the SARIF, where the suppression's justification starts with <code>(ASH, client-supplied config)</code> and, for a scanner exclusion, names the entry it came from, such as <code>scanners.bandit.options.excluded_paths entry 'tests'</code>, and its properties carry <code>clientSupplied: true</code>. A suppression entry has <code>kind: inSource</code>; an ignore path, rule+path exclusion, or scanner exclusion has <code>kind: external</code>;</li>
 <li>the reports that show suppression justifications: CSV and flat JSON, HTML, JUnit (<code>&lt;skipped&gt;</code>), OCSF, and GitLab SAST (which keeps suppressed findings at severity Info unless <code>exclude_suppressed</code> is set).</li>
 </ul>
 <p>The GitHub code scanning SARIF leaves suppressed findings out by default, and the Markdown and text summaries show only counts, so the mark is not visible there. Syft's SBOM components get an <code>ash:clientSuppliedExclusion</code> property instead. Each exclusion taken out of a scanner's options is also logged as a warning and recorded in the results as a <code>config_warning</code> validation checkpoint.</p>
-<p>ASH marks entries only in MCP-client files and, in an <code>ash --workspace</code> scan, in a workspace policy file under the MCP workspace root, whose entries are also checked against the runtime-override policy as each project gets them. The MCP workspace tools do not use such a policy file at all (<a href="../../how-to/scale-large-repos/#workspaces-mcp">Workspace scans over MCP</a>). Only ASH sets the mark: a <code>client_supplied</code> value written in a config file, or set with <code>--config-overrides</code>, is ignored. In a CLI scan, a repository's own suppressions look the same as yours.</p>
+<p>ASH marks entries in MCP-client files and in the <code>config_overrides</code> an MCP client sends to the MCP workspace tools. In an <code>ash --workspace</code> scan it also marks the entries of a workspace policy file under the MCP workspace root, and under a remote MCP caller the entries of every policy file the MCP workspace tools use, wherever the file sits; a policy file's entries are also checked against the runtime-override policy as each project gets them. <a href="../../how-to/scale-large-repos/#workspaces-mcp">Workspace scans over MCP</a> says which policy file the MCP workspace tools use. In any scan whose config includes a delivered file, ASH marks every entry that matches none in a config file of the scan that no client delivered, or in the server's own config, so an entry the operator's own <code>--config-overrides</code> add is marked too, and an ignore path or exclusion it adds keeps its finding as a suppressed finding instead of dropping it. The server holds an MCP client's <code>config_overrides</code> to the runtime-override policy before it applies them, and the default list refuses overrides of suppressions, ignore paths, and rule+path exclusions, so an override sets one only where the operator's policy allows it. Only ASH sets the mark: a <code>client_supplied</code> value written in a config file, or set with <code>--config-overrides</code>, is ignored. In a CLI scan, a repository's own suppressions look the same as yours.</p>
 <h2 id="not-protected">What the trust model does not protect against<a class="headerlink" href="#not-protected" title="Permanent link">&para;</a></h2>
 <p>The tiers decide who may change the settings above. They do not make every setting the operator's, and they do not make scanning a hostile repository safe on their own.</p>
 <ul>
 <li>
-<p>A repository-tier config on the CLI can still turn off <code>fail_on_findings</code> and <code>fail_on_incomplete_scanners</code>, raise severity thresholds, disable scanners and reporters, and add suppressions, ignore paths, and per-scanner exclusions. None of this is marked. To keep these choices yours in a scan of one directory, pass your own config with <code>--config</code>, so that the repository's config is not read. You can also override the repository's values on the command line: <code>--config-overrides</code> replaces any setting (for example <code>scanners.bandit.enabled=true</code> or <code>global_settings.suppressions=[]</code>), flags such as <code>--fail-on-findings</code>, <code>--fail-on-incomplete-scanners</code>, and <code>--no-allow-stale-content-db</code> take precedence over a config file, and <code>--ignore-suppressions</code> stops the repository's suppressions and ignore paths from applying. In workspace mode every setting your <code>--config</code> makes is final for every project, and a project's own config fills only the settings yours leaves out.</p>
-<p>With <code>--ignore-suppressions</code>, every scanner reads the files under the repository's ignore paths, and their findings come back. It does not lift a scanner's own exclusion options, such as bandit's <code>excluded_paths</code>, or the repository's <code>.gitignore</code> and <code>.ignore</code> files (<a href="../../how-to/suppress-findings/#ignore-suppressions">See every finding</a>). In a repository where detect-secrets reports a password in <code>app.py</code>, a repository config that ignores <code>app.py</code> keeps the scan passing:</p>
+<p>A repository-tier config on the CLI can still turn off <code>fail_on_findings</code> and <code>fail_on_incomplete_scanners</code>, raise severity thresholds, disable scanners and reporters, and add suppressions, ignore paths, rule+path exclusions, and per-scanner exclusions. None of this is marked. To keep these choices yours in a scan of one directory, pass your own config with <code>--config</code>, so that the repository's config is not read. You can also override the repository's values on the command line: <code>--config-overrides</code> replaces any setting (for example <code>scanners.bandit.enabled=true</code> or <code>global_settings.suppressions=[]</code>), flags such as <code>--fail-on-findings</code>, <code>--fail-on-incomplete-scanners</code>, and <code>--no-allow-stale-content-db</code> take precedence over a config file, and <code>--ignore-suppressions</code> stops the repository's suppressions, ignore paths, and rule+path exclusions from applying. In workspace mode every setting your <code>--config</code> makes is final for every project, and a project's own config fills only the settings yours leaves out.</p>
+<p>With <code>--ignore-suppressions</code>, every scanner reads the files under the repository's ignore paths, and their findings come back; so do the findings that the repository's rule+path exclusions would drop. It does not lift a scanner's own exclusion options, such as bandit's <code>excluded_paths</code>, or the repository's <code>.gitignore</code> and <code>.ignore</code> files (<a href="../../how-to/suppress-findings/#ignore-suppressions">See every finding</a>). In a repository where detect-secrets reports a password in <code>app.py</code>, a repository config that ignores <code>app.py</code> keeps the scan passing:</p>
 <p><!-- doctest: save-as=.ash.yaml -->
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nt">global_settings</span><span class="p">:</span>
 </span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="nt">ignore_paths</span><span class="p">:</span>

@@ -3755,6 +3755,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3839,6 +3855,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3847,6 +3919,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3903,6 +4031,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -5470,9 +5710,12 @@ you update ASH to refresh it.</p>
 <p>The rest of this file is written for the agent.</p>
 <h2 id="rules">Rules<a class="headerlink" href="#rules" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Never report a project as clean unless every selected scanner ran and there are zero
-  actionable findings. A scan that ended <code>incomplete</code>, or with exit code 1, did not run every
-  scanner: name the scanners that did not run, and why.</li>
+<li>Never report a project as clean unless its coverage is complete and there are zero
+  actionable findings. When a scan ended <code>incomplete</code>, has <code>coverage_complete: false</code>, or
+  exited with code 1, name each gap the results give, and why: a scanner that did not run, a
+  converter that failed, a plugin module ASH dropped, a rule that could not be evaluated, a
+  scanner tool ASH could not stop, or a content database that was too old. If ASH itself
+  failed, report its error.</li>
 <li>Fix before you suppress. Propose a suppression only for a false positive or a risk the user
   accepts, with a reason the user agrees with, and never to make a scan pass.</li>
 <li>Do not change what the scan checks to get a passing result: do not disable scanners, raise
@@ -5515,13 +5758,13 @@ you update ASH to refresh it.</p>
 <tbody>
 <tr>
 <td><code>completed</code></td>
-<td>Every selected scanner ran.</td>
-<td>Read the results.</td>
+<td>The scan finished, and none of the causes in the next row applies. With <code>fail_on_incomplete_scanners</code> on, the default, every selected scanner ran. With <code>fail_on_incomplete_scanners: false</code>, a scan whose scanners did not run, whose converter failed, or whose plugin modules were dropped is <code>completed</code> too, with <code>coverage_complete: false</code>.</td>
+<td>Read the results and <code>coverage_complete</code>. When it is false, report the gaps and say the coverage is partial.</td>
 </tr>
 <tr>
 <td><code>incomplete</code></td>
-<td>The scan finished and its results are readable, but a selected scanner did not run or did not finish, or a content database was too old.</td>
-<td>Read the results, report <code>incomplete_scanners</code> and <code>stale_content_databases</code>, and say the coverage is partial.</td>
+<td>The scan finished and its results are readable, but its coverage has a gap: a selected scanner did not run or did not finish (ERROR, MISSING, or some targets lost), no scanner ran, a converter did not run or lost some of its inputs, or ASH left plugins of a plugin module out of the scan (with <code>fail_on_incomplete_scanners</code> on, the default); a rule could not be evaluated, or a scanner tool ASH could not stop (also with <code>fail_on_incomplete_scanners</code> off); or a content database was too old (with <code>content_db_staleness: fail</code>, the default).</td>
+<td>Read the results, report the gaps named in <code>incomplete_scanners</code>, <code>no_scanner_ran</code>, <code>incomplete_converters</code>, <code>dropped_plugin_modules</code> (when present), <code>unevaluated_rules</code>, <code>could_not_stop</code> and <code>stale_content_databases</code>, and say the coverage is partial.</td>
 </tr>
 <tr>
 <td><code>failed</code></td>
@@ -6783,8 +7026,8 @@ every finding, with <code>is_suppressed</code>.</p>
 <code>run_ash_scan</code> without <code>source_dir</code>. A config file inside delivered source is checked against
 the server's policy: if it sets a field the server does not let clients set, such as
 <code>fail_on_findings</code>, the scan is refused with <code>error_type</code> <code>config_field_denied</code> and a message
-naming the field. Remove the field and deliver again. Suppressions and ignore paths in
-delivered source are applied and marked as client-supplied in the results.</p>
+naming the field. Remove the field and deliver again. Suppressions, ignore paths, and rule+path
+exclusions in delivered source are applied and marked as client-supplied in the results.</p>
 <h2 id="run-a-scan-with-the-command-line">Run a scan with the command line<a class="headerlink" href="#run-a-scan-with-the-command-line" title="Permanent link">&para;</a></h2>
 <p>From the project's root directory:</p>
 <!-- doctest: illustrative reason="runs every scanner, which needs the scanner tools and network access" -->
@@ -6812,7 +7055,7 @@ access:</p>
 </tr>
 <tr>
 <td>1</td>
-<td>The scan is incomplete: a scanner was MISSING or ended in ERROR, a converter failed, a rule could not be evaluated, a content database was too old, or ASH itself failed.</td>
+<td>The scan is incomplete: a scanner was MISSING, ended in ERROR, or lost some of its targets, no scanner ran, a converter failed, a plugin module that a config in the scanned tree or a git checkout named was dropped, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host (with <code>fail_on_incomplete_scanners</code> on, the default); a rule could not be evaluated, or a scanner tool ASH could not stop (also with <code>fail_on_incomplete_scanners</code> off); a content database was too old (with <code>content_db_staleness: fail</code>, the default); or ASH itself failed (whatever the options).</td>
 </tr>
 <tr>
 <td>2</td>

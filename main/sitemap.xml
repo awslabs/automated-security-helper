@@ -93,7 +93,23 @@
          <lastmod>2026-12-09</lastmod>
     </url>
     <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/credsweeper-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/dependency_check-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
          <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/ferret-scan-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/ggshield-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/gosec-plugin/</loc>
          <lastmod>2026-12-09</lastmod>
     </url>
     <url>
@@ -102,6 +118,22 @@
     </url>
     <url>
          <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/hadolint-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/kics-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/kingfisher-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/polaris-plugin/</loc>
+         <lastmod>2026-12-09</lastmod>
+    </url>
+    <url>
+         <loc>https://awslabs.github.io/automated-security-helper/latest/docs/plugins/alpha/secretlint-plugin/</loc>
          <lastmod>2026-12-09</lastmod>
     </url>
     <url>

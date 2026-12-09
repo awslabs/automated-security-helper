@@ -2463,7 +2463,7 @@ SOFTWARE.
   <a href="#suppressions-and-ignore-paths-in-ash_config" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Suppressions and ignore paths in ash_config
+        Suppressions, ignore paths, and exclusions in ash_config
       
     </span>
   </a>
@@ -2978,6 +2978,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3062,6 +3078,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3070,6 +3142,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3126,6 +3254,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3778,7 +4018,7 @@ SOFTWARE.
   <a href="#suppressions-and-ignore-paths-in-ash_config" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Suppressions and ignore paths in ash_config
+        Suppressions, ignore paths, and exclusions in ash_config
       
     </span>
   </a>
@@ -4155,8 +4395,13 @@ lines is <code>app.py|B602|*|*</code>. Entries that set package or symbol fields
 <code>execution_discrepancy_report</code>, <code>shard</code> (set by <code>--shard-index</code>), <code>expected_scanners</code>,
 <code>requested_scanners_not_run</code> (the names in <code>--scanners</code> or <code>ASH_SCANNERS</code> that matched no
 scanner, or <code>null</code> when every name matched or no list was given; <code>ash merge</code> records the
-names of all the shards), <code>plugin_load_errors</code> (plugin groups that failed to import), and
-<code>changed_files_only</code>
+names of all the shards), <code>plugin_load_errors</code> (plugin groups that failed to import),
+<code>dropped_plugin_modules</code> (the plugin modules that a config file in the scanned tree or a
+git checkout named and ASH dropped, and the modules that define a plugin class ASH left
+out because the class, or a class it derives from, is from a package that sends data off
+the host and no module the operator names loads it, each with the reason; a module the
+operator also names is not listed; written only when there is one),
+and <code>changed_files_only</code>
 (<code>true</code> when <code>--changed-files-only</code> filtered the findings, <code>false</code> on a full scan,
 including one that fell back to a full scan).</p>
 <p><code>report_id</code> is unique to each scan: <code>ASH-</code>, the scan's start as a UTC date and time, and
@@ -4291,12 +4536,14 @@ paths, or <code>dependencies unavailable, so it never ran</code>.</p>
 </span><span id="__span-7-12"><a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="w">  </span><span class="p">}</span>
 </span><span id="__span-7-13"><a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a><span class="p">}</span>
 </span></code></pre></div>
-<h3 id="suppressions-and-ignore-paths-in-ash_config">Suppressions and ignore paths in <code>ash_config</code><a class="headerlink" href="#suppressions-and-ignore-paths-in-ash_config" title="Permanent link">&para;</a></h3>
-<p>Each entry under <code>ash_config.global_settings.suppressions</code> and
-<code>ash_config.global_settings.ignore_paths</code> has a <code>client_supplied</code> flag. ASH sets it to
-<code>true</code> on entries that came from the config file of a tree an MCP client delivered, and
-marks the findings they hide in the SARIF (below). Treat the flag as a label for reading
-results, not as an access control. See
+<h3 id="suppressions-and-ignore-paths-in-ash_config">Suppressions, ignore paths, and exclusions in <code>ash_config</code><a class="headerlink" href="#suppressions-and-ignore-paths-in-ash_config" title="Permanent link">&para;</a></h3>
+<p>Each entry under <code>ash_config.global_settings.suppressions</code>,
+<code>ash_config.global_settings.ignore_paths</code>, and <code>ash_config.global_settings.exclusions</code>
+(the rule+path exclusions) has a <code>client_supplied</code> flag. ASH sets it to <code>true</code> on
+entries that came from the config file of a tree an MCP client delivered, or from the
+<code>config_overrides</code> an MCP client sent to a workspace tool, and marks the findings they
+hide in the SARIF (below). Treat the flag as a label for reading results, not as an
+access control. See
 <a href="../../concepts/trust-model/#client-supplied">Configuration trust model</a>.</p>
 <h2 id="sarif">SARIF<a class="headerlink" href="#sarif" title="Permanent link">&para;</a></h2>
 <p><code>reports/ash.sarif</code> and the <code>sarif</code> member of <code>ash_aggregated_results.json</code> hold the same
@@ -4409,7 +4656,7 @@ ASH runs from. Findings in <code>converted/</code> point into the output directo
 <td><code>(ASH, client-supplied config)</code></td>
 </tr>
 <tr>
-<td>An ignore path or scanner exclusion from such a config</td>
+<td>An ignore path, rule+path exclusion, or scanner exclusion from such a config</td>
 <td><code>external</code></td>
 <td><code>(ASH, client-supplied config)</code></td>
 </tr>

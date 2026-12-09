@@ -2945,6 +2945,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3029,6 +3045,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3037,6 +3109,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3093,6 +3221,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -3875,7 +4115,7 @@ SOFTWARE.
 </span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="nt">ferret-scan</span><span class="p">:</span>
 </span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </span></code></pre></div>
-<p>You can also load a module for one run with <code>--ash-plugin-modules</code> or the <code>ASH_PLUGIN_MODULES</code> environment variable. The modules and their scanners are listed in <a href="../../docs/plugins/alpha/">Alpha plugins</a>. Two modules send data off the host, <code>ash_snyk_plugins</code> (the scanned source) and <code>ash_aws_plugins</code> (findings), and ASH loads them only from an operator source: <code>--ash-plugin-modules</code>, <code>ASH_PLUGIN_MODULES</code>, <code>--config-overrides</code>, or a config file outside every git checkout and the scanned directory (<a href="../../concepts/trust-model/#how-the-tier-is-decided">Configuration trust model</a>). From any other config file they are ignored with a warning.</p>
+<p>You can also load a module for one run with <code>--ash-plugin-modules</code> or the <code>ASH_PLUGIN_MODULES</code> environment variable. The modules and their scanners are listed in <a href="../../docs/plugins/alpha/">Alpha plugins</a>. Six modules send data off the host or hold sends that ASH turns off: <code>ash_snyk_plugins</code> (the scanned source), <code>ash_aws_plugins</code> (findings), <code>ash_ggshield_plugins</code> (the content of the scanned files), <code>ash_dependency_check_plugins</code> (vulnerability data and package lookups), <code>ash_kingfisher_plugins</code> (candidate credentials, in an online scan with validation on) and <code>ash_kics_plugins</code> (requests of KICS's own that ASH turns off). ASH loads them only from an operator source: <code>--ash-plugin-modules</code>, <code>ASH_PLUGIN_MODULES</code>, <code>--config-overrides</code>, or a config file outside every git checkout and the scanned directory (<a href="../../concepts/trust-model/#how-the-tier-is-decided">Configuration trust model</a>). From any other config file they are ignored with a warning. The exception is a module that the operator's own list names, or whose package it names: ASH keeps the file's entry for it.</p>
 <h2 id="set-a-scanners-options">Set a scanner's options<a class="headerlink" href="#set-a-scanners-options" title="Permanent link">&para;</a></h2>
 <p>Each scanner's options go under <code>scanners.&lt;name&gt;.options</code>:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">scanners</span><span class="p">:</span>

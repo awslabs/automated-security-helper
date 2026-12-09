@@ -3256,6 +3256,22 @@ SOFTWARE.
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -3340,6 +3356,62 @@ SOFTWARE.
   
   
     <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/credsweeper-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CredSweeper (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/dependency_check-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dependency-Check (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../docs/plugins/alpha/ferret-scan-plugin/" class="md-nav__link">
         
   
@@ -3348,6 +3420,62 @@ SOFTWARE.
     
   
     ASH Ferret Scan Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/ggshield-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    ggshield (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/gosec-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    gosec (community plugin)
   
 
     
@@ -3404,6 +3532,118 @@ SOFTWARE.
     
   
     hadolint (alpha plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kics-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KICS (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/kingfisher-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kingfisher (community plugin)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/polaris-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Polaris Plugin
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../docs/plugins/alpha/secretlint-plugin/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Secretlint (community plugin)
   
 
     
@@ -4859,20 +5099,21 @@ scanned directory. The warning names each
 setting and the file, says why, and says how to keep the setting. For a plugin module
 found inside a git checkout or the scanned directory, it also gives where Python found the
 module and which checkout or directory that is. For other modules, it says that the module
-is not importable, or what ASH's AWS or Snyk plugin package would send off the host.</p>
+is not importable, or what one of ASH's off-host plugin packages would send off the host.</p>
 <p>Under <code>ash mcp</code>, a config file that an MCP client names as a scan's <code>config_path</code>, outside
 the directories <code>ASH_MCP_ALLOWED_CONFIG_ROOTS</code> names, is held to the same limits. Under the
 default policy, a config file an MCP client delivered is refused instead when its own <code>sandbox</code>
-section gives a scanner a network or an <code>extra_read_paths</code> entry the server's settings do
-not, or changes a sandbox mode other than <code>off</code> that the server sets, or when its own
+section gives a scanner a network the server's settings do not, or lists an <code>extra_read_paths</code>,
+<code>read_path_scanners</code>, <code>env_scanners</code> or <code>environment</code> entry that the server's settings lack, or
+sets a sandbox mode other than the server's when the server's mode is not <code>off</code>, or when its own
 <code>ash_plugin_modules</code> list adds a module this check would drop; see
 <a href="../mcp-server/#what-a-delivered-config-cannot-set">What a delivered config cannot set</a>.</p>
 <p>Fix: pass the setting with <code>--config-overrides</code>, or move the file outside every git
 checkout, such as under <code>/etc/ash</code>, and name it with <code>--config</code>. A file inside the scanned
 directory has to move out of it as well. Name a plugin module with <code>--ash-plugin-modules</code>, or install it outside
-every git checkout and the scanned directory. A config inside a checkout cannot add ASH's
-AWS or Snyk plugin package at all, so name those with <code>--ash-plugin-modules</code> or one of the
-two ways above.
+every git checkout and the scanned directory. A config inside a checkout cannot add the
+AWS, Dependency-Check, ggshield, KICS, Kingfisher or Snyk plugin package at all, so name
+those with <code>--ash-plugin-modules</code> or one of the two ways above.
 For some scanners, the file such an option names must also be outside the scanned
 tree; <a href="../choose-scanners/#operator-only">Options only the operator can set</a> says
 which. See <a href="../../concepts/trust-model/">Configuration trust model</a>.</p>
