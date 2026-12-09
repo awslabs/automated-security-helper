@@ -14,12 +14,14 @@ the converted target is reported empty.
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import pytest
 
+from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     mcp_config_scanner as scanner_module,
 )
@@ -73,7 +75,12 @@ def rules(server: dict, path: str = ".mcp.json", **changes) -> List[str]:
     text = json.dumps({"mcpServers": {"s": server}}, indent=2)
     found: List[str] = []
     for entry in parse_mcp_config_text(text, path):
-        found.extend(f.rule_id for f in evaluate_entry(entry, options(**changes)))
+        found.extend(
+            f.rule_id
+            for f in evaluate_entry(
+                entry, options(**changes), shipped_names=frozenset()
+            )
+        )
     return found
 
 
@@ -123,7 +130,10 @@ def test_a_clean_entry_is_quiet_under_the_defaults() -> None:
         json.dumps({"mcpServers": {"s": stdio("/opt/tools/mcp", "--root", ".")}}),
         ".mcp.json",
     )[0]
-    assert evaluate_entry(entry, McpConfigScannerConfigOptions()) == []
+    found = evaluate_entry(
+        entry, McpConfigScannerConfigOptions(), shipped_names=frozenset()
+    )
+    assert found == []
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +180,9 @@ def test_privilege_escalation_points_at_the_command_or_the_argument() -> None:
     entry = parse_mcp_config_text(
         json.dumps({"mcpServers": {"s": stdio("env", "x", "sudo")}}), ".mcp.json"
     )[0]
-    found = evaluate_entry(entry, options(forbid_privilege_escalation=True))
+    found = evaluate_entry(
+        entry, options(forbid_privilege_escalation=True), shipped_names=frozenset()
+    )
     assert [f.pointer for f in found] == ["/mcpServers/s/args/1"]
 
 
@@ -232,7 +244,9 @@ def test_the_unpinned_finding_points_at_the_package_argument() -> None:
         json.dumps({"mcpServers": {"s": stdio("npx", "-y", "some-mcp-server")}}),
         ".mcp.json",
     )[0]
-    found = evaluate_entry(entry, options(forbid_unpinned_runners=True))
+    found = evaluate_entry(
+        entry, options(forbid_unpinned_runners=True), shipped_names=frozenset()
+    )
     assert [f.pointer for f in found] == ["/mcpServers/s/args/1"]
 
 
@@ -255,7 +269,9 @@ def _auto(path: str, text: str, **changes) -> List[str]:
         found.extend(
             f.rule_id
             for f in evaluate_entry(
-                entry, options(forbid_auto_approval=True, **changes)
+                entry,
+                options(forbid_auto_approval=True, **changes),
+                shipped_names=frozenset(),
             )
         )
     return found
@@ -299,7 +315,10 @@ def test_auto_approval_off_is_silent() -> None:
     entry = parse_mcp_config_text(
         _json({"command": "/x", "trust": True}), ".gemini/settings.json"
     )[0]
-    assert evaluate_entry(entry, options(forbid_auto_approval=False)) == []
+    found = evaluate_entry(
+        entry, options(forbid_auto_approval=False), shipped_names=frozenset()
+    )
+    assert found == []
 
 
 # ---------------------------------------------------------------------------
@@ -501,7 +520,12 @@ def test_a_decoy_url_does_not_hide_the_command_under_the_defaults() -> None:
         ".mcp.json",
     )[0]
     assert entry.kind == "remote"  # the url decides the classification...
-    found = [f.rule_id for f in evaluate_entry(entry, McpConfigScannerConfigOptions())]
+    found = [
+        f.rule_id
+        for f in evaluate_entry(
+            entry, McpConfigScannerConfigOptions(), shipped_names=frozenset()
+        )
+    ]
     assert found == [RULE_PRIVILEGE_ESCALATION]  # ...and the command is checked.
 
 
@@ -632,7 +656,7 @@ def findings(path: str, server: dict, **changes) -> List[Tuple[str, str]]:
     return [
         (found.rule_id, found.pointer)
         for entry in parse_mcp_config_text(text, path)
-        for found in evaluate_entry(entry, settings)
+        for found in evaluate_entry(entry, settings, shipped_names=frozenset())
     ]
 
 
@@ -669,8 +693,10 @@ def test_a_list_that_matches_nothing_adds_findings_of_its_own_rules_only(row) ->
 # ship, and ``npx/server`` is one under a directory of that name. None of them is
 # the program on PATH, and normalizing the command first would fold the first three
 # into ``npx`` and pass them as the trusted one. An entry that is a path keeps the
-# normalized, path-boundary rule the ALLOWED rows above pin; the last two rows here
-# hold it beside a bare name and for a relative path.
+# normalized, path-boundary rule the ALLOWED rows above pin for a command that
+# carries a path, and allows no bare command: as entries, ``./npx``, ``x/../npx``
+# and ``.\npx`` leave the command ``npx`` unlisted. The rows for a path entry hold
+# it beside a bare name and for a relative path.
 # ---------------------------------------------------------------------------
 
 BARE_NAME = ["npx"]
@@ -697,6 +723,33 @@ LISTED_COMMANDS = [
     ListedCommand("a-dot-dot-spelling", stdio("x/../npx"), BARE_NAME, False),
     ListedCommand("a-backslash-spelling", stdio(r".\npx"), BARE_NAME, False),
     ListedCommand("a-directory-named-npx", stdio("npx/server"), BARE_NAME, False),
+    # An entry that holds a slash or a backslash is a path, and a path entry allows
+    # only a command that carries a path. Its folded form is ``npx``, but the command
+    # ``npx`` is the program on PATH.
+    ListedCommand(
+        "a-dot-slash-entry-does-not-allow-the-bare-command",
+        stdio("npx"),
+        ["./npx"],
+        False,
+    ),
+    ListedCommand(
+        "a-dot-dot-entry-does-not-allow-the-bare-command",
+        stdio("npx"),
+        ["x/../npx"],
+        False,
+    ),
+    ListedCommand(
+        "a-backslash-entry-does-not-allow-the-bare-command",
+        stdio("npx"),
+        [r".\npx"],
+        False,
+    ),
+    ListedCommand(
+        "a-path-entry-allows-a-command-that-carries-the-same-path",
+        stdio("./npx"),
+        ["./npx"],
+        True,
+    ),
     ListedCommand(
         "a-path-entry-beside-a-bare-name",
         stdio("/opt/mcp/server"),
@@ -725,8 +778,9 @@ def test_a_bare_name_matches_as_written_and_a_path_matches_normalized(row) -> No
 # tries ``.com`` and ``.exe``. So ``npx`` in the list names the program on PATH only
 # while the scanned tree ships no program of that name where the client runs. The
 # system that counts is the client's, not the one that runs the scan, so the check
-# reads the tree on every host. ``.cmd`` and ``.bat`` count for a client that goes
-# through PATHEXT or a shell.
+# reads the tree on every host. The other extensions of the default PATHEXT count for
+# a client that goes through PATHEXT or a shell: ``.bat``, ``.cmd``, ``.vbs``,
+# ``.vbe``, ``.js``, ``.jse``, ``.wsf``, ``.wsh`` and ``.msc``.
 # ---------------------------------------------------------------------------
 
 #: A command no other row names, so a finding that quoted it would show.
@@ -748,6 +802,22 @@ SHIPPED_ROWS = [
     ShippedRow("a-com", stdio("npx"), ["npx"], ["npx.com"], True),
     ShippedRow("a-cmd", stdio("npx"), ["npx"], ["npx.cmd"], True),
     ShippedRow("a-bat", stdio("npx"), ["npx"], ["npx.bat"], True),
+    # The rest of the default PATHEXT: ``.vbs``, ``.vbe``, ``.js``, ``.jse``, ``.wsf``,
+    # ``.wsh`` and ``.msc``.
+    ShippedRow("a-vbs", stdio("npx"), ["npx"], ["npx.vbs"], True),
+    ShippedRow("a-vbe", stdio("npx"), ["npx"], ["npx.vbe"], True),
+    ShippedRow("a-js", stdio("npx"), ["npx"], ["npx.js"], True),
+    ShippedRow("a-jse", stdio("npx"), ["npx"], ["npx.jse"], True),
+    ShippedRow("a-wsf", stdio("npx"), ["npx"], ["npx.wsf"], True),
+    ShippedRow("a-wsh", stdio("npx"), ["npx"], ["npx.wsh"], True),
+    ShippedRow("a-msc", stdio("npx"), ["npx"], ["npx.msc"], True),
+    ShippedRow(
+        "a-command-that-names-an-added-extension",
+        stdio("npx.vbs"),
+        ["npx.vbs"],
+        ["npx.vbs"],
+        True,
+    ),
     ShippedRow(
         "a-command-that-names-its-extension",
         stdio("npx.cmd"),
@@ -768,7 +838,15 @@ SHIPPED_ROWS = [
         "files-with-other-extensions",
         stdio("npx"),
         ["npx"],
-        ["npx.js", "npx.txt", "npx.exe.bak"],
+        ["npx.txt", "npx.exe.bak"],
+        False,
+    ),
+    # A name that only starts like a program name is not one.
+    ShippedRow(
+        "names-that-only-start-like-a-program",
+        stdio("npx"),
+        ["npx"],
+        ["npx.json", "npx.jsx", "npx.wsfx"],
         False,
     ),
     ShippedRow(
@@ -788,6 +866,22 @@ SHIPPED_ROWS = [
         ["npx", "./npx"],
         ["npx.exe"],
         False,
+    ),
+    # A path entry that names another place does not vouch for the shipped file.
+    ShippedRow(
+        "a-path-entry-for-another-place-does-not-vouch",
+        stdio("npx"),
+        ["npx", "/opt/mcp"],
+        ["npx.exe"],
+        True,
+    ),
+    # A path entry allows no bare command by itself, whatever the tree ships.
+    ShippedRow(
+        "a-path-entry-alone-does-not-allow-the-bare-command",
+        stdio("npx"),
+        ["./npx"],
+        ["npx.exe"],
+        True,
     ),
     # A command no entry lists is flagged once, for that, whatever the tree ships.
     ShippedRow("a-command-no-entry-lists", stdio("node"), ["npx"], ["node.exe"], True),
@@ -821,22 +915,92 @@ def test_the_shipped_program_finding_says_why_and_quotes_no_command() -> None:
     assert ODD_COMMAND not in repr(found)
 
 
+#: The extensions of the default PATHEXT, which a Windows client appends to a bare name.
+DEFAULT_PATHEXT = (
+    ".com",
+    ".exe",
+    ".bat",
+    ".cmd",
+    ".vbs",
+    ".vbe",
+    ".js",
+    ".jse",
+    ".wsf",
+    ".wsh",
+    ".msc",
+)
+
+
 def test_the_option_description_states_the_windows_limit_of_a_bare_name() -> None:
     text = McpConfigScannerConfigOptions.model_fields[
         "allowed_command_prefixes"
     ].description
     assert text is not None
-    for needed in (
-        "Windows",
-        "working directory",
-        "before PATH",
-        ".exe",
-        ".com",
-        ".cmd",
-        ".bat",
-        "`cwd`",
-    ):
+    for needed in ("Windows", "working directory", "before PATH", "`cwd`"):
         assert needed in text, f"the description does not say {needed!r}"
+    # Each extension as a whole token, so that ``.js`` is not met by ``.jse``.
+    named = set(re.findall(r"\.[a-z]+", text))
+    for extension in DEFAULT_PATHEXT:
+        assert extension in named, f"the description does not name {extension!r}"
+
+
+#: The sentence that states a path entry's vouch is found by this phrase, which every
+#: text that states it uses.
+VOUCH_PHRASE = "path entry that names the command"
+
+ROOT = Path(__file__).resolve().parents[5]
+PAGE = ROOT / "docs/content/docs/plugins/builtin/mcp-config.md"
+
+
+def page_line(start: str) -> str:
+    lines = [
+        line
+        for line in PAGE.read_text(encoding="utf-8").splitlines()
+        if line.startswith(start)
+    ]
+    assert len(lines) == 1, f"the page has {len(lines)} lines that start {start!r}"
+    return lines[0]
+
+
+def the_option_description() -> str:
+    field = McpConfigScannerConfigOptions.model_fields["allowed_command_prefixes"]
+    return field.description or ""
+
+
+def the_module_docstring() -> str:
+    return scanner_module.__doc__ or ""
+
+
+def the_options_row_of_the_page() -> str:
+    return page_line("| `allowed_command_prefixes` |")
+
+
+def the_paragraph_on_a_bare_name_of_the_page() -> str:
+    return page_line("A bare name on the list")
+
+
+#: Each text that states how a bare-name entry is refused.
+REFUSAL_TEXTS = [
+    the_option_description,
+    the_module_docstring,
+    the_options_row_of_the_page,
+    the_paragraph_on_a_bare_name_of_the_page,
+]
+
+
+@pytest.mark.parametrize("read", REFUSAL_TEXTS, ids=lambda read: read.__name__)
+def test_the_vouch_of_a_path_entry_is_stated_for_both_refusals(read) -> None:
+    """A path entry that names the command keeps the bare-name entry standing.
+
+    It does so whether the tree ships a program of that name or the ``cwd`` cannot be
+    mapped, because the check returns before either finding. A text that states the
+    refusals says so in the one sentence that states the vouch.
+    """
+    text = " ".join(read().split())
+    vouches = [s for s in re.split(r"(?<=\.)\s+", text) if VOUCH_PHRASE in s]
+    assert len(vouches) == 1, f"the text states the vouch {len(vouches)} times"
+    for needed in ("cannot be mapped", "program of that name", "bare-name entry"):
+        assert needed in vouches[0], f"the vouch does not say {needed!r}"
 
 
 def test_a_command_no_entry_lists_keeps_the_generic_finding() -> None:
@@ -846,12 +1010,44 @@ def test_a_command_no_entry_lists_keeps_the_generic_finding() -> None:
     assert "Windows" not in found[0].message
 
 
+#: Each function that takes ``shipped_names``, and the argument before it.
+SHIPPED_NAMES_FUNCTIONS = [
+    ("check_command_prefix", ["npx"]),
+    ("evaluate_entry", options(allowed_command_prefixes=["npx"])),
+]
+SHIPPED_NAMES_IDS = [name for name, _ in SHIPPED_NAMES_FUNCTIONS]
+
+
+@pytest.mark.parametrize("name,before", SHIPPED_NAMES_FUNCTIONS, ids=SHIPPED_NAMES_IDS)
+def test_shipped_names_has_no_default(name, before) -> None:
+    """A caller that leaves it out would get the weaker check without saying so."""
+    entry = parse_mcp_config_text(_json(stdio("npx")), ".mcp.json")[0]
+    function = getattr(scanner_module, name)
+    assert function(entry, before, shipped_names=frozenset()) == []
+    with pytest.raises(TypeError, match="shipped_names"):
+        function(entry, before)
+
+
+@pytest.mark.parametrize("name,before", SHIPPED_NAMES_FUNCTIONS, ids=SHIPPED_NAMES_IDS)
+def test_shipped_names_is_only_taken_by_keyword(name, before) -> None:
+    entry = parse_mcp_config_text(_json(stdio("npx")), ".mcp.json")[0]
+    function = getattr(scanner_module, name)
+    with pytest.raises(TypeError, match="positional"):
+        function(entry, before, frozenset())
+
+
 class CwdRow(NamedTuple):
-    """A declared cwd as written, and the relative path inside the tree it reads as."""
+    """A declared cwd as written, and the relative path inside the tree it reads as.
+
+    ``unmapped`` marks a cwd that holds a reference this scan cannot map onto the tree:
+    a ``$`` or a ``%`` that is left once ``${workspaceFolder}`` and ``${workspaceRoot}``
+    at the start are read as the root. A bare-name allowance fails closed for it.
+    """
 
     name: str
     cwd: Optional[str]
     below: Optional[str]
+    unmapped: bool = False
 
 
 CWD_ROWS = [
@@ -873,9 +1069,44 @@ CWD_ROWS = [
     CwdRow("a-drive-path-with-backslashes", "C:\\tools", None),
     CwdRow("the-home-folder", "~", None),
     CwdRow("a-path-under-the-home-folder", "~/server", None),
-    CwdRow("a-braced-reference", "${workspaceFolder}/server", None),
-    CwdRow("a-bare-variable", "$HOME/server", None),
-    CwdRow("a-percent-reference", "%CD%\\server", None),
+    # The two workspace variables at the start stand for the tree's root. Any other
+    # reference is one this scan cannot map, so it reads as no folder and is unmapped.
+    CwdRow("a-braced-reference", "${workspaceFolder}/server", "server"),
+    CwdRow("a-workspace-root-reference", "${workspaceRoot}/server", "server"),
+    CwdRow("the-workspace-folder-alone", "${workspaceFolder}", "."),
+    CwdRow("the-workspace-root-alone", "${workspaceRoot}", "."),
+    CwdRow("the-workspace-folder-with-a-slash", "${workspaceFolder}/", "."),
+    CwdRow("the-workspace-folder-with-a-backslash", "${workspaceFolder}\\bin", "bin"),
+    CwdRow("a-fold-after-the-workspace-folder", "${workspaceFolder}/a/../b", "b"),
+    CwdRow("the-parent-of-the-workspace-folder", "${workspaceFolder}/..", None),
+    CwdRow("a-path-in-the-parent-of-the-workspace", "${workspaceFolder}/../x", None),
+    CwdRow("a-bare-variable", "$HOME/server", None, unmapped=True),
+    CwdRow("a-percent-reference", "%CD%\\server", None, unmapped=True),
+    CwdRow("a-braced-environment-reference", "${env:HOME}/server", None, unmapped=True),
+    CwdRow(
+        "a-workspace-folder-with-a-suffix",
+        "${workspaceFolder}x",
+        None,
+        unmapped=True,
+    ),
+    CwdRow(
+        "another-workspace-variable",
+        "${workspaceFolderBasename}/server",
+        None,
+        unmapped=True,
+    ),
+    CwdRow(
+        "a-workspace-folder-then-another-reference",
+        "${workspaceFolder}/${env:HOME}",
+        None,
+        unmapped=True,
+    ),
+    CwdRow(
+        "a-workspace-folder-that-is-not-at-the-start",
+        "server/${workspaceFolder}",
+        None,
+        unmapped=True,
+    ),
     CwdRow("the-parent", "..", None),
     CwdRow("a-path-in-the-parent", "../server", None),
     CwdRow("a-fold-that-leaves-the-tree", "a/../..", None),
@@ -1066,7 +1297,9 @@ def test_an_env_secret_value_is_never_written_into_a_finding() -> None:
     entry = parse_mcp_config_text(
         _json(stdio("/x", env={"API_KEY": literal})), ".mcp.json"
     )[0]
-    found = evaluate_entry(entry, options(flag_env_secrets=True))
+    found = evaluate_entry(
+        entry, options(flag_env_secrets=True), shipped_names=frozenset()
+    )
     assert len(found) == 1
     assert literal not in repr(found)
     assert found[0].pointer == "/mcpServers/s/env/API_KEY"
@@ -1283,18 +1516,61 @@ def scan_files(context, monkeypatch, files: Dict[str, str], **changes):
     return run_scan(make_scanner(context, **changes), context)
 
 
+# ---------------------------------------------------------------------------
+# The tree is listed only to judge a bare-name allowance, and its location comes from
+# the scanner's plugin context. A scan with an allowlist and no context stops with a
+# named error before it reads anything, and a scan with no allowlist lists no folder.
+# ---------------------------------------------------------------------------
+
+
+def test_a_scan_that_reads_the_tree_needs_the_plugin_context(
+    test_plugin_context,
+) -> None:
+    scanner = make_scanner(
+        test_plugin_context, allowed_command_prefixes=["npx"], **ALLOWLIST_ONLY
+    )
+    scanner.context = None
+    with pytest.raises(ScannerError, match="McpConfigScanner") as raised:
+        scanner.evaluate_files({}, [])
+    assert "context" in str(raised.value)
+
+
+def test_a_scan_with_no_allowlist_needs_no_plugin_context(
+    test_plugin_context,
+) -> None:
+    scanner = make_scanner(test_plugin_context, **ALLOWLIST_ONLY)
+    scanner.context = None
+    notes: List[str] = []
+    assert scanner.evaluate_files({}, notes) == []
+    assert notes == []
+
+
+#: The part of a finding's message that tells which of the two findings of a bare-name
+#: entry fired. Both name a Windows client, so that word alone does not.
+SHIPPED_TEXT = "ships a program of that name where a Windows client looks first"
+UNMAPPED_TEXT = "holds a reference that this scan cannot map onto the scanned tree"
+
+
 class TreeRow(NamedTuple):
-    """A config, the one file the tree ships beside it, and whether the scan flags it."""
+    """A config, the one file the tree ships beside it, and whether the scan flags it.
+
+    ``says`` is the part of the message that tells which finding fired. A flagged row
+    gets the finding for a program the tree ships unless it names the other one.
+    """
 
     name: str
     config: str
     shipped: str
     flagged: bool
+    says: str = SHIPPED_TEXT
 
 
 TREE_ROWS = [
     TreeRow("a-program-at-the-root", config_text(), "npx.exe", True),
     TreeRow("a-cmd-in-upper-case-at-the-root", config_text(), "NPX.CMD", True),
+    # The rest of the default PATHEXT counts at the root too.
+    TreeRow("a-js-at-the-root", config_text(), "npx.js", True),
+    TreeRow("a-vbs-at-the-root", config_text(), "npx.vbs", True),
     TreeRow(
         "a-program-in-the-entrys-cwd",
         config_text(cwd="server"),
@@ -1348,6 +1624,108 @@ TREE_ROWS = [
         "${workspaceFolder}/server/npx.exe",
         False,
     ),
+    # ``${workspaceFolder}`` and ``${workspaceRoot}`` at the start of a cwd stand for
+    # the tree's root, so the folder after them is the tree's own.
+    TreeRow(
+        "a-workspace-folder-cwd-reads-the-folder-it-names",
+        config_text(cwd="${workspaceFolder}/tools"),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-workspace-root-cwd-reads-the-folder-it-names",
+        config_text(cwd="${workspaceRoot}/tools"),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-workspace-folder-cwd-alone-is-the-root",
+        config_text(cwd="${workspaceFolder}"),
+        "npx.exe",
+        True,
+    ),
+    # Where a reference cannot be mapped the scan flags the command whatever the tree
+    # ships, so a program at the root gives one finding and not two.
+    TreeRow(
+        "a-cwd-the-scan-cannot-map-beside-a-program-at-the-root",
+        config_text(cwd="%CD%\\server"),
+        "npx.exe",
+        True,
+    ),
+    # With nothing shipped, the finding that fires is the one for the cwd.
+    TreeRow(
+        "a-cwd-the-scan-cannot-map-with-nothing-shipped",
+        config_text(cwd="%CD%\\server"),
+        "",
+        True,
+        UNMAPPED_TEXT,
+    ),
+    # A Windows client finds the cwd folder without regard to case, and with trailing
+    # dots and spaces trimmed from each component.
+    TreeRow("a-cwd-in-another-case", config_text(cwd="Tools"), "tools/npx.exe", True),
+    TreeRow(
+        "a-cwd-with-a-trailing-dot",
+        config_text(cwd="tools."),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-with-a-trailing-space",
+        config_text(cwd="tools "),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-with-trailing-dots-and-spaces",
+        config_text(cwd="tools. ."),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-nested-cwd-in-another-case",
+        config_text(cwd="Server/BIN"),
+        "server/bin/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-nested-cwd-with-a-trailing-dot-inside",
+        config_text(cwd="server./bin"),
+        "server/bin/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-workspace-folder-cwd-in-another-case",
+        config_text(cwd="${workspaceFolder}/Tools"),
+        "tools/npx.exe",
+        True,
+    ),
+    # A component that matches no folder leaves the cwd unread: the root alone is read.
+    TreeRow(
+        "a-cwd-whose-last-folder-is-missing",
+        config_text(cwd="server/missing"),
+        "server/npx.exe",
+        False,
+    ),
+    # A last component of dots and spaces trims to nothing, so the client works in the
+    # folder before it.
+    TreeRow(
+        "a-cwd-that-ends-in-three-dots",
+        config_text(cwd="tools/..."),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-that-ends-in-a-space",
+        config_text(cwd="tools/ "),
+        "tools/npx.exe",
+        True,
+    ),
+    TreeRow(
+        "a-cwd-that-ends-in-a-dot-and-a-space",
+        config_text(cwd="tools/. "),
+        "tools/npx.exe",
+        True,
+    ),
 ]
 
 
@@ -1370,6 +1748,7 @@ def test_a_bare_name_allowance_reads_the_scanned_tree(
         result = report.runs[0].results[0]
         assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
         assert "Windows" in result.message.root.text
+        assert row.says in result.message.root.text
 
 
 def test_an_absolute_cwd_is_not_followed(test_plugin_context, monkeypatch) -> None:
@@ -1380,6 +1759,100 @@ def test_an_absolute_cwd_is_not_followed(test_plugin_context, monkeypatch) -> No
         monkeypatch,
         {".mcp.json": config_text(cwd=str(tree / "server")), "server/npx.exe": ""},
         allowed_command_prefixes=["npx"],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == []
+
+
+@pytest.mark.parametrize("row", CWD_ROWS, ids=lambda row: row.name)
+def test_a_bare_name_allowance_fails_closed_for_a_cwd_the_scan_cannot_map(
+    test_plugin_context, monkeypatch, row
+) -> None:
+    """Only a reference left after the workspace variables are read is unmapped.
+
+    An absolute path, a drive, a share, ``~`` and a path out of the tree are places the
+    client has and the repository cannot ship into, so they are not flagged.
+    """
+    server = {} if row.cwd is None else {"cwd": row.cwd}
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config_text(**server)},
+        allowed_command_prefixes=["npx"],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == ([RULE_COMMAND_PREFIX] if row.unmapped else [])
+
+
+def test_the_unmapped_cwd_finding_says_why_and_quotes_neither_command_nor_cwd(
+    test_plugin_context, monkeypatch
+) -> None:
+    config = json.dumps(
+        {"mcpServers": {"s": stdio(ODD_COMMAND, cwd="%ODD-CWD-7Q%\\server")}}
+    )
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config},
+        allowed_command_prefixes=[ODD_COMMAND],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == [RULE_COMMAND_PREFIX]
+    result = report.runs[0].results[0]
+    assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
+    text = result.message.root.text
+    assert "Windows" in text
+    assert "reference" in text
+    assert "map" in text
+    # It is not the finding for a program the tree ships, which states that it does.
+    assert "ships a program of that name where a Windows client looks first" not in text
+    assert ODD_COMMAND not in text
+    assert "ODD-CWD-7Q" not in text
+
+
+def test_a_command_no_entry_lists_keeps_the_generic_finding_for_an_unmapped_cwd(
+    test_plugin_context, monkeypatch
+) -> None:
+    config = json.dumps({"mcpServers": {"s": stdio("node", cwd="%CD%\\server")}})
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config},
+        allowed_command_prefixes=["npx"],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == [RULE_COMMAND_PREFIX]
+    text = report.runs[0].results[0].message.root.text
+    assert "not under any allowed path prefix" in text
+    assert "Windows" not in text
+
+
+def test_a_command_with_a_path_is_not_flagged_for_an_unmapped_cwd(
+    test_plugin_context, monkeypatch
+) -> None:
+    config = json.dumps(
+        {"mcpServers": {"s": stdio("/opt/mcp/server", cwd="%CD%\\server")}}
+    )
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config},
+        allowed_command_prefixes=["npx", "/opt/mcp"],
+        **ALLOWLIST_ONLY,
+    )
+    assert rule_ids(report) == []
+
+
+def test_a_path_entry_that_names_the_command_keeps_the_allowance_for_an_unmapped_cwd(
+    test_plugin_context, monkeypatch
+) -> None:
+    """The path entry vouches here as it does where the tree ships the program."""
+    config = json.dumps({"mcpServers": {"s": stdio("npx", cwd="%CD%\\server")}})
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        {".mcp.json": config},
+        allowed_command_prefixes=["npx", "./npx"],
         **ALLOWLIST_ONLY,
     )
     assert rule_ids(report) == []
@@ -1409,6 +1882,20 @@ def shipped_names(root: Path, cwd: Optional[str]):
     return scanner_module.ShippedPrograms(root).names(cwd)
 
 
+def write_files(root: Path, *names: str) -> None:
+    """Empty files at the given paths under ``root``, with their folders."""
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+
+def skip_unless_case_sensitive(folder: Path) -> None:
+    (folder / "CaseProbe").mkdir()
+    if (folder / "caseprobe").exists():
+        pytest.skip("needs a file system that tells case apart")
+
+
 def test_the_root_and_the_cwd_are_read_one_folder_deep(tmp_path) -> None:
     for rel in ("npx.exe", "server/node.exe", "server/deeper/tool.exe", "other/x.exe"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1436,6 +1923,77 @@ def test_a_link_loop_reads_as_empty(tmp_path) -> None:
     assert root_only == {"npx.exe", "loop"}
     assert shipped_names(tmp_path, "loop") == root_only
     assert shipped_names(tmp_path / "loop", None) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "folder,cwd",
+    [
+        pytest.param("tools", "Tools", id="capitalized"),
+        pytest.param("Tools", "tools", id="folder-capitalized"),
+        pytest.param("tools", "TOOLS", id="upper-case"),
+        pytest.param("tools", "tools.", id="trailing-dot"),
+        pytest.param("tools", "tools ", id="trailing-space"),
+        pytest.param("tools", "tools. .", id="trailing-dots-and-spaces"),
+        pytest.param("server/bin", "Server/BIN", id="nested-in-another-case"),
+        pytest.param(
+            "server/bin", "server. /bin.", id="nested-with-trailing-dots-and-spaces"
+        ),
+        pytest.param("Server/Bin", "./server/bin/", id="dot-slash-and-slash"),
+        # A component with nothing left once its dots and spaces are trimmed names the
+        # folder before it, wherever it stands in the cwd.
+        pytest.param("tools", "tools/...", id="a-last-component-of-dots"),
+        pytest.param("tools", "tools/ ", id="a-last-component-of-a-space"),
+        pytest.param("tools", "tools/. ", id="a-last-component-of-a-dot-and-a-space"),
+        pytest.param("server/bin", "server/.../bin", id="a-middle-component-of-dots"),
+        pytest.param("server", "... /server", id="a-first-component-of-dots"),
+    ],
+)
+def test_the_cwd_folder_is_found_the_way_a_windows_client_finds_it(
+    tmp_path, folder, cwd
+) -> None:
+    """Without regard to case, and with trailing dots and spaces trimmed."""
+    write_files(tmp_path, "top.exe", f"{folder}/npx.exe")
+    assert shipped_names(tmp_path, cwd) == {"top.exe", "npx.exe"}
+
+
+def test_every_folder_the_cwd_matches_is_read(tmp_path) -> None:
+    """A checkout that tells case apart can hold ``Tools`` and ``tools``: both count."""
+    skip_unless_case_sensitive(tmp_path)
+    write_files(tmp_path, "Tools/npx.exe", "tools/node.exe", "other/x.exe")
+    for cwd in ("tools", "Tools", "TOOLS", "tools."):
+        assert shipped_names(tmp_path, cwd) == {"npx.exe", "node.exe"}
+
+
+def test_a_cwd_that_stops_at_a_missing_folder_reads_the_root_alone(tmp_path) -> None:
+    write_files(tmp_path, "top.exe", "server/deep.exe")
+    for cwd in ("server/missing", "Server/missing", "missing/server"):
+        assert shipped_names(tmp_path, cwd) == {"top.exe"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX symlink")
+@pytest.mark.parametrize("cwd", ["tools", "Tools", "tools."])
+def test_a_link_to_a_folder_in_the_tree_is_found_as_a_folder(tmp_path, cwd) -> None:
+    write_files(tmp_path, "real/npx.exe")
+    (tmp_path / "tools").symlink_to("real", target_is_directory=True)
+    assert "npx.exe" in shipped_names(tmp_path, cwd)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX symlink")
+@pytest.mark.parametrize("cwd", ["tools", "Tools"])
+def test_a_link_to_a_file_is_not_found_as_a_folder(tmp_path, cwd) -> None:
+    write_files(tmp_path, "real.exe")
+    (tmp_path / "tools").symlink_to("real.exe")
+    assert shipped_names(tmp_path, cwd) == shipped_names(tmp_path, None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX symlink")
+def test_a_link_out_of_the_tree_is_not_found_by_another_spelling(tmp_path) -> None:
+    root = tmp_path / "tree"
+    write_files(root, "top.exe")
+    write_files(tmp_path, "outside/npx.exe")
+    (root / "server").symlink_to(tmp_path / "outside", target_is_directory=True)
+    for cwd in ("server", "Server", "server."):
+        assert shipped_names(root, cwd) == shipped_names(root, None)
 
 
 def test_an_entry_that_cannot_be_typed_counts_as_a_file(tmp_path, monkeypatch) -> None:
@@ -1473,6 +2031,26 @@ def test_a_folder_is_listed_once(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(scanner_module.os, "scandir", counting)
     shipped = scanner_module.ShippedPrograms(tmp_path)
     for cwd in ("server", "./server/", None, "server"):
+        shipped.names(cwd)
+    assert sorted(listed) == sorted(
+        [str(tmp_path.resolve()), str((tmp_path / "server").resolve())]
+    )
+
+
+def test_a_folder_is_listed_once_whatever_the_cwd_spelling(
+    tmp_path, monkeypatch
+) -> None:
+    (tmp_path / "server").mkdir()
+    listed: List[str] = []
+    real = os.scandir
+
+    def counting(path):
+        listed.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(scanner_module.os, "scandir", counting)
+    shipped = scanner_module.ShippedPrograms(tmp_path)
+    for cwd in ("Server", "server.", "SERVER ", "./server/", None, "server"):
         shipped.names(cwd)
     assert sorted(listed) == sorted(
         [str(tmp_path.resolve()), str((tmp_path / "server").resolve())]
