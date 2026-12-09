@@ -172,6 +172,9 @@ _KNOWN_DYNAMIC_READS = sorted(
         "interactions/run_ash_container.py [subscript] :: name",
         "interactions/run_ash_scan.py [get] :: name",
         "plugin_modules/ash_aws_plugins/bedrock_summary_reporter.py [get] :: name",
+        # Two reads, each over the names of the scanner's CONFIG_ENV_VARS tuple (none
+        # an ASH_* name): the list of the ones set, and the check of each of those.
+        "plugin_modules/ash_betterleaks_plugins/betterleaks_scanner.py [get] :: name",
         "plugin_modules/ash_betterleaks_plugins/betterleaks_scanner.py [get] :: name",
         "plugin_modules/ash_builtin/scanners/_grep_scanner_base.py [get] :: cache_env",
         "plugin_modules/ash_builtin/scanners/_grep_scanner_base.py [get] :: self.cache_dir_env_var()",
