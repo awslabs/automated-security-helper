@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +28,7 @@ from tests.utils.tool_guard import (
     install_tool_guard,
     reset_tool_lookup_caches,
 )
+from tests.utils.trivy_help import DEFAULT_MISCONFIG_SCANNERS
 
 
 @pytest.fixture(autouse=True)
@@ -1282,10 +1284,74 @@ def test_the_child_probe_stubs_answer_as_stub_tool_probes_does(monkeypatch, tmp_
         None,
         None,
         None,
-        None,
+        # trivy's help gives its default list, as a trivy that can be run does.
+        list(DEFAULT_MISCONFIG_SCANNERS),
         "`trivy version --format json` printed nothing (exit 1)",
         "`trivy version --format json` printed nothing (exit 1)",
     ]
+
+
+@pytest.mark.unit
+def test_the_probe_stubs_answer_trivys_help_with_its_default_list(monkeypatch):
+    """The default answer is the one a scan normally meets: trivy's help gives its
+    list, for every subcommand, whatever the test and the directory it is in."""
+    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+        _trivy_scanner_base,
+    )
+    from tests.utils.tool_guard import stub_tool_probes
+
+    stub_tool_probes(monkeypatch)
+
+    for subcommands in (["repository"], ["fs"], ["image"]):
+        assert _trivy_scanner_base.trivy_default_misconfig_scanners(
+            "trivy", subcommands
+        ) == list(DEFAULT_MISCONFIG_SCANNERS), subcommands
+
+
+@pytest.mark.unit
+def test_a_test_of_the_fallback_opts_in_to_a_trivy_whose_help_cannot_be_read(
+    monkeypatch,
+):
+    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+        _trivy_scanner_base,
+    )
+    from tests.utils.tool_guard import stub_tool_probes, the_help_cannot_be_read
+
+    stub_tool_probes(monkeypatch)
+    the_help_cannot_be_read(monkeypatch)
+
+    assert (
+        _trivy_scanner_base.trivy_default_misconfig_scanners("trivy", ["repository"])
+        is None
+    )
+
+
+@pytest.mark.unit
+def test_a_test_of_the_probe_opts_in_to_the_real_one_and_answers_it_itself(
+    monkeypatch,
+):
+    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+        _trivy_scanner_base,
+    )
+    from tests.utils.tool_guard import stub_tool_probes
+    from tests.utils.trivy_help import (
+        HELP_WITHOUT_THE_LIST,
+        the_help_answers,
+        the_probe_asks_trivy,
+    )
+
+    stub_tool_probes(monkeypatch)
+    the_probe_asks_trivy(monkeypatch)
+    probes = the_help_answers(
+        monkeypatch,
+        lambda: SimpleNamespace(stdout=HELP_WITHOUT_THE_LIST, stderr="", returncode=0),
+    )
+
+    assert (
+        _trivy_scanner_base.trivy_default_misconfig_scanners("trivy", ["repository"])
+        is None
+    )
+    assert probes == [["trivy", "repository", "--help"]], probes
 
 
 # ---------------------------------------------------------------------------

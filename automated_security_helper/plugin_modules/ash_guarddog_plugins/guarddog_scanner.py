@@ -18,7 +18,9 @@ source mode: it reads files and needs no network.
 ``guarddog <ecosystem> verify <manifest>`` is GuardDog's dependency mode: it
 downloads every dependency the manifest names from its registry and scans each
 one. It needs the network, can take a long time, and is therefore off unless
-``options.verify`` is true. Under ``ASH_OFFLINE`` it is not attempted: each
+``options.verify`` is true, and only the operator can set it: set by a config
+inside a git checkout or the scanned directory, or by an MCP client, it is
+ignored with a warning. Under ``ASH_OFFLINE`` it is not attempted: each
 manifest it would have read is a failed target, and the scanner reports ERROR
 naming the reason. It is also bounded by ``options.verify_timeout``.
 
@@ -132,6 +134,10 @@ from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
     ScannerPluginConfigBase,
 )
+from automated_security_helper.base.confinement_remedy import (
+    KEEP_A_SETTING,
+    SET_BY_THE_OPERATOR,
+)
 from automated_security_helper.core.constants import KNOWN_IGNORE_PATHS
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import ScannerError
@@ -183,6 +189,10 @@ from automated_security_helper.utils.process_env import snapshot_environ
 GUARDDOG_DEFAULT_VERSION_CONSTRAINT = "==3.2.0"
 
 _COMMAND = "guarddog"
+
+#: The option that adds ``guarddog <ecosystem> verify``. It is used only when the
+#: operator sets it; see GuardDogScanner._verify_granted.
+_VERIFY_OPTION_PATH = "scanners.guarddog.options.verify"
 
 GuardDogEcosystem = Literal["pypi", "npm", "go", "github_action", "rubygems", "crates"]
 
@@ -371,9 +381,11 @@ class GuardDogScannerConfigOptions(ScannerOptionsBase):
             description=(
                 "Also run `guarddog <ecosystem> verify` on dependency manifests "
                 "(requirements.txt, package.json, go.mod, Gemfile.lock, Cargo.lock, "
-                "GitHub workflow files). This downloads every dependency from its "
-                "registry and needs network access; with ASH_OFFLINE set the scanner "
-                "reports ERROR instead of attempting it."
+                "GitHub workflow files). This downloads every dependency the manifest "
+                "names from its registry and needs network access; with ASH_OFFLINE "
+                "set the scanner reports ERROR instead of attempting it. "
+                f"{SET_BY_THE_OPERATOR} Set by such a config, it is ignored with a "
+                "warning and only the local scan runs."
             )
         ),
     ] = False
@@ -802,7 +814,8 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
     """Malicious-package heuristics (GuardDog) over the packages in the target."""
 
     #: Local ``scan`` is offline: the YARA rules ship inside the GuardDog
-    #: package. ``verify`` needs the network and is refused under ASH_OFFLINE.
+    #: package. ``verify`` runs only when the operator turned it on, needs the
+    #: network, and is refused under ASH_OFFLINE.
     offline_strategy: ClassVar[OfflineStrategy] = OfflineStrategy.BUNDLED
 
     #: The facets register row (base/scanner_facets.py). Declaration only: no
@@ -943,9 +956,10 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                 offline_strategy=OfflineStrategy.BUNDLED,
                 sandbox_network=opsf.SandboxNetwork.NONE,
                 sandbox_tension=(
-                    "verify mode (options.verify, opt-in) downloads every dependency a "
-                    "manifest names from its registry, but the sandbox declaration "
-                    "grants no network, so under --sandbox verify runs without one"
+                    "verify mode (options.verify, off by default and set only by the "
+                    "operator) downloads every dependency a manifest names from its "
+                    "registry, but the sandbox declaration grants no network, so "
+                    "under --sandbox verify runs without one"
                 ),
                 source=(
                     "guarddog_scanner.py offline_strategy comment and sandbox "
@@ -1048,7 +1062,10 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
             extensibility=opsf.ExtensibilityFacet(
                 custom_rules=opsf.CustomRules.NONE,
                 env_prefixes=(),
-                options_surface="typed options (ecosystems, verify); no rules path",
+                options_surface=(
+                    "typed options (ecosystems, verify); no rules path; verify is "
+                    "used only when the operator sets it"
+                ),
             ),
             exit_codes=opsf.ExitCodesFacet(
                 success_exit_codes=(0, 1),
@@ -1058,7 +1075,7 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                 source=opsf.ProvenanceSource.PYPI_VIA_UV,
                 selection_surfaces=(
                     "ash_guarddog_plugins in ash_plugin_modules",
-                    "options.verify (opt-in)",
+                    "options.verify (off by default, operator only)",
                 ),
                 upstream_license=(
                     "Apache-2.0 (source: utils/tool_downloads.py "
@@ -1382,11 +1399,12 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         target = Path(target).absolute()
         roots: Dict[str, set[Path]] = {eco: set() for eco in self._opts.ecosystems}
         verify_targets: List[_Target] = []
+        verify = self._verify_granted()
         for path in files:
             for ecosystem in self._opts.ecosystems:
                 if _is_package_manifest(ecosystem, path.name):
                     roots[ecosystem].add(path.parent)
-                if self._opts.verify and _is_verify_manifest(
+                if verify and _is_verify_manifest(
                     ecosystem, path.relative_to(target).as_posix()
                 ):
                     verify_targets.append(
@@ -1473,6 +1491,26 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
     def _rule_args(self, ecosystem: str) -> List[str]:
         """--rules/--exclude-rules for one ecosystem, from _prepare_rules."""
         return list(self._rule_args_for.get(ecosystem, []))
+
+    def _verify_granted(self) -> bool:
+        """Whether this scan may run ``guarddog <ecosystem> verify``.
+
+        ``verify`` downloads every dependency a manifest in the scanned repository
+        names, so it runs only when the operator turned it on. Set by a config
+        inside a git checkout or the scanned directory, or by an MCP client, it is
+        ignored with one warning per scan and only the local scan runs. Offline a
+        granted ``verify`` is still not attempted.
+        """
+        if not self._opts.verify:
+            return False
+        return self._operator_gated(
+            _VERIFY_OPTION_PATH,
+            True,
+            False,
+            f"{_VERIFY_OPTION_PATH} is true in a config inside a git checkout or the "
+            "scanned directory, or from an MCP client, so it is ignored: GuardDog "
+            f"runs its local scan only and downloads no dependency. {KEEP_A_SETTING}",
+        )
 
     def _hit_limit(self) -> Tuple[int, bool] | None:
         """``options.max_hits`` as ``(limit, may_lower)``, or None when it is unset.

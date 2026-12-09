@@ -91,6 +91,7 @@ _DENIED_OPTION_DEFAULTS: dict[str, dict[str, Any]] = {
     "trivy-repo": {
         "config_file": None,
         "disable_telemetry": True,
+        "fetch_terraform_modules": False,
         "ignore_file": None,
         "ignore_unfixed": True,
         "license_full": True,

@@ -23,6 +23,11 @@ The commands built here are ASH's own. A scanner starts git for itself, with no
 which git reads at the precedence of ``-c`` (:data:`GIT_SAFETY_CONFIG`,
 :func:`with_git_safety_config`; ``subprocess_utils._spawn_env`` adds it).
 
+A git a scanner starts to download a source the scanned repository names (trivy's
+Terraform module fetch) is given :func:`git_unattended_environment` as well: no
+system or global configuration, no credential helper or askpass program, no prompt,
+and an ssh that uses no agent, key or configuration.
+
 Not covered: what the git binary on ``PATH`` is, and settings that only matter to
 commands ASH does not run (``core.sshCommand`` for a fetch, a diff driver for a
 patch). ``tests/unit/utils/test_git_command.py`` checks that every git argv in the
@@ -40,6 +45,7 @@ option stays as it is: the argv tests and the MCP tool-surface golden pin it.
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import Mapping, Optional, Sequence, Union
 
@@ -177,6 +183,60 @@ def with_git_safety_config(env: Mapping[str, str]) -> dict[str, str]:
         index += 1
     result["GIT_CONFIG_COUNT"] = str(index)
     return result
+
+
+#: ``GIT_CONFIG_COUNT`` entries for a git that downloads a source and has nobody to
+#: ask. An empty ``credential.helper`` clears the helpers every configuration level
+#: lists, and an empty ``core.askPass`` names no program to ask for a password.
+GIT_UNATTENDED_CONFIG: tuple[tuple[str, str], ...] = (
+    ("credential.helper", ""),
+    ("core.askPass", ""),
+)
+
+#: The ssh command of a git that downloads a source: no ssh configuration file, no
+#: agent, no key (``IdentitiesOnly`` with an identity file that is ``none``), no
+#: shared connection, no prompt (``BatchMode``), and a host key that must already be
+#: known, with no file of known hosts to know it from.
+GIT_UNATTENDED_SSH_COMMAND = " ".join(
+    [
+        "ssh",
+        "-F",
+        os.devnull,
+        "-o BatchMode=yes",
+        "-o IdentitiesOnly=yes",
+        "-o IdentityFile=none",
+        "-o IdentityAgent=none",
+        "-o GSSAPIAuthentication=no",
+        "-o ControlPath=none",
+        "-o StrictHostKeyChecking=yes",
+        f"-o UserKnownHostsFile={os.devnull}",
+    ]
+)
+
+
+def git_unattended_environment() -> dict[str, str]:
+    """The settings of a git that downloads a source, as environment variables.
+
+    For a tool that runs the host's git on an address the scanned repository chose.
+    The git it starts reads no system configuration (``GIT_CONFIG_NOSYSTEM``) and no
+    global one (``GIT_CONFIG_GLOBAL``), runs no credential helper or askpass program
+    (:data:`GIT_UNATTENDED_CONFIG`, as a ``GIT_CONFIG_COUNT`` block), does not prompt
+    on a terminal (``GIT_TERMINAL_PROMPT``) and starts ssh as
+    :data:`GIT_UNATTENDED_SSH_COMMAND` says. The block is written at index 0:
+    :func:`with_git_safety_config` puts the safety settings after it, in the
+    ``_spawn_env`` of every child, so they still follow.
+    """
+    env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_SSH_COMMAND": GIT_UNATTENDED_SSH_COMMAND,
+        "GIT_CONFIG_COUNT": str(len(GIT_UNATTENDED_CONFIG)),
+    }
+    for index, (key, value) in enumerate(GIT_UNATTENDED_CONFIG):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    return env
 
 
 def git_argv(*args: str, program: Union[str, Sequence[str]] = GIT_PROGRAM) -> list[str]:

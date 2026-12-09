@@ -71,6 +71,23 @@ def _launch_guards(
         yield
 
 
+@pytest.fixture(autouse=True)
+def _the_trivy_help_probe_reaches_the_double(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The memo of trivy's misconfiguration-scanner list is a real, empty one.
+
+    The unit tests' tool guard (tests/unit/conftest.py, ``stub_tool_probes``) answers
+    ``trivy repository --help`` from a memo, so the probe never runs and the harness's
+    double is never asked. A cell of an online trivy-repo scan is about the launches
+    the scan makes, that probe among them, so it takes the memo away
+    (``tests/utils/trivy_help.the_probe_asks_trivy``): the probe runs through the
+    harness like any other launch and reaches the double, which answers
+    ``repository --help`` (``_trivy_repo_double.TrivyDouble``).
+    """
+    from tests.utils.trivy_help import the_probe_asks_trivy
+
+    the_probe_asks_trivy(monkeypatch)
+
+
 @pytest.fixture
 def char_factory(_launch_guards: None):
     """Build a harness in a directory of the caller's choosing (for self-tests)."""

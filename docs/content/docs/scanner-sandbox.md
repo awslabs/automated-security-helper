@@ -425,12 +425,19 @@ The alpha scanners declare theirs:
 - snyk-code asks for a network, its `SNYK_` variables and `SNYK_TOKEN`, and read
   access to its token file.
 - trivy-repo shares the builtin trivy's declaration: a network, the database cache and
-  the `TRIVY_` variables.
+  the `TRIVY_` variables. The network also carries the Terraform module downloads when
+  the operator turns `fetch_terraform_modules` on. For the two trivy runs of such a
+  scan ASH also writes git's and the AWS SDK's settings for an unattended download
+  into trivy's environment after the allowlist has run: no system or global git
+  configuration, credential helper, askpass program or prompt, ssh with no agent or
+  key, and no instance metadata lookup. The allowlist keeps no `GIT_` or `AWS_`
+  variable, so the policy would otherwise drop them. `HOME` stays the sandbox's own,
+  and a module that needs credentials is not fetched.
 - ferret-scan asks only for its `FERRET_` variables.
 - hadolint, Betterleaks and GuardDog take the strict default. hadolint's
   `HADOLINT_*` variables and user-level config are not passed in, Betterleaks'
   `BETTERLEAKS_CONFIG*` and `GITLEAKS_CONFIG*` variables are not passed in, and
-  GuardDog's `verify` runs without a network.
+  a GuardDog `verify` the operator turned on runs without a network.
 
 A file outside the source tree that a scanner option names is not mounted (cfn-guard's
 `rules_paths` needs no mount: ASH copies those rules into the scanner run's own

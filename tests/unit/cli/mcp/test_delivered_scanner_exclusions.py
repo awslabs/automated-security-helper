@@ -1501,6 +1501,11 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("detect-secrets", "skip_generated_lockfiles"): "on by default; off reports more",
     ("trivy-repo", "ignore_unfixed"): "on by default; off reports more",
     ("trivy-repo", "disable_telemetry"): "telemetry, not findings",
+    ("trivy-repo", "fetch_terraform_modules"): (
+        "off by default, and the operator's alone: the trivy-repo section is denied "
+        "to a client, and a config inside the scanned tree that turns it on is "
+        "ignored with a warning; on, it adds trivy's Terraform checks and reports more"
+    ),
     ("cdk-nag", "include_compliant_checks"): "adds passing checks to the output",
     ("ferret-scan", "fail_on_incomplete"): "decides the verdict, hides nothing",
     ("ferret-scan", "skip_version_check"): "tool installation, not findings",

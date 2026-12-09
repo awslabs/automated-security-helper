@@ -89,6 +89,7 @@ from automated_security_helper.utils.tool_downloads import (
     CFN_NAG_GEM_VERSION,
     TOOL_VERSIONS,
 )
+from tests.utils.trivy_help import DEFAULT_MISCONFIG_SCANNERS
 
 #: The tools ASH's built-in scanners, converters and their version probes start by name.
 GUARDED_TOOLS = (
@@ -994,7 +995,12 @@ def stub_tool_probes(monkeypatch) -> None:
     arguments) and ``trivy version --format json`` for the age of trivy's database
     (``content_db_staleness._built_from_trivy``). Each answers as it does on a host
     without the tool: uv absent, the pre-installed tool not executable, no opengrep
-    version, no help text to read the list from, no database to date.
+    version, no database to date. The help is the exception: it answers with trivy's
+    default list (``tests/utils/trivy_help.DEFAULT_MISCONFIG_SCANNERS``), as a trivy
+    that can be run does, so that a scan in any test meets the trivy a scan normally
+    meets. A test of what a scan does when the help cannot be read asks for that
+    (``the_help_cannot_be_read``), and a test of the probe itself takes the real one
+    back (``tests/utils/trivy_help.the_probe_asks_trivy``).
     """
     from automated_security_helper.plugin_modules.ash_builtin.scanners import (
         _trivy_scanner_base,
@@ -1015,15 +1021,15 @@ def stub_tool_probes(monkeypatch) -> None:
     monkeypatch.setattr(pre_installed_tool, "_run", lambda command, timeout: None)
     monkeypatch.setattr(OpengrepScanner, "_get_opengrep_version", lambda self: None)
     # The memo trivy_default_misconfig_scanners reads first, replaced by one that
-    # already holds "unknown" for every trivy, so no ``--help`` is run. The memo,
-    # not the function: trivy-repo calls the function through a binding its own
-    # module took at import (ash_trivy_plugins/trivy_repo_scanner.py), which a
+    # already holds trivy's default list for every trivy, so no ``--help`` is run.
+    # The memo, not the function: trivy-repo calls the function through a binding its
+    # own module took at import (ash_trivy_plugins/trivy_repo_scanner.py), which a
     # patch of the base module's name would not reach, and importing that module
     # here would register the plugin (``ash_scanner_plugin``) in every test.
     monkeypatch.setattr(
         _trivy_scanner_base,
         "_DEFAULT_MISCONFIG_SCANNERS",
-        _NoDefaultMisconfigScanners(),
+        _DefaultMisconfigScanners(),
     )
     # Two routes to the same probe: ``measure`` dispatches through MEASURERS, and
     # the built-in trivy scanner imports ``_built_from_trivy`` by name when it
@@ -1032,12 +1038,28 @@ def stub_tool_probes(monkeypatch) -> None:
     monkeypatch.setattr(content_db_staleness, "_built_from_trivy", _no_trivy_database)
 
 
-class _NoDefaultMisconfigScanners(dict):
-    """``_trivy_scanner_base._DEFAULT_MISCONFIG_SCANNERS`` holding None for any key.
+class _DefaultMisconfigScanners(dict):
+    """``_trivy_scanner_base._DEFAULT_MISCONFIG_SCANNERS`` holding trivy's default
+    list for any key.
 
     ``trivy_default_misconfig_scanners`` returns a remembered list without running
-    ``trivy <subcommands> --help``; None is what it returns when the help text could
-    not be read, which is what a stand-in's exit 1 gave it.
+    ``trivy <subcommands> --help``; this is the list a trivy that can be run prints,
+    a fresh one on each read, for every binary and subcommand.
+    """
+
+    def __contains__(self, key) -> bool:
+        return True
+
+    def __getitem__(self, key):
+        return list(DEFAULT_MISCONFIG_SCANNERS)
+
+
+class _NoDefaultMisconfigScanners(dict):
+    """The same memo holding None for any key: a trivy whose help cannot be read.
+
+    None is what ``trivy_default_misconfig_scanners`` returns when the help text
+    could not be read, which is what a stand-in's exit 1 gave it. A test of what a
+    scan does then asks for it with ``the_help_cannot_be_read``.
     """
 
     def __contains__(self, key) -> bool:
@@ -1045,6 +1067,24 @@ class _NoDefaultMisconfigScanners(dict):
 
     def __getitem__(self, key):
         return None
+
+
+def the_help_cannot_be_read(monkeypatch) -> None:
+    """A trivy whose ``--help`` gives no list of its misconfiguration scanners.
+
+    ``stub_tool_probes`` answers that probe with trivy's default list. A test of what
+    a scan does when the list cannot be read (the misconfiguration scanner left out
+    of the scan) puts the other answer back for its own test, and says so.
+    """
+    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+        _trivy_scanner_base,
+    )
+
+    monkeypatch.setattr(
+        _trivy_scanner_base,
+        "_DEFAULT_MISCONFIG_SCANNERS",
+        _NoDefaultMisconfigScanners(),
+    )
 
 
 def _no_trivy_database(ctx):
@@ -1063,22 +1103,27 @@ def _no_trivy_database(ctx):
 #: The trivy part of ``CHILD_TOOL_PROBE_STUBS`` on its own, for a child that keeps a
 #: uv of the test's own (a stand-in uv first on its PATH, tests/utils/stand_in_uv.py)
 #: and so must not be told that uv is absent, but must not start trivy either.
-CHILD_TRIVY_PROBE_STUBS = """\
+CHILD_TRIVY_PROBE_STUBS = (
+    """\
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     _trivy_scanner_base as _stubbed_trivy_base,
 )
 from automated_security_helper.utils import content_db_staleness as _stubbed_staleness
 
+_TRIVYS_DEFAULT_MISCONFIG_SCANNERS = """
+    + repr(list(DEFAULT_MISCONFIG_SCANNERS))
+    + """
 
-class _NoDefaultMisconfigScanners(dict):
+
+class _DefaultMisconfigScanners(dict):
     def __contains__(self, key):
         return True
 
     def __getitem__(self, key):
-        return None
+        return list(_TRIVYS_DEFAULT_MISCONFIG_SCANNERS)
 
 
-_stubbed_trivy_base._DEFAULT_MISCONFIG_SCANNERS = _NoDefaultMisconfigScanners()
+_stubbed_trivy_base._DEFAULT_MISCONFIG_SCANNERS = _DefaultMisconfigScanners()
 
 
 def _no_trivy_database(ctx):
@@ -1091,6 +1136,7 @@ def _no_trivy_database(ctx):
 _stubbed_staleness.MEASURERS["trivy-db"] = _no_trivy_database
 _stubbed_staleness._built_from_trivy = _no_trivy_database
 """
+)
 
 CHILD_TOOL_PROBE_STUBS = (
     """\
