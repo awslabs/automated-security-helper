@@ -138,9 +138,11 @@ class _ScanCapture:
         argv = list(argv)
         if argv == ["ash", "scan", "--help"]:
             # The gate's probe of the image's options; answered as an ASH that has
-            # --fail-on-incomplete-scanners, and not a scan.
+            # --fail-on-incomplete-scanners and --no-honor-ignore-files, and not a scan.
             return SimpleNamespace(
-                returncode=0, stdout="  --fail-on-incomplete-scanners\n", stderr=""
+                returncode=0,
+                stdout="  --fail-on-incomplete-scanners\n  --no-honor-ignore-files\n",
+                stderr="",
             )
         if argv[:2] == ["ash", "scan"]:
             effective = _effective_config(argv, env or {})
