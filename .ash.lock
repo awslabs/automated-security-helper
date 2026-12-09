@@ -96,7 +96,7 @@
           "symbol": "_names_a_key"
         }
       ],
-      "sha256": "cfa0566279c5f1d5691c35e00dc2fab74175d4f968ae53ece73534d0f3a39064"
+      "sha256": "b15f41185075a4c3ed57e69d472b0d6ae90dc87e9035699a1ccba32a319f480d"
     },
     "automated_security_helper/utils/package_manager_child.py": {
       "created": "2026-11-25T17:03:13Z",
