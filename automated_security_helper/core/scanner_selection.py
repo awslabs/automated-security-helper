@@ -26,6 +26,7 @@ unloaded (see tests/unit/models/test_forward_ref_resolves_in_any_import_order.py
 """
 
 import json
+import os
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Literal, Optional, Sequence
 
@@ -34,10 +35,22 @@ from automated_security_helper.core.exceptions import (
     ScannerSelectionError,
 )
 
-#: Who made the scanner selection: the CLI's ``--scanners`` and
-#: ``--exclude-scanners``, or the MCP workspace tool's ``scanners`` and
-#: ``excluded_scanners`` parameters. Only the MCP tool sets "mcp".
-SelectionOrigin = Literal["cli", "mcp", "config", "cli+config", "mcp-config"]
+#: Who made the scanner selection, so a SKIPPED row and a selection refusal name it:
+#: the CLI's ``--only-scanners`` ("cli-only"), ``--add-scanners`` alone ("cli-add")
+#: or the deprecated ``--scanners`` ("cli"), each beside ``--exclude-scanners``, or
+#: the MCP workspace tool's ``scanners`` and ``excluded_scanners`` parameters
+#: ("mcp"). "config", "mcp-config" and the "+config" origins are selections the
+#: operator's default_scanners make or join. Only the MCP tool sets "mcp".
+SelectionOrigin = Literal[
+    "cli",
+    "cli-only",
+    "cli-add",
+    "mcp",
+    "config",
+    "cli+config",
+    "cli-add+config",
+    "mcp-config",
+]
 
 AllowlistOrigin = Literal["mode", "operator", "precommit", "cli", "cli+operator"]
 
@@ -63,6 +76,16 @@ _SELECTION_NAMES: Dict[str, SelectionNames] = {
         exclusion="--exclude-scanners",
         drop_one="Drop one of the two flags.",
     ),
+    "cli-only": SelectionNames(
+        allowlist="--only-scanners",
+        exclusion="--exclude-scanners",
+        drop_one="Drop one of the two flags.",
+    ),
+    "cli-add": SelectionNames(
+        allowlist="--add-scanners",
+        exclusion="--exclude-scanners",
+        drop_one="Drop one of the two flags.",
+    ),
     "mcp": SelectionNames(
         allowlist="the scanners parameter",
         exclusion="the excluded_scanners parameter",
@@ -70,6 +93,14 @@ _SELECTION_NAMES: Dict[str, SelectionNames] = {
     ),
     "cli+config": SelectionNames(
         allowlist="--scanners and default_scanners in the ASH config",
+        exclusion="--exclude-scanners",
+        drop_one=(
+            "Drop the exclusion, or change the flags or default_scanners in the "
+            "operator's ASH config."
+        ),
+    ),
+    "cli-add+config": SelectionNames(
+        allowlist="--add-scanners and default_scanners in the ASH config",
         exclusion="--exclude-scanners",
         drop_one=(
             "Drop the exclusion, or change the flags or default_scanners in the "
@@ -146,6 +177,118 @@ class SelectionLayers:
 def selection_names(origin: SelectionOrigin = "cli") -> SelectionNames:
     """The names for *origin*'s selection inputs; the CLI's for any other value."""
     return _SELECTION_NAMES.get(origin, _SELECTION_NAMES["cli"])
+
+
+def cli_selection_origin(
+    only_scanners: Optional[Sequence[str]],
+    scanners: Optional[Sequence[str]],
+    add_scanners: Optional[Sequence[str]],
+) -> SelectionOrigin:
+    """The origin of a CLI selection, named for the flag the run was given.
+
+    ``--only-scanners`` is the whole selection, and the CLI refuses it beside either
+    additive flag. ``--add-scanners`` alone names itself. The deprecated
+    ``--scanners`` (``ASH_SCANNERS`` included, which click reads as that option)
+    keeps its name, beside ``--add-scanners`` too, since the two fold into one list.
+    With none of the three, the selection is the mode's or the operator's, and the
+    origin stays "cli", as before.
+    """
+    if only_scanners is not None:
+        return "cli-only"
+    if add_scanners and not scanners:
+        return "cli-add"
+    return "cli"
+
+
+def with_operator_default(origin: SelectionOrigin) -> SelectionOrigin:
+    """*origin* once the operator's default_scanners join a CLI run's additive names.
+
+    ``--add-scanners`` is named beside them; any other origin reads as the deprecated
+    ``--scanners`` beside them, as every run did before.
+    """
+    return "cli-add+config" if origin == "cli-add" else "cli+config"
+
+
+#: The flag the operator gave for a container or Nix scan's selection, set by the
+#: host for the scan it starts inside when that scan is handed the names under
+#: another flag, so its SKIPPED rows and selection refusals name the operator's
+#: flag. It changes that wording only, never what the scan selects.
+OUTER_SELECTION_FLAG_ENV = "ASH_OUTER_SELECTION_FLAG"
+
+#: The value OUTER_SELECTION_FLAG_ENV carries for each CLI origin, and back: fixed
+#: words, kept apart from the wording selection_names gives, so a host and an image
+#: built from another revision of ASH read them the same way.
+_FLAG_OF_ORIGIN: Dict[str, str] = {
+    "cli": "--scanners",
+    "cli-only": "--only-scanners",
+    "cli-add": "--add-scanners",
+}
+_ORIGIN_OF_FLAG: Dict[str, SelectionOrigin] = {
+    "--scanners": "cli",
+    "--only-scanners": "cli-only",
+    "--add-scanners": "cli-add",
+}
+
+
+#: What an environment variable that says a scan runs for a host must read, in upper
+#: case, to count: the words ASH reads as "on" for these variables everywhere else.
+_HOST_MARKER_ON = ("YES", "1", "TRUE")
+
+
+def _started_by_a_host() -> bool:
+    """Whether this scan runs inside a container or a Nix shell that a host started.
+
+    The ASH image sets ``ASH_IN_CONTAINER`` for every scan it runs (its Dockerfile's
+    ``ENV ASH_IN_CONTAINER="YES"``).
+
+    The Nix launcher sets ``ASH_IN_NIX`` for the scan it starts in its shell.
+
+    Each counts when it reads ``yes``, ``true`` or ``1``, in any case. Both names are
+    read as literals, which is how the environment-variable reference and the
+    container's exclusion set see them, and the Nix name is spelled out because
+    ``interactions.run_ash_nix``, which defines it, imports this module.
+    """
+    in_container = os.environ.get("ASH_IN_CONTAINER", "NO").upper()
+    in_nix = os.environ.get("ASH_IN_NIX", "NO").upper()
+    return in_container in _HOST_MARKER_ON or in_nix in _HOST_MARKER_ON
+
+
+def outer_selection_flag(
+    outer: SelectionOrigin, inner: SelectionOrigin
+) -> Optional[str]:
+    """The flag to hand a scan that runs inside a container or a Nix shell.
+
+    *outer* is the origin of the selection the host was given, *inner* the origin
+    the scan inside reads from the lists it is handed. None when the two agree, and
+    when *outer* is no CLI flag's, as for the MCP workspace tool.
+    """
+    if outer == inner:
+        return None
+    return _FLAG_OF_ORIGIN.get(outer)
+
+
+def scan_selection_origin(
+    only_scanners: Optional[Sequence[str]],
+    scanners: Optional[Sequence[str]],
+    add_scanners: Optional[Sequence[str]],
+) -> SelectionOrigin:
+    """The origin a CLI scan's SKIPPED rows and refusals name its selection by.
+
+    :func:`cli_selection_origin`, unless the scan runs for a host, in a container
+    or a Nix shell (:func:`_started_by_a_host`), that was given these additive names
+    under another flag and named it in :data:`OUTER_SELECTION_FLAG_ENV`. Only the
+    wording follows that flag: a scan given ``--only-scanners``, or no inclusion
+    flag, keeps its own origin, and a value that names no flag is ignored. A scan
+    no host started never reads the variable, so one left in an operator's shell or
+    a CI job does not rename the flag the operator typed.
+    """
+    origin = cli_selection_origin(only_scanners, scanners, add_scanners)
+    if only_scanners is not None or not (scanners or add_scanners):
+        return origin
+    if not _started_by_a_host():
+        return origin
+    flag = os.environ.get(OUTER_SELECTION_FLAG_ENV)
+    return _ORIGIN_OF_FLAG.get(flag, origin) if flag else origin
 
 
 def selection_after_exclusions(

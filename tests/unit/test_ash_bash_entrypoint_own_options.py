@@ -303,7 +303,7 @@ def test_the_equals_spelling_of_the_wrappers_own_value_options(runner, tmp_path)
             f"--source-dir={source}",
             f"--output-dir={out}",
             "--build-target=ci",
-            "--scanners",
+            "--add-scanners",
             "bandit",
         ],
     )
@@ -314,7 +314,7 @@ def test_the_equals_spelling_of_the_wrappers_own_value_options(runner, tmp_path)
     mounts = _mounts(run)
     assert Path(mounts["/src"]["source"]).resolve() == source.resolve(), run
     assert Path(mounts["/out"]["source"]).resolve() == out.resolve(), run
-    assert _inner(run, image) == ["ash", *SANDBOX_OFF, "--scanners", "bandit"], run
+    assert _inner(run, image) == ["ash", *SANDBOX_OFF, "--add-scanners", "bandit"], run
 
 
 @pytest.mark.parametrize(
@@ -340,14 +340,14 @@ def test_the_runner_option_in_every_spelling_names_the_wrappers_runner(
     words = [word.format(runner=program) for word in spelling]
     result, calls = _run(
         runner,
-        ["--no-build", "--source-dir", str(source), "--output-dir", str(out), *words],
+        ["--no-build", "scan", "fs", str(source), "--output-dir", str(out), *words],
         env={"OCI_RUNNER": str(guard)},
     )
     shown = result.stdout + result.stderr
     assert result.returncode == 0, shown
     assert "GUARD-RUNNER-RAN" not in shown, shown
     run = _only_run(calls, shown)
-    assert _inner(run) == ["ash", *SANDBOX_OFF], run
+    assert _inner(run) == ["ash", "scan", "fs", "/src", *SANDBOX_OFF], run
 
 
 @pytest.mark.parametrize(
@@ -365,7 +365,7 @@ def test_an_equals_spelling_with_no_value_is_refused(runner, tmp_path, word, opt
     source, out = _dirs(tmp_path)
     result, calls = _run(
         runner,
-        ["--no-build", "--source-dir", str(source), "--output-dir", str(out), word],
+        ["--no-build", "scan", "fs", str(source), "--output-dir", str(out), word],
     )
     # The usage error the CLI exits 5 for: an option that requires an argument.
     assert result.returncode == 5, result.stdout + result.stderr
@@ -382,7 +382,8 @@ def test_the_short_uid_and_gid_options_take_an_attached_value(runner, tmp_path):
         runner,
         [
             "--no-run",
-            "--source-dir",
+            "scan",
+            "fs",
             str(source),
             "--output-dir",
             str(out),
@@ -405,18 +406,18 @@ def test_dash_v_is_the_scans_verbose_not_the_wrappers_version(runner, tmp_path):
         runner,
         [
             "--no-build",
-            "--source-dir",
+            "scan",
+            "fs",
             str(source),
             "--output-dir",
             str(out),
-            "scan",
             "-v",
         ],
     )
     shown = result.stdout + result.stderr
     assert result.returncode == 0, shown
     run = _only_run(calls, shown)
-    assert _inner(run) == ["ash", "scan", *SANDBOX_OFF, "-v"], run
+    assert _inner(run) == ["ash", "scan", "fs", "/src", *SANDBOX_OFF, "-v"], run
 
 
 def test_dash_v_before_any_subcommand_is_still_the_wrappers_version(
@@ -428,7 +429,7 @@ def test_dash_v_before_any_subcommand_is_still_the_wrappers_version(
     source, out = _dirs(tmp_path)
     result, calls = _run(
         runner,
-        ["--no-build", "--source-dir", str(source), "--output-dir", str(out), "-v"],
+        ["--no-build", "-v", "scan", "fs", str(source), "--output-dir", str(out)],
         path_prefix=suite_python,
     )
     shown = result.stdout + result.stderr
@@ -445,7 +446,8 @@ def test_the_long_version_option_is_still_the_wrappers_own(
         runner,
         [
             "--no-build",
-            "--source-dir",
+            "scan",
+            "fs",
             str(source),
             "--output-dir",
             str(out),
@@ -503,7 +505,7 @@ def test_the_scripts_directory_is_read_with_cdpath_unset(runner, tmp_path):
     source, out = _dirs(tmp_path)
     result, calls = _run(
         runner,
-        ["--source-dir", str(source), "--output-dir", str(out)],
+        ["scan", "fs", str(source), "--output-dir", str(out)],
         cwd=REPO_ROOT.parent,
         script=f"{REPO_ROOT.name}/ash",
         env={"CDPATH": str(REPO_ROOT.parent), "BUILD_FAILS": "1"},
@@ -673,7 +675,9 @@ def test_an_mcp_run_over_a_pipe_keeps_stdin_open_and_asks_for_no_terminal(
             id="a-value-names-report-before-the-findings-view",
         ),
         pytest.param(
-            ["scan", "--cli-json-input", "-"], True, id="scan-with-its-json-on-stdin"
+            ["scan", "fs", "--cli-json-input", "-"],
+            True,
+            id="scan-with-its-json-on-stdin",
         ),
         pytest.param(
             ["results", "report", "--cli-json-input", "-"],
@@ -681,10 +685,12 @@ def test_an_mcp_run_over_a_pipe_keeps_stdin_open_and_asks_for_no_terminal(
             id="results-report-with-its-json-on-stdin",
         ),
         pytest.param(
-            ["report", "--cli-json-input=-"], True, id="report-with-its-json-attached"
+            ["results", "report", "--cli-json-input=-"],
+            True,
+            id="report-with-its-json-attached",
         ),
         pytest.param(
-            ["scan", "--cli-json-input", "params.json"],
+            ["scan", "fs", "--cli-json-input", "params.json"],
             False,
             id="scan-with-its-json-in-a-file",
         ),
@@ -718,16 +724,18 @@ def test_only_the_subcommands_that_read_stdin_keep_the_containers_stdin_open(
         str(out),
         *words,
     ]
+    # Started in the source directory: a document named by a relative path is read
+    # from the working directory, and the container is shown only the source directory.
     if stdin_kind == "a-regular-file":
         feed = tmp_path / "dirs.txt"
         feed.write_text("one\ntwo\n", encoding="utf-8")
         with feed.open("rb") as handle:
-            result, calls = _run(runner, arguments, stdin=handle)
+            result, calls = _run(runner, arguments, cwd=source, stdin=handle)
             # The child shares the file's offset; a read by the wrapper moves it.
             consumed = handle.tell()
         assert consumed == 0, "the wrapper read the caller's stdin"
     else:
-        result, calls = _run(runner, arguments, stdin=subprocess.DEVNULL)
+        result, calls = _run(runner, arguments, cwd=source, stdin=subprocess.DEVNULL)
     shown = result.stdout + result.stderr
     assert result.returncode == 0, shown
     options = _runner_options(_only_run(calls, shown))

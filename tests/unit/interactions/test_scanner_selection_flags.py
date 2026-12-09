@@ -420,7 +420,7 @@ class TestCliConflictsAndDeprecation:
             app,
             [
                 "scan",
-                "--source-dir",
+                "fs",
                 str(source),
                 "--output-dir",
                 str(source.parent / "out"),
@@ -1134,9 +1134,9 @@ class TestTheHiddenMarkerOnTheCommandLine:
             app,
             [
                 "scan",
-                "--no-progress",
-                "--source-dir",
+                "fs",
                 str(clean_cli_env),
+                "--no-progress",
                 "--output-dir",
                 str(tmp_path / "out"),
                 "--config",
@@ -1159,7 +1159,7 @@ class TestTheHiddenMarkerOnTheCommandLine:
     def test_the_option_is_not_in_the_help(self, clean_cli_env):
         from automated_security_helper.cli.main import app
 
-        result = CliRunner().invoke(app, ["scan", "--help"])
+        result = CliRunner().invoke(app, ["scan", "fs", "--help"])
 
         assert "--require-scanner-selection" not in result.output
 

@@ -1,10 +1,11 @@
 """What the support notices read from the CLI.
 
-An upgrade path of the support register can name a command to type, such as ``ash scan
---mode container``. The notice module (``core/support_notices.py``) builds each one from
-this app's own declarations, so a renamed command or option changes the notice with no
-edit there. That module is in the engine layer, which does not import the CLI layer, so
-the CLI hands the declarations over: importing ``cli.main`` registers them.
+An upgrade path of the support register can name a command to type, such as
+``ash scan fs --mode container``. The notice module (``core/support_notices.py``)
+builds each one from this app's own declarations, so a renamed command or option
+changes the notice with no edit there. That module is in the engine layer, which does
+not import the CLI layer, so the CLI hands the declarations over: importing
+``cli.main`` registers them.
 
 Registering imports nothing but the notice module, which imports only the standard
 library. The declarations are read when a notice builds a command, and not before:
@@ -26,11 +27,11 @@ def declarations() -> support_notices.CliDeclarations:
 
     from automated_security_helper.cli.image import build_ash_image_cli_command
     from automated_security_helper.cli.main import _LAZY_SUBCOMMANDS, app
-    from automated_security_helper.cli.scan import run_ash_scan_cli_command
+    from automated_security_helper.cli.scan_group import run_ash_scan_fs_cli_command
 
     return support_notices.CliDeclarations(
         root=lambda: typer.main.get_command(app),
-        scan_function=run_ash_scan_cli_command,
+        scan_function=run_ash_scan_fs_cli_command,
         image_build_function=build_ash_image_cli_command,
         container_group_name=next(
             (

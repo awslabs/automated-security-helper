@@ -63,7 +63,7 @@ from tests.unit.test_build_date_reaches_every_build_entrypoint import (
     _write_python_command,
     _write_runner_guards,
 )
-from tests.utils.helpers import mark_git_checkout
+from tests.utils.helpers import declared_params, mark_git_checkout
 
 REPO_ROOT = Path(__file__).resolve().parents[1].parent
 ASH_SCRIPT = REPO_ROOT / "ash"
@@ -190,10 +190,13 @@ def _parse_inner(
     """Parse the scan's words with the real CLI: exit code, output, overrides.
 
     ash's own command tree parses the words with run_ash_scan replaced, so nothing
-    is scanned even when the parse succeeds; the image's /src and /out become
-    directories under *tmp_path*. The overrides are None when no scan was reached.
-    A usage error exits ASH_EXIT_USAGE_ERROR (5) here as from the ``ash`` entry
-    point: cli/main.py maps click's usage errors to it.
+    is scanned even when the parse succeeds. The image's /src and /out become
+    directories under *tmp_path* (``parse-src`` and ``parse-out``): a word that is
+    one of them or starts with one (``/src/doc.json``), and the value of an
+    ``--option=value`` word, are read there, so a file the scan reads at
+    ``/src/doc.json`` is the one a test puts in ``parse-src``. The overrides are
+    None when no scan was reached. A usage error exits ASH_EXIT_USAGE_ERROR (5) here
+    as from the ``ash`` entry point: cli/main.py maps click's usage errors to it.
     """
     from unittest import mock
 
@@ -205,7 +208,24 @@ def _parse_inner(
     paths = {"/src": tmp_path / "parse-src", "/out": tmp_path / "parse-out"}
     for path in paths.values():
         path.mkdir(exist_ok=True)
-    words = [str(paths.get(word, word)) for word in inner]
+
+    def read_under(text: str) -> str:
+        """*text* moved under the stand-in of the /src or /out it starts with."""
+        for image_path, stand_in in paths.items():
+            if text == image_path:
+                return str(stand_in)
+            if text.startswith(image_path + "/"):
+                return str(stand_in / text[len(image_path) + 1 :])
+        return text
+
+    def word_for_the_parse(word: str) -> str:
+        """*word* as the parse reads it: a path, or the value of ``--option=value``."""
+        option, equals, value = word.partition("=")
+        if equals and option.startswith("--"):
+            return option + equals + read_under(value)
+        return read_under(word)
+
+    words = [word_for_the_parse(word) for word in inner]
     captured: Dict[str, object] = {}
     with mock.patch.object(
         scan_module, "run_ash_scan", lambda **kwargs: captured.update(kwargs)
@@ -235,6 +255,18 @@ _SANDBOX_DOCUMENT = {
     "sandbox": "bwrap",
     "config_overrides": ["reporters.markdown.options.compact=true"],
 }
+
+
+def _put_the_sandbox_document_in_the_source(tmp_path: Path) -> Path:
+    """Write _SANDBOX_DOCUMENT as ``doc.json`` in the scanned directory (``src``),
+    which a wrapper hands to the scan as /src/doc.json, and again in ``parse-src``,
+    where _parse_inner reads the image's /src. Returns the first."""
+    for directory in (tmp_path / "src", tmp_path / "parse-src"):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "doc.json").write_text(
+            json.dumps(_SANDBOX_DOCUMENT), encoding="utf-8"
+        )
+    return tmp_path / "src" / "doc.json"
 
 
 def _without(root: Path, text: str) -> str:
@@ -321,7 +353,7 @@ class TestTheBashEntrypoint:
 
         assert proc.returncode == 5, proc.stdout + proc.stderr
         assert REFUSAL in proc.stderr, proc.stderr
-        assert "--mode local" in proc.stderr, proc.stderr
+        assert "ash scan fs --mode local --sandbox" in proc.stderr, proc.stderr
         assert calls == [], calls
         assert not (tmp_path / "out").exists()
 
@@ -504,11 +536,10 @@ class TestTheBashEntrypoint:
     def test_a_double_dash_after_the_command_leaves_the_sandbox_off(self, tmp_path):
         """--sandbox off goes right after the command, ahead of the caller's words.
 
-        Appended after them, it came after `scan --`, where it was one of scan's
-        extra arguments and no option at all, so the configured mode stayed on.
-        ash scan takes no extra arguments, so with a word after the `--` the scan
-        refuses it as a usage error and nothing runs; the words still reach it as
-        typed.
+        Appended after them, it came after `scan --`, where it was a positional word
+        and no option at all, so the configured mode stayed on. With no subject
+        named, ash scan refuses a word after the `--` as one that is not a scan
+        subject, a usage error, and nothing runs; the words still reach it as typed.
         """
         bare = tmp_path / "bare"
         proc, _ = _run_ash(
@@ -549,7 +580,7 @@ class TestTheBashEntrypoint:
         assert inner[inner.index("--") :] == ["--", "extra"], inner
         code, output, overrides = _parse_inner(inner, extra)
         assert code == ASH_EXIT_USAGE_ERROR, (code, output, overrides)
-        assert "unexpected extra argument(s) (extra)" in " ".join(output.split())
+        assert "'extra' is not a scan subject" in " ".join(output.split())
         assert overrides is None, overrides
 
     def test_a_trailing_option_cannot_take_sandbox_off_as_its_value(self, tmp_path):
@@ -576,11 +607,10 @@ class TestTheBashEntrypoint:
         ``--config-overrides sandbox.mode=off`` lost to the document's
         ``sandbox``, which the scan appends after every override, and set
         config_overrides on the command line, so the document's own were dropped.
-        ``--sandbox off`` ranks above the document and keeps them.
+        ``--sandbox off`` ranks above the document and keeps them. The document is in
+        the scanned directory, so the scan in the image reads it as /src/doc.json.
         """
-        document = tmp_path / "doc.json"
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        document.write_text(json.dumps(_SANDBOX_DOCUMENT), encoding="utf-8")
+        document = _put_the_sandbox_document_in_the_source(tmp_path)
 
         proc, _ = _run_ash(
             tmp_path, "scan", "--cli-json-input", str(document), build_status=0
@@ -590,7 +620,9 @@ class TestTheBashEntrypoint:
         assert [call[0] for call in calls] == ["build", "run"], (
             proc.stdout + proc.stderr
         )
-        overrides = _scan_overrides(_inner_words(calls[1]), tmp_path)
+        inner = _inner_words(calls[1])
+        assert _has_pair(inner, "--cli-json-input", "/src/doc.json"), inner
+        overrides = _scan_overrides(inner, tmp_path)
         assert overrides[-1] == "sandbox.mode=off", overrides
         assert "reporters.markdown.options.compact=true" in overrides, overrides
 
@@ -865,6 +897,7 @@ class TestTheBashEntrypoint:
 
         reported, _ = _run_ash(
             tmp_path / "rep",
+            "results",
             "report",
             build_status=0,
             env_extra={"ASH_CONFIG": str(operator)},
@@ -885,7 +918,8 @@ class TestTheBashEntrypoint:
                 "-c",
                 '. utils/ash_helpers.sh && invoke-ash "$@"',
                 "ash-helpers-test",
-                "--source-dir",
+                "scan",
+                "fs",
                 str(tmp_path / "src"),
                 "--output-dir",
                 str(tmp_path / "out"),
@@ -999,7 +1033,7 @@ class TestThePowerShellEntrypoint:
         assert result.how == "threw", (result.how, result.code)
         assert result.code == "5", result.code
         assert REFUSAL in result.message, result.message
-        assert "--mode local" in result.message, result.message
+        assert "ash scan fs --mode local --sandbox" in result.message, result.message
         assert result.calls == [], result.calls
         assert not (tmp_path / "out").exists()
 
@@ -1171,9 +1205,10 @@ class TestThePowerShellEntrypoint:
     def test_a_double_dash_after_the_command_leaves_the_sandbox_off(
         self, pwsh, tmp_path
     ):
-        # Quoted: a bare -- is PowerShell's own end-of-parameters marker. ash scan
-        # takes no extra arguments, so with a word after the `--` it refuses it as a
-        # usage error and nothing runs; the words still reach it as typed.
+        # Quoted: a bare -- is PowerShell's own end-of-parameters marker. With no
+        # subject named, ash scan refuses a word after the `--` as one that is not a
+        # scan subject, a usage error, and nothing runs; the words still reach it as
+        # typed.
         bare = tmp_path / "bare"
         bare.mkdir()
         result = _invoke_ash(
@@ -1208,7 +1243,7 @@ class TestThePowerShellEntrypoint:
         assert inner[inner.index("--") :] == ["--", "extra"], inner
         code, output, overrides = _parse_inner(inner, extra)
         assert code == ASH_EXIT_USAGE_ERROR, (code, output, overrides)
-        assert "unexpected extra argument(s) (extra)" in " ".join(output.split())
+        assert "'extra' is not a scan subject" in " ".join(output.split())
         assert overrides is None, overrides
 
     def test_a_trailing_option_cannot_take_sandbox_off_as_its_value(
@@ -1227,9 +1262,7 @@ class TestThePowerShellEntrypoint:
     def test_a_cli_json_input_document_cannot_turn_the_sandbox_back_on(
         self, pwsh, tmp_path
     ):
-        document = tmp_path / "doc.json"
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        document.write_text(json.dumps(_SANDBOX_DOCUMENT), encoding="utf-8")
+        document = _put_the_sandbox_document_in_the_source(tmp_path)
 
         result = _invoke_ash(
             pwsh, tmp_path, "scan", "--cli-json-input", f"'{document.as_posix()}'"
@@ -1238,7 +1271,9 @@ class TestThePowerShellEntrypoint:
 
         assert result.how == "returned", result.message
         assert [call[0] for call in calls] == ["build", "run"], calls
-        overrides = _scan_overrides(_inner_words(calls[1]), tmp_path)
+        inner = _inner_words(calls[1])
+        assert _has_pair(inner, "--cli-json-input", "/src/doc.json"), inner
+        overrides = _scan_overrides(inner, tmp_path)
         assert overrides[-1] == "sandbox.mode=off", overrides
         assert "reporters.markdown.options.compact=true" in overrides, overrides
 
@@ -1387,7 +1422,7 @@ class TestThePowerShellEntrypoint:
         assert result.code == "3", result.code
         message = " ".join(result.message.split())
         assert "is outside the source directory and has an extends entry" in message
-        assert "Run ash --mode container, which mounts the chain" in message
+        assert "Run ash scan fs --mode container, which mounts the chain" in message
         assert result.calls == [], result.calls
 
     def _refused_before_any_call(self, result, fragment):
@@ -1794,7 +1829,7 @@ class TestThePowerShellEntrypoint:
         still runs, so the assertion is that no run call was recorded."""
         absent = str(tmp_path / "absent.yaml")
 
-        for words in (["report"], []):
+        for words in (["results", "report"], []):
             root = tmp_path / ("-".join(words) or "scan")
             result = _invoke_ash(
                 pwsh,
@@ -1927,6 +1962,7 @@ class TestThePowerShellEntrypoint:
         result = _invoke_ash(
             pwsh,
             tmp_path / "report",
+            "results",
             "report",
             parameters=f"-Config '{operator.as_posix()}'",
             env_extra={"ASH_CONFIG": str(environment_named)},
@@ -1947,7 +1983,11 @@ class TestThePowerShellEntrypoint:
         operator.write_text('sandbox:\n  mode: "landlock"\n', encoding="utf-8")
 
         result = _invoke_ash(
-            pwsh, tmp_path / "report", "report", env_extra={"ASH_CONFIG": str(operator)}
+            pwsh,
+            tmp_path / "report",
+            "results",
+            "report",
+            env_extra={"ASH_CONFIG": str(operator)},
         )
 
         assert result.how == "returned", result.message
@@ -2255,6 +2295,33 @@ class TestThePowerShellConfigCarryAsText:
             "+ $envConfigGiven"
         ) in text
 
+    def test_a_drive_relative_name_is_refused_before_it_is_resolved(self):
+        """``C:cfg.yaml`` names a file in the current directory of drive C. PowerShell
+        keeps one such directory per drive for its location and the process keeps
+        another, so the checks, the file the runner mounts and the test for a link
+        would not all read the name against the same one, and which file is meant
+        cannot be told. It is refused with 3 before the name is made absolute,
+        resolved or compared with a scanned tree, and the refusal is thrown from a
+        variable after the code is set, as the others are. The old reading, that
+        ``Combine`` keeps the name as it is and it is read on its own drive, is gone."""
+        text = _flat(PS1.read_text(encoding="utf-8"))
+
+        guard = r"if ($onWindows -and $envConfigGiven -cmatch '\A[A-Za-z]:(?![\\/])') {"
+        at = text.index(guard)
+        absolute_at = text.index("$envConfigAbsolute = $null", at)
+        assert absolute_at < text.index("$envConfigReal = $null try {", at)
+        refusal = text[at:absolute_at]
+        code_then_throw = (
+            "$global:LASTEXITCODE = $refusalExitCode throw $envConfigRefusal"
+        )
+        assert code_then_throw in refusal, refusal
+        names_the_value = "ASH_CONFIG is the drive-relative path $(Format-AshShownValue"
+        assert names_the_value in refusal, refusal
+        # -cmatch, so the Kelvin sign U+212A is not taken as the drive letter K, and a
+        # pattern, which no value makes throw on Windows PowerShell 5.1.
+        assert "$envConfigGiven -match '\\A[A-Za-z]:" not in text
+        assert "Combine keeps it as it is" not in text
+
     def test_the_text_cell_goes_red_when_the_carry_waits_for_no_config(self):
         text = PS1.read_text(encoding="utf-8")
         mutant = text.replace(
@@ -2362,7 +2429,7 @@ class TestTheWrappersListsAreTheClis:
         takes_it = {
             name
             for name, command in root.commands.items()
-            if "sandbox" in {param.name for param in command.params}
+            if "sandbox" in {param.name for param in declared_params(name, command)}
         }
 
         assert self._bash_list("ASH_TAKES_SANDBOX") == takes_it
@@ -2382,12 +2449,12 @@ class TestTheWrappersListsAreTheClis:
         """ASH_DASH_O_IS_THE_SUBCOMMANDS names the commands after which ./ash forwards
         -o as the command's own option instead of taking it as its runner: every
         command that defines a -o of its own (on itself or a command under it) that
-        is not the CLI's alias of --oci-runner. scan's -o is that alias, so -o after
-        scan stays the runner, as it does with no command and after a command that
-        defines no -o at all (the containerized CLI would refuse it there). Derived
-        from the click commands, as the other lists are, so a command that gains a
-        non-runner -o fails here until the list names it, instead of having its -o
-        eaten as the runner."""
+        is not the CLI's alias of --oci-runner. scan's -o is that alias on each of its
+        subjects, so -o after scan stays the runner, as it does with no command and
+        after a command that defines no -o at all (the containerized CLI would refuse
+        it there). Derived from the click commands, as the other lists are, so a
+        command that gains a non-runner -o fails here until the list names it,
+        instead of having its -o eaten as the runner."""
         root = self._root()
         dash_o_is_the_commands = {
             name
@@ -2401,7 +2468,12 @@ class TestTheWrappersListsAreTheClis:
         assert (
             self._bash_list("ASH_DASH_O_IS_THE_SUBCOMMANDS") == dash_o_is_the_commands
         )
-        # The runner's side of the rule: scan's own -o is the runtime alias.
+        # The runner's side of the rule: the -o of each scan subject is the runtime
+        # alias. Every subject takes the engine's options, so there is one alias for
+        # each subject the group names. The subjects are read from the group's own
+        # table, so a subject it gains is counted without an edit here.
+        from automated_security_helper.cli.scan_group import SUBJECTS
+
         scan_dash_o = [
             option
             for option in self._options_under(root.commands["scan"])
@@ -2409,7 +2481,7 @@ class TestTheWrappersListsAreTheClis:
         ]
         assert [
             set(option.opts) >= {"-o", "--oci-runner"} for option in scan_dash_o
-        ] == [True], scan_dash_o
+        ] == [True] * len(SUBJECTS), scan_dash_o
 
 
 @pytest.mark.unit

@@ -9,8 +9,9 @@ are replaced with placeholders and then dynamically generated.
 import enum
 import re
 import sys
+from collections import Counter
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Iterator, List, NamedTuple, Optional, Tuple
 import argparse
 
 # Add the project root to the path so we can import our version management
@@ -196,6 +197,536 @@ ASH_PIN_PATTERNS = {
     "ash-version:": (rf"({_FORM_PREFIX['ash-version:']}v){_SEMVER}",),
 }
 
+# The first release whose CLI spells a scan of a directory `ash scan fs [PATH]`, a scan
+# of a workspace file `ash scan workspace FILE`, groups the commands that read stored
+# results under `ash results`, and names the image build `ash container build`. A page
+# that pins an earlier release has to show that release's spellings: a reader copies its
+# install command and then its other commands, and an earlier `ash` refuses all of them
+# (its `scan` takes no path argument and no subcommand). The templates hold the newest
+# spellings, and `render` writes the older ones in the code of a page when it renders for
+# a release before this one (markdown_for_release, which uses spellings_for_release); the
+# prose around the code is never rewritten. A render for this release or a later one
+# leaves them, so the bump that cuts it moves every page at once.
+SUBJECTS_RELEASE = (3, 9, 0)
+
+# `ash`, `ashv3` or `./ash` as a command word: not the end of a longer name (`dash`,
+# `flash`) and not another path that ends in `ash` (`../ash`, `/usr/local/bin/ash`).
+# `./ash` is the container wrapper at the root of a checkout. It reads its own options
+# and passes the rest of the command to the ASH inside the container, so it takes the
+# spellings of the release it ships with: `./ash scan fs --offline` is `./ash scan
+# --offline` for 3.8. The spelling detectors read the same command words
+# (tests/utils/release_spellings.py).
+_ASH_COMMAND = r"(?<![\w./-])(?P<ash>\./ash|ash|ashv3)"
+# What separates two words of one command: blanks, a backslash that ends a line (the
+# next line goes on with the command, and a blank must still stand between the words:
+# `ash\` and `scan` on the next line are one word), or the quotes and comma between two
+# items of a list of arguments (`["ash", "scan", "fs", "."]`), which may put each item on
+# a line of its own.
+_WORD_GAP = r"""(?:(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*|["'][ \t]*,\s*["'])"""
+# The word after `fs` that is its path argument: a quoted string, a `<placeholder>`, or
+# a word that starts no option (`-`), continues no line (`\`), and is not a shell
+# operator, a comment, the end of a code span or of quoted text, a redirection (`2>&1`),
+# a usage placeholder (`[OPTIONS]`) or an ellipsis (`...`). The word after `workspace`
+# that is its file reads the same way (_SCAN_WORKSPACE).
+_FS_PATH = (
+    r"(?P<path>\"[^\"\n]*\"|'[^'\n]*'|<[A-Za-z][\w-]*>"
+    r"|(?!\d+[<>]|\[|\.\.\.)[^\s`'\"\\|;&()<>#-][^\s`'\"|;&()<>]*)"
+)
+# `fs` ends where a word ends; a `.` after it ends a sentence, but `fs.py` is a name. The
+# usage line of the subject, `ash scan fs [OPTIONS] [PATH]`, names the path argument as a
+# placeholder. 3.8's `scan` takes no path argument, so no respelling keeps those words:
+# `fs` stays, and the checks refuse the command, as they refuse `ash scan workspace
+# [OPTIONS] FILE` (_SCAN_WORKSPACE).
+_SCAN_FS = re.compile(
+    rf"{_ASH_COMMAND}(?P<before_scan>{_WORD_GAP})scan{_WORD_GAP}fs(?![\w/-])(?!\.\w)"
+    rf"(?!{_WORD_GAP}(?:\[OPTIONS\]{_WORD_GAP})?\[PATH\])"
+    rf"(?:(?P<before_path>{_WORD_GAP}){_FS_PATH})?"
+)
+# `ash scan workspace`, as far as the subject: `workspace` ends where a word ends, as `fs`
+# does. 3.8's `--workspace` takes the next word as its value, so the subject is
+# respelled only where its file is the next word (_FS_PATH), or where nothing is: at the
+# end of an inline code span, where a sentence names the command. An option after it is
+# not the file (3.9 lets the file follow the options), and neither is a placeholder, an
+# ellipsis, a redirection, a shell operator, the end of a line in a block or the end of a
+# list of arguments. `ash scan workspace --dry-run FILE`, `ash scan workspace 2>&1` and
+# `["ash", "scan", "workspace"]` have no respelling that keeps their words in place, so
+# they are left for the checks to refuse. The file itself is not part of the match: it
+# stays where it is.
+_SCAN_WORKSPACE = re.compile(
+    rf"{_ASH_COMMAND}(?P<before_scan>{_WORD_GAP})scan(?P<before_subject>{_WORD_GAP})"
+    rf"workspace(?![\w/-])(?!\.\w)(?={_WORD_GAP}{_FS_PATH}|`|\Z)"
+)
+# The verbs of `ash results` that 3.8.0 has as top-level commands. `diff` and `trend` are
+# not here: 3.8.0 has neither (it registers `scan`, `build-image`, `report`, `merge`,
+# `mcp`, `get-genai-guide`, `config`, `dependencies`, `inspect` and `plugin`), and no
+# release has had a top-level `ash diff` or `ash trend`, so `ash results diff` has no
+# older spelling to be written as. It is left as it is, and the checks refuse it beside
+# a pin before SUBJECTS_RELEASE (tests/utils/release_spellings.py). The verbs are held
+# to that module's RESULTS_VERBS_MOVED by
+# tests/unit/test_version_template_release_spellings.py.
+_RESULTS_VERB = re.compile(
+    rf"{_ASH_COMMAND}(?P<blank>{_WORD_GAP})results{_WORD_GAP}"
+    r"(?P<verb>report|merge|inspect)(?![\w-])"
+)
+_CONTAINER_BUILD = re.compile(
+    rf"{_ASH_COMMAND}(?P<blank>{_WORD_GAP})container{_WORD_GAP}build(?![\w-])"
+)
+# The gap between two items of a list of arguments, which may put each item on a line of
+# its own: the quote that ends one, a comma, and the quote that starts the next. It is
+# the list alternative of _WORD_GAP, on its own.
+_LIST_ITEM_GAP = r"""["'][ \t]*,\s*["']"""
+# One `ash scan` command: up to a newline that is not escaped, or a separator that starts
+# another command, as _SAME_COMMAND reads a command, and across the gap between two items
+# of a list of arguments, newline included, so `["ash", "scan", "fs", "--only-scanners",
+# "bandit"]` is one command whether its items share a line or stand one to a line. The
+# flags below are rewritten only inside it: a page that names a flag in a sentence says
+# the flag, whatever release the page pins. _SAME_COMMAND stays as it is, since the pin
+# patterns of ASH_PIN_PATTERNS share it.
+_SCAN_COMMAND = re.compile(
+    rf"{_ASH_COMMAND}{_WORD_GAP}scan(?![\w-])(?:{_LIST_ITEM_GAP}|\\\n|[^\n;&|`)\]])*"
+)
+# The flags of 3.9 that name the scanners to run: `--only-scanners` for the whole
+# selection and `--add-scanners` for the scanners added to it. 3.8 has `--scanners` for
+# both, which 3.9 still reads and warns about. In precommit mode over one directory 3.8
+# runs the five scanners of the mode and every scanner `--scanners` names beside them,
+# where `--only-scanners` replaces the five, so no spelling of 3.8 means the same there:
+# `--only-scanners` stays, for the checks to refuse. A workspace scan is the exception:
+# in 3.8 the mode changes only its output and applies none of its scanners (the
+# `precommit` field of its ProjectScanSettings is read by nothing), so `--scanners` is
+# the whole selection of a workspace scan in every mode and `--only-scanners` is
+# respelled. `--add-scanners` adds in every mode and is respelled.
+_SCANNER_SELECTION_FLAG = re.compile(r"(?<![\w-])--(?:only|add)-scanners(?![\w-])")
+_PRECOMMIT_MODE = re.compile(
+    rf"""(?<![\w-])--mode(?:=|{_WORD_GAP})["']?precommit(?![\w-])"""
+)
+# A mode the command names, whatever it is: the CLI takes it over the one in the
+# environment. A workspace scan names its file with `--workspace`, which the render has
+# written by the time the flags are read (_SCAN_WORKSPACE).
+_MODE_OPTION = re.compile(r"(?<![\w-])--mode(?![\w-])")
+_WORKSPACE_OPTION = re.compile(r"(?<![\w-])--workspace(?![\w-])")
+# The mode in the environment of a command, which the CLI reads when the command line
+# names none: `ASH_MODE=precommit ash scan ...`.
+_PRECOMMIT_MODE_ASSIGNMENT = re.compile(
+    r"""(?<![\w-])ASH_MODE=["']?precommit(?![\w-])"""
+)
+_RELEASE_NUMBER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?!\d)")
+
+# What the `entry:` of a hook in `.pre-commit-hooks.yaml` runs, as that file ships it
+# for SUBJECTS_RELEASE and as the release before it shipped it. A page that says what a
+# hook runs quotes the entry, so it has to say what the manifest of the release it pins
+# says: the entry is not a command a reader types, and its older form is not the
+# `ash scan` that the general rewrite below would write (`ashv3 scan --mode=precommit
+# --staged`, which neither manifest holds). The 3.9 hooks also pass `--staged`, which
+# 3.8.0 lacks, so the earlier entry is not a respelling of the later one and is listed
+# whole. Keyed by the newer entry; tests/unit/test_pre_commit_hooks_manifest.py holds the
+# keys to the manifest, and the values to the entries `git show v3.8.0:.pre-commit-
+# hooks.yaml` prints.
+HOOK_ENTRIES_BEFORE_THE_SUBJECTS = {
+    "ashv3 scan fs --mode=precommit --staged": "ashv3 --mode=precommit",
+    "ashv3 scan fs --mode=container --simple": "ashv3 --mode=container --simple",
+}
+_HOOK_ENTRY = re.compile(
+    rf"(?<![\w./-])({'|'.join(map(re.escape, HOOK_ENTRIES_BEFORE_THE_SUBJECTS))})"
+    r"(?![\w-])"
+)
+
+
+def _scan_before_the_subjects(found: "re.Match[str]") -> str:
+    """`ash scan fs [PATH]` as a release before SUBJECTS_RELEASE spells it.
+
+    The words keep the gaps they had, so a command that continues on the next line
+    still does, and a list of arguments (`["ash", "scan", "fs", "."]`) gets the flag
+    and its path as two items (`"--source-dir", "."`), not one.
+    """
+    command = f"{found['ash']}{found['before_scan']}scan"
+    if found["path"] is None:
+        return command
+    gap = found["before_path"]
+    flag_gap = gap if "," in gap else " "
+    return f"{command}{gap}--source-dir{flag_gap}{found['path']}"
+
+
+def _workspace_before_the_subjects(found: "re.Match[str]") -> str:
+    """`ash scan workspace [FILE]` as a release before SUBJECTS_RELEASE spells it.
+
+    That release scans a workspace file with the option ``--workspace``, where 3.9 names
+    the subject and takes the file as its argument. The subject word becomes the option
+    and the file after it stays where it was, so ``ash scan workspace FILE`` is ``ash
+    scan --workspace FILE``. The words keep the gaps they had, so a command that
+    continues on the next line still does, and a list of arguments (``["ash", "scan",
+    "workspace", "f.code-workspace"]``) gets the option and its file as two items. With
+    no file after it, the option is written alone only at the end of an inline code
+    span, where a sentence names the command (_SCAN_WORKSPACE).
+    """
+    return (
+        f"{found['ash']}{found['before_scan']}scan{found['before_subject']}--workspace"
+    )
+
+
+def _logical_line_start(text: str, start: int) -> int:
+    """Where the line of ``text`` that holds ``start`` begins, taking each line that ends
+    in a backslash as one with the line after it."""
+    begin = text.rfind("\n", 0, start) + 1
+    while text.endswith(("\\\n", "\\\r\n"), 0, begin):
+        begin = text.rfind("\n", 0, begin - 1) + 1
+    return begin
+
+
+def _precommit_scan(command: "re.Match[str]") -> bool:
+    """Whether an `ash scan` command runs in precommit mode over one directory, which
+    is where 3.8 adds the scanners of the mode to the ones it is given.
+
+    The mode is the one the command names (``--mode precommit``, ``--mode=precommit``,
+    or the two items of a list of arguments) and, when it names none, the one in its
+    environment: an ``ASH_MODE=precommit`` assignment before the command on its line, or
+    on a line that a backslash joins to it (``ASH_MODE=precommit ash scan ...``,
+    ``export ASH_MODE=precommit && ash scan ...``). An assignment that belongs to an
+    earlier command of the line reads as this command's too, so the flag stays and the
+    checks refuse it. A workspace scan is never one (_WORKSPACE_OPTION).
+    """
+    text = command[0]
+    if _WORKSPACE_OPTION.search(text):
+        return False
+    if _MODE_OPTION.search(text):
+        return _PRECOMMIT_MODE.search(text) is not None
+    source, start = command.string, command.start()
+    line_start = _logical_line_start(source, start)
+    return _PRECOMMIT_MODE_ASSIGNMENT.search(source, line_start, start) is not None
+
+
+def _scanner_flags_before_the_subjects(command: "re.Match[str]") -> str:
+    """The scanner-selection flags of one `ash scan` command as a release before
+    SUBJECTS_RELEASE spells them: ``--scanners``, the one flag it has for both. In
+    precommit mode over one directory ``--only-scanners`` stays as it is
+    (_precommit_scan, _SCANNER_SELECTION_FLAG).
+    """
+    text = command[0]
+    keep = "--only-scanners" if _precommit_scan(command) else None
+    return _SCANNER_SELECTION_FLAG.sub(
+        lambda flag: flag[0] if flag[0] == keep else "--scanners", text
+    )
+
+
+def spellings_for_release(text: str, version: str) -> str:
+    """``text`` with ASH's commands spelled as release ``version`` reads them.
+
+    For a release before SUBJECTS_RELEASE, ``ash scan fs PATH`` becomes
+    ``ash scan --source-dir PATH`` and ``ash scan fs`` with no path ``ash scan``,
+    ``ash scan workspace FILE`` becomes ``ash scan --workspace FILE``,
+    ``ash results <verb>`` becomes ``ash <verb>`` for ``report``, ``merge`` and
+    ``inspect``, and ``ash container build`` becomes ``ash build-image``; ``ashv3``
+    and ``./ash``, the container wrapper, are read as ``ash``. ``ash results diff`` and
+    ``ash results trend`` stay as they are:
+    that release has neither command, so there is nothing to write them as. Inside an
+    ``ash scan`` command, ``--only-scanners`` and ``--add-scanners`` become
+    ``--scanners``, the one flag that release has for both, except that
+    ``--only-scanners`` stays in precommit mode over a directory (``--mode precommit``,
+    or ``ASH_MODE=precommit`` in front of a command that names no mode), where that
+    release's ``--scanners`` adds to the five scanners of the mode and does not replace
+    them. A workspace scan applies none of those scanners, so it takes ``--scanners`` in
+    every mode. The entries of the hooks in ``.pre-commit-hooks.yaml``
+    (HOOK_ENTRIES_BEFORE_THE_SUBJECTS) become the entries that release ships, whole.
+    Text for SUBJECTS_RELEASE or a later release comes back unchanged, as does text for
+    a version that does not start with a release number (a branch name, a placeholder).
+
+    A command is read as a shell writes it, with its words on one line or on lines
+    joined by a backslash, and as a list of arguments (``["ash", "scan", "fs", "."]``).
+    The flags of an ``ash scan`` command are read across the items of a list of
+    arguments that stand on a line each. What follows ``fs`` is its path only when it
+    can be one: not an option, a redirection (``2>&1``), a placeholder such as
+    ``[OPTIONS]``, or ``...``. ``fs`` followed by the ``[PATH]`` placeholder of its
+    usage line (``ash scan fs [OPTIONS] [PATH]``) is not rewritten, since that
+    release's ``scan`` takes no path argument.
+    ``workspace`` is rewritten where its file follows it, or at the end of an inline
+    code span. After it, 3.8's ``--workspace`` would take an option as its value, or
+    would have none when a placeholder, a redirection, a shell operator or the end of a
+    line or of a list of arguments follows: the command stays as the template has it,
+    for the checks to refuse.
+
+    Every command in ``text`` is rewritten, so ``text`` is a command or a text made of
+    commands (a snippet of the docs site). A document that has prose around its code
+    goes through markdown_for_release.
+    """
+    if not _is_before_the_subjects(version):
+        return text
+    text = _swap_hook_entries(text)
+    text = _SCAN_FS.sub(_scan_before_the_subjects, text)
+    text = _SCAN_WORKSPACE.sub(_workspace_before_the_subjects, text)
+    text = _SCAN_COMMAND.sub(_scanner_flags_before_the_subjects, text)
+    text = _RESULTS_VERB.sub(
+        lambda verb: f"{verb['ash']}{verb['blank']}{verb['verb']}", text
+    )
+    return _CONTAINER_BUILD.sub(
+        lambda build: f"{build['ash']}{build['blank']}build-image", text
+    )
+
+
+def _is_before_the_subjects(version: str) -> bool:
+    """Whether ``version`` names a release before SUBJECTS_RELEASE.
+
+    A version that does not start with a release number (a branch name, a placeholder)
+    names none, so there are no older spellings to write for it.
+    """
+    found = _RELEASE_NUMBER.match(version.strip())
+    if found is None:
+        return False
+    return tuple(int(part) for part in found.groups()) < SUBJECTS_RELEASE
+
+
+def _swap_hook_entries(text: str) -> str:
+    """The entries of this repository's hooks, each as the earlier release ships it."""
+    return _HOOK_ENTRY.sub(
+        lambda entry: HOOK_ENTRIES_BEFORE_THE_SUBJECTS[entry[1]], text
+    )
+
+
+# A fence opens a block of code: three or more backticks (with no backtick after them on
+# the line, or it is an inline span) or tildes, at any indent. The fence that closes it
+# is of the same kind, at least as long, and alone on its line.
+_FENCE_OPEN = re.compile(r"^[ \t]*(?:(?P<ticks>`{3,})[^`]*|(?P<tildes>~{3,}).*)$")
+_FENCE_CLOSE = re.compile(r"^[ \t]*(?P<mark>`{3,}|~{3,})[ \t]*\r?$")
+# Where a line stands against the fenced blocks of a Markdown text (_fenced_lines).
+_PROSE, _OPENS, _BODY, _CLOSES = "prose", "opens", "body", "closes"
+
+
+def _fenced_lines(text: str) -> Iterator[Tuple[int, str, str]]:
+    """Each line of ``text`` as its number, the line with its newline, and where it
+    stands against the fenced blocks: prose, the line that opens a block, a line of its
+    body, or the line that closes it.
+
+    A block is closed by a fence of the same kind, at least as long, alone on its line
+    (_FENCE_CLOSE); one that is never closed holds the rest of the text. The empty piece
+    after a final newline is not a line, and a last line with no newline comes without
+    one.
+    """
+    pieces = text.split("\n")
+    last = len(pieces) - 1
+    opener = ""  # the mark of the fence that is open, or "" outside one
+    for index, piece in enumerate(pieces):
+        if index == last and not piece:
+            return
+        line = piece if index == last else piece + "\n"
+        if opener:
+            closing = _FENCE_CLOSE.match(piece)
+            if (
+                closing is not None
+                and closing["mark"][0] == opener[0]
+                and len(closing["mark"]) >= len(opener)
+            ):
+                opener = ""
+                yield index + 1, line, _CLOSES
+            else:
+                yield index + 1, line, _BODY
+            continue
+        opening = _FENCE_OPEN.match(piece)
+        if opening is not None:
+            opener = opening["ticks"] or opening["tildes"]
+            yield index + 1, line, _OPENS
+        else:
+            yield index + 1, line, _PROSE
+
+
+# An inline code span: a run of backticks, the code, and the next run of as many. The
+# code may wrap onto the next line.
+_CODE_SPAN = re.compile(
+    r"(?<!`)(?P<ticks>`+)(?!`)(?P<code>.+?)(?<!`)(?P=ticks)(?!`)", re.DOTALL
+)
+# A blank line ends a paragraph, and a backtick left open there is only a backtick.
+_BLANK_LINE = re.compile(r"\n[ \t]*\r?\n")
+
+
+def _inline_code(text: str, start: int, end: int) -> List[Tuple[int, int]]:
+    """Where the inline code spans of ``text[start:end]`` hold their code."""
+    prose = text[start:end]
+    found = []
+    paragraph_from = 0
+    for gap in [*_BLANK_LINE.finditer(prose), None]:
+        paragraph_to = len(prose) if gap is None else gap.start()
+        for span in _CODE_SPAN.finditer(prose[paragraph_from:paragraph_to]):
+            found.append(
+                (
+                    start + paragraph_from + span.start("code"),
+                    start + paragraph_from + span.end("code"),
+                )
+            )
+        if gap is not None:
+            paragraph_from = gap.end()
+    return found
+
+
+def _code_ranges(text: str) -> List[Tuple[int, int]]:
+    """Where the code of a Markdown text is: the lines inside each fenced block and the
+    code inside each inline span, in order.
+
+    A fence that is never closed holds the rest of the text, as in CommonMark.
+    """
+    ranges: List[Tuple[int, int]] = []
+    still_open = False  # whether the last line read is in a block that is not closed
+    prose_from = 0  # where the prose before the next fence starts
+    body_from = 0  # where the body of the open fence starts
+    position = 0  # where the line being read starts
+    for _number, line, kind in _fenced_lines(text):
+        following = position + len(line)
+        if kind == _OPENS:
+            ranges.extend(_inline_code(text, prose_from, position))
+            body_from = following
+        elif kind == _CLOSES:
+            ranges.append((body_from, position))
+            prose_from = following
+        still_open = kind in (_OPENS, _BODY)
+        position = following
+    if still_open:
+        ranges.append((body_from, len(text)))
+    else:
+        ranges.extend(_inline_code(text, prose_from, len(text)))
+    return ranges
+
+
+def markdown_for_release(text: str, version: str) -> str:
+    """``text``, a Markdown document, with the commands in its code spelled as release
+    ``version`` reads them (spellings_for_release).
+
+    Only code is rewritten: the lines inside a fenced block and the text inside an
+    inline code span. The prose around it is left as it is, because a sentence that
+    names a spelling says what it says whatever release the page pins, and a rewrite
+    of it can make it false: a page that says an older ASH has no ``fs`` subject would
+    say, for that older release, that the subject is gone. The one exception is the
+    entry of one of this repository's hooks (HOOK_ENTRIES_BEFORE_THE_SUBJECTS), which
+    is swapped wherever it stands, since it is a quoted line of the manifest of the
+    release the page pins and not a spelling. Prose that is true for some releases
+    only, such as a sentence that calls an option deprecated, goes in a release
+    section, since nothing here rewrites it.
+
+    A template that is not Markdown has no code spans to find, so none of its commands
+    is rewritten; test_version_template_release_spellings.py fails when one holds a
+    spelling its release lacks.
+    """
+    if not _is_before_the_subjects(version):
+        return text
+    text = _swap_hook_entries(text)
+    pieces = []
+    last = 0
+    for begin, end in _code_ranges(text):
+        pieces.append(text[last:begin])
+        pieces.append(spellings_for_release(text[begin:end], version))
+        last = end
+    pieces.append(text[last:])
+    return "".join(pieces)
+
+
+# A release section: text in a template that is true for some releases only. A template
+# opens one with a marker line naming the first release it holds for, or the release it
+# holds until, and closes it with an end marker:
+#
+#     <!-- release: since 3.9.0 -->
+#     text for 3.9.0 and every later release
+#     <!-- release: end -->
+#     <!-- release: before 3.9.0 -->
+#     text for every release before 3.9.0
+#     <!-- release: end -->
+#
+# A render keeps the text of a section its release is in and leaves out the text of
+# every other section, and it leaves out every marker line, so no page carries one. The
+# prose of a page is never rewritten (markdown_for_release), so a sentence that names an
+# option a release lacks is given to the releases that have it this way. A marker line
+# inside a fenced block is code and stays, as the block's other lines do. A page holds
+# the text of one release only, so `convert --overwrite` never replaces a template that
+# holds a marker (_release_marker_line).
+_RELEASE_COMMENT = re.compile(r"<!--[ \t]*release\b", re.IGNORECASE)
+_RELEASE_LINE = re.compile(
+    r"^[ \t]*<!--[ \t]*release:[ \t]*"
+    r"(?:(?P<edge>since|before)[ \t]+(?P<version>\d+\.\d+\.\d+)|(?P<end>end))"
+    r"[ \t]*-->[ \t]*\r?$"
+)
+
+
+class ReleaseSectionError(ValueError):
+    """A template whose release sections cannot be read. The message starts with the
+    number of the line to fix."""
+
+
+def _in_section(version: str, edge: str, bound: str) -> bool:
+    """Whether a render for ``version`` keeps a section that holds ``since`` or
+    ``before`` release ``bound``. A version that does not start with a release number
+    (a branch name, a placeholder) reads the newest text, as spellings_for_release
+    writes the newest spellings for it: a ``since`` section is kept for it, and a
+    ``before`` section is not."""
+    found = _RELEASE_NUMBER.match(version.strip())
+    if found is None:
+        return edge == "since"
+    release = tuple(int(part) for part in found.groups())
+    threshold = tuple(int(part) for part in bound.split("."))
+    return release >= threshold if edge == "since" else release < threshold
+
+
+def sections_for_release(text: str, version: str) -> str:
+    """``text`` with the text of each release section ``version`` is not in left out,
+    and every marker line with it.
+
+    Raises ReleaseSectionError, naming the line, for a line that starts an HTML comment
+    with the word ``release`` but is not one of the three markers alone on its line, a
+    section opened inside another, an end marker with no section open, and a section
+    never closed. A marker inside a fenced block is code: it is kept, and it neither
+    opens nor closes a section.
+    """
+    kept: List[str] = []
+    keep = True
+    opened: Optional[int] = None  # the line the open section starts on
+    for number, line, kind in _fenced_lines(text):
+        if kind in (_BODY, _CLOSES):
+            if keep:
+                kept.append(line)
+            continue
+        bare = line.rstrip("\n")
+        marker = _RELEASE_LINE.match(bare)
+        if marker is None:
+            if _RELEASE_COMMENT.search(bare):
+                raise ReleaseSectionError(
+                    f"line {number}: a release marker is a line of its own, one of "
+                    "<!-- release: since X.Y.Z -->, <!-- release: before X.Y.Z --> "
+                    f"and <!-- release: end -->: {bare.strip()}"
+                )
+            if keep:
+                kept.append(line)
+            continue
+        if marker["end"]:
+            if opened is None:
+                raise ReleaseSectionError(
+                    f"line {number}: an end marker with no release section open"
+                )
+            opened, keep = None, True
+            continue
+        if opened is not None:
+            raise ReleaseSectionError(
+                f"line {number}: a release section opens inside the one opened on "
+                f"line {opened}; close that one first"
+            )
+        opened = number
+        keep = _in_section(version, marker["edge"], marker["version"])
+    if opened is not None:
+        raise ReleaseSectionError(
+            f"line {opened}: the release section opened here is never closed (an end "
+            "marker inside a fenced block is code, and closes nothing)"
+        )
+    return "".join(kept)
+
+
+def _release_marker_line(text: str) -> Optional[Tuple[int, str]]:
+    """The first line of ``text`` that sections_for_release reads as a release marker,
+    as its number and the line without the blanks around it; None when no line is one.
+
+    That is a line outside a fenced block that starts an HTML comment with the word
+    ``release``: one of the three markers, or a line sections_for_release refuses. A
+    marker inside a fenced block is code, which a render keeps on the page.
+    """
+    for number, line, kind in _fenced_lines(text):
+        if kind in (_BODY, _CLOSES):
+            continue
+        bare = line.rstrip("\n")
+        if _RELEASE_COMMENT.search(bare):
+            return number, bare.strip()
+    return None
+
 
 def _ash_pins(text: str) -> List[Tuple[str, str, int]]:
     """(form name, release number, where the number starts) of every ASH pin in text."""
@@ -315,6 +846,17 @@ def _entry_around(lines: List[str], index: int, begin: int, finish: int) -> str:
     return entry[before + 1 : until]
 
 
+def _first_difference(page: str, rendered: str) -> Tuple[int, str, str]:
+    """Where two texts first differ: the line number, and that line of each text."""
+    offset = next(
+        (index for index, pair in enumerate(zip(page, rendered)) if pair[0] != pair[1]),
+        min(len(page), len(rendered)),
+    )
+    # Up to ``offset`` the texts are the same, so the line is the same in both.
+    number = page.count("\n", 0, offset)
+    return number + 1, page.split("\n")[number], rendered.split("\n")[number]
+
+
 class FileResult(enum.Enum):
     """What convert_file or generate_file did with one file.
 
@@ -406,10 +948,33 @@ class VersionTemplateManager:
         ]
 
     def render(self, content: str, version: str) -> str:
-        """A template rendered for a release: both placeholders become the version."""
-        return content.replace(self.version_placeholder, version).replace(
-            self.release_placeholder, version
+        """A template rendered for a release: the release sections that release is not
+        in are left out (sections_for_release), both placeholders become the version,
+        and the commands in its code take the spellings that release reads
+        (markdown_for_release), since the page pins that release's install command.
+        The prose around the code is rendered as the template writes it.
+
+        Raises ReleaseSectionError, naming the line, for a template whose release
+        sections cannot be read."""
+        return markdown_for_release(self._sectioned(content, version), version)
+
+    def _sectioned(self, content: str, version: str) -> str:
+        """``content`` as a render for ``version`` leaves it before the commands in its
+        code are spelled for that release: the release sections ``version`` is not in
+        left out, and both placeholders written as ``version``."""
+        return (
+            sections_for_release(content, version)
+            .replace(self.version_placeholder, version)
+            .replace(self.release_placeholder, version)
         )
+
+    def _respells_for(self, template: str, release: str) -> bool:
+        """Whether a render of ``template`` for ``release`` writes some command in an
+        older spelling than the template holds (markdown_for_release). A page rendered
+        that way holds the older spelling, so a template written from the page holds it
+        too and has lost the newer one."""
+        sectioned = self._sectioned(template, release)
+        return markdown_for_release(sectioned, release) != sectioned
 
     def packaged_release(self) -> str:
         """The current release number: `[tool.commitizen] version` in pyproject.toml.
@@ -517,9 +1082,42 @@ class VersionTemplateManager:
         with those placeholders gone and the next generate stamped the stale doc
         over every edit made to the template.
 
+        With ``overwrite`` the template is replaced only by one that renders back to
+        the doc: rendered for the release the doc pins, it has to give the doc itself.
+        A doc that pins two releases, that names a placeholder in its text, or that
+        holds a spelling its release does not read (a command of a newer ASH on a page
+        pinned to an older one) comes back different, and replacing the template with
+        what was written from it would change the next generate. What that check cannot
+        see is what a doc never held: a page rendered for a release before 3.9 holds
+        that release's spellings, so the template written from it holds them too, and
+        loses the newer ones its predecessor had. So a template whose render for the
+        release the doc pins writes older spellings of some of its commands is not
+        replaced either (_respells_for): it is kept, with a note, when it already
+        renders to the doc, and refused when it does not.
+
+        A template that holds a release marker is never replaced: a page holds the
+        text of one release only (sections_for_release), so the template written from
+        it would lose the text of every other release, though it renders back to the
+        page. convert_file names the template and the line of its first marker
+        (_release_marker_line).
+
+        Nor is a template that holds a placeholder the template written from the doc
+        would lack. The doc holds ``{{RELEASE}}`` as a plain number, and
+        ``{{VERSION}}`` as one wherever no pin pattern reads it (a version named in a
+        sentence), so the template written from it renders back to the doc and has
+        lost those placeholders, and the next generate writes the numbers where they
+        stood. Each placeholder is counted, so one held twice where the written
+        template holds it once is refused too. convert_file names the placeholder and
+        the first line of the template that holds one the written template lacks
+        (_placeholder_the_page_cannot_give_back).
+
         Args:
             file_path: Path to the file to convert.
-            overwrite: Replace an existing template instead of keeping it.
+            overwrite: Replace an existing template instead of keeping it, when the
+                template written from the doc renders back to the doc and the
+                existing one holds no release marker, writes no older spellings
+                of its commands for the release the doc pins, and holds no
+                placeholder the written template lacks.
 
         Returns:
             True if conversion was successful and changes were made. False for a skip
@@ -533,8 +1131,16 @@ class VersionTemplateManager:
         """convert_to_template, telling a failure from a skip.
 
         DONE when a template was written; SKIPPED for a reason that is not an error (a
-        template kept, no version reference, no change); FAILED for an error, which it
-        has already printed, a listed page that does not exist included.
+        template kept, a template that already renders to the page in older spellings of
+        its commands, no version reference, no change); FAILED for an error, which it
+        has already printed, a listed page that does not exist included, a template
+        that holds a release marker (_release_marker_line), a template that renders to
+        something other than the page in older spellings of its commands (_respells_for),
+        a template that ``overwrite`` would have replaced with one that does not render
+        back to the doc (_why_it_does_not_render_back), and one that holds a placeholder
+        the template written from the doc would lack
+        (_placeholder_the_page_cannot_give_back). A template it refuses is left as it
+        was.
         """
         if not file_path.exists():
             # A listed target with no page is the convert-side twin of a target with no
@@ -544,7 +1150,8 @@ class VersionTemplateManager:
             return FileResult.FAILED
 
         template_path = self.template_beside(file_path)
-        if template_path.exists() and not overwrite:
+        replacing = template_path.exists()
+        if replacing and not overwrite:
             print(
                 f"Template {template_path} exists; keeping it (convert replaces an "
                 "existing template only with --overwrite)"
@@ -570,6 +1177,60 @@ class VersionTemplateManager:
                 print(f"No changes made to {file_path}")
                 return FileResult.SKIPPED
 
+            if replacing:
+                kept = template_path.read_text(encoding="utf-8")
+                marker = _release_marker_line(kept)
+                if marker is not None:
+                    number, line = marker
+                    print(
+                        f"Error: not replacing {template_path}: line {number} of it "
+                        f"is a release marker ({line}). A page holds the text of one "
+                        "release only, so a template written from "
+                        f"{file_path} would lose the text of every other release. "
+                        "Edit the template instead."
+                    )
+                    return FileResult.FAILED
+                pins = self.release_pins(original_content)
+                release = next(iter(pins)) if len(pins) == 1 else None
+                if release is not None and self._respells_for(kept, release):
+                    if self.render(kept, release) == original_content:
+                        print(
+                            f"Template {template_path} already renders to {file_path}; "
+                            f"keeping it ({release} reads older spellings of some of "
+                            "its commands, so a template written from the page would "
+                            "lose the newer ones)"
+                        )
+                        return FileResult.SKIPPED
+                    print(
+                        f"Error: not replacing {template_path}: rendered for "
+                        f"{release}, it writes older spellings of some of its "
+                        f"commands, so a template written from {file_path} would hold "
+                        "those and lose the newer ones. Edit the template instead."
+                    )
+                    return FileResult.FAILED
+                why_not = self._why_it_does_not_render_back(original_content, content)
+                if why_not is not None:
+                    print(
+                        f"Error: not replacing {template_path}: the template written "
+                        f"from {file_path} would not give it back. {why_not}"
+                    )
+                    return FileResult.FAILED
+                lost = self._placeholder_the_page_cannot_give_back(kept, content)
+                if lost is not None:
+                    placeholder, number = lost
+                    given_back = content.count(placeholder)
+                    total = kept.count(placeholder)
+                    print(
+                        f"Error: not replacing {template_path}: line {number} of it "
+                        f"holds {placeholder}, which {file_path} holds as a plain "
+                        "number that no pattern turns back into a placeholder. A "
+                        "template written from the page would hold "
+                        f"{given_back} of the {total} {placeholder} this one holds, "
+                        "so the number would not follow the release. Edit the "
+                        "template instead."
+                    )
+                    return FileResult.FAILED
+
             # Create template file
             with open(template_path, "w", encoding="utf-8") as f:
                 f.write(content)
@@ -580,6 +1241,69 @@ class VersionTemplateManager:
         except Exception as e:
             print(f"Error converting {file_path} to template: {e}")
             return FileResult.FAILED
+
+    def _why_it_does_not_render_back(self, page: str, template: str) -> Optional[str]:
+        """Why ``template``, written from ``page``, renders to something else; None if
+        it renders back to ``page``.
+
+        A template renders for one release, so a page that pins two cannot come back
+        from it. For the one release the page pins, the render writes the placeholders
+        in and the spellings of that release, so a placeholder the page names in its
+        text, or a spelling its release does not read, comes back changed.
+        """
+        pins = self.release_pins(page)
+        if len(pins) != 1:
+            return (
+                f"The page pins {len(pins)} releases ({', '.join(sorted(pins))}) and "
+                "a template renders for one."
+            )
+        (release,) = pins
+        rendered = self.render(template, release)
+        if rendered == page:
+            return None
+        number, wanted, written = _first_difference(page, rendered)
+        return (
+            f"Rendered for {release}, line {number} of the page is {wanted!r} and the "
+            f"template writes {written!r}."
+        )
+
+    def _placeholder_the_page_cannot_give_back(
+        self, kept: str, written: str
+    ) -> Optional[Tuple[str, int]]:
+        """A placeholder the template ``kept`` holds more often than ``written``, the
+        template written from the page, and the number of the line of ``kept`` that
+        holds one ``written`` lacks; None when ``written`` holds each placeholder as
+        often as ``kept`` does.
+
+        The page holds ``{{RELEASE}}`` as a plain number, and ``{{VERSION}}`` as one
+        wherever no pin pattern reads it, and convert writes a placeholder only where a
+        pin pattern matches. So a template written from the page renders back to it and
+        has lost those placeholders, which _why_it_does_not_render_back cannot see. Each
+        placeholder is counted, so a template that holds two where the written one
+        holds one is refused as well.
+
+        The line is the first line of ``kept`` that holds the placeholder and has no
+        identical line left in ``written``: a line both templates hold is one the page
+        gives back (an install pin, written again as it stood), so it is not the one
+        named. When both placeholders are short, the one on the earlier line is named.
+        """
+        written_lines = Counter(written.split("\n"))
+        found = []
+        for placeholder in (self.release_placeholder, self.version_placeholder):
+            if kept.count(placeholder) <= written.count(placeholder):
+                continue
+            seen: "Counter[str]" = Counter()
+            for number, line in enumerate(kept.split("\n"), start=1):
+                if placeholder not in line:
+                    continue
+                seen[line] += 1
+                if seen[line] > written_lines[line]:
+                    found.append((number, placeholder))
+                    break
+        if not found:
+            return None
+        number, placeholder = min(found)
+        return placeholder, number
 
     def _version_to_render(self) -> str:
         """The version of the checkout the templates belong to, never "unknown"."""
@@ -766,7 +1490,12 @@ def main() -> int:
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="convert: replace an existing .template instead of keeping it",
+        help=(
+            "convert: replace an existing .template instead of keeping it, when the "
+            "template written from the page renders back to the page and the existing "
+            "template holds no release marker and no placeholder that the template "
+            "written from the page would lack"
+        ),
     )
 
     args = parser.parse_args()

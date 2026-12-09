@@ -527,7 +527,7 @@ def test_parity_an_unusable_option_value(layout, no_scan_runs, monkeypatch):
     from automated_security_helper.cli.main import app
 
     monkeypatch.chdir(layout["scan"])
-    cli = CliRunner().invoke(app, ["scan", "--min-severity", "loud"])
+    cli = CliRunner().invoke(app, ["scan", "fs", "--min-severity", "loud"])
     mcp = _scan_directory(directory_path=str(layout["scan"]), severity_threshold="LOUD")
 
     assert cli.exit_code == mcp["exit_code"] == USAGE, (cli.output, mcp)
@@ -541,7 +541,7 @@ def test_parity_a_source_dir_that_is_not_a_directory(
 
     monkeypatch.chdir(layout["scan"])
     source = layout["scan"] / name
-    cli = CliRunner().invoke(app, ["scan", "--source-dir", str(source)])
+    cli = CliRunner().invoke(app, ["scan", "fs", str(source)])
     mcp = _scan_directory(directory_path=str(source))
 
     assert cli.exit_code == mcp["exit_code"] == USAGE, (cli.output, mcp)

@@ -152,8 +152,56 @@ on:
         required: false
         default: true
         type: boolean
+      # BEHAVIOR CHANGE -- read this before upgrading if you call this workflow.
+      #
+      # ash-args used to be appended, as written, to one command line,
+      # `ash --source-dir . ...`, and the step refused only `--` and words that are
+      # neither an option nor an option's value. Now:
+      #
+      #   * The command line follows what ash-args names. On an ASH that has
+      #     `ash scan fs` (3.9 and later) the scan is `ash scan fs DIR`, and a
+      #     --source-dir in ash-args is taken out and named once as DIR. A
+      #     --workspace FILE runs `ash scan workspace FILE` on an ASH that has that
+      #     subject, and --source-git, --image, --image-archive, --image-layout or
+      #     --archive runs `ash scan fs` with no directory. The rest of ash-args goes
+      #     with each, after this workflow's own options.
+      #   * Words that used to reach ASH are refused by position before anything
+      #     runs: --cli-json-input in either spelling (`--cli-json-input=FILE`
+      #     reached ASH before), --help, --version and -h (ASH answered the first
+      #     two and exited 0 with nothing scanned), an option that takes a value and
+      #     has none, at the end of ash-args or with nothing after its equals sign, a
+      #     second --workspace, a --workspace beside --source-dir, a
+      #     --workspace-config with no --workspace, a second --image or a comma in an
+      #     --image value, a second --source-git, --image-archive, --image-layout or
+      #     --archive, and a workspace, a clone, an image or an archive while
+      #     changed-files-only is on.
+      #
+      # To keep a call working: write the options of a --cli-json-input document as
+      # words of ash-args, leave --help, --version and -h out of it, give every
+      # option that takes a value its value, name one workspace, image, clone or
+      # archive per call, and turn changed-files-only off for a scan of a workspace,
+      # a clone, an image or an archive.
       ash-args:
-        description: "Additional options for ash scan, passed after this workflow's own, one line split on whitespace. Options and their values only: the job fails on any other word, such as an ash subcommand (scan, report and the others) after a flag, or on --, since click would run that subcommand without this workflow's options. A value may name a subcommand (--phases scan, --config config)."
+        description: >-
+          Additional options for ash scan, one line split on whitespace, passed after
+          this workflow's own. On an ASH that has ash scan fs, the scan is ash scan fs
+          DIR, where DIR is the checkout or the directory a --source-dir in ash-args
+          names. A --workspace FILE runs ash scan workspace FILE instead, on an ASH
+          that has that subject, and --source-git, --image, --image-archive,
+          --image-layout or --archive runs ash scan fs with no directory; the rest of
+          ash-args goes with either. Options and their values only: the job fails on
+          any other word, such as an ash subcommand (scan, report and the others)
+          after a flag, or on --, since click would run that subcommand without this
+          workflow's options. A value may name a subcommand (--phases scan, --config
+          config). The job also fails on --cli-json-input in either spelling: write
+          its options as words. It fails on --help, --version or -h, which ask for
+          help or a version, not a scan. It fails on an option that takes a value and
+          has none, at the end of ash-args or with nothing after its equals sign.
+          Before it runs anything, it also fails on a second --workspace, a
+          --workspace beside --source-dir, a --workspace-config with no --workspace, a
+          second --image or a comma in an --image value, a second --source-git,
+          --image-archive, --image-layout or --archive, and a workspace, a clone, an
+          image or an archive while changed-files-only is on.
         required: false
         default: ""
         type: string
@@ -281,7 +329,7 @@ on:
         default: true
         type: boolean
       changed-files-only:
-        description: "Report only the findings in files changed against the base: the pull request's or merge group's base commit, or base-ref on other events. Every file is still scanned; findings in other files are dropped from the reports, the summary and the exit code. Checks out the repository's whole history to list the changed files. The job fails when the base is not in the checkout or shares no history with the commit being scanned. When base-ref already contains the commit being scanned (origin/main on the default branch), a push diffs against the commit before the push; the job fails rather than report nothing on any other event, and on a push whose previous commit cannot be used: one that created a branch or tag (every release tag), one whose previous commit is not in the checkout, one that rewound the branch, or one whose previous commit shares no history with it. Not supported in container mode (ash-mode container, or --mode container in ash-args), where ASH ignores --changed-files-only and reports the findings in every file; the job fails before the scan instead. Not supported on pull_request_target, which checks out the base branch, so the diff would be the base branch's own changes."
+        description: "Report only the findings in files changed against the base: the pull request's or merge group's base commit, or base-ref on other events. Every file is still scanned; findings in other files are dropped from the reports, the summary and the exit code. Checks out the repository's whole history to list the changed files. The job fails when the base is not in the checkout or shares no history with the commit being scanned. When base-ref already contains the commit being scanned (origin/main on the default branch), a push diffs against the commit before the push; the job fails rather than report nothing on any other event, and on a push whose previous commit cannot be used: one that created a branch or tag (every release tag), one whose previous commit is not in the checkout, one that rewound the branch, or one whose previous commit shares no history with it. Not supported in container mode (ash-mode container, or --mode container in ash-args), where ASH ignores --changed-files-only and reports the findings in every file; the job fails before the scan instead. Not supported with a workspace, a clone, an image or an archive named in ash-args (--workspace, --source-git, --image, --image-archive, --image-layout or --archive): this workflow checks the base only against the checkout, so the job fails before the scan instead. Not supported on pull_request_target, which checks out the base branch, so the diff would be the base branch's own changes."
         required: false
         default: false
         type: boolean
@@ -913,7 +961,7 @@ jobs:
           # is its value, so a `--mode` there (`--output-dir --mode`) is not the
           # mode. A bare word, or anything after `--`, is Run ASH's to refuse.
           read -r -a args <<< "${ASH_ARGS}"
-          ASH_VALUE_OPTIONS="--add-scanners --ash-config-from-host --ash-plugin-modules --ash-revision-to-install --baseline --base-ref --build-target --config --config-file-from-another-checkout --config-file-from-scanned-repository --config-overrides --container-gid --container-uid --custom-build-arg --custom-containerfile --exclude-scanners --format --formats --git-depth --git-ref --image --image-archive --image-layout --log-level --min-severity --mode --oci --oci-runner --offline-semgrep-rulesets --only-scanners --output-dir --output-format --output-formats --phases --require-scanner-selection --runner --sandbox --scanners --shard-count --shard-index --source-dir --source-git --strategy --workspace --workspace-config -c -f -g -o -u"
+          ASH_VALUE_OPTIONS="--add-scanners --archive --ash-config-from-host --ash-plugin-modules --ash-revision-to-install --baseline --base-ref --build-target --cli-json-input --config --config-file-from-another-checkout --config-file-from-scanned-repository --config-overrides --container-gid --container-uid --custom-build-arg --custom-containerfile --exclude-scanners --format --formats --git-depth --git-ref --image --image-archive --image-layout --log-level --min-severity --mode --oci --oci-runner --offline-semgrep-rulesets --only-scanners --output-dir --output-format --output-formats --phases --require-scanner-selection --runner --sandbox --scanners --shard-count --shard-index --source-dir --source-git --strategy --workspace --workspace-config -c -f -g -o -u"
           mode="${ASH_MODE}"
           value_of=""
           for word in ${args[@]+"${args[@]}"}; do
@@ -2207,9 +2255,10 @@ jobs:
           # with a single spelling and no negation, so for those a caller can
           # add the flag but not remove it.
           #
-          # --source-dir and --output-dir did not change hands. ${ASH_ARGS}
-          # already sat after both, so a caller could override them before this
-          # change and still can.
+          # --output-dir did not change hands. ${ASH_ARGS} already sat after it, so
+          # a caller could override it before this change and still can. The same
+          # held for --source-dir, which names the directory scanned; "The
+          # directory" below says how a --source-dir in ash-args still names it.
           #
           # --mode deserves the closest look, being the only entry above with an
           # input of its own. `ash-mode` is what renders ${ASH_MODE} here, so
@@ -2230,38 +2279,204 @@ jobs:
           # an argument such as `--exclude *.md` was expanded against the checkout
           # before ASH saw it, and a caller had no way to stop that.
           read -r -a ASH_ARGS_LIST <<< "${ASH_ARGS}"
-          # Options only. `ash` is a click group whose callback is the scan, and
-          # click reads the first bare word after the options as a subcommand,
-          # which then runs with ash-args alone: no --output-dir, no
-          # --fail-on-findings, no --changed-files-only. So the words are read as
-          # click reads them, and every one must be an option or an option's
-          # value. The word after an option that takes a value is that value,
+          # Options only. For an ASH older than 3.9 the scan below is bare `ash`, a
+          # click group whose callback is the scan, and click reads the first bare
+          # word after the options as a subcommand, which then runs with ash-args
+          # alone: no --output-dir, no --fail-on-findings, no --changed-files-only.
+          # From 3.9 the scan is `ash scan fs DIR`, where a bare word is a second
+          # directory, which ASH refuses. So the words are read as click reads them,
+          # and every one must be an option or an option's value, for either ASH. The word after an option that takes a value is that value,
           # even when it names a subcommand (`--phases scan`, `--config config`);
           # `--phases=scan` and `-cconfig` carry it in the same word. In a cluster
           # of short options (`-vc config`) the first letter that takes a value
           # takes the rest of the word, or the next word when it is last. Any
           # other word is bare and refused, and so is `--`, after which click
-          # reads every word as bare. ASH_VALUE_OPTIONS is the ash group's options
-          # that take a value; tests/unit/test_reusable_workflow_ash_args.py holds
-          # it to the CLI's. The refusals name the word by position, not by value.
-          ASH_VALUE_OPTIONS="--add-scanners --ash-config-from-host --ash-plugin-modules --ash-revision-to-install --baseline --base-ref --build-target --config --config-file-from-another-checkout --config-file-from-scanned-repository --config-overrides --container-gid --container-uid --custom-build-arg --custom-containerfile --exclude-scanners --format --formats --git-depth --git-ref --image --image-archive --image-layout --log-level --min-severity --mode --oci --oci-runner --offline-semgrep-rulesets --only-scanners --output-dir --output-format --output-formats --phases --require-scanner-selection --runner --sandbox --scanners --shard-count --shard-index --source-dir --source-git --strategy --workspace --workspace-config -c -f -g -o -u"
+          # reads every word as bare. ASH_VALUE_OPTIONS is the options that take a
+          # value of the ash group and of `ash scan fs`, which takes two the group
+          # does not (--archive and --cli-json-input). The list holds the second so
+          # that the step which reads --mode skips its value word, as click does. The
+          # word loop below refuses it by name, in both spellings: the document of
+          # parameters it names would carry a mode, a directory or a workspace past
+          # the checks that read ash-args word by word.
+          # tests/unit/test_reusable_workflow_ash_args.py holds the list to the CLI's.
+          # The refusals name the word by position, not by value.
+          ASH_VALUE_OPTIONS="--add-scanners --archive --ash-config-from-host --ash-plugin-modules --ash-revision-to-install --baseline --base-ref --build-target --cli-json-input --config --config-file-from-another-checkout --config-file-from-scanned-repository --config-overrides --container-gid --container-uid --custom-build-arg --custom-containerfile --exclude-scanners --format --formats --git-depth --git-ref --image --image-archive --image-layout --log-level --min-severity --mode --oci --oci-runner --offline-semgrep-rulesets --only-scanners --output-dir --output-format --output-formats --phases --require-scanner-selection --runner --sandbox --scanners --shard-count --shard-index --source-dir --source-git --strategy --workspace --workspace-config -c -f -g -o -u"
           takes_value=""
           position=0
+          # The directory to scan, and ash-args without the --source-dir that names
+          # it: see "The directory" below. source_dir_named is set when the caller
+          # named one.
+          scan_dir="."
+          source_dir_named=""
+          passed_args=()
+          # The same words as passed_args holds, for the ASH that has the subject of
+          # what ash-args names to scan: see "The subject" below. The option that
+          # names it is taken out or spelled as that subject spells it, what it names
+          # is in routed_operands, and routed_subject is that subject. The subject is
+          # the workspace, the one thing ash-args names that `ash scan fs` does not
+          # scan. For a clone, an image or an archive it is `fs` itself, given no
+          # directory: see "What ash-args names instead of the directory" below.
+          routed_args=()
+          routed_operands=()
+          routed_subject=""
+          # Where the words that name or qualify a workspace stand in ash-args, by
+          # position: the first --workspace, a second one, and the first
+          # --workspace-config. The refusals after the loop name them.
+          workspace_at=""
+          workspace_again_at=""
+          workspace_config_at=""
+          # Set when ash-args names a clone, an image or an archive: --source-git,
+          # --image, --image-archive, --image-layout or --archive.
+          other_source_named=""
+          # The clone, image and archive options ash-args has named so far, and the first
+          # word that names a second one: the position and the option of a second
+          # --source-git, --image, --image-archive, --image-layout or --archive, or the
+          # position of the first --image when its value is a comma list. The refusals
+          # after the loop name it.
+          sources_named=" "
+          source_again_at=""
+          source_again_word=""
+          image_list_at=""
+          # The first word that names a clone, an image or an archive, by position, and
+          # that option. The refusal of changed-files-only after the loop names it, and
+          # the lines the step prints on stderr say which kind of source it is.
+          other_source_at=""
+          other_source_word=""
+          # Files an option that names a workspace or qualifies one, for the subject
+          # that scans it, and notes an option that names a clone, an image or an
+          # archive. $1 is the option, $2 its value and $3 the position of its word.
+          # The workspace becomes the operand of its subject, and its policy file
+          # follows it, spelled as that subject spells it. The status is 1 for any other
+          # option, which the loop files as it was written. It is 1 as well for the
+          # options that name a clone, an image or an archive, which are only noted: no
+          # ASH has a subject for them, so they stay on `ash scan fs` as written. A
+          # second one of these options, or an --image whose value is a comma list, is
+          # noted by position for the refusals after the loop. A workspace file that
+          # starts with a dash is given as ./NAME, as a directory is, so it is not read
+          # as an option. No empty value reaches it: the loop refuses an option with
+          # nothing after its equals sign.
+          route_option() {
+            case "$1" in
+              --image | --image-archive | --image-layout | --source-git | --archive)
+                other_source_named=yes
+                if [ -z "${other_source_at}" ]; then
+                  other_source_at="$3"
+                  other_source_word="$1"
+                fi
+                if [ -z "${source_again_at}" ] && [ -z "${image_list_at}" ]; then
+                  case "${sources_named}" in
+                    *" $1 "*)
+                      source_again_at="$3"
+                      source_again_word="$1"
+                      ;;
+                    *)
+                      case "$1:$2" in
+                        --image:*,*) image_list_at="$3" ;;
+                      esac
+                      sources_named="${sources_named}$1 "
+                      ;;
+                  esac
+                fi
+                return 1
+                ;;
+            esac
+            [ -n "$2" ] || return 1
+            case "$1" in
+              --workspace)
+                routed_subject=workspace
+                if [ -z "${workspace_at}" ]; then
+                  workspace_at="$3"
+                elif [ -z "${workspace_again_at}" ]; then
+                  workspace_again_at="$3"
+                fi
+                case "$2" in
+                  -*) routed_operands+=("./$2") ;;
+                  *) routed_operands+=("$2") ;;
+                esac
+                ;;
+              --workspace-config)
+                routed_subject=workspace
+                workspace_config_at="${workspace_config_at:-$3}"
+                routed_args+=("$1" "$2")
+                ;;
+              *) return 1 ;;
+            esac
+          }
+          # The refusal of a --source-dir that names no directory: the last word of
+          # ash-args, or one with nothing after its equals sign. $1 is the position of
+          # the word.
+          refuse_an_empty_source_dir() {
+            echo "::error::ash-args word $(one_line "$1") is --source-dir with no directory after it, so it names nothing to scan. Write the directory as the next word (--source-dir services/api) or after an equals sign (--source-dir=services/api)."
+            exit 1
+          }
+          # The end of what a failed probe printed: its last 20 lines, a line at a
+          # time through one_line, so no line of it is read as a workflow command.
+          show_probe_tail() {
+            local probe_tail probe_line
+            probe_tail="$(printf '%s\n' "$1" | tail -n 20)"
+            while IFS= read -r probe_line || [ -n "${probe_line}" ]; do
+              printf '%s\n' "$(one_line "${probe_line}")" >&2
+            done <<<"${probe_tail}"
+          }
           for word in "${ASH_ARGS_LIST[@]}"; do
             position=$((position + 1))
             if [ -n "${takes_value}" ]; then
+              if [ "${takes_value}" = "--source-dir" ]; then
+                scan_dir="${word}"
+              else
+                passed_args+=("${word}")
+                if [ "${takes_value}" = "yes" ]; then
+                  routed_args+=("${word}")
+                else
+                  route_option "${takes_value}" "${word}" "$((position - 1))" || routed_args+=("${takes_value}" "${word}")
+                fi
+              fi
               takes_value=""
               continue
             fi
             case "${word}" in
               --)
-                echo "::error::ash-args word $(one_line "${position}") is --, after which click reads the next word as an ash subcommand, whatever it looks like, and runs it without this workflow's options. ash-args takes options of ash scan only."
+                echo "::error::ash-args word $(one_line "${position}") is --, after which click reads the next word as an argument, whatever it looks like: an ASH older than 3.9 runs it as an ash subcommand without this workflow's options, and ASH 3.9 refuses it as a second directory. ash-args takes options of ash scan only."
                 exit 1
                 ;;
-              --*=*) ;;
+              --cli-json-input | --cli-json-input=*)
+                echo "::error::ash-args word $(one_line "${position}") is --cli-json-input, which hands ash scan fs a document of parameters. A document of parameters is not taken through ash-args, because this step checks ash-args word by word and cannot see what the document sets: a mode, a directory or a workspace in it would reach ASH without those checks. Write those options as words of ash-args instead."
+                exit 1
+                ;;
+              # ASH answers --help and --version and exits 0 before it scans, so this
+              # step would pass with nothing scanned, and the job would fail later, in
+              # the steps that read what a scan writes, with errors that do not name the
+              # word; -h is no option of ASH, which refuses it only after the probe and
+              # the install. A word that is an option's value is read above and never
+              # gets here.
+              --help | --version | -h)
+                echo "::error::ash-args word $(one_line "${position}") is $(one_line "${word}"), which asks ASH for its help or its version, not a scan: ASH prints its help for --help and its version for --version and exits 0 without scanning, so this step would pass with nothing scanned, and the job would fail later, in the steps that read what a scan writes, with errors that do not name the word. ASH refuses -h, which it does not define, only after the probe and the install. ash-args takes options of ash scan only."
+                exit 1
+                ;;
+              --source-dir=*)
+                scan_dir="${word#--source-dir=}"
+                if [ -z "${scan_dir}" ]; then
+                  refuse_an_empty_source_dir "${position}"
+                fi
+                source_dir_named=yes
+                continue
+                ;;
+              --*=*)
+                if [ -z "${word#*=}" ] && [[ " ${ASH_VALUE_OPTIONS} " == *" ${word%%=*} "* ]]; then
+                  echo "::error::ash-args word $(one_line "${position}") is $(one_line "${word%%=*}") with nothing after its equals sign, so it gives the option no value. Write the value after the equals sign, or as the next word."
+                  exit 1
+                fi
+                route_option "${word%%=*}" "${word#*=}" "${position}" || routed_args+=("${word}")
+                ;;
               --*)
                 if [[ " ${ASH_VALUE_OPTIONS} " == *" ${word} "* ]]; then
-                  takes_value="yes"
+                  takes_value="${word}"
+                  if [ "${word}" = "--source-dir" ]; then
+                    source_dir_named=yes
+                    continue
+                  fi
+                else
+                  routed_args+=("${word}")
                 fi
                 ;;
               -?*)
@@ -2273,21 +2488,251 @@ jobs:
                     break
                   fi
                 done
+                routed_args+=("${word}")
                 ;;
               *)
-                echo "::error::ash-args word $(one_line "${position}") is neither an option nor an option's value: click would read it as an ash subcommand and run that, or fail on it, without this workflow's options. ash-args takes options of ash scan only."
+                echo "::error::ash-args word $(one_line "${position}") is neither an option nor an option's value: an ASH older than 3.9 would read it as an ash subcommand and run that, or fail on it, without this workflow's options, and ASH 3.9 refuses it as a second directory. ash-args takes options of ash scan only."
                 exit 1
                 ;;
             esac
+            passed_args+=("${word}")
           done
+          # An option that takes a value, with no word after it, is refused here, by
+          # position as the refusals above are. Passed on, it would take the next
+          # option this workflow adds as its value: with use-betterleaks on that is
+          # --config-overrides, and ASH would then refuse the word after it, a config
+          # override, for the wrong reason. One with nothing after its equals sign is
+          # refused in the loop above, as soon as it is read: an empty value is no
+          # value either, and ASH would take the empty word for one (a workspace scan
+          # reads an empty --config= as no config).
+          if [ "${takes_value}" = "--source-dir" ]; then
+            refuse_an_empty_source_dir "${position}"
+          elif [ -n "${takes_value}" ]; then
+            echo "::error::ash-args word $(one_line "${position}") is an option that takes a value, with no word after it: ASH would refuse it, or read the next option this workflow adds as its value. Write the value as the next word, or after an equals sign."
+            exit 1
+          fi
+          # A workspace that no scan can take is refused here as well, by position,
+          # before any probe. ASH refuses each of these however this step runs the
+          # scan: `ash scan fs` has neither --workspace nor --workspace-config, and
+          # for an ASH older than 3.9 the scan below carries this step's own
+          # --source-dir, which that ASH refuses beside --workspace, and it takes
+          # --workspace-config only with a workspace. Left to ASH, each would end the
+          # step only after the first probe and a --reinstall.
+          #
+          # A second clone, image or archive is refused here too, before any probe. ASH
+          # scans a list of images, a repeated --image or a comma list, as a batch: each
+          # image goes to a directory of its own under the output directory, which the
+          # summary and artifact steps after this one do not read, so the job would
+          # fail with no report collected. Click keeps the last value of a repeated
+          # --source-git, --image-archive, --image-layout or --archive, so the others
+          # would be dropped without a word.
+          #
+          # changed-files-only is refused beside a workspace, a clone, an image or an
+          # archive, before any probe as well. The base step checks the base only
+          # against the checkout. A workspace scan diffs each project in that project's
+          # own repository and reports every finding of a project whose repository does
+          # not have the base, and a clone, an image or an archive is scanned in place
+          # of the checkout. ASH refuses --changed-files-only beside a clone, an image or
+          # an archive itself, but only after the first probe and a --reinstall.
+          if [ -n "${workspace_again_at}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_again_at}") is --workspace for the second time. A scan takes one workspace, so name it once."
+            exit 1
+          elif [ -n "${workspace_at}" ] && [ -n "${source_dir_named}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_at}") is --workspace, named beside --source-dir. A workspace scan reads the directory that holds the workspace file, and ASH refuses a --source-dir with it. Name one of the two."
+            exit 1
+          elif [ -z "${workspace_at}" ] && [ -n "${workspace_config_at}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_config_at}") is --workspace-config with no --workspace. The policy file applies to a workspace scan, and ASH refuses it otherwise. Add --workspace FILE, or leave the option out."
+            exit 1
+          elif [ -n "${image_list_at}" ]; then
+            echo "::error::ash-args word $(one_line "${image_list_at}") is --image with a comma in its value, which names more than one image. ASH writes the reports of each image it scans to a directory of its own, and this workflow reads the reports of one scan, so scan one image per job."
+            exit 1
+          elif [ "${source_again_word}" = --image ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --image for the second time. ASH writes the reports of each image it scans to a directory of its own, and this workflow reads the reports of one scan, so scan one image per job."
+            exit 1
+          elif [ "${source_again_word}" = --source-git ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --source-git for the second time. A scan takes one clone, so name it once."
+            exit 1
+          elif [ "${source_again_word}" = --image-archive ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --image-archive for the second time. A scan takes one image archive, so name it once."
+            exit 1
+          elif [ "${source_again_word}" = --image-layout ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --image-layout for the second time. A scan takes one image layout, so name it once."
+            exit 1
+          elif [ "${source_again_word}" = --archive ]; then
+            echo "::error::ash-args word $(one_line "${source_again_at}") is --archive for the second time. A scan takes one archive, so name it once."
+            exit 1
+          elif [ -n "${CHANGED_FILES_ONLY:-}" ] && [ -n "${workspace_at}" ]; then
+            echo "::error::ash-args word $(one_line "${workspace_at}") is --workspace, named with changed-files-only on. A workspace scan reads each project's changes in that project's own repository, and this workflow checks the base only against the checkout, so a project outside the checkout's repository would report the findings in every file. Turn changed-files-only off for a workspace scan."
+            exit 1
+          elif [ -n "${CHANGED_FILES_ONLY:-}" ] && [ -n "${other_source_at}" ]; then
+            echo "::error::ash-args word $(one_line "${other_source_at}") is $(one_line "${other_source_word}"), named with changed-files-only on. A clone, an image or an archive is scanned in place of the checkout, and this workflow checks the base only against the checkout, so the scan has no diff to report from. Turn changed-files-only off for this scan."
+            exit 1
+          fi
           betterleaks_args=()
           if [ -n "${USE_BETTERLEAKS:-}" ]; then
             betterleaks_args+=(--config-overrides 'ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_betterleaks_plugins]')
             betterleaks_args+=(--config-overrides 'scanners.betterleaks.enabled=true')
             betterleaks_args+=(--config-overrides 'scanners.gitleaks.enabled=false')
           fi
-          uvx --reinstall --from "${ASH_UVX_SOURCE}" ash \
-            --source-dir . --output-dir "${ASH_OUTPUT_DIR}" --no-progress "${FAIL_ON_FINDINGS_PARAM}" --build-target ci --mode "${ASH_MODE}" ${ASH_CONFIG:+--config "${ASH_CONFIG}"} ${VERBOSE:+"${VERBOSE}"} ${CHANGED_FILES_ONLY:+"${CHANGED_FILES_ONLY}" --base-ref "${BASE_REF}"} "${ASH_ARGS_LIST[@]}" ${betterleaks_args[@]+"${betterleaks_args[@]}"}
+          # The directory. ASH 3.9 scans one as `ash scan fs DIR`, and prints a
+          # deprecation line for bare `ash` and for --source-dir; both go in ASH
+          # v4.0. ash-version can name an older ASH, which has no `fs` subject, so
+          # this ASH is asked first, as the deploy targets ask theirs, and only an
+          # answer picks a spelling. Only an ASH with the subject prints `scan fs`
+          # in that help: an older one shows the subject-less scan's help there,
+          # since click reads --help before it refuses the extra word, and a help
+          # that does not name it picks the older spelling, as does the usage error
+          # that refuses the word `fs`. A probe that fails any other way (uvx cannot
+          # fetch the source, ASH crashes) says nothing about the ASH's commands, so
+          # the step fails with status 70, which ASH never gives, and the end of what
+          # the probe printed, and neither spelling runs. The probe installs the ASH
+          # with the same uv settings as the scan, and no uvx call in this job
+          # passes --no-config. uv's tool commands, which uvx runs, ignore local
+          # configuration files ("For `tool` commands, which operate at the user
+          # level, local configuration files will be ignored",
+          # https://docs.astral.sh/uv/concepts/configuration-files/), so what the
+          # scanned repository says in its uv settings, such as a package index or
+          # an override, reaches neither the probe nor the scan. --no-config would
+          # only drop the runner's own user- and system-level files, such as an
+          # index mirror in /etc/uv/uv.toml, which the scan's install reads: with
+          # them dropped, the probe could fail to install where the scan does not.
+          # Left in place, both read the same settings, so a runner's index mirror
+          # reaches both, and the probe answers for the ASH the scan installs.
+          # (`uv run` does read `[tool.uv]` and uv.toml, which is why every `uv run`
+          # in this job passes --no-config: see the Compute cache keys step.) The
+          # probe starts in RUNNER_TEMP because an ASH may read its own config
+          # before --help. This repository's CLI answers --help before it reads any
+          # config, and the probe still names the config by its absolute path, set
+          # below, so that an older ASH, which may read it first, finds the
+          # checkout's file. The cd is inside the substitution, so the scan below
+          # still starts in the checkout. The help
+          # is read whole into a variable, with color off, so no pipe is closed
+          # early and no style code falls between the words. It is printed only when
+          # the probe fails, and then through one_line, a line at a time. The step
+          # says which spelling it chose and why, on stderr.
+          #
+          # This step used to pass --source-dir . ahead of ash-args, so a
+          # --source-dir in ash-args came later and named the directory scanned,
+          # click keeping the last value. `ash scan fs` refuses a --source-dir
+          # beside a PATH that names another directory, so the loop above takes the
+          # caller's --source-dir out of ash-args, and it is the directory on both
+          # spellings. On the new one a name that starts with a dash is given as
+          # ./NAME, the same directory, so it is not read as an option.
+          #
+          # What ash-args names instead of the directory. `ash scan fs` scans a clone,
+          # an image or a zip of source in place of a directory: --source-git, --image,
+          # --image-archive, --image-layout and --archive. Beside a directory it
+          # refuses them ("--source-git cannot be combined with the PATH argument"),
+          # so when ash-args names one and no directory with --source-dir, `fs` is
+          # given no directory and ash-args as it was written, as ./ash does for the
+          # scan it starts. With a --source-dir as well the directory stays, and ASH
+          # refuses the pair by name; the step says so on stderr. No ASH has an
+          # `ash scan image` or an `ash scan git` yet, so the step sends these options
+          # to no subject of their own and asks the ASH nothing about one. Each of
+          # them is named once: a second is refused before the probes (the refusals
+          # after the loop).
+          #
+          # The subject. A workspace is the one thing ash-args names that `fs` does
+          # not scan, and an ASH that has the `workspace` subject takes it on a
+          # command line of its own, with the workflow's options and the rest of
+          # ash-args: `ash scan workspace FILE`. So when ash-args has one --workspace,
+          # and no clone, image or archive, this ASH is asked about that subject as it
+          # was asked about `fs`, and only an answer sends the options there: a help
+          # that names the subject does, and one that does not, or the usage error
+          # that refuses the subject, leaves ash-args on `ash scan fs` as it was
+          # written, where `fs` refuses what it has no option for and names it. A
+          # probe that fails any other way ends the step with status 70, as the first
+          # one does. An ASH that has no `fs` has no `workspace` either and is not
+          # asked. A workspace named beside a clone, an image or an archive stays on
+          # `fs` as written, for ASH to refuse: no scan has both, and the step says so
+          # on stderr. route_option above holds the words the subject reads.
+          #
+          # The config the probes name. A probe starts in RUNNER_TEMP, and the scan
+          # in the checkout, so a config written relative to the checkout (`config:
+          # ops/ash.yaml`) names a file the probe's directory does not hold. Each
+          # probe gets the checkout's file by its absolute path, as --config and as
+          # ASH_CONFIG, worked out here once, before the probes' cd: a relative path
+          # is joined to this step's working directory, and an absolute one, such as
+          # the config-ref copy, is kept. With no config a probe gets neither word
+          # nor variable. The scan below keeps the config as the caller wrote it.
+          probe_config=""
+          if [ -n "${ASH_CONFIG:-}" ]; then
+            case "${ASH_CONFIG}" in
+              /*) probe_config="${ASH_CONFIG}" ;;
+              *) probe_config="${PWD}/${ASH_CONFIG}" ;;
+            esac
+          fi
+          fs_help_status=0
+          fs_help="$(cd "${RUNNER_TEMP}" && NO_COLOR=1 ${probe_config:+env ASH_CONFIG="${probe_config}"} uvx --from "${ASH_UVX_SOURCE}" ash scan fs ${probe_config:+--config "${probe_config}"} --help 2>&1)" || fs_help_status=$?
+          case "${fs_help_status}:${fs_help}" in
+            0:*"scan fs"*)
+              scan_form=fs
+              echo "ash: scanning with 'ash scan fs': its help names 'scan fs'" >&2
+              ;;
+            0:*)
+              scan_form=older
+              echo "ash: scanning with the older spelling: the help of 'ash scan fs --help' does not name 'scan fs', as an ASH older than 3.9 answers" >&2
+              ;;
+            *:*"unexpected extra argument"*"fs"*|*:*"No such command"*"fs"*)
+              scan_form=older
+              echo "ash: scanning with the older spelling: this ASH refused the word 'fs', as an ASH older than 3.9 does" >&2
+              ;;
+            *)
+              echo "::error::Could not tell whether the ASH this workflow installs has 'ash scan fs': 'ash scan fs --help' exited $(one_line "${fs_help_status}") without saying it refused 'fs', so no spelling is chosen by guess. The end of its output follows." >&2
+              show_probe_tail "${fs_help}"
+              exit 70
+              ;;
+          esac
+          # What the lines below call the source that ash-args names in place of the
+          # directory, after the first one it names.
+          if [ "${other_source_word}" = --archive ]; then
+            source_kind="an archive"
+          else
+            source_kind="a clone or an image"
+          fi
+          if [ "${scan_form}" = fs ] && [ -n "${other_source_named}" ] && [ -z "${source_dir_named}" ]; then
+            scan_form=routed
+            routed_subject=fs
+            routed_operands=()
+            routed_args=("${passed_args[@]}")
+            echo "ash: scanning with 'ash scan fs' and no directory: ash-args names $(one_line "${source_kind}"), which ASH scans in place of a directory" >&2
+            if [ -n "${workspace_at}" ]; then
+              echo "ash: scanning with 'ash scan fs' and ash-args as written: it names a workspace and $(one_line "${source_kind}"), and no scan has both" >&2
+            fi
+          elif [ "${scan_form}" = fs ] && [ -n "${other_source_named}" ]; then
+            echo "ash: scanning with 'ash scan fs' and the directory ash-args names: it names $(one_line "${source_kind}") as well, which ASH refuses beside a directory" >&2
+          elif [ "${scan_form}" = fs ] && [ -n "${workspace_at}" ]; then
+            subject_help_status=0
+            subject_help="$(cd "${RUNNER_TEMP}" && NO_COLOR=1 ${probe_config:+env ASH_CONFIG="${probe_config}"} uvx --from "${ASH_UVX_SOURCE}" ash scan "${routed_subject}" ${probe_config:+--config "${probe_config}"} --help 2>&1)" || subject_help_status=$?
+            case "${subject_help_status}:${subject_help}" in
+              0:*"scan ${routed_subject}"*)
+                scan_form=routed
+                echo "ash: scanning with 'ash scan $(one_line "${routed_subject}")': its help names 'scan $(one_line "${routed_subject}")'" >&2
+                ;;
+              0:*|*:*"is not a scan subject"*|*:*"unexpected extra argument"*"${routed_subject}"*|*:*"No such command"*"${routed_subject}"*)
+                echo "ash: scanning with 'ash scan fs' and ash-args as written: this ASH has no 'ash scan $(one_line "${routed_subject}")', as its answer to 'ash scan $(one_line "${routed_subject}") --help' shows" >&2
+                ;;
+              *)
+                echo "::error::Could not tell whether the ASH this workflow installs has 'ash scan $(one_line "${routed_subject}")': 'ash scan $(one_line "${routed_subject}") --help' exited $(one_line "${subject_help_status}") without saying it refused '$(one_line "${routed_subject}")', so no command is chosen by guess. The end of its output follows." >&2
+                show_probe_tail "${subject_help}"
+                exit 70
+                ;;
+            esac
+          fi
+          if [ "${scan_form}" = fs ]; then
+            case "${scan_dir}" in
+              -*) scan_path="./${scan_dir}" ;;
+              *) scan_path="${scan_dir}" ;;
+            esac
+            uvx --reinstall --from "${ASH_UVX_SOURCE}" ash scan fs "${scan_path}" \
+              --output-dir "${ASH_OUTPUT_DIR}" --no-progress "${FAIL_ON_FINDINGS_PARAM}" --build-target ci --mode "${ASH_MODE}" ${ASH_CONFIG:+--config "${ASH_CONFIG}"} ${VERBOSE:+"${VERBOSE}"} ${CHANGED_FILES_ONLY:+"${CHANGED_FILES_ONLY}" --base-ref "${BASE_REF}"} "${passed_args[@]}" ${betterleaks_args[@]+"${betterleaks_args[@]}"}
+          elif [ "${scan_form}" = older ]; then
+            uvx --reinstall --from "${ASH_UVX_SOURCE}" ash \
+              --source-dir "${scan_dir}" --output-dir "${ASH_OUTPUT_DIR}" --no-progress "${FAIL_ON_FINDINGS_PARAM}" --build-target ci --mode "${ASH_MODE}" ${ASH_CONFIG:+--config "${ASH_CONFIG}"} ${VERBOSE:+"${VERBOSE}"} ${CHANGED_FILES_ONLY:+"${CHANGED_FILES_ONLY}" --base-ref "${BASE_REF}"} "${passed_args[@]}" ${betterleaks_args[@]+"${betterleaks_args[@]}"}
+          else
+            uvx --reinstall --from "${ASH_UVX_SOURCE}" ash scan "${routed_subject}" ${routed_operands[@]+"${routed_operands[@]}"} \
+              --output-dir "${ASH_OUTPUT_DIR}" --no-progress "${FAIL_ON_FINDINGS_PARAM}" --build-target ci --mode "${ASH_MODE}" ${ASH_CONFIG:+--config "${ASH_CONFIG}"} ${VERBOSE:+"${VERBOSE}"} ${CHANGED_FILES_ONLY:+"${CHANGED_FILES_ONLY}" --base-ref "${BASE_REF}"} ${routed_args[@]+"${routed_args[@]}"} ${betterleaks_args[@]+"${betterleaks_args[@]}"}
+          fi
 
       # Default branch only, after the scan, so what is saved is the database grype
       # actually scanned with. The save is refused unless that database is at most
@@ -2347,13 +2792,86 @@ jobs:
           ASH_CONFIG: ${{ steps.config-ref-files.outputs.path || steps.inputs.outputs.config }}
           ASH_OUTPUT_DIR: ${{ steps.inputs.outputs.output_dir }}
         run: |-
+          # Every value a workflow command below prints goes through one_line.
+          . "${RUNNER_TEMP}/ash-one-line.sh"
           # No --reinstall here. The Run ASH step above already installed this exact
           # source, so re-forcing a download makes the report step do a second git
           # fetch it does not need - and if the ref has disappeared in the meantime
           # (merge_group queue branches are deleted mid-run) that fetch is what
           # fails, after the scan itself has already succeeded.
-          uvx --from "${ASH_UVX_SOURCE}" ash \
-            --output-dir "${ASH_OUTPUT_DIR}" report ${ASH_CONFIG:+--config "${ASH_CONFIG}"}
+          #
+          # ASH 3.9 renders saved results with `ash results report`; the top-level
+          # `ash report` still works there but prints a deprecation line, and goes
+          # in ASH v4.0. ash-version can name an older ASH, which has no `results`,
+          # so this ASH is asked first, as the Run ASH step asks it about `scan fs`,
+          # and only an answer picks a spelling: only an ASH that has the command
+          # prints `results report` in its help. A help that does not name it picks
+          # the older spelling, as does the usage error that refuses the word
+          # `results`. A probe that fails any other way says nothing about the ASH's
+          # commands, so the step fails with status 70, which ASH never gives, and
+          # the end of what the probe printed, and neither spelling runs. The probe
+          # passes no --no-config, as the scan step's probe does not (see the comment
+          # there). uv's tool commands, which uvx runs, ignore local configuration
+          # files ("For `tool` commands, which operate at the user level, local
+          # configuration files will be ignored",
+          # https://docs.astral.sh/uv/concepts/configuration-files/), so the scanned
+          # repository's uv settings reach neither the probe nor the report, and
+          # --no-config would only drop the runner's own user- and system-level
+          # files, such as an index mirror, which the scan's install reads. Without
+          # it the probe, the report and the scan read the same settings, and the
+          # probe answers for the ASH the scan installed. The probe starts in
+          # RUNNER_TEMP because an ASH may read its own config before --help. This
+          # repository's CLI answers --help before it reads any config, and the
+          # probe still names the config by its absolute path, set below, so that an
+          # older ASH, which may read it first, finds the checkout's file. The cd is
+          # inside the substitution, so the report below still starts in the
+          # checkout. The step says which spelling it chose and why, on stderr.
+          #
+          # The config the probe names, by its absolute path, as the scan step's
+          # probes name it. The probe starts in RUNNER_TEMP, and a config written
+          # relative to the checkout names a file that directory does not hold. The
+          # path is worked out once here, before the probe's cd: a relative one is
+          # joined to this step's working directory, and an absolute one is kept.
+          # With no config the probe gets neither word nor variable. The report
+          # below keeps the config as written.
+          probe_config=""
+          if [ -n "${ASH_CONFIG:-}" ]; then
+            case "${ASH_CONFIG}" in
+              /*) probe_config="${ASH_CONFIG}" ;;
+              *) probe_config="${PWD}/${ASH_CONFIG}" ;;
+            esac
+          fi
+          report_help_status=0
+          report_help="$(cd "${RUNNER_TEMP}" && NO_COLOR=1 ${probe_config:+env ASH_CONFIG="${probe_config}"} uvx --from "${ASH_UVX_SOURCE}" ash results report ${probe_config:+--config "${probe_config}"} --help 2>&1)" || report_help_status=$?
+          case "${report_help_status}:${report_help}" in
+            0:*"results report"*)
+              report_has_results=yes
+              echo "ash: reporting with 'ash results report': its help names 'results report'" >&2
+              ;;
+            0:*)
+              report_has_results=no
+              echo "ash: reporting with the older spelling: the help of 'ash results report --help' does not name 'results report', as an ASH older than 3.9 answers" >&2
+              ;;
+            *:*"unexpected extra argument"*"results"*|*:*"No such command"*"results"*)
+              report_has_results=no
+              echo "ash: reporting with the older spelling: this ASH refused the word 'results', as an ASH older than 3.9 does" >&2
+              ;;
+            *)
+              echo "::error::Could not tell whether the ASH this workflow installs has 'ash results report': 'ash results report --help' exited $(one_line "${report_help_status}") without saying it refused 'results', so no spelling is chosen by guess. The end of its output follows." >&2
+              probe_tail="$(printf '%s\n' "${report_help}" | tail -n 20)"
+              while IFS= read -r probe_line || [ -n "${probe_line}" ]; do
+                printf '%s\n' "$(one_line "${probe_line}")" >&2
+              done <<<"${probe_tail}"
+              exit 70
+              ;;
+          esac
+          if [ "${report_has_results}" = yes ]; then
+            uvx --from "${ASH_UVX_SOURCE}" ash \
+              results report --output-dir "${ASH_OUTPUT_DIR}" ${ASH_CONFIG:+--config "${ASH_CONFIG}"}
+          else
+            uvx --from "${ASH_UVX_SOURCE}" ash \
+              --output-dir "${ASH_OUTPUT_DIR}" report ${ASH_CONFIG:+--config "${ASH_CONFIG}"}
+          fi
 
       # The listing holds names the scanned repository chose: an extracted archive
       # member keeps the name it had in the archive. The runner reads a line as a

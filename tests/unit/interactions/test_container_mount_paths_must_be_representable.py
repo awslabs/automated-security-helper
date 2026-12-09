@@ -105,7 +105,7 @@ def test_a_source_directory_the_mount_cannot_carry_is_refused(
     result = rac.run_ash_container(
         source_dir=str(source),
         output_dir=str(tmp_path / "out"),
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=build,
         run=True,
     )
@@ -196,7 +196,7 @@ def test_a_build_without_a_run_mounts_nothing_and_is_not_refused(commands, tmp_p
     result = rac.run_ash_container(
         source_dir="src",
         output_dir=str(tmp_path / "a,b"),
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         build=True,
         run=False,
     )

@@ -83,8 +83,9 @@ explains the baseline and its tradeoff.
 ## Split a scan across runners {#sharding}
 
 `--shard-index` and `--shard-count` (or `ASH_SHARD_INDEX` and `ASH_SHARD_COUNT`) give each
-runner a share of the scanners. Every runner scans the whole tree with its share; `ash merge`
-then combines the shards' results into one set of reports and one exit code.
+runner a share of the scanners. Every runner scans the whole tree with its share;
+`ash merge` then combines the shards' results into one set of reports and one exit
+code.
 
 ASH sorts the names of every registered scanner and deals them out in turn, so shard *i*
 of *n* gets the scanners at positions *i*, *i + n*, and so on. Counts above about four save
@@ -104,7 +105,7 @@ ash scan --scanners detect-secrets --shard-index 0 --shard-count 2 --output-dir 
 ash scan --scanners detect-secrets --shard-index 1 --shard-count 2 --output-dir ../shard-1 --no-fail-on-findings
 ```
 
-`--scanners` narrows what a shard runs, not how the scanners are split, so detect-secrets
+The scanner selection narrows what a shard runs, not how the scanners are split, so detect-secrets
 runs only on the shard it is dealt to, and the other shard runs no scanner. Each shard
 records its share in `metadata.shard`:
 
@@ -143,8 +144,8 @@ narrows them. It reads the fail-on-findings setting, the incomplete-scan
 setting, the severity thresholds, and the suppressions from the configuration recorded in
 the lowest-numbered shard; `--fail-on-findings` and
 `--fail-on-incomplete-scanners` on the command line override the first two. A value the
-shards' configuration read from the environment is recorded as its reference, and `ash merge`
-does not read the environment for it: a field that takes a fixed choice, a boolean, or a
+shards' configuration read from the environment is recorded as its reference, and
+`ash merge` does not read the environment for it: a field that takes a fixed choice, a boolean, or a
 number, such as `severity_threshold`, cannot hold the reference, so the merge exits 3 naming
 the field until you supply it with `--config-overrides` or in the file `--config` names
 ([Read values from the environment](configure.md#environment)). The AWS
@@ -170,10 +171,10 @@ It refuses to merge, and exits 1, when a shard index is missing or repeated, the
 disagree about the count, two shards ran the same scanner, the shards split different sets
 of scanners, a results file is not from a sharded scan, a `--results` directory holds no
 results file, or a shard owned scanners and completed none of them. A shard that owned only
-scanners that `--scanners` or `--exclude-scanners` left out counts as complete. It warns,
-without refusing, when a scanner ran on no shard although a shard's selection asked for
-it: the jobs of the matrix were given different `--scanners`, `--exclude-scanners`, or
-configuration, and the shard that owned the scanner did not select it.
+scanners that its selection or `--exclude-scanners` left out counts as complete. It
+warns, without refusing, when a scanner ran on no shard although a shard's selection asked
+for it: the jobs of the matrix were given different scanner selections, `--exclude-scanners`,
+or configuration, and the shard that owned the scanner did not select it.
 
 ### Sharding in GitHub Actions {#sharding-github}
 
@@ -334,22 +335,23 @@ so it passes `--fail-on-findings` and `--fail-on-incomplete-scanners`, and the s
 keep those yours, run the shards with `--config` and a file outside the checkout. Each
 shard installs every tool, because which scanners land on which shard depends on the
 scanner list of the ASH it installs. Every shard must load the same plugin modules, or the merge
-refuses them. Run `ash merge` with the ASH version the shards ran: an older `ash merge` refuses
-the results of a newer ASH's shards.
+refuses them. Run `ash merge` with the ASH version the shards ran: an older ASH's
+merge refuses the results of a newer ASH's shards.
 
 What sharding does not do:
 
 - It does not split files. Each shard scans the whole tree.
 - It does not balance by run time.
-- It does not combine with workspace scans (the scan exits 1) and is not available over MCP.
+- It does not combine with workspace scans: `ash scan --workspace` with `--shard-index` or
+  `--shard-count` exits 5. It is not available over MCP.
 - `ash merge` does not remove duplicate findings that two scanners report for the same
   problem, and keeps the software bill of materials of one shard only.
 
 ## Scan a multi-project workspace {#workspaces}
 
-`--workspace` takes a VS Code `.code-workspace` file and scans each of its folders as a
-separate project, with that project's own configuration, in one run. Pass
-`--workspace auto` to use the only `.code-workspace` file in the current directory.
+`ash scan --workspace FILE` takes a VS Code `.code-workspace` file and scans each of its
+folders as a separate project, with that project's own configuration, in one run. Pass
+`auto` as FILE to use the only `.code-workspace` file in the current directory.
 
 Make two projects from that repository and a workspace file that names them:
 
@@ -456,9 +458,10 @@ The exit code is the most severe of the projects' results, ranked 3, then 2, the
 Codes 4 and 5 are not part of that ranking: ASH gives them when it refuses the workspace
 before any project runs. Exit code 4 means the workspace itself is wrong: the workspace file
 or policy file cannot be used, a project is missing, or the projects need different plugin
-modules or incompatible scanner versions. `--workspace` and `--source-dir` together also exit
-4. Exit code 5 is a usage error, such as a `--scanners` list that names no scanner or that
-`--exclude-scanners` cancels:
+modules or incompatible scanner versions. The `--workspace` option and
+`--source-dir` together also exit 4. Exit code 5 is a usage error, such as an option that
+`ash scan --workspace` does not take, or a scanner selection that names no scanner or
+that `--exclude-scanners` cancels:
 
 <!-- doctest: run expect-exit=5 -->
 ```bash

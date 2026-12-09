@@ -20,7 +20,13 @@ nobody wrote it:
 * the metrics legend offered a "(s)canner" threshold source that nothing produces;
 * help text and runtime hints pointed at documentation files that do not exist;
 * ``run_ash_scan(...)``, the documented Python entry point, refuses a keyword
-  argument it does not take, as ``ash scan`` refuses an unknown option.
+  argument it does not take, as ``ash scan`` refuses an unknown option;
+* ``--add-scanners`` said it adds to "the mode's default set", and so did the help of
+  ``--scanners``, its deprecation line, the refusal of it beside ``--only-scanners`` and
+  the changelog. Only ``--mode precommit`` has a default set: in every other mode the
+  scanners named are the whole selection, unless the operator's
+  ``default_scanners.only`` gives a set to add to. The pages on choosing and configuring
+  scanners said the flag adds to the selection the mode and the config give.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ import pytest
 import typer.main
 
 from automated_security_helper.cli.main import app
+from tests.utils.helpers import declared_params
 
 pytestmark = pytest.mark.unit
 
@@ -48,8 +55,11 @@ def _plain(text: str) -> str:
 
 def _option_help(command: str, name: str) -> str:
     root = typer.main.get_command(app)
-    cmd = root.commands[command]
-    return next(param.help for param in cmd.params if param.name == name)
+    group = root.commands["results"] if command == "merge" else root
+    cmd = group.commands[command]
+    return next(
+        param.help for param in declared_params(command, cmd) if param.name == name
+    )
 
 
 class TestTheIncompleteScanOptOut:
@@ -141,6 +151,163 @@ class TestTheModeHelp:
         assert sorted(create.call_args.kwargs["enabled_scanners"]) == sorted(
             mod.PRECOMMIT_MODE_SCANNERS
         )
+
+
+#: What ``--add-scanners``, and the deprecated ``--scanners`` it stands in for, add to,
+#: in every mode: each text that says what they do says this, in these words.
+_WHAT_ADD_SCANNERS_ADDS_TO = (
+    "adds scanners to the default set of --mode precommit, or to the operator's "
+    "default_scanners.only; with neither, the scanners it names are the whole "
+    "selection"
+)
+#: The words it replaces, true in ``--mode precommit`` only.
+_THE_MODES_DEFAULT_SET = "the mode's default set"
+#: The pages, written by hand, that say what ``--add-scanners`` adds to.
+_PAGES_THAT_SAY_WHAT_IT_ADDS_TO = (
+    "docs/content/how-to/choose-scanners.md",
+    "docs/content/how-to/configure.md",
+)
+#: What those pages said instead, true only where there is a set to add to.
+_WHAT_THE_PAGES_SAID = (
+    "adds names to the selection the mode and the config give",
+    "--add-scanners and the deprecated --scanners add to it",
+)
+
+
+def _the_fold_adds_where_the_texts_say() -> None:
+    """The facts _WHAT_ADD_SCANNERS_ADDS_TO states, read from the fold that makes the
+    selection, so a change to the fold fails the rows that hold the texts to it."""
+    from automated_security_helper.core.scanner_selection import SelectionLayers
+    from automated_security_helper.interactions.run_ash_scan import (
+        PRECOMMIT_MODE_SCANNERS,
+    )
+
+    added = SelectionLayers(cli_additive=["bandit"])
+    # No default set and no operator list: the names given are the whole selection.
+    assert added.fold().names == ["bandit"]
+    # The operator's default_scanners.add alone gives no set to add to.
+    assert added.fold(operator_add=["checkov"]).names == ["bandit"]
+    # The operator's default_scanners.only is a set the names are added to.
+    assert set(added.fold(operator_only=["checkov"]).names) == {"bandit", "checkov"}
+    # So are the five of --mode precommit.
+    precommit = SelectionLayers(
+        mode_default=PRECOMMIT_MODE_SCANNERS, cli_additive=["grype"]
+    )
+    assert set(precommit.fold().names) == {"grype", *PRECOMMIT_MODE_SCANNERS}
+
+
+def _scan_option_helps(name: str) -> list[str]:
+    """The help of the option ``name`` wherever ``ash`` declares it: the root command,
+    the ``scan`` group and each of its subjects."""
+    root = typer.main.get_command(app)
+    params = [*root.params, *declared_params("scan", root.commands["scan"])]
+    return [param.help for param in params if param.name == name]
+
+
+def _unreleased_changelog() -> str:
+    """The changelog's Unreleased section, up to the next release heading."""
+    text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    start = text.index("\n## Unreleased\n")
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+@pytest.fixture
+def scan_fs_args(monkeypatch, tmp_path):
+    """``scan fs`` on an empty source directory, with nothing in the environment
+    that names scanners, a config or a mode."""
+    for name in (
+        "ASH_CONFIG",
+        "ASH_SOURCE_DIR",
+        "ASH_OUTPUT_DIR",
+        "ASH_WORKSPACE",
+        "ASH_SCANNERS",
+        "ASH_EXCLUDED_SCANNERS",
+        "ASH_MODE",
+        "ASH_IN_CONTAINER",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    return [
+        "scan",
+        "fs",
+        str(tmp_path / "src"),
+        "--output-dir",
+        str(tmp_path / "out"),
+        "--no-progress",
+    ]
+
+
+class TestTheAddScannersWording:
+    """Each text that says what ``--add-scanners`` or ``--scanners`` adds to says
+    _WHAT_ADD_SCANNERS_ADDS_TO, which the fold is held to first, and none says "the
+    mode's default set": a mode that runs every scanner has none."""
+
+    @pytest.mark.parametrize("name", ["scanners", "add_scanners"])
+    def test_the_option_help(self, name):
+        _the_fold_adds_where_the_texts_say()
+        helps = _scan_option_helps(name)
+        assert helps, f"no option {name} on ash or ash scan"
+        for text in helps:
+            plain = _plain(text).casefold()
+            assert _WHAT_ADD_SCANNERS_ADDS_TO.casefold() in plain, text
+            assert _THE_MODES_DEFAULT_SET not in plain, text
+
+    def test_the_deprecation_line(self, scan_fs_args, monkeypatch):
+        from typer.testing import CliRunner
+
+        from automated_security_helper.cli import scan as scan_module
+        from automated_security_helper.models.asharp_model import AshAggregatedResults
+
+        _the_fold_adds_where_the_texts_say()
+        monkeypatch.setattr(
+            scan_module, "run_ash_scan", lambda **kwargs: AshAggregatedResults()
+        )
+        result = CliRunner().invoke(app, [*scan_fs_args, "--scanners", "bandit"])
+
+        plain = _plain(result.output).casefold()
+        assert "deprecationwarning: --scanners" in plain, result.output
+        assert _WHAT_ADD_SCANNERS_ADDS_TO.casefold() in plain, result.output
+        assert _THE_MODES_DEFAULT_SET not in plain, result.output
+
+    def test_the_refusal_beside_only_scanners(self, scan_fs_args):
+        from typer.testing import CliRunner
+
+        from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+        _the_fold_adds_where_the_texts_say()
+        result = CliRunner().invoke(
+            app, [*scan_fs_args, "--only-scanners", "bandit", "--scanners", "grype"]
+        )
+
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        plain = _plain(result.output).casefold()
+        assert "--only-scanners cannot be combined with --scanners" in plain
+        assert _WHAT_ADD_SCANNERS_ADDS_TO.casefold() in plain, result.output
+        assert _THE_MODES_DEFAULT_SET not in plain, result.output
+
+    def test_the_changelog(self):
+        _the_fold_adds_where_the_texts_say()
+        plain = _plain(_unreleased_changelog().replace("`", "")).casefold()
+        assert _WHAT_ADD_SCANNERS_ADDS_TO.casefold() in plain
+        assert "--add-scanners adds to " + _THE_MODES_DEFAULT_SET not in plain
+
+    @pytest.mark.parametrize("page", _PAGES_THAT_SAY_WHAT_IT_ADDS_TO)
+    def test_the_docs_pages(self, page):
+        """Red before: choose-scanners.md said the flag adds to the selection the mode
+        and the config give, and configure.md that it adds to what the mode's default,
+        default_scanners and the precommit keys give. In a mode that runs every scanner,
+        with no default_scanners.only, the scanners it names are the whole selection."""
+        _the_fold_adds_where_the_texts_say()
+        text = (REPO_ROOT / page).read_text(encoding="utf-8")
+        plain = _plain(text.replace("`", "")).casefold()
+        assert _WHAT_ADD_SCANNERS_ADDS_TO.casefold() in plain, page
+        for said in _WHAT_THE_PAGES_SAID:
+            assert said.casefold() not in plain, (page, said)
+        assert _THE_MODES_DEFAULT_SET not in plain, page
 
 
 class TestReportPathsAreRelativeToTheWorkingDirectory:
@@ -327,7 +494,7 @@ class TestPathsArePrintedAsGiven:
             side_effect=ShardCoverageError(f"shard {name} completed none"),
         ):
             result = CliRunner().invoke(
-                app, ["merge", "--output-dir", "merged", "--results", "."]
+                app, ["results", "merge", "--output-dir", "merged", "--results", "."]
             )
 
         assert result.exit_code == 1, result.output

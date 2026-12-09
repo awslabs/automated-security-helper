@@ -32,6 +32,17 @@ class TestClassification:
         [
             ["scan"],
             ["scan", "--source-dir", "x"],
+            # A subject is a scan: `scan` leads, and `fs` and `workspace` (like any
+            # subject) are never one of NON_SCAN_SUBCOMMANDS.
+            ["scan", "fs"],
+            ["scan", "fs", "."],
+            ["scan", "fs", "report"],
+            ["scan", "fs", ".", "--express"],
+            ["scan", "--mode", "local", "fs", "."],
+            ["scan", "workspace", "dev.code-workspace"],
+            ["scan", "workspace", "report"],
+            ["scan", "workspace", "dev.code-workspace", "--express"],
+            ["scan", "--mode", "local", "workspace", "dev.code-workspace"],
             [],
             ["--source-dir", "x", "--mode", "precommit"],
             ["--express"],
@@ -66,8 +77,13 @@ class TestClassification:
             ["container", "build"],
             ["--help"],
             ["scan", "--help"],
+            ["scan", "fs", "--help"],
+            ["scan", "workspace", "--help"],
+            ["results", "trend", "a.json", "b.json"],
             ["--version"],
             ["scan", "--no-express"],
+            ["scan", "fs", "--no-express"],
+            ["scan", "workspace", "dev.code-workspace", "--no-express"],
             # A value is passed over and the command after it is not.
             ["--output-dir", "results", "results", "report"],
             ["--mode", "container", "container", "build"],

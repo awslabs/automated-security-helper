@@ -91,7 +91,7 @@ try:
     if spec["command"] == "merge":
         from automated_security_helper.cli.main import app
 
-        app(["merge"] + spec["args"], prog_name="ash")
+        app(["results", "merge"] + spec["args"], prog_name="ash")
     else:
         from automated_security_helper.cli.entrypoint import main
 
@@ -479,13 +479,14 @@ def _scan(child: _Child, config: Path, extra_env: Optional[Dict[str, str]] = Non
     return child.run(
         "scan",
         [
-            "--source-dir",
+            "scan",
+            "fs",
             str(tree),
             "--output-dir",
             str(child.root / "scanned"),
             "--mode",
             "local",
-            "--scanners",
+            "--add-scanners",
             "detect-secrets",
             "--phases",
             "scan",

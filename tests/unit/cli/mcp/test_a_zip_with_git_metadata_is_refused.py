@@ -36,6 +36,7 @@ import pytest
 
 from automated_security_helper.cli.mcp import source_delivery as sd
 from automated_security_helper.cli.mcp_tools import mcp_set_source_zip_finalize
+from automated_security_helper.utils import source_archive
 
 pytestmark = pytest.mark.unit
 
@@ -138,6 +139,34 @@ def test_the_member_check_accepts_a_name_that_only_looks_like_git_metadata(name)
 def test_a_path_traversal_is_still_refused_as_one(name):
     with pytest.raises(ValueError, match=r"path traversal|absolute path"):
         sd._validate_zip_member(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [".git./config", ".git /config", ".git::$INDEX_ALLOCATION/config"],
+    ids=["trailing-dot", "trailing-space", "ntfs-stream"],
+)
+def test_a_spelling_windows_cannot_hold_is_refused_as_git_metadata_on_windows(
+    name, monkeypatch
+):
+    """On Windows the source-archive rules refuse these names as names Windows cannot
+    hold. The ``.git`` rule runs before that rule, so the refusal names the git
+    metadata there, as it does on every other platform."""
+    monkeypatch.setattr(source_archive, "_ON_WINDOWS", True)
+
+    with pytest.raises(ValueError, match="git metadata in zip") as refused:
+        sd._validate_zip_member(name)
+
+    assert repr(name) in str(refused.value), "the refusal does not name the member"
+
+
+def test_a_name_windows_cannot_hold_keeps_its_own_refusal_on_windows(monkeypatch):
+    monkeypatch.setattr(source_archive, "_ON_WINDOWS", True)
+
+    with pytest.raises(source_archive.SourceArchiveRefused) as refused:
+        sd._validate_zip_member("src/nul.txt")
+
+    assert refused.value.kind is source_archive.SourceArchiveRefusal.RESERVED_NAME
 
 
 # ---------------------------------------------------------------------------

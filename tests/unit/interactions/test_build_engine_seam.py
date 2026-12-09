@@ -494,7 +494,7 @@ def test_a_build_and_a_run_are_started_with_one_program(spelling, commands, pack
         output_dir="out",
         build=True,
         run=True,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
         **spelling,
     )
 
@@ -524,7 +524,7 @@ def test_one_lookup_serves_the_whole_call(build, run, lookups, commands, package
         output_dir="out",
         build=build,
         run=run,
-        ash_revision_to_install="v3.7.0",
+        ash_revision_to_install="v3.9.0",
     )
 
     assert lookups == [None]
@@ -922,7 +922,7 @@ class TestEachJobGetsItsOwnProgram:
             output_dir="out",
             build=True,
             run=True,
-            ash_revision_to_install="v3.7.0",
+            ash_revision_to_install="v3.9.0",
             custom_containerfile=str(containerfile),
         )
 
@@ -947,7 +947,7 @@ class TestEachJobGetsItsOwnProgram:
             output_dir="out",
             build=build,
             run=run,
-            ash_revision_to_install="v3.7.0",
+            ash_revision_to_install="v3.9.0",
             oci_runner="podman",
         )
 
@@ -1010,7 +1010,7 @@ class TestEachJobGetsItsOwnProgram:
             output_dir="out",
             build=build,
             run=True,
-            ash_revision_to_install="v3.7.0",
+            ash_revision_to_install="v3.9.0",
         )
 
         assert recorded == [[f"{PROGRAMS}/podman"]]

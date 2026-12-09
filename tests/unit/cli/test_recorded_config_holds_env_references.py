@@ -98,12 +98,12 @@ def _log_files(directory: Path) -> List[Path]:
 def _scan_args(debug: bool) -> List[str]:
     return [
         "scan",
+        "fs",
         "--no-progress",
-        "--source-dir",
         "src",
         "--output-dir",
         "shard",
-        "--scanners",
+        "--add-scanners",
         "detect-secrets",
         "--no-fail-on-incomplete-scanners",
         "--shard-index",
@@ -191,6 +191,7 @@ def runs(tmp_path_factory: pytest.TempPathFactory):
         found["defaults_merge"] = runner.invoke(
             app,
             [
+                "results",
                 "merge",
                 "--results",
                 str(defaults_root / "shard" / "ash_aggregated_results.json"),
@@ -206,15 +207,15 @@ def runs(tmp_path_factory: pytest.TempPathFactory):
         def merge(output: str, *extra: str):
             return runner.invoke(
                 app,
-                ["merge", "--results", shard_results, "--output-dir", output]
-                + ["--debug", *extra],
+                ["results", "merge", "--results", shard_results]
+                + ["--output-dir", output, "--debug", *extra],
                 env=env,
             )
 
         def report(*extra: str):
             return runner.invoke(
                 app,
-                ["report", "--format", "gitlab-cyclonedx"]
+                ["results", "report", "--format", "gitlab-cyclonedx"]
                 + ["--output-dir", str(root / "shard"), "--debug", *extra],
                 env=env,
             )

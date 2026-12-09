@@ -1967,7 +1967,7 @@ class AshDeduplicationConfig(RedactedSection):
                 "`duplicate_sources` (on the primary: the other members' scanner, "
                 "rule, id and severity). Rows and counts are unchanged. Off by "
                 "default because the columns change the CSV header. CLI: "
-                "`--annotate-duplicates` on `ash scan` and `ash report`."
+                "`--annotate-duplicates` on `ash scan fs` and `ash results report`."
             )
         ),
     ] = False
@@ -1989,14 +1989,15 @@ class AshDeduplicationConfig(RedactedSection):
                 "Finding ids, SARIF, per-scanner metrics, suppressions, "
                 "baselines, the CSV, flat-JSON and JUnit reports and the exit "
                 "code are unchanged. Off by default because it changes row "
-                "counts. CLI: `--fold-duplicates` on `ash scan` and `ash report`."
+                "counts. CLI: `--fold-duplicates` on `ash scan fs` and "
+                "`ash results report`."
             )
         ),
     ] = False
 
 
 class AshHistoryConfig(RedactedSection):
-    """Run history: a compact record of each completed scan, for ``ash trend``."""
+    """Run history: a compact record of each completed scan, for ``ash results trend``."""
 
     model_config = ConfigDict(extra="forbid")
 

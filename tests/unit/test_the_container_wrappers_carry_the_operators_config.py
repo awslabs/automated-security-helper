@@ -661,7 +661,7 @@ def _bash_decision(
     cwd: Path,
     extra_env: Optional[Dict[str, str]] = None,
 ):
-    args = ["--no-build", "--source-dir", str(source), "--output-dir", str(output)]
+    args = ["--no-build", "scan", "fs", str(source), "--output-dir", str(output)]
     if config is not None:
         args.extend(["--config", str(config)])
     rc, output_text, calls = _run_ash(fake_runner, cwd, args, extra_env)
@@ -901,7 +901,9 @@ def test_the_root_command_and_the_scan_command_read_the_same_config_variable():
     command = typer.main.get_command(app)
     (root_option,) = [p for p in command.params if "--config" in p.opts]
     (scan_option,) = [
-        p for p in command.commands["scan"].params if "--config" in p.opts
+        p
+        for p in command.commands["scan"].commands["fs"].params
+        if "--config" in p.opts
     ]
 
     assert root_option.envvar == scan_option.envvar == "ASH_CONFIG"
@@ -1019,7 +1021,7 @@ def test_the_bash_wrapper_judges_a_relative_config_from_the_directory_the_shell_
     rc, output_text, calls = _run_ash(
         fake_runner,
         cwd,
-        ["--no-build", "--source-dir", str(source), "--output-dir", str(output)]
+        ["--no-build", "scan", "fs", str(source), "--output-dir", str(output)]
         + ["--config", str(config)],
         {"PWD": str(cwd)},
     )
@@ -1185,7 +1187,7 @@ def test_the_scan_option_reads_ash_config_from_the_environment():
 
     from automated_security_helper.cli.main import app
 
-    scan = typer.main.get_command(app).commands["scan"]
+    scan = typer.main.get_command(app).commands["scan"].commands["fs"]
     (option,) = [p for p in scan.params if "--config" in p.opts]
 
     assert option.envvar == "ASH_CONFIG"
@@ -1484,6 +1486,7 @@ def test_another_subcommand_keeps_its_config_words_as_written(fake_runner, tmp_p
             "--no-build",
             "--output-dir",
             str(tmp_path / "out"),
+            "results",
             "report",
             "--config",
             str(config),
@@ -1510,7 +1513,7 @@ def test_another_subcommand_still_names_a_dropped_ash_config(fake_runner, tmp_pa
     rc, output_text, calls = _run_ash(
         fake_runner,
         source,
-        ["--no-build", "--output-dir", str(tmp_path / "out"), "report"],
+        ["--no-build", "--output-dir", str(tmp_path / "out"), "results", "report"],
         {"ASH_CONFIG": str(env_config)},
     )
 
@@ -1519,6 +1522,57 @@ def test_another_subcommand_still_names_a_dropped_ash_config(fake_runner, tmp_pa
     run = _only_run(calls)
     assert set(_mounts(run)) == {"/src", "/out"}
     assert _flag(_inner_args(run), "--ash-config-from-host") is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "named"),
+    [
+        pytest.param(["results", "report"], "results report", id="results-report"),
+        pytest.param(
+            ["results", "diff", "a.json", "b.json"],
+            "results diff",
+            id="results-diff",
+        ),
+        pytest.param(["container", "build"], "container build", id="container-build"),
+        # Controls: a command that is not under a group is named by its one word, and
+        # so is a group followed by a word the group table does not name.
+        pytest.param(["report"], "report", id="no-group"),
+        pytest.param(
+            ["results", "nosuch"],
+            "results",
+            id="a-command-word-the-table-does-not-name",
+        ),
+    ],
+)
+def test_the_ash_config_warning_names_the_command_as_typed(
+    words, named, fake_runner, tmp_path
+):
+    """The warning names the command as it was typed: a command under a group is named
+    with its command word (`results report`, `container build`), and any other command
+    by its one word. A group followed by a word that no table entry names is named by
+    the group alone."""
+    source = tmp_path / "project"
+    source.mkdir()
+    env_config = tmp_path / "base.yaml"
+    env_config.write_text("project_name: base\n", encoding="utf-8")
+
+    rc, output_text, _ = _run_ash(
+        fake_runner,
+        source,
+        ["--no-build", "--output-dir", str(tmp_path / "out"), *words],
+        {"ASH_CONFIG": str(env_config)},
+    )
+
+    assert rc == 0, output_text
+    warning_lines = [
+        line
+        for line in output_text.splitlines()
+        if line.startswith("WARNING: ASH_CONFIG")
+    ]
+    assert len(warning_lines) == 1, output_text
+    ending = f"only for a scan, so ash {named} there does not read it."
+    assert warning_lines[0].endswith(ending), warning_lines[0]
 
 
 @pytest.mark.integration
@@ -1538,6 +1592,7 @@ def test_an_explicit_scan_subcommand_gets_the_same_handling(fake_runner, tmp_pat
             "--output-dir",
             str(tmp_path / "out"),
             "scan",
+            "fs",
             "--config",
             str(config),
         ],
@@ -1818,7 +1873,8 @@ def _run_with_a_checkout_that_is_a_link(fake_runner, tmp_path, via):
         tmp_path,
         [
             "--no-build",
-            "--source-dir",
+            "scan",
+            "fs",
             str(home / "repo"),
             "--output-dir",
             str(tmp_path / "out"),
@@ -1897,7 +1953,8 @@ def test_a_name_back_into_the_checkout_through_its_own_link_still_meets_the_link
         tmp_path,
         [
             "--no-build",
-            "--source-dir",
+            "scan",
+            "fs",
             str(home / "repo"),
             "--output-dir",
             str(tmp_path / "out"),
@@ -1938,7 +1995,8 @@ def test_a_file_in_the_checkout_is_the_repositorys_when_the_source_is_reached_th
         tmp_path,
         [
             "--no-build",
-            "--source-dir",
+            "scan",
+            "fs",
             str(home / "alias" / "lnk"),
             "--output-dir",
             str(tmp_path / "out"),

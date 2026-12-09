@@ -144,11 +144,11 @@ def _scan(env, tree, out, *extra):
     return _run(
         env,
         "scan",
-        "--source-dir",
+        "fs",
         os.fspath(tree),
         "--output-dir",
         os.fspath(out),
-        "--scanners",
+        "--add-scanners",
         "detect-secrets",
         "--no-progress",
         "--quiet",
@@ -405,7 +405,7 @@ class TestWindowsRefusal:
         """--express is accepted everywhere; off unix it simply means a cold run.
         A help parse proves the flag exists without paying for a scan."""
         result = subprocess.run(
-            [*ASH, "scan", "--help"], capture_output=True, text=True, timeout=600
+            [*ASH, "scan", "fs", "--help"], capture_output=True, text=True, timeout=600
         )
         assert result.returncode == 0
         assert "--express" in result.stdout

@@ -10,7 +10,8 @@ that does not exist, an ``extends`` entry the container cannot resolve, or an
 output path ``--mount`` cannot carry refuses the scan with exit 3 and leaves the
 output directory as it was. So do the build inputs: a ``--container-uid`` or
 ``--container-gid`` that is not a number and a ``non-root`` build as UID or GID 0
-(exit 3), and an ``--ash-revision-to-install`` the build cannot take (exit 1).
+(exit 3), an ``--ash-revision-to-install`` the build cannot take (exit 1), and one
+that is a release tag before v3.9.0, whose image cannot run the scan (exit 3).
 """
 
 from __future__ import annotations
@@ -76,12 +77,12 @@ def _scan(output: Path, *extra: str):
         app,
         [
             "scan",
+            "fs",
+            "src",
             "--mode",
             "container",
             "--no-build",
             "--no-progress",
-            "--source-dir",
-            "src",
             "--output-dir",
             str(output),
             *extra,
@@ -137,11 +138,11 @@ def _scan_building(output: Path, *extra: str):
         app,
         [
             "scan",
+            "fs",
+            "src",
             "--mode",
             "container",
             "--no-progress",
-            "--source-dir",
-            "src",
             "--output-dir",
             str(output),
             *extra,
@@ -155,6 +156,9 @@ def _scan_building(output: Path, *extra: str):
         pytest.param(["--container-uid", "x1"], 3, id="uid-not-a-number"),
         pytest.param(["--container-gid", "x1"], 3, id="gid-not-a-number"),
         pytest.param(["--ash-revision-to-install", "v1;x"], 1, id="unsafe-revision"),
+        pytest.param(
+            ["--ash-revision-to-install", "v3.8.0"], 3, id="a-release-before-3-9"
+        ),
     ],
 )
 def test_a_build_input_the_image_cannot_take(extra, code, runtime, tmp_path):

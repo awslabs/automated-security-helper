@@ -2045,6 +2045,39 @@ def test_the_page_module_child_keeps_the_names_a_windows_python_needs(
 
 
 @pytest.mark.unit
+def test_the_page_module_child_is_given_its_private_home_as_home_and_userprofile(
+    tmp_path, monkeypatch
+):
+    """On Windows ``Path.home()`` and ``os.path.expanduser`` read USERPROFILE and
+    ignore HOME, and with neither set ``Path.home()`` raises, so a child given only
+    HOME has no home there. The child gets the private home under both names, and
+    never the caller's own, whichever names the caller has. No child starts here (its
+    run is replaced)."""
+    given = []
+    real_run = subprocess.run
+
+    def run(argv, *args, **kwargs):
+        if list(argv[:3]) != [sys.executable, "-I", "-c"]:
+            return real_run(argv, *args, **kwargs)
+        given.append(dict(kwargs["env"]))
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=f"{dc._CHILD_RESULT}[]\n", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    page = _write(tmp_path, "docs/page.md", PAGE_PLUGIN + _typo_config())
+
+    assert dc.check_config_blocks([page], tmp_path) == []
+    assert len(given) == 1, [sorted(each) for each in given]
+    child = given[0]
+    assert "USERPROFILE" in child, sorted(child)
+    assert child["USERPROFILE"] == child["HOME"]
+    assert Path(child["HOME"]).name == "home"
+    callers = (os.environ.get("HOME"), os.environ.get("USERPROFILE"))
+    assert child["HOME"] not in callers, child["HOME"]
+
+
+@pytest.mark.unit
 def test_expect_exit_any_needs_a_sample_with_something_to_compare(fixture_root):
     page = _write(
         fixture_root,

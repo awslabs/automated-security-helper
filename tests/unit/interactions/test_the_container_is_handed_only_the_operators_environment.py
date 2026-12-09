@@ -572,7 +572,9 @@ def test_a_workspace_scan_names_ash_config_whatever_the_workspace_root_holds(
     )
     one_directory = _inner_arguments(_run_command(layout["source"], layout["out"]))
 
-    assert _value_after(workspace, "--workspace") == "/src/ws.yaml"
+    # The definition is the argument of the `workspace` subject, not an option.
+    assert workspace[:3] == ["scan", "workspace", "/src/ws.yaml"]
+    assert "--workspace" not in workspace
     named = _value_after(workspace, rac.ASH_CONFIG_FROM_HOST_FLAG)
     assert named is not None and named.startswith(rac.CONTAINER_ENV_CONFIG_ROOT)
     assert _value_after(workspace, "--config") == named, workspace
@@ -1044,7 +1046,7 @@ def test_a_repository_file_extending_outside_the_checkout_is_refused(layout):
 
 
 def _debug_scan_output(layout, monkeypatch, config: Path) -> str:
-    """Run ``ash scan --mode container --no-build --debug`` with the runner
+    """Run ``ash scan fs --mode container --no-build --debug`` with the runner
     stubbed, and return everything the CLI printed plus ash.log's text."""
     from typer.testing import CliRunner
 
@@ -1065,6 +1067,8 @@ def _debug_scan_output(layout, monkeypatch, config: Path) -> str:
         app,
         [
             "scan",
+            "fs",
+            str(layout["source"]),
             "--mode",
             "container",
             "--no-build",
@@ -1072,8 +1076,6 @@ def _debug_scan_output(layout, monkeypatch, config: Path) -> str:
             "--debug",
             "--config",
             str(config),
-            "--source-dir",
-            str(layout["source"]),
             "--output-dir",
             str(layout["out"]),
         ],
@@ -1181,14 +1183,14 @@ def test_one_base_reached_by_a_link_and_by_its_path_is_mounted_at_both_places(
         app,
         [
             "scan",
+            "fs",
+            str(layout["source"]),
             "--mode",
             "container",
             "--no-build",
             "--no-progress",
             "--config",
             str(config),
-            "--source-dir",
-            str(layout["source"]),
             "--output-dir",
             str(layout["out"]),
         ],
@@ -1226,14 +1228,14 @@ def test_a_container_path_through_an_env_entry_is_refused_without_the_value(
         app,
         [
             "scan",
+            "fs",
+            str(layout["source"]),
             "--mode",
             "container",
             "--no-build",
             "--no-progress",
             "--config",
             str(config),
-            "--source-dir",
-            str(layout["source"]),
             "--output-dir",
             str(layout["out"]),
         ],

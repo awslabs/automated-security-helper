@@ -89,7 +89,7 @@ schema: 1
 template: docs/content/getting-started/x.md.template
 page: docs/content/getting-started/x.md
 twin:
-  scan: ash --scanners bandit --offline
+  scan: ash scan fs . --add-scanners bandit --offline
   timeout: 60
 body:
   - prose: |
@@ -120,7 +120,7 @@ body:
       lang: bash
       marker: {mode: run, expect-exit: "2", env: "ASH_OFFLINE=YES"}
       body: |
-        ash --scanners bandit
+        ash scan fs . --add-scanners bandit
   - sample: |
       awslabs/automated-security-helper v{{RELEASE}}
   - prose: |
@@ -160,7 +160,7 @@ body:
 #: Three places of GOOD_JOURNEY that the rows for YAML features below tag, merge into or
 #: repeat a key of: the save block's text, the run block's body and its marker.
 SAVE_TEXT = "      lang: yaml\n      body: |\n        global_settings: {}\n"
-RUN_BODY = "        ash --scanners bandit\n"
+RUN_BODY = "        ash scan fs . --add-scanners bandit\n"
 RUN_MARKER = '      marker: {mode: run, expect-exit: "2", env: "ASH_OFFLINE=YES"}\n'
 
 #: name -> (text to replace in GOOD_JOURNEY, its replacement, what the refusal says)
@@ -811,8 +811,11 @@ def test_the_committed_journey_names_the_blocks_the_storyboard_runs() -> None:
     assert {"version", "project", "scan-two", "report"} <= set(blocks)
     assert blocks["version"]["body"] == "ash --version\n"
     assert blocks["project"]["twin"] == {"kind": "project"}
-    assert blocks["scan-two"]["body"] == "ash --scanners bandit,detect-secrets\n"
-    assert blocks["report"]["body"] == "ash report\n"
+    assert (
+        blocks["scan-two"]["body"]
+        == "ash scan fs --only-scanners bandit,detect-secrets\n"
+    )
+    assert blocks["report"]["body"] == "ash results report\n"
     assert blocks["report"]["twin"]["kind"] == "report"
 
 

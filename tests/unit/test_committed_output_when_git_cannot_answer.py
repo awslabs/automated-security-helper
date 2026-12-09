@@ -556,6 +556,156 @@ def test_a_workspace_scan_exits_3_naming_every_leftover_when_git_cannot_answer(
     assert _snapshot(output) == before
 
 
+#: What the host CLI's logger opened in the output directory before the Nix shell ran
+#: the scan inside it.
+HOST_LOG_FILES = {
+    "ash.log": "the host's log\n",
+    "ash.log.jsonl": '{"message": "the host\'s log"}\n',
+}
+
+
+def _workspace_exit_code(source: Path, output: Path, plan) -> int | None:
+    """The code a workspace scan into *output* exits with; None when it returns."""
+    try:
+        run_ash_scan(
+            source_dir=source,
+            output_dir=output,
+            workspace_plan=plan,
+            progress=False,
+            show_summary=False,
+        )
+    except SystemExit as exited:
+        return exited.code
+    return None
+
+
+@pytest.mark.integration
+def test_inside_nix_mode_the_hosts_log_files_do_not_stop_an_inner_workspace_scan(
+    tmp_path, monkeypatch, capsys
+):
+    """The workspace scan a Nix shell runs is a local one, in the output directory the
+    host CLI checked in full before its own logger opened ``ash.log`` and
+    ``ash.log.jsonl`` there. With git unable to answer, those two are the host's and
+    not a previous run's, so the check leaves them out as it does for a directory
+    scan (``run_ash_scan._log_files_the_nix_host_opened``)."""
+    source, output = _broken_repo(tmp_path, monkeypatch, files=HOST_LOG_FILES)
+    plan = _workspace_plan(source)
+    _confined(tmp_path, source, output)
+    monkeypatch.setenv("ASH_IN_NIX", "1")
+    executed = _execute_with_a_fake_orchestrator(monkeypatch)
+
+    exit_code = _workspace_exit_code(source, output, plan)
+
+    printed = _words(capsys.readouterr().out)
+    assert exit_code != 3, printed
+    assert len(executed) == 1, printed
+
+
+@pytest.mark.integration
+def test_outside_nix_mode_a_workspace_scan_counts_the_log_files_on_disk(
+    tmp_path, monkeypatch, capsys
+):
+    """Control: with no host before it, the same log files are a previous run's, and
+    git cannot say whether they are committed."""
+    source, output = _broken_repo(tmp_path, monkeypatch, files=HOST_LOG_FILES)
+    plan = _workspace_plan(source)
+    _confined(tmp_path, source, output)
+    monkeypatch.delenv("ASH_IN_NIX", raising=False)
+    before = _snapshot(output)
+    executed = _execute_with_a_fake_orchestrator(monkeypatch)
+
+    exit_code = _workspace_exit_code(source, output, plan)
+
+    printed = _words(capsys.readouterr().out)
+    assert exit_code == 3, printed
+    for name in HOST_LOG_FILES:
+        assert name in printed, printed
+    assert executed == []
+    assert _snapshot(output) == before
+
+
+@pytest.mark.integration
+def test_inside_nix_mode_a_workspace_scan_still_counts_every_other_leftover(
+    tmp_path, monkeypatch, capsys
+):
+    """Control: only the host's own log files are left out. The results the scan
+    inside the shell would write over are counted as ever."""
+    source, output, plan = _broken_workspace(tmp_path, monkeypatch)
+    for name, text in HOST_LOG_FILES.items():
+        (output / name).write_text(text, encoding="utf-8")
+    _confined(tmp_path, source, output)
+    monkeypatch.setenv("ASH_IN_NIX", "1")
+    executed = _execute_with_a_fake_orchestrator(monkeypatch)
+
+    exit_code = _workspace_exit_code(source, output, plan)
+
+    printed = capsys.readouterr().out.replace("\n", "")
+    assert exit_code == 3, printed
+    for relative in WORKSPACE_LEFTOVERS:
+        assert relative in printed, printed
+    for name in HOST_LOG_FILES:
+        assert name not in printed, printed
+    assert executed == []
+
+
+@pytest.mark.integration
+def test_inside_nix_mode_a_committed_log_file_still_stops_a_workspace_scan(
+    tmp_path, monkeypatch, capsys
+):
+    """Control: the host's log files are left out only where git cannot answer. A log
+    git tracks is refused as ever, inside the shell too."""
+    source, output = _repo(tmp_path, monkeypatch, committed={"ash.log": "committed\n"})
+    plan = _workspace_plan(source)
+    _confined(tmp_path, source, output)
+    monkeypatch.setenv("ASH_IN_NIX", "1")
+    before = _snapshot(output)
+    executed = _execute_with_a_fake_orchestrator(monkeypatch)
+
+    exit_code = _workspace_exit_code(source, output, plan)
+
+    printed = _words(capsys.readouterr().out)
+    assert exit_code == 3, printed
+    assert "ash.log" in printed, printed
+    assert executed == []
+    assert _snapshot(output) == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "every_results_path_at_the_root",
+    [False, True],
+    ids=["the-workspaces-root-files", "every-results-path"],
+)
+def test_the_workspace_check_leaves_out_the_root_files_it_is_told_are_not_on_disk(
+    tmp_path, monkeypatch, every_results_path_at_the_root
+):
+    from automated_security_helper.core.committed_output import (
+        LOG_FILE_NAMES,
+        WORKSPACE_ROOT_FILES,
+        UnverifiedOutputFilesError,
+        committed_entries_in_a_workspace_output,
+    )
+
+    source, output = _broken_repo(tmp_path, monkeypatch, files=HOST_LOG_FILES)
+    _confined(tmp_path, source, output)
+    given = {
+        "root_files": (*WORKSPACE_ROOT_FILES, *LOG_FILE_NAMES),
+        "every_results_path_at_the_root": every_results_path_at_the_root,
+    }
+
+    # Control: counted, unless named.
+    with pytest.raises(UnverifiedOutputFilesError) as refused:
+        committed_entries_in_a_workspace_output(output, [], **given)
+    for name in LOG_FILE_NAMES:
+        assert name in str(refused.value)
+
+    found = committed_entries_in_a_workspace_output(
+        output, [], not_on_disk=LOG_FILE_NAMES, **given
+    )
+
+    assert found == []
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_the_mcp_workspace_tool_returns_exit_3_when_git_cannot_answer(

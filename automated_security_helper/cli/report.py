@@ -1131,7 +1131,7 @@ def report_command(
             "{} does not exist" if len(results_file_paths) == 1 else "none of {} exists"
         )
         _print_refusal(
-            f"[red]No scan results found: {missing}. Run 'ash scan' first, "
+            f"[red]No scan results found: {missing}. Run 'ash scan fs' first, "
             "or point --output-dir at the output directory of a previous scan.[/red]",
             searched,
         )
@@ -1269,9 +1269,9 @@ def report_command(
         name = plugin_config_key(reporter_class)
         _print_error(
             "[red]Error: reporter '{}' sends findings off the host and is not "
-            "enabled. ash report takes whether it runs, and where it sends, from "
-            "--config-overrides: pass --config-overrides reporters.{}.enabled=true "
-            "and its destination options.[/red]",
+            "enabled. ash results report takes whether it runs, and where it "
+            "sends, from --config-overrides: pass --config-overrides "
+            "reporters.{}.enabled=true and its destination options.[/red]",
             name,
             name,
         )

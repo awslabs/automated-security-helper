@@ -8,8 +8,8 @@ Why these tests exist
 ``_compute_exit_code`` derived the verdict from finding counts alone. A run where
 every selected scanner failed to start therefore exited 0 -- the same code as a
 clean scan -- because zero scanners produced zero findings. Measured on this
-tree: ``ash scan --scanners bandit`` against a one-file fixture reports
-``cdk-nag``, ``cfn-nag``, ``grype`` and ``syft`` as MISSING and still exits 0, and
+tree: ``ash scan --scanners bandit`` against a one-file fixture reported
+``cdk-nag``, ``cfn-nag``, ``grype`` and ``syft`` as MISSING and exited 0, and
 a deployed run with five of ten scanners MISSING or ERROR exited 0 on a
 repository that a working scan flags at HIGH.
 
@@ -469,7 +469,7 @@ class TestAScanThatRanNothingIsNotACleanScan:
         """The scope boundary, asserted rather than left implicit.
 
         An empty scanner set is reachable from a legitimate invocation --
-        ``ash scan --phases convert`` records no scanner at all -- so treating "no
+        ``ash scan fs --phases convert`` records no scanner at all -- so treating "no
         entries" as "nothing ran" would turn a phase-limited run into an error. The CI
         boundary refuses an empty ``scanner_results`` explicitly and unconditionally
         (see ``assert_scanners_completed.py``), which is where a results file claiming
@@ -1020,7 +1020,7 @@ class TestStatusClassificationFailsClosed:
     The classification used to be a denylist -- ``status in {ERROR, MISSING}`` --
     which makes every status the list does not name count as complete. That is the
     wrong default for a completeness check, and it is reachable rather than
-    hypothetical: ``ash merge`` reads shard results written by whatever ASH produced
+    hypothetical: ``ash results merge`` reads shard results written by whatever ASH produced
     them, so a mixed-version fan-out can hand this code a status string that is not
     in this version's enum. A denylist reports that shard as complete.
 
@@ -1316,7 +1316,7 @@ class TestConfigModelAndValidator:
             "fail_on_incomplete_scanners" in ConfigValidator.VALID_TOP_LEVEL_FIELDS
         ), (
             "an unlisted top-level field makes 'ash config validate' reject a "
-            "config that 'ash scan' accepts"
+            "config that 'ash scan fs' accepts"
         )
 
 

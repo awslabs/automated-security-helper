@@ -129,9 +129,12 @@ A maintainer runs **Actions > ASH - Create Release > Run workflow**. The workflo
 5. commits the rest as `chore(release): <old> -> <new>` on the branch `release/v<new>`,
    pushes it, and opens a pull request with that title.
 
-The release pull request goes through the same checks and review as any other. When it
-merges, the "ASH - Tag and Publish Release" workflow, which reacts to a merged pull
-request whose title starts with `chore(release):`, does the rest:
+The release pull request goes through the same checks and review as any other. The
+release that first reads a new spelling of a command needs one more commit on the release
+branch before those checks pass: see
+[When a release changes command spellings](#when-a-release-changes-command-spellings).
+When the pull request merges, the "ASH - Tag and Publish Release" workflow, which reacts
+to a merged pull request whose title starts with `chore(release):`, does the rest:
 
 - It checks that the curated release notes, if any, are in the changelog entry, and
   refuses to publish otherwise.
@@ -142,6 +145,38 @@ It no longer moves a floating major tag: floating tags are retired (see [Tags](#
 
 It does not start the docs workflow. See [The documentation site](#the-documentation-site)
 for how a release's docs version is published.
+
+### When a release changes command spellings
+
+`cz bump` rewrites the release number in each file of `version_files`, but not the
+commands a file shows beside it. A template needs nothing more: step 3 renders it for the
+new release, and `render` writes that release's command spellings (see
+[Version-pinned pages](#version-pinned-pages)). A file in `version_files` that is not a
+template keeps the spellings it had, and the unit tests hold it to the spellings of the
+release it pins now.
+
+Most releases leave the spellings alone and need nothing more. The first release that
+reads `ash scan fs`, `ash scan workspace`, every command under `ash results`,
+`ash container build`, `--only-scanners` and `--add-scanners` is 3.9.0, so its release
+pull request fails those tests until three groups of files use them:
+
+- `docs/content/index.md`;
+- the two blocks of `docs/content/docs/plugins/alpha/trivy-plugin.md` that install ASH
+  from a release tag;
+- the agent plugin sources, `_base/` and `templates/` under
+  `ash-agent-plugins/agentic-coding/transpiler/`.
+
+After `cz bump` has moved the pins, on the branch `release/v<new>` that the workflow
+pushed:
+
+1. Move the commands in those files to the spellings of the new release.
+   [Migrate to scan subjects](../how-to/migrate-to-scan-subjects.md) lists each earlier
+   spelling beside its replacement. `tests/unit/test_docs_no_legacy_spellings.py` and
+   `tests/unit/test_agent_plugin_scan_spellings.py` name each line that still has one.
+2. Rebuild the generated agent plugin trees with
+   `uv run --project ash-agent-plugins/agentic-coding/transpiler agentic-plugins build`,
+   the command `pre_bump_hooks` runs. `cz bump` rebuilt them before the sources changed.
+3. Commit the files and the rebuilt trees to the branch, and push it.
 
 ### The release App
 
@@ -308,6 +343,20 @@ Both render as the release version at a release, so the committed page shows the
 number in both places. They differ only on the docs site's `main` version, described
 below.
 
+A template writes each command as the newest release spells it: `ash scan fs`,
+`ash scan workspace`, `ash results report`, `ash results merge`, `ash results inspect`,
+`ash container build` and the options `--only-scanners` and `--add-scanners`. A page
+shows the commands of the release it pins,
+so `render` respells them when it renders a template for a release before 3.9. It writes
+the spellings that release reads into the code of the page, the fenced blocks and the
+inline code spans, and leaves the prose around the code as the template wrote it. A
+render for 3.9 or a later release leaves the commands as the template writes them. A
+render for any release also leaves out the text of each
+[release section](#release-sections) that release is not in, and every marker line. Two
+commands have no earlier spelling to write: `ash results diff` and `ash results trend` do
+not exist before 3.9, at the top level or under `ash results`. A page that pins an earlier
+release cannot name them, and the spelling tests fail on one that does.
+
 `scripts/version_template_manager.py generate` renders the template of each file listed
 in its `target_files` over that file. The release workflow runs it after the bump. Run
 it with `uv run`, which reinstalls the project after a version change: the script takes
@@ -345,12 +394,56 @@ result differs from the committed page, so the two cannot drift in the meantime.
 templated page, add it to `target_files`, write its `.template` file with `{{VERSION}}` and,
 where it needs one, `{{RELEASE}}`, render it with `generate`, and commit both files. The
 round-trip test also fails when a rendered template still contains something shaped like
-a placeholder, such as a misspelled `{{RELASE}}`. Avoid the script's `convert` action: it
-rewrites the template of every file in `target_files` from its rendered page, and turns
-every version reference it finds into the placeholder, including deliberately older
-ones.
+a placeholder, such as a misspelled `{{RELASE}}`. Avoid the script's `convert` action. For
+each file in `target_files` that has no template and pins ASH, it writes one from the
+rendered page, and turns every version reference it finds into the placeholder, including
+deliberately older ones. It keeps a template that exists unless it is run as
+`convert --overwrite`, and even then it replaces one only when the template it writes
+renders back to the page, and never one that holds a release marker: a page holds the text
+of one release only, so the template written from it would lose the others. It names the
+template and the line of its first marker, and the run fails. It does not replace a
+template either when rendering it for the release the page pins writes older spellings
+of its commands: a page for a release before 3.9 holds the older spellings, so the
+template written from it would lose the newer ones. It leaves such a template as it is
+when the template already renders to the page, and when it does not, it names the
+template and the run fails. Nor does it replace a template that holds a `{{RELEASE}}` or a
+`{{VERSION}}` that the template it writes would lack. A page holds the release as a plain
+number, and the version too wherever no install pin names it, so the template written from
+the page would hold the number where the placeholder stood. It names the placeholder and
+the template line that holds it, and the run fails.
 
 `scripts/version_bump.py` and `scripts/build_integration.py` are not part of the release
 process. `version_bump.py set` writes the same version into both `version =` lines of
 `pyproject.toml`, `[project]` and `[tool.commitizen]`, and regenerates the templated pages;
 it is a local helper, and the release process bumps with commitizen instead.
+
+### Release sections
+
+A sentence can be true for some releases only, such as one that names an option a release
+before 3.9 does not have. `render` never rewrites prose, so the template gives such text
+to the releases it is true for with a release section: an HTML comment alone on its line
+before the text, and another after it.
+
+```markdown
+<!-- release: since 3.9.0 -->
+text for 3.9.0 and every later release
+<!-- release: end -->
+<!-- release: before 3.9.0 -->
+text for every release before 3.9.0
+<!-- release: end -->
+```
+
+`<!-- release: since X.Y.Z -->` opens a section kept on the page of release X.Y.Z and of
+every later release, `<!-- release: before X.Y.Z -->` opens one kept on the page of every
+earlier release, and `<!-- release: end -->` closes the section that is open. A render
+leaves out the text of every section the release it renders for is not in, and every
+marker line, so no page carries one. A version that does not start with a release number,
+such as a branch name, reads the `since` sections and not the `before` ones. A marker
+inside a fenced block is code: it is kept on every page, and it neither opens nor closes a
+section.
+
+`render` refuses a template whose sections it cannot read, naming the line to fix: a line
+that starts an HTML comment with the word `release` but is not one of the three markers
+alone on its line, a section opened inside another, an end marker with no section open,
+and a section that is never closed. `generate` then names the template as one it could not
+render, leaves its page as it was, and exits with status 1.

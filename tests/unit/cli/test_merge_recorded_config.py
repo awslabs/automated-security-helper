@@ -296,7 +296,7 @@ class _Harness:
     def merge(self, shard_paths: Sequence[Path], *args: str):
         from automated_security_helper.cli.main import app
 
-        argv = ["merge"]
+        argv = ["results", "merge"]
         for path in shard_paths:
             argv += ["--results", str(path)]
         argv += ["--output-dir", str(self.output_dir), *args]
@@ -639,7 +639,7 @@ class TestTheOperatorsBase:
             for m in harness.ignoring()
             # The warning names the file with forward slashes on every platform.
             if operator.as_posix() in m
-            and "ash merge's --config-overrides instead" in m
+            and "ash results merge's --config-overrides instead" in m
         ]
         assert len(named) == 1, harness.warnings
         for key in (
@@ -1683,7 +1683,7 @@ class TestTheRealChain:
             tmp_path / "shard-config" / "ash.yaml", SHARD_CONFIG
         )
         recorded = resolve_config(config_path=recorded_file)
-        argv = ["merge"]
+        argv = ["results", "merge"]
         for index, model in enumerate(build_shards(2)):
             model.ash_config = recorded
             target = tmp_path / "artifacts" / f"shard-{index}"

@@ -87,10 +87,11 @@ def test_the_value_read_at_an_undeclared_section_is_in_none_of_the_runs_files(
     # (ChildToolStarts sets them, offline, in the environment it gives). The
     # stand-ins go on last, so nothing ahead of them on PATH.
     started = ChildToolStarts(tmp_path)
+    inherited = dict(os.environ)
     env = checkout_env(
         started.child_env(
             {
-                **os.environ,
+                **inherited,
                 "HOME": str(home),
                 VARIABLE: CANARY,
             }
@@ -103,11 +104,11 @@ def test_the_value_read_at_an_undeclared_section_is_in_none_of_the_runs_files(
             "-c",
             started.program(ASH),
             "scan",
-            "--source-dir",
+            "fs",
             str(source),
             "--output-dir",
             str(output),
-            "--scanners",
+            "--add-scanners",
             "detect-secrets",
             "--sandbox",
             "off",

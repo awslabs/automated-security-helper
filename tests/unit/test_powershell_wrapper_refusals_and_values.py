@@ -44,7 +44,12 @@ from tests.utils.config_link_layouts import (
     config_through_links,
 )
 from tests.utils.helpers import mark_git_checkout
-from tests.utils.pwsh_env import inherited_env, scratch_home
+from tests.utils.pwsh_env import (
+    WINDOWS_START,
+    inherited_env,
+    scratch_home,
+    windows_interpreter,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HELPERS = REPO_ROOT / "utils" / "ash_helpers.ps1"
@@ -335,6 +340,36 @@ def test_the_check_sees_a_refusal_that_throws_before_the_code():
         assert _refusals_without_a_code(lines) == [last_throw], name
     for name, lines in set_before.items():
         assert _refusals_without_a_code(lines) == [], name
+
+
+@pytest.mark.unit
+def test_the_command_path_checks_are_written_once():
+    """OCI_RUNNER and the first word of OCI_RUNNER_WRAPPER are judged by one function,
+    ``Get-AshCommandPathRefusal``, so what one refuses the other refuses and the two
+    cannot drift apart. Each refusal's text is written once, there are two call sites,
+    one for each, and on Windows a drive letter and a colon count as a directory part,
+    read with -cmatch (a case-insensitive match reads the Kelvin sign as K)."""
+    text = HELPERS.read_text(encoding="utf-8")
+    code = "\n".join(_code_lines(text))
+
+    assert code.count("which a path cannot hold, so") == 1
+    assert code.count("which Invoke-ASH does not expand, so") == 1
+    assert code.count("which is resolved against $resolvedAgainst") == 1
+    runner = "Get-AshCommandPathRefusal -Value $OCIRunner -Variable $ociRunnerSource"
+    wrapper = (
+        "Get-AshCommandPathRefusal -Value $wrapperWord "
+        "-Variable 'OCI_RUNNER_WRAPPER' -FirstWord"
+    )
+    assert runner in code
+    assert wrapper in code
+    assert code.count("Get-AshCommandPathRefusal -Value") == 2
+    drive_test = "($onWindows -and $Value -cmatch '\\A[A-Za-z]:')"
+    assert drive_test in code
+    # Every drive-letter test is -cmatch and is made on Windows only.
+    assert not re.search(r"-match '\\A\[A-Za-z\]:", code)
+    drive_patterns = re.findall(r"\$\w+ -cmatch '\\A\[A-Za-z\]:", code)
+    guarded = re.findall(r"\$onWindows -and \$\w+ -cmatch '\\A\[A-Za-z\]:", code)
+    assert len(drive_patterns) == len(guarded) >= 3, drive_patterns
 
 
 @pytest.fixture
@@ -877,15 +912,22 @@ def test_a_source_path_is_passed_as_a_value_and_not_run(
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "flag",
-    ["--workspace /src/ash.code-workspace", "--workspace=/src/ash.code-workspace"],
-    ids=["separate", "joined"],
+    [
+        "--workspace /src/ash.code-workspace",
+        "--workspace=/src/ash.code-workspace",
+        "scan workspace ash.code-workspace",
+        "scan --scanners bandit workspace ash.code-workspace",
+    ],
+    ids=["separate", "joined", "the-subject", "the-subject-after-an-option"],
 )
 def test_a_workspace_scan_is_refused(flag, pwsh, recording_docker, tmp_path):
-    """Invoke-ASH scans one directory and hands the scan inside ``--source-dir
-    /src``, which that scan refuses next to ``--workspace``, so it cannot run a
-    workspace scan or mark a workspace's -Config. A --workspace passed through is
-    refused with exit 3 before anything is built or mounted; the case that matters is
-    a config in the checkout but outside the workspace."""
+    """Invoke-ASH scans one directory: it mounts that directory and runs the scan
+    inside against it as /src, so it cannot run a workspace scan or mark a
+    workspace's -Config. A --workspace passed through, or the ``workspace`` subject of
+    ``scan``, is refused with exit 3 before anything is built or mounted, and the
+    refusal points at ``ash scan workspace <file> --mode container``, which mounts the
+    workspace; the case that matters is a config in the checkout but outside the
+    workspace."""
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / "ws" / "proj").mkdir(parents=True)
@@ -902,7 +944,150 @@ def test_a_workspace_scan_is_refused(flag, pwsh, recording_docker, tmp_path):
 
     assert result.returncode == 3, result.stdout + result.stderr
     assert not (tmp_path / "docker-args.txt").exists()
-    assert "ash --mode container --workspace" in " ".join(result.stderr.split())
+    stderr = " ".join(result.stderr.split())
+    assert "ash scan workspace <file> --mode container" in stderr, result.stderr
+    assert "--source-dir /src" not in stderr, (
+        "the refusal no longer explains itself with the old inner call"
+    )
+
+
+#: What the refusal of a path outside -SourceDir, and of a path in a directory that is
+#: not there, tell the operator about the mount. The refusals of a file:// URI and of a
+#: drive-relative path name no mount.
+_MOUNT_EXPLANATION = ("Invoke-ASH mounts only", "at /src.")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "option", "phrases"),
+    [
+        pytest.param(
+            "scan fs --image-archive '{elsewhere}/app.tar'",
+            "--image-archive",
+            ("names a path outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="an-image-archive-elsewhere",
+        ),
+        pytest.param(
+            "scan '--image-layout={elsewhere}/layout'",
+            "--image-layout",
+            ("names a path outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="an-attached-image-layout-elsewhere",
+        ),
+        pytest.param(
+            "scan fs --image-archive app.tar",
+            "--image-archive",
+            ("names a path outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="a-relative-name-is-read-from-the-working-directory",
+        ),
+        pytest.param(
+            "scan --cli-json-input '{elsewhere}/doc.json'",
+            "--cli-json-input",
+            ("names a file outside -SourceDir", *_MOUNT_EXPLANATION),
+            id="a-document-elsewhere",
+        ),
+        pytest.param(
+            "scan --cli-json-input 'file:///x%20y.json'",
+            "--cli-json-input",
+            ("is a file:// URI with a percent escape",),
+            id="a-file-uri-with-a-percent-escape",
+        ),
+        pytest.param(
+            "scan --image-archive no-such-dir/app.tar",
+            "--image-archive",
+            (
+                "names a path in a directory that does not exist or cannot be entered",
+                *_MOUNT_EXPLANATION,
+            ),
+            id="a-directory-that-is-not-there",
+        ),
+        pytest.param(
+            "scan --image-archive '{drive}app.tar'",
+            "--image-archive",
+            ("is a drive-relative path",),
+            id="a-drive-relative-path",
+            marks=pytest.mark.skipif(
+                os.name != "nt", reason="a drive-relative path is a Windows form"
+            ),
+        ),
+    ],
+)
+def test_a_path_the_container_cannot_read_is_refused(
+    words, option, phrases, pwsh, recording_docker, tmp_path
+):
+    """Invoke-ASH mounts only -SourceDir, at /src, so it judges a host path given for
+    the scan to read by where the path is on the host: read from the working
+    directory, links followed. The value of --image-archive or --image-layout (a
+    scan) and of --cli-json-input (any command), as two words or as
+    ``--option=value``, is refused with 3, before anything is built or run, when it
+    is outside -SourceDir; a relative name is read from the working directory, not
+    from -SourceDir. Three values cannot be judged and each is refused with a text of
+    its own: a path in a directory that is not there, a file:// URI with a percent
+    escape, which is not decoded, and, on Windows, a path with a drive and no root,
+    which names a file in that drive's current directory."""
+    outside = tmp_path / "elsewhere"
+    (tmp_path / "src").mkdir()
+    outside.mkdir()
+    # The names that can exist do, so a refusal is about where a name is and not
+    # about its absence.
+    (outside / "app.tar").write_bytes(b"")
+    (outside / "layout").mkdir()
+    (outside / "doc.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "app.tar").write_bytes(b"")
+    typed = words.format(elsewhere=outside.as_posix(), drive=tmp_path.drive)
+
+    result = _invoke(
+        pwsh, tmp_path, recording_docker, f"-SourceDir src -OutputDir out {typed}"
+    )
+
+    stderr = " ".join(result.stderr.split())
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert not (tmp_path / "docker-args.txt").exists()
+    assert option in stderr, result.stderr
+    for phrase in phrases:
+        assert phrase in stderr, result.stderr
+
+
+@pytest.mark.integration
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("words", "handed_over"),
+    [
+        pytest.param(
+            "scan fs --image-archive '{source}/app.tar'",
+            ["--image-archive", "/src/app.tar"],
+            id="an-absolute-image-archive",
+        ),
+        pytest.param(
+            "scan --cli-json-input src/doc.json",
+            ["--cli-json-input", "/src/doc.json"],
+            id="a-relative-document",
+        ),
+        pytest.param(
+            "scan '--image-layout=src/layout'",
+            ["--image-layout=/src/layout"],
+            id="an-attached-image-layout",
+        ),
+    ],
+)
+def test_a_path_inside_the_source_reaches_the_scan_under_src(
+    words, handed_over, pwsh, recording_docker, tmp_path
+):
+    """Control: a path inside -SourceDir is not refused. The scan inside reads the
+    mount as /src, so the value reaches it as ``/src/<rest>``, in the form it was
+    given, whether it was typed absolute or relative to the working directory."""
+    (tmp_path / "src" / "layout").mkdir(parents=True)
+    (tmp_path / "src" / "app.tar").write_bytes(b"")
+    (tmp_path / "src" / "doc.json").write_text("{}", encoding="utf-8")
+    typed = words.format(source=(tmp_path / "src").as_posix())
+
+    result = _invoke(
+        pwsh, tmp_path, recording_docker, f"-SourceDir src -OutputDir out {typed}"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = _recorded(tmp_path)
+    runs = [args[at : at + len(handed_over)] for at in range(len(args))]
+    assert handed_over in runs, args
 
 
 def _self_recording_runner(directory: Path, log: Path) -> Path:
@@ -1063,23 +1248,6 @@ def test_a_relative_runner_wrapper_is_refused_and_nothing_runs(
     assert not log.exists(), log.read_text(encoding="utf-8")
 
 
-def _windows_interpreter(name: str, pwsh: str) -> str:
-    """The interpreter a Windows case runs under: pwsh, or Windows PowerShell 5.1,
-    whose runtime has no ``IsPathFullyQualified``, so Invoke-ASH reads a path's root
-    there with a pattern. A Windows runner without powershell.exe fails in CI, as one
-    without pwsh does."""
-    if name == "pwsh":
-        return pwsh
-    found = shutil.which("powershell.exe")
-    if found is None:
-        if _IN_CI:
-            pytest.fail(
-                "powershell.exe is not on PATH; Windows CI runners must run this test"
-            )
-        pytest.skip("powershell.exe is not on PATH (local run only; CI fails instead)")
-    return found
-
-
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.name != "nt",
@@ -1100,7 +1268,7 @@ def _windows_interpreter(name: str, pwsh: str) -> str:
     ],
 )
 def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_on(
-    interpreter, variable, value, character, pwsh, tmp_path
+    interpreter, variable, value, character, in_ci, tmp_path
 ):
     """``bin/<docker`` and ``C:\\bin\\|docker`` hold a character no Windows path can
     hold. Invoke-ASH refuses each with exit 3 and a text that names the character,
@@ -1110,7 +1278,7 @@ def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_o
     value, which would end in a generic exception with no exit code, so it is not
     asked; the rooted path ``C:\\bin\\|docker`` is refused for the character, not as
     a relative path."""
-    program = _windows_interpreter(interpreter, pwsh)
+    program = windows_interpreter(interpreter, in_ci)
     (tmp_path / "src").mkdir()
     script = (
         f"$ErrorActionPreference = 'Stop'; . '{HELPERS.as_posix()}'; "
@@ -1131,7 +1299,7 @@ def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_o
     env[variable] = value
 
     result = subprocess.run(  # nosec B603 - fixed interpreter, script built here
-        [program, "-NoProfile", "-NonInteractive", "-Command", script],
+        [program, *WINDOWS_START, "-Command", script],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -1146,73 +1314,6 @@ def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_o
     assert f"{variable} holds the character '{character}'" in shown, shown
     assert "which a path cannot hold" in shown, shown
     assert not (tmp_path / "runner-calls.txt").exists()
-
-
-@pytest.mark.integration
-@pytest.mark.skipif(
-    os.name != "nt",
-    reason="a drive letter and a path relative to a drive are Windows path forms",
-)
-@pytest.mark.parametrize("interpreter", ["pwsh", "powershell.exe"])
-@pytest.mark.parametrize(
-    ("value", "refused"),
-    [
-        pytest.param("C:sub\\docker.exe", True, id="drive-relative"),
-        pytest.param("\\tools\\docker.exe", True, id="root-relative"),
-        pytest.param("C:\\tools\\docker.exe", False, id="drive-and-separator"),
-        pytest.param("\\\\server\\share\\docker.exe", False, id="two-separators"),
-    ],
-)
-def test_a_windows_oci_runner_is_rooted_only_by_a_drive_root_or_two_separators(
-    interpreter, value, refused, pwsh, tmp_path
-):
-    """On Windows a path is absolute only when it starts with a drive letter, a colon
-    and a separator, or with two separators. ``C:sub\\docker.exe`` is relative to
-    drive C's current directory and ``\\tools\\docker.exe`` to the root of the current
-    drive (``IsPathRooted`` calls both rooted), so the file either names depends on
-    where Invoke-ASH runs. Invoke-ASH refuses both, exit 3, with the relative-path
-    text, before anything is looked up. ``C:\\tools\\docker.exe``
-    and ``\\\\server\\share\\docker.exe`` are absolute and are looked up as written;
-    neither exists here, so the lookup ends in the not-found refusal, which names the
-    value. Run under pwsh, which reads the root with ``IsPathFullyQualified``, and
-    under Windows PowerShell 5.1, whose runtime has no such method."""
-    program = _windows_interpreter(interpreter, pwsh)
-    (tmp_path / "src").mkdir()
-    script = (
-        f"$ErrorActionPreference = 'Stop'; . '{HELPERS.as_posix()}'; "
-        "try { Invoke-ASH -NoBuild -NoRun -SourceDir src -OutputDir out } "
-        "catch { Write-Error -ErrorRecord $_ -ErrorAction Continue; "
-        "exit $(if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }) }; "
-        "exit [int]$LASTEXITCODE"
-    )
-    env = inherited_env(
-        "PATH", "ASH_CONFIG", "OCI_RUNNER", "ASH_OCI_RUNNER", "OCI_RUNNER_WRAPPER"
-    )
-    env["PATH"] = Path(program).resolve().parent.as_posix()
-    env.update(scratch_home(tmp_path))
-    env["OCI_RUNNER"] = value
-
-    result = subprocess.run(  # nosec B603 - fixed interpreter, script built here
-        [program, "-NoProfile", "-NonInteractive", "-Command", script],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=120,
-        check=False,
-    )
-
-    shown = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 3, shown
-    if refused:
-        assert f"OCI_RUNNER is the relative path {value}," in shown, shown
-        assert "run as one command and takes no runner arguments" in shown, shown
-    else:
-        assert "relative path" not in shown, shown
-        assert f"Unable to resolve an OCI_RUNNER: '{value}' was not found" in shown, (
-            shown
-        )
 
 
 @pytest.mark.integration
@@ -2209,13 +2310,19 @@ def test_the_scanner_lists_reach_the_scan(pwsh, recording_docker, tmp_path):
         pytest.param(
             "-SourceDir src -OutputDir out", {"ASH_CONFIG": "missing.yaml"}, id="config"
         ),
+        pytest.param(
+            "-SourceDir src -OutputDir out -AshArgs 'scan fs --image-archive app.tar'",
+            None,
+            id="an-image-archive-outside-the-source",
+        ),
     ],
 )
 def test_a_build_without_a_run_checks_nothing_it_would_mount(
     arguments, extra_env, pwsh, recording_docker, tmp_path
 ):
-    """-NoRun mounts nothing, so neither the mount paths nor the ASH_CONFIG file are
-    checked."""
+    """-NoRun mounts nothing, so neither the mount paths, nor the ASH_CONFIG file, nor
+    where a path handed to the scan is on the host (an image archive outside
+    -SourceDir) is checked."""
     (tmp_path / "src").mkdir()
 
     result = _invoke(pwsh, tmp_path, recording_docker, f"-NoRun {arguments}", extra_env)

@@ -361,7 +361,9 @@ class SecurityHubReporter(ReporterPluginBase[SecurityHubReporterConfig]):
     says), that the results are not a workspace's unified file, the Region, a
     ``findings_scope``, and ``GetCallerIdentity`` with the configured
     ``account_id`` compared against the caller's. ``report`` therefore enforces
-    them in a scan and in ``ash report``, which skips the dependency check.
+    them itself, whatever the caller ran before it: a scan's report phase and
+    ``ash results report`` (``ash report`` before ASH 3.9) both run the
+    dependency check first and then call ``report``.
 
     ``UpdatedAt`` is the scan's ``generated_at``. Security Hub ignores an import
     whose ``UpdatedAt`` is not later than the stored one, so re-reporting an older
@@ -484,8 +486,9 @@ class SecurityHubReporter(ReporterPluginBase[SecurityHubReporterConfig]):
             # Test Security Hub connectivity. DescribeHub needs
             # securityhub:DescribeHub, a permission the import itself does not:
             # a principal granted only BatchImportFindings (and GetFindings, to
-            # archive) imports with `ash report`, which skips this check, so a
-            # scan is not disabled on that one refusal. The refusal is named
+            # archive) can still import, so that one refusal is a warning and
+            # stops neither a scan nor `ash results report` (`ash report` before
+            # ASH 3.9), which runs this check first. The refusal is named
             # with its permission; the import's own errors say the rest. Both
             # calls are retried on the reporter's schedule, as the import is: a
             # throttled DescribeHub used to drop the reporter for the scan.
@@ -625,8 +628,9 @@ class SecurityHubReporter(ReporterPluginBase[SecurityHubReporterConfig]):
             ) from e
         # Every check that needs AWS but changes nothing, before anything is
         # read from or written to Security Hub. Here rather than in
-        # validate_plugin_dependencies so that it also holds for `ash report`,
-        # which skips that check.
+        # validate_plugin_dependencies so that it holds whatever ran before
+        # report(), `ash results report` (`ash report` before ASH 3.9)
+        # included: that command runs the dependency check first.
         caller_account = self._caller_account(session, region)
         if options.account_id and options.account_id != caller_account:
             raise SecurityHubImportError(
@@ -772,8 +776,8 @@ class SecurityHubReporter(ReporterPluginBase[SecurityHubReporterConfig]):
         notice = (
             "aws-security-hub archives nothing from this run: "
             "archive_resolved_findings is on, but the results record no scanned "
-            f"directory (scan_source). {reason} To archive, scan with `ash --mode "
-            "container`, or run ASH directly, where none of the cases the "
+            f"directory (scan_source). {reason} To archive, scan with `ash scan fs "
+            "--mode container`, or run ASH directly, where none of the cases the "
             "aws-security-hub reporter's documentation lists under "
             '"Findings a scan no longer reports" applies.'
         )
@@ -1208,7 +1212,7 @@ def _workspace_results_message(model: "AshAggregatedResults") -> str:
     return (
         "aws-security-hub imports one project's results at a time, and these are a "
         "workspace's unified results, which record no scan time, configuration or "
-        "changed-files marker of their own. Run ash report with --output-dir set "
+        "changed-files marker of their own. Run ash results report with --output-dir set "
         "to a project's directory under the workspace output, so it reads that "
         f"project's results: {listed}."
     )

@@ -977,14 +977,14 @@ def test_a_scan_step_that_stops_passing_the_matrix_method_is_refused(tree):
 SCAN_STEP_REWRITES = [
     pytest.param(
         "ash-bash",
-        "else\n          ./ash --build-target ci --verbose",
-        "else\n          ashv3 --build-target ci --verbose",
+        "else\n          ./ash scan fs . --build-target ci --verbose",
+        "else\n          ashv3 scan fs . --build-target ci --verbose",
         id="bash-step-calls-another-program",
     ),
     pytest.param(
         "helper-sh",
-        "else\n          invoke-ash --build-target ci --verbose",
-        "else\n          ./ash --build-target ci --verbose",
+        "else\n          invoke-ash scan fs . --build-target ci --verbose",
+        "else\n          ./ash scan fs . --build-target ci --verbose",
         id="sh-helper-step-skips-the-helper",
     ),
     pytest.param(
@@ -1258,7 +1258,12 @@ def test_each_hooks_mode_is_read_from_its_entry():
 
 def test_a_hook_with_no_mode_in_its_entry_is_refused_naming_it(tree):
     m = modes()
-    edit(tree, HOOKS, "entry: ashv3 --mode=container --simple", "entry: ashv3 --simple")
+    edit(
+        tree,
+        HOOKS,
+        "entry: ashv3 scan fs --mode=container --simple",
+        "entry: ashv3 scan fs --simple",
+    )
     with pytest.raises(model().ModelError) as error:
         m.read_hook_inputs(tree)
     assert "ash-full-scan" in str(error.value)
@@ -1269,8 +1274,8 @@ def test_a_hook_naming_a_mode_the_enum_lacks_is_refused(tree):
     edit(
         tree,
         HOOKS,
-        "entry: ashv3 --mode=container --simple",
-        "entry: ashv3 --mode=remote",
+        "entry: ashv3 scan fs --mode=container --simple",
+        "entry: ashv3 scan fs --mode=remote",
     )
     with pytest.raises(model().ModelError) as error:
         m.read_hook_inputs(tree)
@@ -1546,7 +1551,7 @@ RUN_HOOKS_TEMPLATE = (
 )
 HOOK_BODY = "  entry: ashv3 --mode=precommit\n  language: python\n"
 TWIN_HEAD = "kept for configurations that use this id\n"
-TWIN_ENTRY = "  entry: ashv3 --mode=precommit --staged\n"
+TWIN_ENTRY = "  entry: ashv3 scan fs --mode=precommit --staged\n"
 OCI_RUNNERS = '_OCI_RUNNER_CANDIDATES = ["finch", "docker", "nerdctl", "podman"]'
 
 

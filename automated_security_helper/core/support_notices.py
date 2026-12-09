@@ -306,9 +306,12 @@ class CliDeclarations:
 
     *root* builds a fresh click root of the Typer app, so a builder reads it without
     changing the shared one. *scan_function* and *image_build_function* are the
-    functions that the scan command and the container build command run: a builder
-    finds a command by its function, so a renamed command is still found.
-    *container_group_name* is the name the app gives the group of container commands.
+    functions that the ``fs`` subject of the ``scan`` group and the container build
+    command run: a builder finds a command by its function, so a renamed command is
+    still found. *container_group_name* is the name the app gives the group of
+    container commands, which the app builds only when it is asked for. The ``scan``
+    group is built with the app, so a builder finds it by the command it holds, and
+    the declarations name no group for it.
     """
 
     root: Callable[[], Any]
@@ -375,6 +378,25 @@ def _visible_command_for(
     return None
 
 
+def _visible_grouped_command_for(
+    commands: dict[str, Any], function: Any
+) -> tuple[str, str, Any] | None:
+    """The shown command in a shown group of *commands* that runs *function*, as the
+    group's name, the command's name and the command.
+
+    Read from what is built already (``dict.items``) at both levels, so a lazy group
+    nobody asked for is not imported to answer. A hidden group or command is a
+    deprecated spelling, never the one a notice should name.
+    """
+    for group_name, group in dict.items(commands):
+        if getattr(group, "hidden", False) or not hasattr(group, "commands"):
+            continue
+        found = _visible_command_for(group.commands, function)
+        if found is not None:
+            return group_name, found[0], found[1]
+    return None
+
+
 def _option_spelling(
     command: Any, parameter: str, value: str
 ) -> tuple[str, str] | None:
@@ -417,20 +439,21 @@ def _command_line(root: Any, path: list[str], options: list[tuple[str, str]]) ->
 
 
 def _scan_line(*wanted: tuple[str, str]) -> tuple[str, ...]:
-    """``ash scan`` with each wanted ``(parameter, value)`` as its option."""
+    """The group and the command that run the scan (``ash scan fs``), with each wanted
+    ``(parameter, value)`` as its option."""
     scan_function = _cli().scan_function
     root = _cli_root()
-    found = _visible_command_for(root.commands, scan_function)
+    found = _visible_grouped_command_for(root.commands, scan_function)
     if found is None:
         return ()
-    name, command = found
+    group_name, name, command = found
     options: list[tuple[str, str]] = []
     for parameter, value in wanted:
         spelled = _option_spelling(command, parameter, value)
         if spelled is None:
             return ()
         options.append(spelled)
-    return (_command_line(root, [name], options),)
+    return (_command_line(root, [group_name, name], options),)
 
 
 def _container_build_line() -> tuple[str, ...]:

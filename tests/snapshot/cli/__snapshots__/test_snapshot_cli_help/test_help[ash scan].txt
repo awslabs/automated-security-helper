@@ -1,14 +1,21 @@
 
- Usage: ash scan [OPTIONS]
+ Usage: ash scan fs [OPTIONS] [PATH]
 
- Scan code, infrastructure, secrets, and dependencies.
+ Scan a directory for code, infrastructure, secrets, and dependency findings.
 
- Start with: ash --mode container --source-dir .
+ Start with: ash scan fs . --mode container
 
- Review the result with: ash inspect findings
+ Review the result with: ash results inspect findings
 
- Options are grouped by workflow below. Running ash without a subcommand starts a scan.
+ Options are grouped by workflow below. To scan the projects of a `.code-workspace`
+ file, use `ash scan workspace`. `ash scan` with no subject runs this subject, but
+ that form is deprecated.
 
+╭─ Scan ───────────────────────────────────────────────────────────────────────────────────────────╮
+│   [PATH]      <str>  The directory to scan. Defaults to the current directory. --source-dir and  │
+│                      ASH_SOURCE_DIR also name it, and both are deprecated and will be removed in │
+│                      ASH v4.0.                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --version                                             Prints version number                      │
 │ --honor-ignore-files     --no-honor-ignore-files      Whether the .gitignore and .ignore files   │
@@ -43,16 +50,20 @@
 │ --help                                                Show this message and exit.                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Scan ───────────────────────────────────────────────────────────────────────────────────────────╮
-│ --source-dir                <str>                            The source directory to scan        │
+│ --source-dir                <str>                            The source directory to scan.       │
+│                                                              Deprecated as an option, removed in │
+│                                                              ASH v4.0: give it as the PATH       │
+│                                                              argument of `ash scan fs`.          │
 │                                                              [env var: ASH_SOURCE_DIR]           │
 │ --scanners                  <str>                            Deprecated: use --only-scanners to  │
 │                                                              state the whole selection, or       │
-│                                                              --add-scanners to add to the mode's │
-│                                                              default set. Behavior is unchanged: │
-│                                                              specific scanner names to run       │
-│                                                              (additive to the precommit set in   │
-│                                                              --mode precommit; the whole         │
-│                                                              selection elsewhere). Cannot be     │
+│                                                              --add-scanners, which works as this │
+│                                                              flag does: it adds scanners to the  │
+│                                                              default set of --mode precommit, or │
+│                                                              to the operator's                   │
+│                                                              default_scanners.only; with         │
+│                                                              neither, the scanners it names are  │
+│                                                              the whole selection. Cannot be      │
 │                                                              combined with --only-scanners.      │
 │                                                              [env var: ASH_SCANNERS]             │
 │ --exclude-scanners          <str>                            Specific scanner names to exclude   │
@@ -72,14 +83,16 @@
 │                                                              --add-scanners or the deprecated    │
 │                                                              --scanners. --exclude-scanners      │
 │                                                              still removes names from it.        │
-│ --add-scanners              <str>                            Scanner names to run in addition to │
-│                                                              the selection the mode and config   │
-│                                                              give: in --mode precommit, the five │
-│                                                              default scanners plus the config's  │
-│                                                              precommit keys; elsewhere the same  │
-│                                                              additive meaning as --scanners.     │
-│                                                              Repeatable, comma lists accepted.   │
-│                                                              Cannot be combined with             │
+│ --add-scanners              <str>                            Adds scanners to the default set of │
+│                                                              --mode precommit, or to the         │
+│                                                              operator's default_scanners.only;   │
+│                                                              with neither, the scanners it names │
+│                                                              are the whole selection. In --mode  │
+│                                                              precommit the operator's            │
+│                                                              default_scanners and the config's   │
+│                                                              precommit keys change that set      │
+│                                                              first. Repeatable, comma lists      │
+│                                                              accepted. Cannot be combined with   │
 │                                                              --only-scanners. --exclude-scanners │
 │                                                              still applies last.                 │
 │ --mode                      <precommit|container|local|nix>  Execution mode preset. 'local'      │
@@ -165,25 +178,26 @@
 │                                                              reports under                       │
 │                                                              <output-dir>/<NN>-<image>-<hash>/,  │
 │                                                              and the exit code is the worst of   │
-│                                                              theirs. Exclusive with              │
-│                                                              --source-dir, --image-archive and   │
-│                                                              --image-layout; scanners that do    │
-│                                                              not declare container_image targets │
-│                                                              are reported SKIPPED.               │
+│                                                              theirs. Exclusive with the PATH     │
+│                                                              argument, --source-dir,             │
+│                                                              --image-archive and --image-layout; │
+│                                                              scanners that do not declare        │
+│                                                              container_image targets are         │
+│                                                              reported SKIPPED.                   │
 │ --image-archive             <str>                            Scan a saved container image (an    │
 │                                                              uncompressed docker save / OCI      │
 │                                                              archive tarball) instead of a       │
 │                                                              source directory. Needs no          │
 │                                                              container engine. Exclusive with    │
-│                                                              --source-dir, --image and           │
-│                                                              --image-layout.                     │
+│                                                              the PATH argument, --source-dir,    │
+│                                                              --image and --image-layout.         │
 │ --image-layout              <str>                            Scan a container image from an OCI  │
 │                                                              image-layout directory (the         │
 │                                                              directory holding the oci-layout    │
 │                                                              marker file) instead of a source    │
 │                                                              directory. Needs no container       │
-│                                                              engine. Exclusive with              │
-│                                                              --source-dir, --image and           │
+│                                                              engine. Exclusive with the PATH     │
+│                                                              argument, --source-dir, --image and │
 │                                                              --image-archive.                    │
 │ --source-git                URL                              Scan a remote git repository        │
 │                                                              instead of a source directory: ASH  │
@@ -192,15 +206,22 @@
 │                                                              into a temporary directory, scans   │
 │                                                              that, and removes it. git runs      │
 │                                                              without your configuration or       │
-│                                                              credentials, so the repository must │
-│                                                              be readable anonymously or by a key │
-│                                                              a non-interactive ssh finds. Same   │
-│                                                              request rules as the MCP            │
-│                                                              set_source_git tool. Exclusive with │
-│                                                              --source-dir, --workspace, the      │
-│                                                              image options, --staged,            │
-│                                                              --use-existing and                  │
-│                                                              --changed-files-only.               │
+│                                                              credentials: no ssh key, ssh agent, │
+│                                                              credential helper, proxy, or ssh or │
+│                                                              git configuration of yours reaches  │
+│                                                              it, so the repository must be       │
+│                                                              readable anonymously, and an ssh    │
+│                                                              host must be in the system-wide     │
+│                                                              known-hosts file. Same request      │
+│                                                              rules as the MCP set_source_git     │
+│                                                              tool. Exclusive with the PATH       │
+│                                                              argument, --source-dir, a           │
+│                                                              workspace, the image options,       │
+│                                                              --staged, --use-existing and        │
+│                                                              --changed-files-only. The output    │
+│                                                              directory defaults to               │
+│                                                              .ash/ash_output in the working      │
+│                                                              directory.                          │
 │ --git-ref                   REF                              Branch, tag or commit of            │
 │                                                              --source-git to scan. Default: the  │
 │                                                              remote's default branch.            │
@@ -590,8 +611,10 @@
 │                                    every report, the summary counts and the exit code. Findings  │
 │                                    with no file location are kept. When git cannot list the      │
 │                                    changes, everything is reported; when nothing changed inside  │
-│                                    --source-dir, nothing is. Not supported with --mode           │
-│                                    container, which refuses it (exit 5).                         │
+│                                    the scanned directory, nothing is. A workspace scan reads the │
+│                                    changes of each project from that project's own repository,   │
+│                                    and skips a project where nothing changed. Not supported with │
+│                                    --mode container, which refuses it (exit 5).                  │
 │                                    [env var: ASH_CHANGED_FILES_ONLY]                             │
 │ --base-ref                  <str>  Git ref to diff against when --changed-files-only is set.     │
 │                                    [env var: ASH_BASE_REF]                                       │
@@ -600,7 +623,7 @@
 │                                    several executors. Requires --shard-count. A 3-way split uses │
 │                                    indices 0, 1 and 2. Each shard runs a disjoint subset of the  │
 │                                    scanners and records which ones in its results; recombine     │
-│                                    them with 'ash merge'.                                        │
+│                                    them with 'ash results merge'.                                │
 │                                    [env var: ASH_SHARD_INDEX]                                    │
 │ --shard-count               <int>  Total number of shards this scan is split across. Requires    │
 │                                    --shard-index. Balance is by scanner count rather than        │
@@ -621,6 +644,8 @@
 │                                        scanned as separate, independently-scoped projects. Pass  │
 │                                        'auto' to use the single '*.code-workspace' file in the   │
 │                                        current directory. Mutually exclusive with --source-dir.  │
+│                                        Deprecated as an option, removed in ASH v4.0: give it as  │
+│                                        the FILE argument of `ash scan workspace`.                │
 │                                        [env var: ASH_WORKSPACE]                                  │
 │ --workspace-config              <str>  Path to the workspace policy file (severity ceiling,      │
 │                                        workspace-wide suppressions and ignore paths, additional  │
@@ -630,6 +655,8 @@
 │                                        not be any project's own ASH config: workspace policy     │
 │                                        governs every project, so reading one project's config as │
 │                                        policy would apply its settings to its siblings.          │
+│                                        ASH_WORKSPACE_CONFIG also names it; that variable is      │
+│                                        deprecated and will be removed in ASH v4.0.               │
 │                                        [env var: ASH_WORKSPACE_CONFIG]                           │
 │ --allow-missing-projects               In workspace mode, skip project folders that are absent   │
 │                                        or unreadable instead of failing. Skipped projects are    │
@@ -667,7 +694,15 @@
 │ --ash-revision-to-install                        <str>          ASH branch, tag or full commit   │
 │                                                                 id to install in the container   │
 │                                                                 image for usage during           │
-│                                                                 containerized scans              │
+│                                                                 containerized scans. A scan      │
+│                                                                 needs one from this ASH's        │
+│                                                                 release line: the scan inside    │
+│                                                                 the container is `ash scan fs`   │
+│                                                                 or `ash scan workspace`, which   │
+│                                                                 an ASH before 3.9 does not have, │
+│                                                                 and a release tag before v3.9.0  │
+│                                                                 is refused before the image is   │
+│                                                                 built.                           │
 │ --custom-containerfile                           <str>          Path to a custom container       │
 │                                                                 definition (e.g. Dockerfile)     │
 │                                                                 that you would like to build     │
@@ -706,3 +741,6 @@
 │                                      it is required or an environment variable backs it, and     │
 │                                      exit.                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ Subjects of `ash scan`: fs (scan a directory), workspace (scan the projects of a .code-workspace
+ file). Run `ash scan <subject> --help` for a subject's own options.

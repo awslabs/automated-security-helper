@@ -109,6 +109,7 @@ def git_repo(repo) -> Path:
 def _ash(
     *args: str, env: dict | None = None, cwd: Path | None = None
 ) -> subprocess.CompletedProcess:
+    child_env = checkout_env(env)
     return subprocess.run(  # nosec B603 - starts the real ash CLI under test, fixed argv
         [sys.executable, "-m", "automated_security_helper.cli.main", *args],
         capture_output=True,
@@ -116,7 +117,7 @@ def _ash(
         encoding="utf-8",
         errors="replace",
         timeout=600,
-        env=checkout_env(env),
+        env=child_env,
         cwd=cwd,
     )
 
@@ -227,20 +228,21 @@ def test_the_scanned_trees_actionlint_config_does_not_change_the_run(
 
 
 def test_a_full_scan_with_actionlint_selected(repo, tmp_path):
-    """``--scanners actionlint`` runs it, offline, and fails on the HIGH findings."""
+    """``--add-scanners actionlint`` runs it, offline, and fails on the HIGH
+    findings."""
     _require_actionlint()
     output = tmp_path / "out"
     env = {**os.environ, "ASH_OFFLINE": "true"}
 
     result = _ash(
         "scan",
+        "fs",
+        str(repo),
         "--mode",
         "local",
-        "--source-dir",
-        str(repo),
         "--output-dir",
         str(output),
-        "--scanners",
+        "--add-scanners",
         "actionlint",
         "--no-progress",
         env=env,
@@ -277,13 +279,13 @@ def test_enabled_but_missing_is_missing_and_exits_one(repo, tmp_path):
 
     result = _ash(
         "scan",
+        "fs",
+        str(repo),
         "--mode",
         "local",
-        "--source-dir",
-        str(repo),
         "--output-dir",
         str(output),
-        "--scanners",
+        "--add-scanners",
         "actionlint",
         "--no-progress",
         env=env,
@@ -328,17 +330,17 @@ def _scan(
 ) -> subprocess.CompletedProcess:
     return _ash(
         "scan",
+        "fs",
+        str(repo),
         "--mode",
         "local",
-        "--source-dir",
-        str(repo),
         "--output-dir",
         str(output),
-        "--scanners",
+        "--add-scanners",
         "actionlint",
         "--no-progress",
-        # An on/off flag: `--fail-on-findings false` is refused, since `ash scan`
-        # takes no extra arguments.
+        # An on/off flag: `--fail-on-findings false` is refused, since `ash scan fs`
+        # takes no argument besides the path.
         "--no-fail-on-findings",
         *extra,
         env={**os.environ, "ASH_OFFLINE": "true"},

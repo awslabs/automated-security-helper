@@ -10,9 +10,11 @@ Usage:
 
 The two host wrappers exist for hosts with no Python, so they carry written-out copies of
 the ``ash`` CLI's own surface: the subcommand names, the root options that take a value,
-which subcommands take the options a wrapper adds, which commands read stdin (``./ash``
-only), the runner discovery order. This script computes those from the real typer app
-and container mode's constants
+which subcommands take the options a wrapper adds, the subjects of ``scan``, which
+commands read stdin (``./ash`` only), the runner discovery order, and the shell
+completion each wrapper offers (``./ash --show-completion`` for bash, an argument
+completer for ``Invoke-ASH`` in PowerShell). This script computes those from the real
+typer app and container mode's constants
 (``automated_security_helper/interactions/wrapper_contract.py``) and writes them between
 marker comments inside each wrapper, in that wrapper's own syntax::
 
@@ -105,6 +107,159 @@ def ps_runner_discovery(contract) -> list[str]:
     ]
 
 
+def ps_scan_subjects(contract) -> list[str]:
+    return [
+        f"$ashScanSubjects = {_ps_list(contract.scan_subjects)}",
+        f"$ashScanValueOptions = {_ps_list(contract.scan_subject_value_options)}",
+        f"$ashScanOtherSourceOptions = {_ps_list(contract.scan_other_source_options)}",
+    ]
+
+
+#: What Invoke-ASH refuses with exit 3 instead of passing on to ``ash``: the
+#: ``workspace`` subject of ``scan`` and the options that name a workspace scan or a
+#: source archive (``utils/ash_helpers.ps1`` throws its workspace and archive refusals
+#: for each). Its completer reads these words, so the word after an option is still
+#: taken as that option's value and ``scan workspace `` offers no subject, and does not
+#: offer them, since a word it offers should be one the wrapper accepts.
+#: ``tests/unit/test_powershell_wrapper_tables.py`` holds both lists to the refusals.
+PS_REFUSED_SCAN_SUBJECTS = ("workspace",)
+PS_REFUSED_OPTIONS = ("--archive", "--workspace", "--workspace-config")
+
+
+def ps_completion(contract) -> list[str]:
+    """The argument completer for Invoke-ASH's -AshArgs and its remaining arguments.
+
+    Built from the same tables as the wrapper's parser: the subcommands, the subjects
+    of ``scan``, the options and the options that take a value. The subject and the
+    options Invoke-ASH refuses (``PS_REFUSED_SCAN_SUBJECTS``, ``PS_REFUSED_OPTIONS``)
+    are read, as the value options and ``$refusedSubjects``, and not offered. Written
+    for the PowerShell 5.1 the wrapper supports.
+    """
+    offered_subjects = tuple(
+        subject
+        for subject in contract.scan_subjects
+        if subject not in PS_REFUSED_SCAN_SUBJECTS
+    )
+    refused_subjects = tuple(
+        subject
+        for subject in contract.scan_subjects
+        if subject in PS_REFUSED_SCAN_SUBJECTS
+    )
+    offered_options = tuple(
+        option for option in contract.root_options if option not in PS_REFUSED_OPTIONS
+    )
+    return [
+        "$ashArgumentCompleter = {",
+        "    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameter)",
+        f"    $subcommands = {_ps_list(contract.subcommands)}",
+        f"    $subjects = {_ps_list(offered_subjects)}",
+        f"    $refusedSubjects = {_ps_list(refused_subjects)}",
+        f"    $options = {_ps_list(offered_options)}",
+        "    $valueOptions = "
+        + _ps_list(
+            (*contract.root_value_options, *contract.scan_subject_value_options)
+        ),
+        "    $opening = ''",
+        "    $closing = ''",
+        "    if ($parameterName -eq 'AshArgs') {",
+        "        # -AshArgs is one string: complete its last word and keep the rest.",
+        "        # The engine replaces the whole word it was given, its quotes too,",
+        "        # with the completion, so the completion keeps the opening quote",
+        "        # and, when the word ends with the closing quote, that one too.",
+        '        $given = "$wordToComplete"',
+        "        $line = $given",
+        "        if ($given.Length -gt 0 -and ($given[0] -eq [char]39 -or $given[0] -eq [char]34)) {",
+        "            $opening = $given.Substring(0, 1)",
+        "            $line = $given.Substring(1)",
+        "            # The rest is the string's value as the engine hands it, so a",
+        "            # quote the text writes twice is one quote here. An odd run of",
+        "            # the string's own quote at its end is its closing quote, not",
+        "            # counting a double quote after an odd run of backticks, and",
+        "            # only that quote is taken off.",
+        "            $quotes = 0",
+        "            $index = $line.Length - 1",
+        "            while ($index -ge 0 -and $line[$index] -eq $given[0]) {",
+        "                $quotes++",
+        "                $index--",
+        "            }",
+        "            if ($quotes -gt 0 -and $given[0] -eq [char]34) {",
+        "                $backticks = 0",
+        "                while ($index -ge 0 -and $line[$index] -eq [char]96) {",
+        "                    $backticks++",
+        "                    $index--",
+        "                }",
+        "                if ($backticks % 2 -eq 1) {",
+        "                    $quotes--",
+        "                }",
+        "            }",
+        "            if ($quotes % 2 -eq 1) {",
+        "                $closing = $opening",
+        "                $line = $line.Substring(0, $line.Length - 1)",
+        "            }",
+        "        }",
+        "        $words = @($line -split '\\s+' | Where-Object { $_ -ne '' })",
+        "        if ($line -match '\\s$' -or $words.Count -eq 0) {",
+        "            $typed = ''",
+        "            $before = $words",
+        "        }",
+        "        else {",
+        "            $typed = $words[$words.Count - 1]",
+        "            $before = @($words | Select-Object -First ($words.Count - 1))",
+        "        }",
+        "        $lead = if ($before.Count -gt 0) { ($before -join ' ') + ' ' } else { '' }",
+        "        # Back inside the string, the string's own quote is written twice.",
+        "        if ($opening -ne '') {",
+        "            $lead = $lead.Replace($opening, $opening + $opening)",
+        "        }",
+        "        $lead = $opening + $lead",
+        "    }",
+        "    else {",
+        '        $typed = "$wordToComplete"',
+        '        $all = @($commandAst.CommandElements | Select-Object -Skip 1 | ForEach-Object { "$_" })',
+        "        if ($all.Count -gt 0 -and $all[$all.Count - 1] -eq $typed) {",
+        "            $before = @($all | Select-Object -First ($all.Count - 1))",
+        "        }",
+        "        else {",
+        "            $before = $all",
+        "        }",
+        "        $lead = ''",
+        "    }",
+        "    if ($before.Count -gt 0 -and $before[$before.Count - 1] -cin $valueOptions) {",
+        "        return",
+        "    }",
+        "    $subcommand = ''",
+        "    $subject = ''",
+        "    $skip = $false",
+        "    foreach ($word in $before) {",
+        "        if ($skip) {",
+        "            $skip = $false",
+        "            continue",
+        "        }",
+        "        if ($word -cin $valueOptions) {",
+        "            $skip = $true",
+        "            continue",
+        "        }",
+        "        if ($subcommand -eq '' -and $word -cin $subcommands) {",
+        "            $subcommand = $word",
+        "            continue",
+        "        }",
+        "        if ($subcommand -eq 'scan' -and $subject -eq '' -and ($word -cin $subjects -or $word -cin $refusedSubjects)) {",
+        "            $subject = $word",
+        "        }",
+        "    }",
+        "    $candidates = if ($typed -like '-*') { if ($subcommand -eq '' -or $subcommand -eq 'scan') { $options } else { @() } }",
+        "    elseif ($subcommand -eq '') { $subcommands }",
+        "    elseif ($subcommand -eq 'scan' -and $subject -eq '') { $subjects }",
+        "    else { @() }",
+        '    $candidates | Where-Object { $_ -like "$typed*" } | ForEach-Object {',
+        "        [System.Management.Automation.CompletionResult]::new($lead + $_ + $closing, $_, 'ParameterValue', $_)",
+        "    }",
+        "}",
+        "Register-ArgumentCompleter -CommandName Invoke-ASH -ParameterName 'AshArgs' -ScriptBlock $ashArgumentCompleter",
+        "Register-ArgumentCompleter -CommandName Invoke-ASH -ParameterName 'RemainingAshArgs' -ScriptBlock $ashArgumentCompleter",
+    ]
+
+
 def ps_build_target_completer(contract) -> list[str]:
     return [
         f'{_ps_list(contract.build_targets)} | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{'
@@ -144,6 +299,81 @@ def _sh_words(values) -> str:
 
 def sh_subcommands(contract) -> list[str]:
     return [f'ASH_SUBCOMMANDS="{_sh_words(contract.subcommands)}"']
+
+
+def sh_scan_subjects(contract) -> list[str]:
+    return [
+        f'ASH_SCAN_SUBJECTS="{_sh_words(contract.scan_subjects)}"',
+        f'ASH_SCAN_VALUE_OPTIONS="{_sh_words(contract.scan_subject_value_options)}"',
+        f'ASH_SCAN_OTHER_SOURCE_OPTIONS="{_sh_words(contract.scan_other_source_options)}"',
+        f'ASH_ROOT_OPTIONS="{_sh_words(contract.root_options)}"',
+    ]
+
+
+def sh_completion(contract) -> list[str]:
+    """``print_bash_completion``: the bash completion function, printed by
+    ``./ash --show-completion`` for hosts that have no Python to run the CLI's own.
+
+    Built from the same tables as the wrapper's parser, so it cannot name a
+    subcommand, a subject or an option the CLI does not have.
+    """
+    return [
+        "print_bash_completion() {",
+        "  cat <<'ASH_BASH_COMPLETION'",
+        "_ash_completion() {",
+        '  local cur="${COMP_WORDS[COMP_CWORD]}" prev="" subcommand="" subject="" word i skip="NO"',
+        "ASH_BASH_COMPLETION",
+        # The word lists are the wrapper's own tables, read when the function is
+        # printed, so the text here holds no second copy of them.
+        '  printf \'  local subcommands="%s"\\n\' "${ASH_SUBCOMMANDS}"',
+        '  printf \'  local subjects="%s"\\n\' "${ASH_SCAN_SUBJECTS}"',
+        '  printf \'  local options="%s"\\n\' "${ASH_ROOT_OPTIONS}"',
+        '  printf \'  local value_options="%s %s"\\n\' "${ASH_ROOT_VALUE_OPTIONS}" "${ASH_SCAN_VALUE_OPTIONS}"',
+        "  cat <<'ASH_BASH_COMPLETION'",
+        "  if ((COMP_CWORD > 1)); then",
+        '    prev="${COMP_WORDS[COMP_CWORD - 1]}"',
+        "  fi",
+        '  if [[ " ${value_options} " == *" ${prev} "* ]]; then',
+        "    COMPREPLY=()",
+        "    return 0",
+        "  fi",
+        "  for ((i = 1; i < COMP_CWORD; i++)); do",
+        '    word="${COMP_WORDS[i]}"',
+        '    if [[ "${skip}" = "YES" ]]; then',
+        '      skip="NO"',
+        "      continue",
+        "    fi",
+        '    if [[ " ${value_options} " == *" ${word} "* ]]; then',
+        '      skip="YES"',
+        "      continue",
+        "    fi",
+        '    if [[ -z "${subcommand}" && " ${subcommands} " == *" ${word} "* ]]; then',
+        '      subcommand="${word}"',
+        '    elif [[ "${subcommand}" = "scan" && -z "${subject}" && " ${subjects} " == *" ${word} "* ]]; then',
+        '      subject="${word}"',
+        "    fi",
+        "  done",
+        # No mapfile: bash 3.2, the macOS default, has none.
+        "  COMPREPLY=()",
+        '  if [[ "${cur}" == -* ]]; then',
+        # Options are the wrapper's own and scan's; the other subcommands' are not
+        # in these tables, so they are not offered.
+        '    if [[ -z "${subcommand}" || "${subcommand}" = "scan" ]]; then',
+        '      COMPREPLY=($(compgen -W "${options}" -- "${cur}"))',
+        "    fi",
+        '  elif [[ -z "${subcommand}" ]]; then',
+        '    COMPREPLY=($(compgen -W "${subcommands}" -- "${cur}"))',
+        '  elif [[ "${subcommand}" = "scan" && -z "${subject}" ]]; then',
+        '    COMPREPLY=($(compgen -W "${subjects}" -- "${cur}"))',
+        "  else",
+        "    local IFS=$'\\n'",
+        '    COMPREPLY=($(compgen -d -- "${cur}"))',
+        "  fi",
+        "}",
+        "complete -o default -F _ash_completion ash ./ash",
+        "ASH_BASH_COMPLETION",
+        "}",
+    ]
 
 
 def sh_dash_o_subcommands(contract) -> list[str]:
@@ -201,22 +431,42 @@ def sh_ci_runner_markers(contract) -> list[str]:
     return [f'ASH_CI_RUNNER_MARKERS="{_sh_words(contract.ci_runner_markers)}"']
 
 
+def sh_option_groups(contract) -> list[str]:
+    return [
+        f'ASH_OPTION_GROUPS="{_sh_words(contract.option_groups)}"',
+        f'ASH_GROUP_LEAF_TAKERS="{_sh_words(contract.group_leaf_takers)}"',
+    ]
+
+
+def ps_option_groups(contract) -> list[str]:
+    return [
+        f"$ashOptionGroups = {_ps_list(contract.option_groups)}",
+        f"$ashGroupLeafTakers = {_ps_list(contract.group_leaf_takers)}",
+    ]
+
+
 Renderer = Callable[..., list[str]]
 
 #: file -> [(block name, renderer)]. The names are the ones written in the markers.
 BLOCKS: dict[str, list[tuple[str, Renderer]]] = {
     POWERSHELL: [
         ("ps1-subcommands", ps_subcommands),
+        ("ps1-scan-subjects", ps_scan_subjects),
+        ("ps1-option-groups", ps_option_groups),
         ("ps1-root-value-options", ps_root_value_options),
         ("ps1-option-subcommands", ps_option_subcommands),
         ("ps1-runner-discovery", ps_runner_discovery),
         ("ps1-build-target-completer", ps_build_target_completer),
+        ("ps1-completion", ps_completion),
         ("ps1-exit-codes", ps_exit_codes),
         ("ps1-image-reference-pattern", ps_image_reference_pattern),
         ("ps1-ci-runner-markers", ps_ci_runner_markers),
     ],
     ASH: [
         ("sh-subcommands", sh_subcommands),
+        ("sh-scan-subjects", sh_scan_subjects),
+        ("sh-option-groups", sh_option_groups),
+        ("sh-completion", sh_completion),
         ("sh-dash-o-subcommands", sh_dash_o_subcommands),
         ("sh-root-value-options", sh_root_value_options),
         ("sh-takes-quiet-and-color", sh_takes_quiet_and_color),

@@ -3213,13 +3213,13 @@ global_settings:
       reason: "The container.env file ASH writes, under a temporary directory it has checked is outside the source and output trees, to hand its own variables to the container runner; a write of ASH's file, not a read of a dotenv."
     - rule_id: threat-filesystem-destruction
       path: deploy/cdk-constructs/test/ash-scan-step.test.ts
-      line_start: 367
-      line_end: 367
+      line_start: 513
+      line_end: 513
       reason: "'main; rm -rf /' is an input the test asserts is rejected at synth."
     - rule_id: threat-filesystem-read
       path: deploy/cdk-constructs/test/ash-scan-step.test.ts
-      line_start: 362
-      line_end: 362
+      line_start: 508
+      line_end: 508
       reason: "file:///etc/passwd is an input the test asserts is rejected as non-https."
     - rule_id: threat-filesystem-destruction
       path: tests/snapshot/test_snapshot_normalizer.py
@@ -3784,8 +3784,8 @@ global_settings:
         the severity label "LOW". No value is held.
     - rule_id: SECRET-SECRET-KEYWORD
       path: automated_security_helper/utils/finding_diff.py
-      line_start: 350
-      line_end: 350
+      line_start: 352
+      line_end: 352
       reason: >-
         False positive. The schema notes map the dropped _secret_detection
         column name to the sentence saying the pair consumer applies it on the
@@ -3793,8 +3793,8 @@ global_settings:
         the shipped and in-tree scanners both attribute the construct to.
     - rule_id: SECRET-SECRET-KEYWORD
       path: automated_security_helper/utils/finding_diff.py
-      line_start: 356
-      line_end: 356
+      line_start: 358
+      line_end: 358
       reason: >-
         False positive. The schema notes map the dropped is_secret_detection
         column name to the sentence saying the diff never joins on it. The
@@ -3873,6 +3873,24 @@ global_settings:
         sorted and joined by newlines, computed from the release tag's bytes.
         The test compares its fixture with it, so it must stay a literal to pin
         anything. A content digest, not a secret.
+    - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
+      path: tests/integration/codecommit_gate_regression/test_codecommit_gate_regression.py
+      line_start: 529
+      line_end: 529
+      reason: >-
+        Test code. DESTINATION is the sequential placeholder commit id, the digits
+        0-9 then a-f repeated to 40 characters, that the test hands the gate's scan
+        script as its destination commit. It names no commit. The reason describes
+        the value rather than quoting it, so this file does not match the rule it
+        suppresses.
+    - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
+      path: tests/unit/interactions/test_container_pin_before_the_scan_subjects.py
+      line_start: 49
+      line_end: 49
+      reason: >-
+        Test code. COMMIT is the same sequential placeholder commit id, the full
+        commit id the container pin tests pass as the revision to install, which
+        the pin check does not judge. It names no commit.
     - rule_id: SECRET-SECRET-KEYWORD
       path: tests/unit/utils/mcp_config/test_json_spans.py
       reason: >-

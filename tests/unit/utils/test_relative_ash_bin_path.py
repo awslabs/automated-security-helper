@@ -283,20 +283,15 @@ def _outcome(call):
 
 
 def _install_command(kind: str):
-    """An install command built with no destination, and where its destination sits.
-
-    The pinned-tool command carries the destination as argv[6], the URL download
-    command as argv[4].
-    """
+    """An install command built with no destination: the pinned-tool one, or the URL
+    download one."""
     if kind == "pinned":
-        command = download_utils.create_pinned_tool_install_command(
+        return download_utils.create_pinned_tool_install_command(
             "grype", "linux", "amd64"
         )
-        return command, 6
-    command = download_utils.create_url_download_command(
+    return download_utils.create_url_download_command(
         "https://example.invalid/tool", rename_to="tool", expected_sha256="0" * 64
     )
-    return command, 4
 
 
 @pytest.fixture
@@ -459,10 +454,14 @@ def test_an_install_command_names_the_default_directory_for_a_relative_value(
     """
     cwd, _home = relative_ash_bin_path
     with caplog.at_level(logging.WARNING):
-        first, index = _install_command(kind)
-        second, _ = _install_command(kind)
+        first = _install_command(kind)
+        second = _install_command(kind)
     expected = _as_the_builders_write_it(home_bin_path())
-    assert first.args[index] == second.args[index] == expected
+    for command in (first, second):
+        # The bin directory is one of the arguments, wherever the builder puts it, and
+        # no argument names the relative value.
+        assert expected in command.args, command.args
+        assert not [arg for arg in command.args if "rel-bin" in str(arg)], command.args
     assert _names_in(cwd) == []
     warnings = _relative_value_warnings(caplog)
     assert len(warnings) == 1, warnings
@@ -481,7 +480,7 @@ def test_an_install_command_only_refuses_for_a_relative_value_without_a_home(
     """
     cwd, _home = relative_ash_bin_path
     _without_a_usable_home(monkeypatch)
-    command, _ = _install_command(kind)
+    command = _install_command(kind)
     refusal = download_utils.refusing_install_command(download_utils.NO_BIN_DIRECTORY)
     assert command.args == refusal.args, command.args
     assert _names_in(cwd) == []
@@ -656,7 +655,8 @@ def test_a_scan_does_not_run_a_tool_the_repository_committed(tmp_path):
             "-c",
             ASH_CHILD,
             "scan",
-            "--scanners",
+            "fs",
+            "--add-scanners",
             "grype",
             "--output-dir",
             str(tmp_path / "out"),

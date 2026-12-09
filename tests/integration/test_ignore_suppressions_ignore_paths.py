@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""``ash scan --ignore-suppressions`` end to end: ignore paths are lifted for every scanner.
+"""``ash scan fs --ignore-suppressions`` end to end: ignore paths are lifted for every scanner.
 
 The fixture's app.py carries a bandit finding and a detect-secrets finding, and
 the repository's config lists app.py under ``ignore_paths``. Without the flag
@@ -83,10 +83,10 @@ def _scan(
     command = [
         ash,
         "scan",
+        "fs",
+        str(source),
         "--mode",
         "local",
-        "--source-dir",
-        str(source),
         "--output-dir",
         str(output),
         "--no-progress",
@@ -94,9 +94,10 @@ def _scan(
         "--fail-on-findings",
     ]
     for scanner in scanners:
-        command += ["--scanners", scanner]
+        command += ["--add-scanners", scanner]
     if ignore_suppressions:
         command.append("--ignore-suppressions")
+    child_env = checkout_env()
     proc = subprocess.run(
         command,
         capture_output=True,
@@ -107,7 +108,7 @@ def _scan(
         encoding="utf-8",
         errors="replace",
         timeout=600,
-        env=checkout_env(),
+        env=child_env,
     )
     log = (
         f"exit {proc.returncode}\nSTDOUT:\n{proc.stdout[-4000:]}\n"

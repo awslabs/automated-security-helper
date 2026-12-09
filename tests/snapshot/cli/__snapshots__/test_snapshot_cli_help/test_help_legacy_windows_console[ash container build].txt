@@ -4,7 +4,7 @@
  Builds the ASH container image, then scans the current directory with it unless --no-run is
  given.
 
- It takes only the options below. To scan with scan options, run `ash scan --mode container`,
+ It takes only the options below. To scan with scan options, run `ash scan fs --mode container`,
  which builds the image the same way and accepts every scan option.
 
 ┌─ Options ───────────────────────────────────────────────────────────────────────────────────────┐
@@ -58,7 +58,23 @@
 │                                                                        commit id to install in  │
 │                                                                        the container image for  │
 │                                                                        usage during             │
-│                                                                        containerized scans      │
+│                                                                        containerized scans.     │
+│                                                                        Without `--no-run` the   │
+│                                                                        build also runs a scan,  │
+│                                                                        which needs one from     │
+│                                                                        this ASH's release line: │
+│                                                                        the scan inside the      │
+│                                                                        container is `ash scan   │
+│                                                                        fs` or `ash scan         │
+│                                                                        workspace`, which an ASH │
+│                                                                        before 3.9 does not      │
+│                                                                        have, and a release tag  │
+│                                                                        before v3.9.0 is refused │
+│                                                                        before the image is      │
+│                                                                        built. With `--no-run`   │
+│                                                                        the image is built from  │
+│                                                                        such a tag, since no     │
+│                                                                        scan runs in it.         │
 │ --custom-containerfile                        <str>                    Path to a custom         │
 │                                                                        container definition     │
 │                                                                        (e.g. Dockerfile) that   │

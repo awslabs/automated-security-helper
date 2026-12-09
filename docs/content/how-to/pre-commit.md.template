@@ -48,8 +48,9 @@ Do not ignore all of `.ash/`: an ASH config file at a legacy location, such as `
 
 ## What the hook runs {#behavior}
 
-The `ash` hook runs `ashv3 --mode=precommit --staged` with your `args`. Precommit mode:
+The `ash` hook runs `ashv3 scan fs --mode=precommit --staged` with your `args`. Precommit mode:
 
+<!-- release: since 3.9.0 -->
 - runs five scanners by default: bandit, detect-secrets, checkov, cdk-nag, and npm-audit.
   `--add-scanners` adds others to that set; `--only-scanners` replaces the set and runs
   exactly what it names; `--exclude-scanners` removes names, whichever source added them.
@@ -66,7 +67,17 @@ every other mode writes. That is a default, not a cap -- passing `--output-forma
 or setting `output_formats` or configuring anything under `reporters` in the ASH
 config file, keeps the full behavior those choices describe, exactly as outside
 precommit mode.
+<!-- release: end -->
+<!-- release: before 3.9.0 -->
+- runs five scanners: bandit, detect-secrets, checkov, cdk-nag, and npm-audit. `--scanners`
+  can add others but cannot remove these; `--exclude-scanners` removes them. See
+  [Choosing the scanners](#scanner-selection).
+- scans the whole repository on every run, not only the staged files. A commit that touches
+  one file is still blocked by a finding in a file committed earlier.
+- prints simplified output and writes the usual reports to `.ash/ash_output/`.
+<!-- release: end -->
 
+<!-- release: since 3.9.0 -->
 ## Staged-file scope (`--staged`) {#staged-scope}
 
 `--staged` reads the staged file list from `git diff --cached` (added, copied, modified
@@ -99,7 +110,7 @@ scanned and is not listed) and makes it the scan's target set:
 
 What the tools read is the working-tree copy of each staged file. Under the
 pre-commit framework the two are identical, because it stashes unstaged changes
-around the hooks; a direct `ash --mode precommit --staged` run after `git add -p`,
+around the hooks; a direct `ash scan fs --mode precommit --staged` run after `git add -p`,
 or after editing a file it had staged, scans content that differs from what the
 commit will contain.
 
@@ -113,6 +124,7 @@ and only filters the reports against a `<base_ref>...HEAD` diff afterwards, so i
 no scan time and cannot see staged-but-uncommitted content; `--staged` is the scan-time
 scope built for the hook.
 
+<!-- release: end -->
 The hook's environment includes the `cdk` extra that cdk-nag needs. cdk-nag and npm-audit
 also need Node.js and npm on `PATH`, but only when the repository has files they scan:
 CloudFormation templates for cdk-nag, including the `*.template.json` files `cdk synth`
@@ -140,6 +152,7 @@ scanner did not run, and the output says only `Passed`.
 
 ### Choosing the scanners {#scanner-selection}
 
+<!-- release: since 3.9.0 -->
 The selection precommit mode runs is resolved in this order, later entries winning:
 
 1. The mode default: the five scanners above.
@@ -168,6 +181,13 @@ A committer can still widen one run with `--add-scanners`, or override the file 
 with `--only-scanners`. `--scanners` keeps working with a deprecation warning; it is the
 same additive selection `--add-scanners` now names explicitly.
 
+<!-- release: end -->
+<!-- release: before 3.9.0 -->
+Precommit mode runs the five scanners above and any that `--scanners` adds. Nothing
+replaces that set: `--exclude-scanners` removes names from it, and it applies last, so
+an excluded name does not run, whichever of the two included it.
+
+<!-- release: end -->
 !!! warning "Upgrading to v3.8.0 with checkov extra formats configured"
     An ASH config that sets `checkov.additional_formats: [cyclonedx_json]` can crash
     checkov on some repositories. From v3.8.0, a scanner that crashes correctly fails
@@ -208,6 +228,7 @@ The first run builds the hook environment and installs the scanner tools, which 
 to 150 seconds. The environment takes about 650 MB under `~/.cache/pre-commit`, and
 bandit and checkov about 240 MB under `~/.local/share/uv`.
 
+<!-- release: since 3.9.0 -->
 Every later run's cost scales with the size of the repository unless `--staged` narrows
 the scan: without the flag, each commit scans the whole tree, however small the change.
 With `--staged`, which the hook passes, the scan covers the staged files and the time
@@ -265,6 +286,13 @@ hook -- start it with the hook's flag, not from the shell. The hook's default `-
 already scopes the scan to the files the commit touches, so the daemon and `--staged`
 together are the fastest hook shape.
 
+<!-- release: end -->
+<!-- release: before 3.9.0 -->
+Measured on a repository of three files, later runs take 11 to 15 seconds. checkov is
+the slowest scanner. Scan time grows with the size of the repository, because every run
+scans all of it.
+
+<!-- release: end -->
 ## Pre-commit and CI together {#with-ci}
 
 The pre-commit hook and a CI scan answer different questions, so most repositories run
@@ -273,10 +301,20 @@ both.
 | | Pre-commit hook (`ash`) | CI scan |
 |---|---|---|
 | Mode | `--mode precommit` | `local` by default, or `container` |
+<!-- release: since 3.9.0 -->
+| Scanners | The five in [What the hook runs](#behavior), plus any you add with `--add-scanners` or `precommit.add_scanners`; `--only-scanners` or `precommit.only_scanners` replaces them with the ones it names ([Choosing the scanners](#scanner-selection)) | Every scanner your configuration enables, including the ones precommit mode leaves out, such as semgrep, opengrep, grype, trivy, and gitleaks |
+<!-- release: end -->
+<!-- release: before 3.9.0 -->
 | Scanners | The five in [What the hook runs](#behavior), plus any you add with `--scanners` | Every scanner your configuration enables, including the ones precommit mode leaves out, such as semgrep, opengrep, grype, trivy, and gitleaks |
+<!-- release: end -->
 | Runs | On the developer's machine, per commit or push | On a clean runner, per pull request or push |
 | Output | Simplified, no progress display | The full summary and report files, for upload as artifacts or SARIF |
+<!-- release: since 3.9.0 -->
 | Cost | A few seconds per commit after the first run, growing with the staged set ([What it costs](#cost)) | Installs the scanner tools each build, or uses an image you prepared |
+<!-- release: end -->
+<!-- release: before 3.9.0 -->
+| Cost | 11 to 15 seconds after the first run ([What it costs](#cost)) | Installs the scanner tools each build, or uses an image you prepared |
+<!-- release: end -->
 
 [Scanner coverage](../reference/coverage.md#by-scanner) lists which scanners each mode
 runs. A scanner that precommit mode skips is not run by the `ash` hook at all, so a clean
@@ -309,7 +347,7 @@ repos:
     hooks:
       - id: ash
         name: ASH
-        entry: ash --mode precommit
+        entry: ash scan fs --mode precommit
         language: system
         pass_filenames: false
 ```
@@ -376,7 +414,7 @@ matches.
 ## The ash-full-scan hook {#full-scan}
 
 `.pre-commit-hooks.yaml` also defines `ash-full-scan`, which runs
-`ashv3 --mode=container --simple`. It builds ASH's container image from the source that
+`ashv3 scan fs --mode=container --simple`. It builds ASH's container image from the source that
 pre-commit installed, then scans the repository inside it with every scanner the image
 carries. It needs a container runtime on the host: finch, docker, nerdctl, or podman, found
 in that order. The first run builds the image and takes several minutes, so give the hook
@@ -408,7 +446,7 @@ pre-commit run --hook-stage manual ash-full-scan --all-files
 `.pre-commit-hooks.yaml` defines no Nix hook: `ash` and `ash-simple-scan` run precommit
 mode and `ash-full-scan` runs container mode, and ASH takes one `--mode` per run. To scan
 with the scanners that ASH's `flake.nix` supplies, add a `local` hook that calls
-`ash scan --mode nix` on an `ash` already on `PATH`, and give it a slow stage like
+`ash scan fs --mode nix` on an `ash` already on `PATH`, and give it a slow stage like
 `ash-full-scan`:
 
 <!-- doctest: config kind=pre-commit -->
@@ -418,7 +456,7 @@ repos:
     hooks:
       - id: ash-nix
         name: ASH scan in Nix mode
-        entry: ash scan --mode nix --no-progress
+        entry: ash scan fs --mode nix --no-progress
         language: system
         pass_filenames: false
         stages: [manual]

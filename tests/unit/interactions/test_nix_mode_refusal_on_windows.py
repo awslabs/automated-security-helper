@@ -45,11 +45,11 @@ OLD_NO_FALLBACK = "ASH will not fall back to --mode local here"
 
 SCAN = [
     "scan",
+    "fs",
+    "src",
     "--mode",
     "nix",
     "--no-progress",
-    "--source-dir",
-    "src",
     "--output-dir",
     "out",
 ]
@@ -131,8 +131,8 @@ class TestOnAWindowsHost:
         assert "  Upgrade paths on this machine:" in lines
         for path in ("wsl2", "container-image", "mode-local"):
             assert f"    - {sr.REGISTER.path(path).summary}" in lines, path
-        assert "        ash scan --mode container" in lines
-        assert "        ash scan --mode local" in lines
+        assert "        ash scan fs --mode container" in lines
+        assert "        ash scan fs --mode local" in lines
 
     def test_the_library_caller_gets_the_same_text_in_the_exception(
         self, monkeypatch, no_nix

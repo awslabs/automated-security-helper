@@ -380,7 +380,7 @@ _WRAPPERS = (
             Cited(
                 "the bash scan method runs the entry script itself",
                 RUN_SCAN_TEST,
-                "else\n          ./ash --build-target ci --verbose",
+                "else\n          ./ash scan fs . --build-target ci --verbose",
             ),
         ),
     ),
@@ -414,7 +414,7 @@ _WRAPPERS = (
             Cited(
                 "the sh-helper scan method runs invoke-ash",
                 RUN_SCAN_TEST,
-                "else\n          invoke-ash --build-target ci --verbose",
+                "else\n          invoke-ash scan fs . --build-target ci --verbose",
             ),
         ),
     ),
