@@ -264,7 +264,7 @@ jobs:
       # on every event, tag pushes included, and saves from every ref. No root
       # package.json exists today, so this changes nothing now; it keeps a future
       # one from quietly bypassing the main-only save below.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -373,7 +373,7 @@ jobs:
       # pinned toolchain as the matrix above -- otherwise the two jobs in one
       # workflow execute the coverage scripts on two different Node versions. No
       # `cache:` here for that same reason: there is no single lockfile to key it on.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           # As in the matrix job above: no setup-node cache on any event.
