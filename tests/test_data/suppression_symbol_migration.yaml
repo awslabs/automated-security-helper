@@ -128,13 +128,13 @@ entries:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/cli/mcp/source_delivery.py
-  old_line_start: 2765
-  old_line_end: 2765
-  span_measured_at: d9407b54e3d
+  old_line_start: 3225
+  old_line_end: 3225
+  span_measured_at: dcbbad6360b
   symbol: _validate_zip_member
   span_at_migration:
-  - 2760
-  - 2788
+  - 3220
+  - 3259
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/utils/path_matching.py
@@ -165,13 +165,13 @@ entries:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/interactions/run_ash_container.py
-  old_line_start: 4362
-  old_line_end: 4362
-  span_measured_at: d9407b54e3d
+  old_line_start: 4744
+  old_line_end: 4744
+  span_measured_at: dcbbad6360b
   symbol: _write_env_file
   span_at_migration:
-  - 4301
-  - 4406
+  - 4683
+  - 4788
 - config: .ash.yaml
   rule_id: threat-filesystem-destruction
   path: tests/snapshot/test_snapshot_normalizer.py
@@ -240,23 +240,23 @@ entries:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py
-  old_line_start: 956
-  old_line_end: 956
-  span_measured_at: d9407b54e3d
+  old_line_start: 964
+  old_line_end: 964
+  span_measured_at: dcbbad6360b
   symbol: NpmAuditScanner._probe_npm_version
   span_at_migration:
-  - 955
-  - 993
+  - 957
+  - 995
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py
-  old_line_start: 958
-  old_line_end: 958
-  span_measured_at: d9407b54e3d
+  old_line_start: 966
+  old_line_end: 966
+  span_measured_at: dcbbad6360b
   symbol: NpmAuditScanner._probe_npm_version
   span_at_migration:
-  - 955
-  - 993
+  - 957
+  - 995
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/utils/package_manager_child.py
@@ -322,16 +322,16 @@ entries:
   # shell=True call anywhere in the install loop. The call that forwards the
   # declared shell flag now lives in its own helper, and the entry names that.
   old_pin_stale_at_migration: true
-  # This row's span and flagged_line were re-measured in one read of main
-  # d9407b54e3d (the span first recorded here, 972-979, came from a later
-  # snapshot than the migration tip the header names); the old pin above is in
-  # the migration tip's numbering and is not compared with either.
-  span_measured_at: d9407b54e3d
-  flagged_line: 1043
+  # This row's span and flagged_line were re-measured in one read of the commit
+  # span_measured_at names (the span first recorded here, 972-979, came from a
+  # later snapshot than the migration tip the header names); the old pin above
+  # is in the migration tip's numbering and is not compared with either.
+  span_measured_at: dcbbad6360b
+  flagged_line: 1068
   symbol: _run_declared_install_command
   span_at_migration:
-  - 1036
-  - 1043
+  - 1061
+  - 1068
 - config: .ash.yaml
   rule_id: B608
   path: automated_security_helper/utils/content_db_refresh.py
@@ -344,12 +344,13 @@ entries:
 - config: .ash.yaml
   rule_id: SECRET-BASIC-AUTH-CREDENTIALS
   path: automated_security_helper/interactions/run_ash_nix.py
-  old_line_start: 199
-  old_line_end: 199
+  old_line_start: 226
+  old_line_end: 226
+  span_measured_at: dcbbad6360b
   symbol: shown_flake_ref
   span_at_migration:
-  - 198
-  - 210
+  - 223
+  - 235
 - config: .ash.yaml
   rule_id: SECRET-BASIC-AUTH-CREDENTIALS
   path: automated_security_helper/utils/secret_masking.py
@@ -380,33 +381,51 @@ entries:
 - config: .ash.yaml
   rule_id: B104
   path: automated_security_helper/cli/mcp/__init__.py
-  old_line_start: 954
-  old_line_end: 954
-  span_measured_at: d9407b54e3d
+  old_line_start: 987
+  old_line_end: 987
+  span_measured_at: dcbbad6360b
   symbol: _log_where_the_server_listens
   span_at_migration:
-  - 935
-  - 966
+  - 968
+  - 999
+- config: .ash.yaml
+  rule_id: threat-process-download-exec
+  path: automated_security_helper/utils/install_providers.py
+  old_line_start: 320
+  old_line_end: 320
+  # The old pin named the comparison where it sat in classify_install_command. The
+  # comparison now lives in its own helper and the entry names that, so the old
+  # line is outside the helper's span.
+  old_pin_stale_at_migration: true
+  # This row's span and flagged_line were measured in one read of the commit
+  # span_measured_at names; the old pin above is in the numbering of the commit
+  # before the one that added the helper and is not compared with either.
+  span_measured_at: dcbbad6360b
+  flagged_line: 286
+  symbol: _is_own_interpreter_pip_install
+  span_at_migration:
+  - 279
+  - 286
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: B104
   path: automated_security_helper/cli/mcp/__init__.py
-  old_line_start: 941
-  old_line_end: 941
-  span_measured_at: d9407b54e3d
+  old_line_start: 987
+  old_line_end: 987
+  span_measured_at: dcbbad6360b
   symbol: _log_where_the_server_listens
   span_at_migration:
-  - 935
-  - 966
+  - 968
+  - 999
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/cli/mcp/source_delivery.py
-  old_line_start: 2765
-  old_line_end: 2765
-  span_measured_at: d9407b54e3d
+  old_line_start: 3225
+  old_line_end: 3225
+  span_measured_at: dcbbad6360b
   symbol: _validate_zip_member
   span_at_migration:
-  - 2760
-  - 2788
+  - 3220
+  - 3259
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/utils/path_matching.py
@@ -482,33 +501,33 @@ entries:
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/interactions/run_ash_container.py
-  old_line_start: 4362
-  old_line_end: 4362
-  span_measured_at: d9407b54e3d
+  old_line_start: 4744
+  old_line_end: 4744
+  span_measured_at: dcbbad6360b
   symbol: _write_env_file
   span_at_migration:
-  - 4301
-  - 4406
+  - 4683
+  - 4788
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py
-  old_line_start: 956
-  old_line_end: 956
-  span_measured_at: d9407b54e3d
+  old_line_start: 964
+  old_line_end: 964
+  span_measured_at: dcbbad6360b
   symbol: NpmAuditScanner._probe_npm_version
   span_at_migration:
-  - 955
-  - 993
+  - 957
+  - 995
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py
-  old_line_start: 958
-  old_line_end: 958
-  span_measured_at: d9407b54e3d
+  old_line_start: 966
+  old_line_end: 966
+  span_measured_at: dcbbad6360b
   symbol: NpmAuditScanner._probe_npm_version
   span_at_migration:
-  - 955
-  - 993
+  - 957
+  - 995
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/utils/package_manager_child.py
@@ -563,6 +582,24 @@ entries:
   span_at_migration:
   - 568
   - 639
+- config: .ash/.ash_alpha_plugins.yaml
+  rule_id: threat-process-download-exec
+  path: automated_security_helper/utils/install_providers.py
+  old_line_start: 320
+  old_line_end: 320
+  # The old pin named the comparison where it sat in classify_install_command. The
+  # comparison now lives in its own helper and the entry names that, so the old
+  # line is outside the helper's span.
+  old_pin_stale_at_migration: true
+  # This row's span and flagged_line were measured in one read of the commit
+  # span_measured_at names; the old pin above is in the numbering of the commit
+  # before the one that added the helper and is not compared with either.
+  span_measured_at: dcbbad6360b
+  flagged_line: 286
+  symbol: _is_own_interpreter_pip_install
+  span_at_migration:
+  - 279
+  - 286
 kept:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
