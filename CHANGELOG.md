@@ -1191,6 +1191,19 @@
 
 ### Fixes
 
+- **A scan no longer reports findings in an earlier run's `.ash/ash_output` that an
+  ignore file leaves out.** Where git cannot say which files are committed (outside
+  a checkout, or in a git worktree whose git directory a container does not mount),
+  an earlier run's `.ash/ash_output` is scanned like the rest of the tree. When
+  `.gitignore` or `.ignore` lists it, the scan set held none of its files, but the
+  scanners that walk the directory themselves still read it: a pre-commit run
+  followed by a container scan of the same tree had gitleaks report the earlier
+  run's `run_token` in `ash_aggregated_results.json` as a critical
+  `generic-api-key`, and the scan exited 2. Such a directory is now skipped by
+  every scanner told to skip ASH's output, and the findings any scanner reports in
+  it are dropped. A directory the scan set still holds files in is scanned as
+  before.
+
 - **Four failure paths no longer raise while they log an error whose message cannot
   be rendered.** Recording a scan in the history, removing the restore marker after a
   set aside failed, removing what a stopped discard left, and moving staged results

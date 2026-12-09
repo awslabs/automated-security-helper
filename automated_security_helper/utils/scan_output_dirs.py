@@ -1391,6 +1391,26 @@ def scanned_files_in(
     return found
 
 
+def _left_out_by_the_scan_set(
+    dirs: Iterable[Path], scanned_files: Sequence[str | Path]
+) -> List[Path]:
+    """Each of *dirs*, earlier runs' output directories git cannot speak for, that
+    holds none of *scanned_files*, the scan set.
+
+    The scan-set walk reads such a directory like the rest of the tree
+    (:func:`classified_output_dirs`), but when an ignore file such as
+    ``.gitignore`` left every file in it out of the scan set, nothing in it is in
+    scope, and the tools that walk the tree themselves (gitleaks, trivy, syft)
+    still read the earlier run's reports there: gitleaks reported the
+    ``run_token`` in its ``ash_aggregated_results.json`` as a generic API key.
+    An empty scan set says nothing, so it leaves none out.
+    """
+    if not scanned_files:
+        return []
+    held = scanned_files_in(sorted(dirs), scanned_files)
+    return [directory for directory, files in held.items() if not files]
+
+
 def output_dirs_to_exclude(
     source_dir: str | Path,
     output_dir: Optional[str | Path] = None,
@@ -1416,9 +1436,15 @@ def output_dirs_to_exclude(
     committed file) is excluded on its own, whole when it holds no committed
     file: the outer directory's committed file does not open the inner one, and
     ASH's in-progress output there was read by every directory-walking tool.
+
+    An earlier run's output directory git cannot speak for is excluded whole too
+    when the scan set holds none of its files (:func:`_left_out_by_the_scan_set`).
     """
-    named, _ = _classified_output_dirs(source_dir, output_dir, workspace_output_dir)
-    dirs = sorted(named)
+    named, scanned = _classified_output_dirs(
+        source_dir, output_dir, workspace_output_dir
+    )
+    scanned_files = list(scanned_files)
+    dirs = sorted({*named, *_left_out_by_the_scan_set(scanned, scanned_files)})
     held = scanned_files_in(dirs, scanned_files)
     workspace = (
         None if workspace_output_dir is None else _absolute(workspace_output_dir)
@@ -2183,14 +2209,15 @@ def drop_results_in_ash_output_dirs(
 
     For a scanner whose tool cannot be told to skip a directory, or was not: the
     findings it reported about ASH's own reports are not findings about the
-    scanned tree. Only the directories :func:`named_output_dirs` names, so a
-    directory that merely holds ASH-like files keeps its findings, and a result in
-    a file of the scan set is kept: in a named directory those are the files git
-    tracks. *scanned_files* is the scan set, read with :func:`scan_set_of` when
-    not given. Expects URIs already made relative to the source directory, as
-    ``sanitize_sarif_paths`` leaves them; a ``file://`` URI is read as the path it
-    names. Results under the current ``work_dir`` are kept, because those are the
-    converted files.
+    scanned tree. Only the directories :func:`named_output_dirs` names, and an
+    earlier run's output directory the scan set left out
+    (:func:`_left_out_by_the_scan_set`), so a directory that merely holds ASH-like
+    files keeps its findings, and a result in a file of the scan set is kept: in a
+    named directory those are the files git tracks. *scanned_files* is the scan
+    set, read from the list this run wrote when not given. Expects URIs already
+    made relative to the source directory, as ``sanitize_sarif_paths`` leaves
+    them; a ``file://`` URI is read as the path it names. Results under the
+    current ``work_dir`` are kept, because those are the converted files.
 
     Returns:
         The number of results removed.
@@ -2199,12 +2226,33 @@ def drop_results_in_ash_output_dirs(
     if not runs:
         return 0
     try:
-        dirs = named_output_dirs_of(context)
+        dirs, scanned = classified_output_dirs(
+            context.source_dir,
+            getattr(context, "output_dir", None),
+            getattr(context, "workspace_output_dir", None),
+        )
     except (OSError, TypeError, ValueError):
         # The failure's text is logged through logging's own exception
         # rendering, once.
         ASH_LOGGER.debug("Could not name ASH's output directories", exc_info=True)
         return 0
+    if scanned:
+        if scanned_files is None:
+            from automated_security_helper.utils.get_scan_set import (
+                scan_set_this_run_wrote,
+            )
+
+            output_dir = getattr(context, "output_dir", None)
+            scanned_files = (
+                None
+                if output_dir is None
+                else scan_set_this_run_wrote(
+                    output_dir, getattr(context, "run_id", None)
+                )
+            )
+        if scanned_files is not None:
+            scanned_files = list(scanned_files)
+            dirs = sorted([*dirs, *_left_out_by_the_scan_set(scanned, scanned_files)])
     if not dirs:
         return 0
     source = Path(context.source_dir).resolve()
