@@ -215,6 +215,17 @@ jobs:
           minor_or_patch=$(grep -c -x -E '  update-type: version-update:semver-(patch|minor)' <<<"$lines" || true)
           [ "$total" = "$minor_or_patch" ] || deny "PR $pr has $((total - minor_or_patch)) of $total update(s) that are not patch or minor (a major waits for a human)"
 
+          # THE HASHICORP HOLD. HashiCorp advisory HCSEC-2026-64 is open, so a bump of
+          # any hashicorp/* action waits for a human, alone or inside a group: one
+          # such update holds the whole pull request. The dependency names come from
+          # the same metadata block as the update types above, one `- dependency-name:`
+          # line per update, and are counted, never echoed. The match ignores letter
+          # case: GitHub owner names are case-insensitive, and Dependabot copies the
+          # name as the workflow wrote it. Remove this hold, and nothing else, once the
+          # advisory is closed.
+          hashicorp=$(jq -r '.[].commit.message' <<<"$commits" | grep -c -i -E '^- dependency-name: hashicorp/' || true)
+          [ "$hashicorp" = "0" ] || deny "PR $pr has $hashicorp hashicorp/* update(s), held until HashiCorp advisory HCSEC-2026-64 closes"
+
           # Every check context on the head with its required flag. GraphQL is
           # the only API that reports isRequired, and it covers both branch
           # protection and rulesets. --paginate follows the contexts connection.
