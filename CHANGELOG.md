@@ -111,6 +111,84 @@
   and Bitbucket configuration frameworks, every time it starts, whichever frameworks
   run. Each is now left out of checkov's environment in an offline scan and when its
   framework does not run, and a framework that runs online gets its token as before.
+- **A repository's config, or one an MCP client delivers, no longer turns back on an
+  off-host scanner the operator turned off.** When the operator's config sets
+  `enabled: false` for detect-secrets, npm-audit, opengrep, semgrep, snyk-code, trivy,
+  trivy-repo or zizmor, the scanner stays off under a config file inside the scanned
+  tree or a git checkout, or one an MCP client delivered. That holds whether such a
+  config leaves the scanner's section out, sets `enabled: true`, or writes the section
+  as a single value or a list, which holds no switch. A config file inside the scanned
+  tree or a git checkout that sets the section is named in a warning; a delivered
+  config that writes one of these sections is refused, as before, unless it writes the
+  operator's own values. Where the operator's config sets none of these, the defaults
+  are the floor: on Windows, where opengrep and semgrep are off by default, a
+  repository's config no longer turns them on. Such a config may still turn one of
+  these scanners off.
+- **mcp-config's checks are floors for a config that is not the operator's.** A config
+  file inside the scanned tree or a git checkout, or one an MCP client delivered, may
+  turn on `require_local` and may narrow `remote_url_prefixes` and
+  `allowed_command_prefixes` to entries under the operator's; a bare name such as
+  `npx` stays in `allowed_command_prefixes` only where the operator's list allows that
+  bare command. A config file inside the scanned tree or a git checkout may also turn
+  on `forbid_privilege_escalation`, `forbid_unpinned_runners`, `forbid_auto_approval`
+  and `flag_env_secrets`. Such a config no longer turns a check off or widens a list
+  past the operator's config, or past the defaults when the operator sets none: a
+  value that would is ignored with a warning, and a delivered config that sets one of
+  those four checks to a value other than the operator's is refused. Such a config may
+  still turn mcp-config itself off, as it may any scanner the operator leaves on.
+- **The operator's trivy-repo `module_dir`, actionlint `shellcheck` and `pyflakes`,
+  and cfn-guard `rules_paths` stay in force** under a config file inside the scanned
+  tree or a git checkout, or one an MCP client delivered, that leaves the option out,
+  sets it empty, or sets another value. Before, such a config ran trivy-repo with an
+  empty modules directory, actionlint without the integration or with a program of
+  its own name, and cfn-guard without the operator's rules. A value a config file
+  inside the scanned tree or a git checkout writes is ignored with a warning; a
+  delivered config that writes one is refused, as before, unless it writes the
+  operator's own value. Where the operator's own config extends a file in the scanned
+  tree, the whole chain counts as the tree's, so the scanner treats a value of these
+  options as not the operator's whether or not a file there wrote it, as before; the
+  operator sets them there with `--config-overrides`. Where the operator sets none,
+  the config's value is left to the scanner as before.
+- **A config that is not the operator's may turn off the network fetching these
+  settings control, never on.** Under a config file inside the scanned tree or a
+  git checkout, or one an MCP client delivered: a scanner the operator sets
+  `offline: true` stays offline; guarddog's `verify` runs only when the operator's
+  config turns it on; trivy-repo's `misconfig` scanner, whose Terraform checks
+  fetch the module sources a `.tf` file names, runs only when the operator's
+  `scanners` list holds it; trivy's own `scanners` list is the operator's wherever
+  the operator sets one, so the vulnerability database is not downloaded where that
+  list leaves `vuln` out, and the scanners the operator added still run (under an
+  operator's own config that extends a file in the scanned tree, trivy treats any
+  list but its default as not the operator's and runs its default set, as before;
+  the operator sets it there with `--config-overrides`); and
+  syft's sdist harvest stays off when the operator turns it off, with `max_sdist_mb`
+  never above the operator's. A value an in-tree config writes that would turn
+  fetching on is ignored with a warning; a delivered config that writes one of these
+  options is refused, as before, unless it writes the operator's own value.
+- **checkov, grype, syft and the sdist-lock-harvester converter stay off when the
+  operator turns them off,** and trivy-repo's `scanners` list loses `vuln` when the
+  operator's list lacks it, since each fetches from the network when it runs online.
+  This holds under a config file inside the scanned tree or a git checkout, or one an
+  MCP client delivered, whether it leaves the section out or turns the plugin on. A
+  config that is not the operator's may still turn them off.
+- **An operator config file kept in a git checkout other than the scanned one still
+  sets the floors it narrows.** Such a file cannot grant, so the base a repository's
+  config is held to is built from the defaults, or from the config of `ASH_CONFIG`'s
+  file when that file is outside every checkout, and it already kept the file's
+  lowered archive limits. It now also keeps the plugins the file turns off, a scanner
+  it sets `offline: true`, the mcp-config checks it turns on and the prefix lists it
+  narrows, trivy-repo's `scanners` without `misconfig` or `vuln`, guarddog's `verify`
+  and syft's sdist harvest off, and a lower `max_sdist_mb`. A prefix list it narrows
+  keeps only what its list and the base's both admit, and where the two share nothing
+  the base keeps its own list, except that a `.` entry, which allows no command,
+  leaves the base's command list holding `.` alone, so no stdio command is allowed
+  and each one is reported under MCP-COMMAND-PREFIX. The base's trivy-repo `scanners`
+  list never gains
+  `misconfig` or `vuln` from it, and loses each one its list leaves out unless both
+  lists hold nothing but those two and share neither. A looser value
+  there, and its trivy-repo `module_dir`, actionlint programs, cfn-guard `rules_paths`
+  and trivy `scanners` list, still need a config file outside every checkout or
+  `--config-overrides`.
 - **Every child ASH starts is given git's safety settings in its environment.** ASH's own
   git commands start with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, which
   outrank the configuration of the repository they run in. The child of every scanner,

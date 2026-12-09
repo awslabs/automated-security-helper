@@ -44,6 +44,7 @@ from automated_security_helper.utils.mcp_config import (
     FORMATS,
     parse_mcp_config_text,
 )
+from automated_security_helper.utils.mcp_config.model import command_prefix_matches
 
 pytestmark = pytest.mark.unit
 
@@ -525,13 +526,14 @@ def test_an_entry_with_a_command_and_a_url_is_checked_on_both_sides() -> None:
 # The two prefix lists feed their own checks and no other. A check beyond its own
 # that took a listed command or URL as trusted would let a config hide a finding by
 # listing what the finding is about, with no denied option touched. The delivered
-# config policy relies on that: it lets a client set both lists because, against
-# the default (an empty list), a list only reports more (_REVIEWED_OPTIONS in
-# tests/unit/cli/mcp/test_delivered_scanner_exclusions.py). That is a claim about
-# the default, not about a list the operator set: a delivered config replaces the
-# operator's config instead of merging with it. The rows above start from
-# everything off, so none of them could see one check lean on another's option;
-# every row here runs with each check that is on by default.
+# config policy relies on that: it lets a client set both lists because a
+# delivered list flags no fewer entries than the operator's (_REVIEWED_OPTIONS in
+# tests/unit/cli/mcp/test_delivered_scanner_exclusions.py). Against the default,
+# an empty list, a list only reports more; against a list the operator set, the
+# operator's floor (config/restrictions_kept.py) keeps only the delivered entries
+# under the operator's. The rows above start from everything off, so none of them
+# could see one check lean on another's option; every row here runs with each
+# check that is on by default.
 # ---------------------------------------------------------------------------
 
 #: The rules a prefix list exists to raise. A list may add these and nothing else.
@@ -780,13 +782,22 @@ SHIPPED_ROWS = [
     ),
     # Windows compares file names without regard to case, and so does the check.
     ShippedRow("an-upper-case-command", stdio("NPX"), ["NPX"], ["npx.exe"], True),
-    # An entry that is a path to the tree's own file vouches for it, so only a
-    # bare-name allowance is unmet.
+    # A path entry allows no bare command, so beside the bare name it changes nothing:
+    # the bare name alone allows the command, and the program the tree ships leaves
+    # that allowance unmet.
     ShippedRow(
-        "a-path-entry-names-the-shipped-file",
+        "a-path-entry-beside-the-bare-name",
         stdio("npx"),
         ["npx", "./npx"],
         ["npx.exe"],
+        True,
+    ),
+    # A command that carries a path is judged as it was: not looked up by name.
+    ShippedRow(
+        "a-command-with-a-path-under-a-path-entry",
+        stdio("./npx"),
+        ["./npx"],
+        ["npx.cmd"],
         False,
     ),
     # A command no entry lists is flagged once, for that, whatever the tree ships.
@@ -1372,6 +1383,120 @@ def test_a_bare_name_allowance_reads_the_scanned_tree(
         assert "Windows" in result.message.root.text
 
 
+# A path entry names a file, and a bare command is the program a client finds on PATH
+# (on Windows, in its working directory first), so no path entry allows a bare command,
+# however it is spelled. A command that carries a path is normalized, and must then
+# equal the entry or lie under it on a path boundary.
+
+#: Entries that are a path and normalize to the bare name npx: a trailing slash, a dot
+#: and a slash, a folder and two dots before the name, a dot and a backslash, and a
+#: trailing backslash.
+PATH_SPELLINGS_OF_NPX = [
+    pytest.param("npx/", id="a-trailing-slash"),
+    pytest.param("./npx", id="a-dot-slash"),
+    pytest.param("x/../npx", id="a-dot-dot-segment"),
+    pytest.param(".\\npx", id="a-dot-backslash"),
+    pytest.param("npx\\", id="a-trailing-backslash"),
+]
+
+
+@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
+def test_a_path_entry_allows_no_bare_command(entry) -> None:
+    assert command_prefix_matches("npx", entry) is False
+
+
+@pytest.mark.parametrize(
+    ("command", "prefix"),
+    [
+        pytest.param("npx", "npx", id="a-bare-name-allows-itself"),
+        pytest.param("./npx", "./npx", id="a-path-allows-itself"),
+        pytest.param("x/../npx", "./npx", id="a-path-allows-its-own-spelling"),
+        pytest.param("./npx/server", "./npx", id="a-path-allows-a-file-below-it"),
+        pytest.param("/opt/mcp/serve", "/opt/mcp", id="a-directory-allows-its-files"),
+    ],
+)
+def test_control_a_prefix_still_allows_the_commands_it_names(command, prefix) -> None:
+    assert command_prefix_matches(command, prefix) is True
+
+
+@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
+@pytest.mark.parametrize(
+    "shipped",
+    [
+        pytest.param(["npx.cmd"], id="a-program-ships"),
+        pytest.param([], id="nothing-ships"),
+    ],
+)
+def test_a_path_entry_leaves_a_bare_command_not_allowed_whatever_the_tree_ships(
+    entry, shipped
+) -> None:
+    found = shipped_findings(stdio("npx"), [entry], shipped)
+
+    assert [f.rule_id for f in found] == [RULE_COMMAND_PREFIX]
+    assert "not under any allowed path prefix" in found[0].message
+    assert "Windows" not in found[0].message
+
+
+@pytest.mark.parametrize("entry", PATH_SPELLINGS_OF_NPX)
+@pytest.mark.parametrize(
+    ("config", "shipped"),
+    [
+        pytest.param(config_text(), "npx.cmd", id="a-program-at-the-root"),
+        pytest.param(
+            config_text(cwd="server"), "server/npx.cmd", id="a-program-in-the-cwd"
+        ),
+        pytest.param(config_text(), "", id="nothing-shipped"),
+    ],
+)
+def test_a_bare_command_is_not_allowed_by_a_path_entry_whatever_the_tree_ships(
+    test_plugin_context, monkeypatch, entry, config, shipped
+) -> None:
+    files = {".mcp.json": config}
+    if shipped:
+        files[shipped] = ""
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        files,
+        allowed_command_prefixes=[entry],
+        **ALLOWLIST_ONLY,
+    )
+
+    assert rule_ids(report) == [RULE_COMMAND_PREFIX]
+    result = report.runs[0].results[0]
+    assert getattr(result.properties, "mcp_server_pointer") == "/mcpServers/s"
+    assert "not under any allowed path prefix" in result.message.root.text
+    assert "Windows" not in result.message.root.text
+
+
+@pytest.mark.parametrize(
+    ("shipped", "flagged"),
+    [
+        pytest.param("npx.cmd", True, id="a-program-ships-at-the-root"),
+        pytest.param("", False, id="nothing-ships"),
+    ],
+)
+def test_control_a_bare_name_entry_still_reads_the_scanned_tree(
+    test_plugin_context, monkeypatch, shipped, flagged
+) -> None:
+    files = {".mcp.json": config_text()}
+    if shipped:
+        files[shipped] = ""
+    report = scan_files(
+        test_plugin_context,
+        monkeypatch,
+        files,
+        allowed_command_prefixes=["npx"],
+        **ALLOWLIST_ONLY,
+    )
+
+    assert rule_ids(report) == ([RULE_COMMAND_PREFIX] if flagged else [])
+    if flagged:
+        text = report.runs[0].results[0].message.root.text
+        assert "Windows" in text
+        assert "not under any allowed path prefix" not in text
+
+
 def test_an_absolute_cwd_is_not_followed(test_plugin_context, monkeypatch) -> None:
     """The client's path to the checkout is not this host's, so it cannot be mapped."""
     tree = Path(test_plugin_context.source_dir)
@@ -1571,3 +1696,17 @@ def test_the_scanner_declares_its_register_rows_and_name() -> None:
     assert McpConfigScanner.facets is not None
     assert McpConfigScanner.operational_facets.scanner_name == "mcp-config"
     assert McpConfigScannerConfig().name == "mcp-config"
+
+
+def test_the_scanner_matches_prefixes_with_the_shared_matchers() -> None:
+    """The scanner's URL and command-path checks use the functions the operator's
+    floors for the two prefix lists use, so the two cannot drift apart."""
+    from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+        mcp_config_scanner as scanner,
+    )
+    from automated_security_helper.utils.mcp_config import model
+
+    assert scanner._split_url is model.split_url
+    assert scanner._prefix_matches is model.url_prefix_matches
+    assert scanner._normalized_command_path is model.normalized_command_path
+    assert scanner._path_prefix_matches is model.command_prefix_matches

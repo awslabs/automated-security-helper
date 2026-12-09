@@ -655,9 +655,40 @@ def test_control_one_spelling_of_a_scanner_in_each_rank_set_in_one_project_holds
     assert _unresolved_pins(_config({"acme-scanner": _section(True, "<2.0.0")})) == {}
 
 
+#: The bases the pin tests run under: the platform's own, where semgrep is off by
+#: default on Windows (it publishes no build), and an operator config outside every
+#: checkout, named by ASH_CONFIG, that turns semgrep off, which holds the Windows base
+#: on every platform.
+SEMGREP_BASES = [
+    pytest.param("platform-default", id="platform-default"),
+    pytest.param("base-off", id="base-off"),
+]
+
+
+def _semgrep_base(which, tmp_path_factory, monkeypatch):
+    """Set the operator's base for a pin test (see ``SEMGREP_BASES``).
+
+    A project's own config cannot turn on a scanner the operator's base leaves off,
+    so under ``base-off`` a project that enables semgrep in its own file has it off,
+    whatever the platform. The base file is in a directory of its own with no ``.git``
+    entry from it up to the root, so it is the operator's and not a file in a checkout.
+    """
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    if which != "base-off":
+        return
+    directory = tmp_path_factory.mktemp("operator-base")
+    for parent in (directory, *directory.parents):
+        assert not (parent / ".git").exists(), f"{parent} holds a .git entry"
+    base = directory / "ash.yaml"
+    base.write_text("scanners:\n  semgrep:\n    enabled: false\n", encoding="utf-8")
+    monkeypatch.setenv("ASH_CONFIG", str(base))
+
+
+@pytest.mark.parametrize("semgrep_base", SEMGREP_BASES)
 def test_a_workspace_refuses_a_version_a_pair_may_apply_that_clashes_with_a_pin(
-    tmp_path, monkeypatch
+    tmp_path, tmp_path_factory, monkeypatch, semgrep_base
 ):
+    _semgrep_base(semgrep_base, tmp_path_factory, monkeypatch)
     from automated_security_helper.workspace import resolver
 
     calls = iter([{"semgrep": _may_apply("<1.0.0")}, {}])
@@ -669,7 +700,10 @@ def test_a_workspace_refuses_a_version_a_pair_may_apply_that_clashes_with_a_pin(
     with pytest.raises(WorkspaceDefinitionError) as refused:
         resolve_workspace(
             workspace,
-            config_overrides=("scanners.semgrep.options.tool_version=>=1.130.0",),
+            config_overrides=(
+                "scanners.semgrep.enabled=true",
+                "scanners.semgrep.options.tool_version=>=1.130.0",
+            ),
         )
 
     text = str(refused.value)
@@ -710,11 +744,13 @@ def test_a_pin_the_policy_switches_on_is_held_against_a_pair_another_project_may
     assert ">=1.130.0" in text
 
 
+@pytest.mark.parametrize("semgrep_base", SEMGREP_BASES)
 def test_control_a_workspace_of_one_project_plans_a_pair_whose_versions_differ(
-    tmp_path, monkeypatch
+    tmp_path, tmp_path_factory, monkeypatch, semgrep_base
 ):
     """With no other project to hold them against, the versions the pair may apply
     refuse nothing, and a workspace with no policy plans the project."""
+    _semgrep_base(semgrep_base, tmp_path_factory, monkeypatch)
     from automated_security_helper.workspace import resolver
 
     monkeypatch.setattr(
@@ -724,7 +760,10 @@ def test_control_a_workspace_of_one_project_plans_a_pair_whose_versions_differ(
 
     plan = resolve_workspace(
         workspace,
-        config_overrides=("scanners.semgrep.options.tool_version=>=1.130.0",),
+        config_overrides=(
+            "scanners.semgrep.enabled=true",
+            "scanners.semgrep.options.tool_version=>=1.130.0",
+        ),
     )
 
     assert [project.key for project in plan.projects] == ["api"]
@@ -836,8 +875,11 @@ TWIN_FILES = [
 _ONE_SECTION = _THRESHOLD + "scanners:\n  Snyk_Code:\n    enabled: true\n"
 # The pin tests pin semgrep through an override. A pin is recorded only for a
 # scanner that is on, and semgrep's own default is off on Windows (it publishes
-# no Windows build), so the project turns it on in so many words: the override's
-# pin is what the test is about, not the platform.
+# no Windows build), and a project's config cannot turn on a scanner the operator's
+# base leaves off, so the operator's override turns it on beside the pin
+# (``scanners.semgrep.enabled=true``): the override's pin is what the test is about,
+# not the platform. _SEMGREP_ON keeps each project's own semgrep section; it does
+# not decide whether semgrep runs.
 _SEMGREP_ON = _ONE_SECTION + "  semgrep:\n    enabled: true\n"
 
 

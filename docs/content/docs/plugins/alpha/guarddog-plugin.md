@@ -67,6 +67,12 @@ is bounded by `options.verify_timeout` (600 seconds by default). A finding in a
 dependency is reported on the manifest line that names the dependency, and carries
 `package_name` and `package_version`, so package-scoped suppressions apply to it.
 
+Only the operator's config turns `verify` on. `verify` runs only when both the
+operator's config and the config in use turn it on, so a config that leaves it out
+runs with it off. A config file inside the scanned tree or a git checkout may turn it
+off but not on, and a config an MCP client delivered that writes `verify` with a value
+other than the operator's is refused.
+
 ## Severity mapping
 
 GuardDog correlates its matches into **risks**: a threat pattern, optionally paired with
