@@ -11,6 +11,8 @@ from typing import (
     Any,
     Callable,
     ClassVar,
+    Collection,
+    FrozenSet,
     Iterable,
     List,
     Literal,
@@ -74,6 +76,9 @@ from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import open_for_atomic_write
 from automated_security_helper.utils.scanned_tree import REASON_LINK_LEAVES_TREE
 from automated_security_helper.utils.suppression_matcher import active_ignore_paths
+from automated_security_helper.utils.terraform_module_sources import (
+    module_source_refusal,
+)
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
 
 
@@ -231,44 +236,109 @@ def _without_unused_vcs_tokens(
     }
 
 
-def _known_ignore_skip_pattern(entry: str) -> str:
-    """The ``--skip-path`` value for one ``KNOWN_IGNORE_PATHS`` directory name.
+#: How ``_skip_path_text`` writes the characters checkov's terraform module finder
+#: would read as a group or a character class once it joins the values a character
+#: at a time (``_module_finder_compiles``), and the dot: each as a class that holds
+#: it alone. ``re.search`` reads ``[(]`` as it reads ``\(``.
+_SKIP_PATH_CLASS_SPELLINGS = {
+    ".": "[.]",
+    "(": "[(]",
+    ")": "[)]",
+    "[": "[\\[]",
+    "]": "[\\]]",
+}
 
-    checkov applies each value with ``re.search`` and as a substring against the
-    walked path (``filter_ignored_paths``), so the bare ``venv/`` skipped every
-    file under any directory whose name merely ends in ``venv`` (``devenv/``,
-    ``prevenv/``), and ``node_modules/`` every file under ``old_node_modules/``.
-    Anchored to a path component instead: ``/venv/`` matches ``venv/`` as a
-    whole directory name at any depth and nothing else, and the substring half
-    of checkov's test matches exactly the same paths the regex half does.
 
-    The anchor is a leading ``/``, never a ``(^|/)`` group or a bare ``^``:
-    a Windows launch route that re-reads the command line through cmd.exe (the
-    Install Method Validation run's uv arm did, somewhere below ``uv tool run``,
-    where ASH resolves no program) splits an unquoted value at ``|`` -- cmd.exe
-    printed that ``'/)[.]venv/'`` is not a recognized command and the launch
-    returned 255 before checkov started -- and consumes an unquoted ``^`` as its
-    escape character, which would silently turn ``^venv/`` back into the
-    over-matching bare form. ``/`` ``[`` ``]`` and the name's letters are
-    characters cmd.exe passes through as written (``subprocess_utils``'s
-    ``_CMD_CHARACTERS`` is the model), so this value survives every launch
-    route byte-identical.
+def _skip_path_text(text: str) -> str:
+    """``text`` as the literal part of a ``--skip-path`` value.
 
-    The matched path set is the old form's for every path ASH gives checkov:
-    ``_execute_scan`` hands checkov an absolute target (``os.path.abspath``)
-    and checkov runs from the filesystem root (``_subprocess_cwd``), so every
-    walked path starts with ``/`` and the ``^NAME/`` start-of-string
-    alternative never fired. The one shape it covered that ``/NAME/`` does
-    not -- a relative walked path whose first component is the name, a scan
-    root directly named ``venv`` scanned by a relative path -- cannot arise
-    from an ASH invocation.
-
-    Every dot is ``[.]``, not ``\\.``, for the reason ``_link_skip_patterns``
-    gives. No group, no alternation: the regex checkov's terraform module
-    finder builds from every value still compiles (``_module_finder_compiles``).
+    Each character is ``re.escape``d, except a dot, a parenthesis and a bracket,
+    which are written as a class holding that character alone
+    (``_SKIP_PATH_CLASS_SPELLINGS``). The dot for the reason ``_link_skip_patterns``
+    gives. The others because checkov's terraform module finder joins every value
+    into one regex a character at a time (``_module_finder_compiles``): there an
+    escaped parenthesis becomes a group, which a ``]`` earlier in the list can
+    leave unbalanced, and an escaped bracket opens or closes a character class.
+    Written as a class, none of them opens a group or leaves a class open, so a
+    value built from this text compiles wherever it sits in the list.
+    ``re.search`` matches the same paths with either spelling.
     """
-    name = entry.strip("/")
-    return "/" + re.escape(name).replace("\\.", "[.]") + "/"
+    return "".join(
+        _SKIP_PATH_CLASS_SPELLINGS.get(character) or re.escape(character)
+        for character in text
+    )
+
+
+def _known_directory_skip_values(root: str) -> List[str]:
+    """The ``--skip-path`` values that skip the ``KNOWN_IGNORE_PATHS`` directories
+    below ``root``, the scanned directory as ``_skip_path_root`` spells it.
+
+    Two values for each entry, in the order of ``KNOWN_IGNORE_PATHS``. With
+    ``name`` the entry without its slashes, and ``root`` and ``name`` escaped
+    (``_skip_path_text``): ``<root>/<name>/`` for the directory directly below
+    ``root``, and ``<root>/.{0,}/<name>/`` for one at any deeper level. For
+    ``/repo`` and ``venv/`` that is ``/repo/venv/`` and ``/repo/.{0,}/venv/``.
+
+    What they match. checkov applies each value with ``re.search`` and as a
+    substring against ``os.path.join(<directory it walks>, <entry>)``
+    (``filter_ignored_paths``), and every directory it walks starts with the
+    absolute path of the scanned one (``_execute_scan`` hands it an absolute
+    target). A value that starts with that path matches whole directory names
+    below the scanned directory, at any depth, and never a component of the
+    scanned directory's own path or above it: a target that is itself named
+    ``venv``, or sits under a directory named ``venv``, ``.venv`` or
+    ``node_modules``, is scanned. checkov's secrets framework is the exception in
+    checkov's default mode: it adds its own list of names, ``venv`` and
+    ``node_modules`` among them, to the values and matches them the same unanchored
+    way (``checkov/secrets/utils.py``, ``EXCLUDED_PATHS``), so it still reads no
+    file of such a target. With ``--enable-secret-scan-all-files`` it matches that
+    list by directory name only, and reads the target. The values
+    this replaced, ``/venv/``, ``/[.]venv/`` and ``/node_modules/``, started at a
+    ``/`` and so matched such an ancestor too: the walked paths of a target below
+    ``/home/me/venv`` all hold ``/venv/``, every entry was removed, checkov read
+    nothing, and ASH reported the target clean. A name is a whole directory name,
+    so ``devenv/``, ``my.venv/``, ``venvx/`` and ``old_node_modules/`` are
+    scanned.
+
+    The substring half of checkov's test matches the value's own text. For the
+    directly-below value of a name with no dot, under a root ``re.escape`` leaves
+    unchanged, that is the same set of paths the regex half matches. For the
+    deeper value, for a dotted name (``[.]venv``) and for a root holding a
+    character ``_skip_path_text`` changes (``-``, a space, a dot, a parenthesis,
+    a bracket), it matches only a path that holds that text literally, such as a
+    directory named ``[.]venv``; the regex half does the work there.
+
+    ``.{0,}``, not ``.*``: checkov's terraform module finder compiles
+    ``'|'.join(f"({excluded_paths})")`` over the values (``module_finder.py``),
+    one character per alternative, so a ``*`` there follows a ``|`` and fails with
+    "nothing to repeat" whenever an earlier ``]`` has closed the character class
+    the list's own ``[`` opens, which the ``[.]`` of the ``.venv`` values does.
+    That fails the whole terraform scan. ``.{0,}`` is the same regex and compiles
+    (``_module_finder_compiles``). It does not match a newline, so a directory
+    whose name holds one, above a known directory, leaves that directory
+    unmatched: checkov reads it, and ``_under_a_known_ignore_path`` says so.
+
+    The values hold no ``^``, no group and no alternation. No ``^`` is needed:
+    every walked path starts with the root, and a match further along can only be
+    a known directory below it. A parenthesis or bracket in the root is written as
+    a class holding it alone (``_skip_path_text``), so the values compile in the
+    module finder's joined regex wherever they sit, and the ``[.]`` of the
+    ``.venv`` values leaves it outside a character class, as the fixed values they
+    replaced did. ``_execute_scan`` puts them where those were, so the operator's
+    values after them compile, or do not, as before. A ``|`` or ``^`` ASH wrote
+    would be read by a batch interpreter that re-reads the command line: cmd.exe
+    splits an unquoted value at ``|`` and consumes ``^`` as its escape character,
+    which is how the earlier ``(^|/)[.]venv/`` form failed the Install Method
+    Validation run on Windows. A root can bring one in, and ``re.escape`` keeps it
+    in the value, escaped. No value is sent on Windows at all.
+    """
+    anchor = _skip_path_text(root)
+    values: List[str] = []
+    for entry in KNOWN_IGNORE_PATHS:
+        name = _skip_path_text(entry.strip("/"))
+        values.append(f"{anchor}/{name}/")
+        values.append(f"{anchor}/.{{0,}}/{name}/")
+    return values
 
 
 def _module_finder_compiles(values: List[str]) -> bool:
@@ -305,12 +375,175 @@ def _link_named_in_refusal(target: Path, links: Optional[List[str]] = None) -> s
     return chosen[0] if chosen else "a link that leaves the scanned tree"
 
 
-def _under_a_known_ignore_path(relative: str) -> bool:
+#: The directory names ``KNOWN_IGNORE_PATHS`` holds, without their slashes: the
+#: directories the values of ``_known_directory_skip_values`` skip whole below the
+#: scanned directory.
+_KNOWN_DIRECTORY_NAMES: FrozenSet[str] = frozenset(
+    entry.strip("/") for entry in KNOWN_IGNORE_PATHS
+)
+
+
+def _under_a_known_ignore_path(
+    relative: str, names: Collection[str] = _KNOWN_DIRECTORY_NAMES
+) -> bool:
     """Whether ``relative`` (``/``-joined, below the target) lies under a directory
-    ``KNOWN_IGNORE_PATHS`` names, which checkov is already told to skip whole
-    (``_known_ignore_skip_pattern``), so a link there needs no value of its own."""
-    names = {entry.strip("/") for entry in KNOWN_IGNORE_PATHS}
-    return any(part in names for part in relative.split("/")[:-1])
+    named in ``names``, by default every ``KNOWN_IGNORE_PATHS`` name.
+
+    With every name, that is whether the values ``_known_directory_skip_values``
+    builds skip ``relative``, so a link there needs no value of its own, which holds
+    only for a scan that sends those values (``_links_leaving_tree`` is told). A
+    scan that sends none passes the names checkov skips on its own
+    (``_known_directories_checkov_skips``). The deeper value's ``.{0,}`` does not
+    match a newline, so a path that passes through a directory whose name holds one
+    before it reaches such a directory is not skipped, and is not under one here.
+    That rule is kept on every platform; where no value is sent (Windows) it errs
+    toward refusing the target.
+    """
+    directories = relative.split("/")[:-1]
+    for index, part in enumerate(directories):
+        if part in names:
+            return not any("\n" in above for above in directories[:index])
+    return False
+
+
+#: checkov's default for ``CKV_IGNORED_DIRECTORIES``, and the spellings its
+#: ``strtobool`` reads as true (lower-cased), for
+#: ``_known_directories_checkov_skips``. ``checkov/common/runners/base_runner.py``
+#: lines 47-50 read both.
+_CHECKOV_IGNORED_DIRECTORIES_DEFAULT = "node_modules,.terraform,.serverless"
+_CHECKOV_TRUE_SPELLINGS = frozenset({"y", "yes", "t", "true", "on", "1"})
+
+#: The keys of an operator's checkov config file that turn on the secrets
+#: framework's all-files mode: the option's name, and the same with underscores.
+_ALL_FILES_CONFIG_KEYS = (
+    "enable-secret-scan-all-files",
+    "enable_secret_scan_all_files",
+)
+
+
+class _AmbiguousEnvironmentValue(ValueError):
+    """``_environment_value`` cannot tell a variable's value: two keys that differ
+    only in case hold different values."""
+
+
+def _environment_value(env: Mapping[str, str], name: str) -> Optional[str]:
+    """The value of the variable ``name`` in ``env``, or None when none is set.
+
+    Keys match ``name`` without regard to case, as Windows environment names do
+    (Python upper-cases every name it reads into ``os.environ`` there). When two
+    keys that differ only in case hold different values, which one checkov would
+    read cannot be told, and ``_AmbiguousEnvironmentValue`` is raised: a caller
+    reads that as the answer that refuses the target.
+    """
+    wanted = name.upper()
+    values = {value for key, value in env.items() if key.upper() == wanted}
+    if len(values) > 1:
+        raise _AmbiguousEnvironmentValue(name)
+    return next(iter(values), None)
+
+
+def _config_file_sets_all_files_secret_scan(file_values: Mapping[str, Any]) -> bool:
+    """Whether the operator's checkov config file, read as ``file_values``, turns on
+    the secrets framework's all-files mode (``enable-secret-scan-all-files``).
+
+    Read as the answer that refuses the target: set unless the key is absent, or
+    its value is ``None``, ``False`` or ``0``, or a string that reads ``false``,
+    ``no`` or ``0`` in any case. The spelling with underscores counts too.
+    """
+    for key in _ALL_FILES_CONFIG_KEYS:
+        if key not in file_values:
+            continue
+        value = file_values[key]
+        if isinstance(value, str):
+            if value.lower() not in {"false", "no", "0"}:
+                return True
+        elif value is not None and value != 0:
+            return True
+    return False
+
+
+def _secrets_all_files_may_be_on(
+    env: Mapping[str, str], *, config_file_sets_it: bool
+) -> bool:
+    """Whether checkov's secrets framework may run in its all-files mode.
+
+    True when the operator's checkov config file sets it (``config_file_sets_it``),
+    or when ``CKV_SECRETS_SCAN_ENABLE_ALL`` is set to anything whose lower-cased
+    value is not ``false``, ``no`` or ``0`` (an empty value included), or when the
+    variable cannot be told (``_environment_value``). False when it is unset or one
+    of those three. In that mode the framework filters with ``filter_excluded_paths``
+    in place of ``filter_ignored_paths``, and that has no rule against dot-named
+    directories, so it walks ``.venv`` (``checkov/secrets/runner.py`` lines 246-260,
+    ``checkov/secrets/utils.py``). A value that is not plainly off counts as on,
+    the answer that refuses the target.
+    """
+    if config_file_sets_it:
+        return True
+    try:
+        value = _environment_value(env, "CKV_SECRETS_SCAN_ENABLE_ALL")
+    except _AmbiguousEnvironmentValue:
+        return True
+    return value is not None and value.lower() not in {"false", "no", "0"}
+
+
+def _known_directories_checkov_skips(
+    env: Mapping[str, str], *, secrets_all_files: bool
+) -> FrozenSet[str]:
+    """The ``KNOWN_IGNORE_PATHS`` names checkov skips on its own when ASH sends no
+    ``--skip-path`` value for them (Windows), with ``env`` as checkov's environment
+    and ``secrets_all_files`` from ``_secrets_all_files_may_be_on``.
+
+    A name is counted only when checkov skips it with the operator's variables
+    and with their defaults: a sandboxed run hands checkov a ``CKV_`` variable only
+    when the sandbox grants environment variables (``utils/sandbox/policy.py``),
+    so checkov may start with the operator's variable dropped and its default in
+    place. A variable ``_environment_value`` cannot tell leaves its name uncounted.
+
+    ``node_modules``: ``filter_ignored_paths`` removes a directory whose name is
+    one of the items of ``CKV_IGNORED_DIRECTORIES``, split at each comma with no
+    stripping, default ``node_modules,.terraform,.serverless``
+    (``checkov/common/runners/base_runner.py`` lines 47-50 and 227-232). An empty
+    value names nothing, and a space before the name makes it another name.
+
+    ``.venv``: the same function removes every name that starts with a dot while
+    ``CKV_IGNORE_HIDDEN_DIRECTORIES`` reads true, as it does by default. checkov's
+    ``strtobool`` reads ``y``, ``yes``, ``t``, ``true``, ``on`` and ``1`` in any
+    case as true; any other value is false or stops checkov at start, so it is not
+    counted (``base_runner.py`` lines 47-50). Not counted either when the secrets
+    framework scans all files (``secrets_all_files``): it then filters with
+    ``filter_excluded_paths``, which has no dot-name rule
+    (``checkov/secrets/runner.py`` lines 246-260, ``checkov/secrets/utils.py``).
+
+    ``venv`` is never counted: neither rule above skips it under checkov's
+    defaults, and an operator's ``CKV_IGNORED_DIRECTORIES`` that names it can be
+    dropped by the sandbox, which leaves checkov reading it.
+
+    These are checkov's framework walks. Its terraform module finder reads every
+    ``.tf`` file in every directory whatever its name
+    (``checkov/terraform/module_loading/module_finder.py`` lines 63-75), which
+    ``_links_leaving_tree`` accounts for.
+    """
+    skipped: set[str] = set()
+    try:
+        listed = _environment_value(env, "CKV_IGNORED_DIRECTORIES")
+    except _AmbiguousEnvironmentValue:
+        pass
+    else:
+        if listed is None:
+            listed = _CHECKOV_IGNORED_DIRECTORIES_DEFAULT
+        if "node_modules" in listed.split(","):
+            skipped.add("node_modules")
+    if not secrets_all_files:
+        try:
+            hidden = _environment_value(env, "CKV_IGNORE_HIDDEN_DIRECTORIES")
+        except _AmbiguousEnvironmentValue:
+            pass
+        else:
+            if hidden is None:
+                hidden = "True"
+            if hidden.lower() in _CHECKOV_TRUE_SPELLINGS:
+                skipped.add(".venv")
+    return frozenset(skipped) & _KNOWN_DIRECTORY_NAMES
 
 
 def _skip_path_root(target: Path) -> str:
@@ -319,17 +552,45 @@ def _skip_path_root(target: Path) -> str:
     return Path(target).as_posix().rstrip("/")
 
 
-def _given_skip_paths(extra_args: List[ToolExtraArg]) -> List[str]:
-    """The ``--skip-path`` values already in ``extra_args``, in order: the known
-    ignore paths and the operator's ``skip_path``."""
+def _given_flag_values(extra_args: List[ToolExtraArg], flag: str) -> List[str]:
+    """The values of ``flag`` already in ``extra_args``, in order, whether it is
+    given as ``--flag=value`` or as ``--flag`` with a value."""
     values = []
     for arg in extra_args:
         key = str(arg.key)
-        if key.startswith("--skip-path="):
-            values.append(key[len("--skip-path=") :])
-        elif key == "--skip-path" and arg.value is not None:
+        if key.startswith(f"{flag}="):
+            values.append(key[len(flag) + 1 :])
+        elif key == flag and arg.value is not None:
             values.append(str(arg.value))
     return values
+
+
+def _given_skip_paths(extra_args: List[ToolExtraArg]) -> List[str]:
+    """The ``--skip-path`` values already in ``extra_args``, in order: the
+    ``skip-path`` values of the operator's checkov config file and the operator's
+    ``skip_path``. The values for the known directories, ASH's output directories,
+    links and ignored paths are built for each scan in ``_execute_scan`` and are
+    not among them."""
+    return _given_flag_values(extra_args, "--skip-path")
+
+
+def _config_file_names(file_values: Mapping[str, Any], key: str) -> Tuple[str, ...]:
+    """The strings a checkov config file gives ``key``: one string, or a list of them.
+
+    checkov's own spelling of the key has dashes. The spelling with underscores is
+    read too, which can only add names; a blank name and a value that is not a
+    string are left out.
+    """
+    names: List[str] = []
+    for spelling in (key, key.replace("-", "_")):
+        value = file_values.get(spelling)
+        if isinstance(value, str):
+            value = [value]
+        if isinstance(value, list):
+            names.extend(
+                item for item in value if isinstance(item, str) and item.strip()
+            )
+    return tuple(names)
 
 
 def checkov_repo_file_path(file_path: str, cwd: str) -> str:
@@ -1325,8 +1586,10 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
     #: startup entirely. The cost of a missing pattern is a skipped checkov run
     #: on a commit it could have read, never a wrong finding: extend the list
     #: when a framework's file kind is missing. The --skip-path values stay
-    #: anchored at the directory target as before; the path rewriting already
-    #: matches file paths (rewrite_checkov_paths's ``scanned_files``).
+    #: anchored at the directory target as before, the known directories' too
+    #: (``_known_directory_skip_values``, built per scan from the target); the
+    #: path rewriting already matches file paths (rewrite_checkov_paths's
+    #: ``scanned_files``).
     staged_scope_patterns: ClassVar[Optional[Tuple[str, ...]]] = (
         # terraform / bicep / cloudformation / serverless / k8s / openapi /
         # ansible / argo / azure pipelines / circleci / github actions / gitlab
@@ -1434,6 +1697,21 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
     # builds runs, read by an offline scan to say what each one checks
     # (_warn_offline_vcs_frameworks).
     _vcs_frameworks_run: Tuple[str, ...] = PrivateAttr(default=())
+    #: Where ``_execute_scan`` puts the known-directory values in ``args.extra_args``:
+    #: after the ``skip-path`` values of the operator's checkov config file and
+    #: before the operator's ``skip_path`` (set by ``_process_config_options``).
+    _known_directory_skip_at: Optional[int] = PrivateAttr(default=None)
+    #: Whether the operator's checkov config file, when one is passed to checkov,
+    #: turns on the secrets framework's all-files mode (set by
+    #: ``_process_config_options``). checkov then walks ``.venv``, which its
+    #: framework walks skip otherwise (``_secrets_all_files_may_be_on``).
+    _config_file_secrets_all_files: bool = PrivateAttr(default=False)
+    # The names the checkov config file this scanner passes gives
+    # ``external-modules-download-path``, kept by _process_config_options for the
+    # module source check (_execute_scan). ASH never passes the option itself.
+    _config_external_modules_folders: Tuple[str, ...] = PrivateAttr(default=())
+    # The names the same file gives ``repo-root-for-plan-enrichment``, as written.
+    _config_plan_enrichment_names: Tuple[str, ...] = PrivateAttr(default=())
 
     def model_post_init(self, context):
         if self.config is None:
@@ -1638,6 +1916,9 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         return parsed if isinstance(parsed, dict) else {}
 
     def _process_config_options(self):
+        # Set below from the config file passed to checkov, if there is one; reset
+        # here so a second call starts clean.
+        self._config_file_secrets_all_files = False
         # Checkov config path
         scanner_config = self._require_config()
         configured_file = scanner_config.options.config_file
@@ -1737,6 +2018,12 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                     ToolExtraArg(key="--config-file", value=candidate.as_posix())
                 )
                 file_values = self._config_file_values(candidate.as_posix())
+                # checkov reads this key from the file itself. ASH reads it to know
+                # whether the secrets framework scans all files, which makes
+                # checkov walk .venv (_secrets_all_files_may_be_on).
+                self._config_file_secrets_all_files = (
+                    _config_file_sets_all_files_secret_scan(file_values)
+                )
                 break
             if configured:
                 # Refused: the configured value takes no discovered
@@ -1748,6 +2035,21 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                     "scanned tree in its place."
                 )
                 break
+
+        # checkov joins its external modules folder to each directory it scans and
+        # uses the modules already there, and ASH passes no
+        # --external-modules-download-path, so a config file can set it (a flag on
+        # the command line outranks the file, and ASH gives none). The module source
+        # check reads the folder it names (_execute_scan).
+        self._config_external_modules_folders = _config_file_names(
+            file_values, "external-modules-download-path"
+        )
+        # The same goes for repo-root-for-plan-enrichment: checkov parses each
+        # directory it names with its Terraform parser, which follows local module
+        # sources and gets no --skip-path (_execute_scan reads them too).
+        self._config_plan_enrichment_names = _config_file_names(
+            file_values, "repo-root-for-plan-enrichment"
+        )
 
         # --skip-download is decided per scan, in _execute_scan: the offline mode
         # is read at the moment it is asked (_scanner_offline), and this runs at
@@ -1820,12 +2122,14 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                     ToolExtraArg(key=f"--skip-path={item}", value=None)
                 )
 
-        for item in KNOWN_IGNORE_PATHS:
-            self.args.extra_args.append(
-                ToolExtraArg(
-                    key=f"--skip-path={_known_ignore_skip_pattern(item)}", value=None
-                )
-            )
+        # The KNOWN_IGNORE_PATHS directories get their values at this point of the
+        # command line, where the fixed values used to be, but per scan: each value
+        # starts with the scanned directory's path. _execute_scan puts them here
+        # (_known_directory_skip_patterns), so on POSIX checkov's module finder reads
+        # the operator's skip_path values below in the state it always did. On
+        # Windows no such value is sent, so it reads them with none of ASH's before
+        # them, and a value can compile there that did not before, or the reverse.
+        self._known_directory_skip_at = len(self.args.extra_args)
 
         for item in active_ignore_paths(
             scanner_config.options.skip_path,
@@ -1911,12 +2215,28 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         # persists across scan() calls. A new list: the one extra_args holds is
         # put back as it was, unchanged.
         original_extra_args = self.args.extra_args
-        given = _given_skip_paths(original_extra_args)
-        # checkov's terraform module finder compiles one regex over every value
-        # (_module_finder_compiles), and fails the whole terraform scan when it
-        # cannot. The operator's own skip_path values are checked first and
-        # named as the cause when they break it: before this the refusal always
-        # blamed a link, and ran even when there was no link.
+        # The known-directory values go where _process_config_options left room for
+        # them: after the skip-path values of the operator's checkov config file
+        # and before the operator's skip_path. checkov's terraform module finder
+        # joins every value into one regex (_module_finder_compiles), and the values
+        # before an operator's value decide how it is read there; these leave it as
+        # the fixed values they replaced did (_known_directory_skip_values).
+        split = min(self._known_directory_skip_at or 0, len(original_extra_args))
+        before, after = original_extra_args[:split], original_extra_args[split:]
+        known = self._known_directory_skip_patterns(target)
+        # The one read of the host's environment this method makes. It decides which
+        # known directories checkov skips on its own when the links are worked out
+        # and what the module source check assumes about checkov's environment, and
+        # it is the environment checkov runs with, further down.
+        subprocess_env = snapshot_environ()
+        # In the order checkov is given them, which is the order the module finder
+        # joins them in.
+        given = [*_given_skip_paths(before), *known, *_given_skip_paths(after)]
+        # checkov's terraform module finder fails the whole terraform scan when it
+        # cannot compile its regex. The known-directory values compile wherever they
+        # sit (_skip_path_text), so when the list does not, the operator's own
+        # values are the cause and are named: before this the refusal always blamed
+        # a link, and ran even when there was no link.
         if not _module_finder_compiles(given):
             raise ScannerError(
                 f"Not running checkov on {Path(target).as_posix()}: the "
@@ -1938,7 +2258,15 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 "compile its regex. ASH drops checkov's findings there.",
                 extra=NO_MARKUP,
             )
-        link_paths = self._links_leaving_tree(target)
+        # What is left out of the links to files that leave the tree. On POSIX the
+        # known-directory values skip those directories whole, in every walk, so a
+        # link under one gets no value of its own. On Windows no such value is sent
+        # and a value cannot leave out a single file, so a link is left out only when
+        # checkov itself does not read the file (_known_directories_checkov_skips);
+        # every other link refuses the target (_link_skip_patterns).
+        link_paths = self._links_checkov_would_read(
+            target, known_sent=bool(known), env=subprocess_env
+        )
         links = self._link_skip_patterns(target, link_paths)
         # A link has to be left out, so a target whose link values break the
         # module finder is not scanned; an ignored path is only left out of
@@ -2003,8 +2331,32 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 "drops checkov's findings there.",
                 extra=NO_MARKUP,
             )
+        # checkov reads the directory each Terraform module source names with no
+        # --skip-path applied, so a source that leads out of the repository is
+        # refused here, once the --skip-path list is final.
+        boundary, boundary_text = self._module_source_boundary(target, target_type)
+        refusal = module_source_refusal(
+            target,
+            boundary=boundary,
+            boundary_text=boundary_text,
+            skip_values=[*given, *skips],
+            staged_files=self._staged_scan_files,
+            environment=subprocess_env,
+            frameworks=_given_flag_values(original_extra_args, "--framework"),
+            skip_frameworks=_given_flag_values(original_extra_args, "--skip-framework"),
+            external_modules_folders=self._config_external_modules_folders,
+            plan_enrichment_directories=self._plan_enrichment_directories(
+                target_results_dir
+            ),
+        )
+        if refusal:
+            raise ScannerError(
+                f"Not running checkov on {Path(target).as_posix()}: {refusal}"
+            )
         self.args.extra_args = [
-            *original_extra_args,
+            *before,
+            *(ToolExtraArg(key="--skip-path", value=value) for value in known),
+            *after,
             *skips_offline,
             *(ToolExtraArg(key="--skip-path", value=skip) for skip in skips),
         ]
@@ -2019,9 +2371,11 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             self.args.extra_args = original_extra_args
         # The environment checkov runs with: the host's, with a conf directory
         # below the results directory for each VCS configuration framework whose
-        # variable the operator did not set. One read of the host's environment
-        # decides both which directories are ASH's and what checkov inherits.
-        subprocess_env = snapshot_environ()
+        # variable the operator did not set. One read of the host's environment,
+        # taken before the links were worked out, decides which directories are
+        # ASH's, what checkov inherits, which known directories checkov skips on
+        # its own (_links_checkov_would_read), and what the module source check
+        # assumes about checkov's environment.
         ash_named = _ash_named_vcs_conf_dirs(target_results_dir, subprocess_env)
         self._remove_earlier_vcs_conf(
             target_results_dir.joinpath(_VCS_CONF_ROOT_NAME), ash_named.values()
@@ -2056,6 +2410,60 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 subprocess_env[fetch_var] = "False"
             self._warn_offline_vcs_frameworks(ash_named)
         return _directory_as_one_token(final_args), results_file, subprocess_env
+
+    def _module_source_boundary(
+        self, target: Path, target_type: TargetType
+    ) -> Tuple[Path, str]:
+        """The directory no Terraform module source may name a path outside of, and
+        its name in a refusal: for a converted target the converted files, which hold
+        what ASH wrote at places it chose; otherwise the nearest git checkout holding
+        the target; with none, the workspace root a workspace scan covers, or the
+        target."""
+        # Imported here for the import cycle path_trust.py names; the names are read
+        # when the scan runs, so a test can replace them.
+        from automated_security_helper.config.sandbox_grants import (
+            innermost_checkout,
+            is_within,
+        )
+
+        if target_type == TargetType.CONVERTED:
+            return target, f"the converted files at {target.as_posix()}"
+        real = Path(os.path.realpath(target))
+        checkout = innermost_checkout(real)
+        if checkout is not None:
+            return checkout, f"the git checkout at {checkout.as_posix()}"
+        workspace = getattr(
+            getattr(self.context, "config", None), "_scanned_root", None
+        )
+        if workspace is not None and is_within(real, Path(workspace)):
+            root = Path(os.path.realpath(workspace))
+            return root, f"the workspace at {root.as_posix()}"
+        return real, f"the scanned directory {real.as_posix()}"
+
+    def _plan_enrichment_directories(self, results_dir: Path) -> List[str]:
+        """The directories the checkov config file names with
+        ``repo-root-for-plan-enrichment``, as absolute paths.
+
+        ASH passes no such option, so the file is where it comes from. checkov parses
+        each directory it names with its Terraform parser, whichever frameworks run
+        (``module_source_refusal`` says how it is read). checkov resolves a relative
+        name with ``os.path.abspath`` in the directory it runs in, which is the one
+        ``_subprocess_cwd`` gives, or the source directory when it gives none, so a
+        relative name is resolved from there. A name that leads outside the git
+        checkout (or the other boundary) is the operator's own choice and is not read.
+        """
+        directories: List[str] = []
+        working_directory: Optional[Path] = None
+        for name in self._config_plan_enrichment_names:
+            if os.path.isabs(name):
+                directories.append(os.path.abspath(name))
+                continue
+            if working_directory is None:
+                working_directory = self._subprocess_cwd(results_dir) or Path(
+                    self.context.source_dir
+                )
+            directories.append(os.path.abspath(os.path.join(working_directory, name)))
+        return directories
 
     def _remove_earlier_vcs_conf(
         self, conf_root: Path, conf_dirs: Iterable[Path]
@@ -2125,6 +2533,38 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                     f"{variable} names, which may be older than this scan."
                 )
 
+    def _known_directory_skip_patterns(self, target: Path) -> List[str]:
+        """The ``--skip-path`` values that skip the ``KNOWN_IGNORE_PATHS`` directories
+        below ``target`` (``_known_directory_skip_values``), or none on Windows.
+
+        None on Windows, where checkov's walked paths are not ``/``-joined, as for
+        ``_ignore_skip_patterns`` and ``_output_dir_skip_patterns``. On every
+        platform checkov's own rules skip some of these directories in its
+        framework walks: those named in ``CKV_IGNORED_DIRECTORIES``
+        (``node_modules`` by default) and, by default, dot-named ones
+        (``CKV_IGNORE_HIDDEN_DIRECTORIES``). They do not skip ``venv``, they do not
+        reach its terraform module finder (which reads every ``.tf`` file in every
+        directory), and the secrets framework reads ``.venv`` when it scans all
+        files; ``_known_directories_checkov_skips`` has the rules.
+        ``_execute_scan`` tells ``_links_checkov_would_read`` whether any are sent.
+        """
+        if os.sep != "/":
+            # checkov joins walked paths with os.sep, so on Windows the values
+            # would have to carry backslashes, which are regex escapes to the
+            # re.search half of its match and to the module finder's joined regex.
+            # The message gives no advice to add the directories to skip_path:
+            # those values cannot match Windows paths either.
+            ASH_LOGGER.debug(
+                "Not sending checkov a --skip-path value for the .venv, venv and "
+                "node_modules directories below the target on Windows. checkov's own "
+                "rules skip node_modules (CKV_IGNORED_DIRECTORIES) and dot-named "
+                "directories (CKV_IGNORE_HIDDEN_DIRECTORIES) and read venv, so a "
+                "link from one of them that leaves the tree stops the scan when "
+                "checkov would read the file."
+            )
+            return []
+        return _known_directory_skip_values(_skip_path_root(target))
+
     def _ignore_skip_patterns(
         self, target: Path, global_ignore_paths: List[IgnorePathWithReason] | None
     ) -> List[str]:
@@ -2156,17 +2596,63 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         return patterns
 
     @staticmethod
-    def _links_leaving_tree(target: Path) -> List[str]:
+    def _links_leaving_tree(
+        target: Path,
+        *,
+        skipped_directories: Collection[str],
+        tf_files_skipped: bool,
+    ) -> List[str]:
         """The links to files whose target leaves ``target``, as checkov walks them,
-        less the ones under a directory ``KNOWN_IGNORE_PATHS`` names: checkov is
-        told to skip those directories whole (``_process_config_options``), so a
-        value per link there only lengthened the command line (a ``node_modules``
-        with thousands of links reached the argument-list limit)."""
+        except those checkov does not read.
+
+        A link under a directory named in ``skipped_directories`` is left out. On
+        POSIX ASH's values skip the three ``KNOWN_IGNORE_PATHS`` directories whole,
+        in every walk (``_known_directory_skip_patterns``), so a link there needs no
+        value of its own, and a value per link only lengthened the command line (a
+        ``node_modules`` with thousands of links reached the argument-list limit):
+        the caller passes all three names and ``tf_files_skipped=True``. On Windows
+        no such value is sent, so the caller passes only the directories checkov's
+        own rules skip (``_known_directories_checkov_skips``), and with
+        ``tf_files_skipped`` False a link whose file name ends in ``.tf`` is kept
+        even under them, because checkov's terraform module finder reads every
+        ``.tf`` file in every directory. Every link kept gets a value of its own or
+        refuses the target (``_link_skip_patterns``), so in the walks named here
+        checkov reads no file a link points at outside the tree.
+        """
         return [
             relative
             for relative in file_links_leaving_tree(target)
-            if not _under_a_known_ignore_path(relative)
+            if not _under_a_known_ignore_path(relative, skipped_directories)
+            or (not tf_files_skipped and relative.endswith(".tf"))
         ]
+
+    def _links_checkov_would_read(
+        self, target: Path, *, known_sent: bool, env: Mapping[str, str]
+    ) -> List[str]:
+        """The links to files whose target leaves ``target`` that checkov would read.
+
+        With ``known_sent`` (the scan sends the known-directory values, as on POSIX)
+        the links under those directories are left out. Without it (Windows) a link
+        is left out only when it is under a directory checkov skips on its own, with
+        ``env`` as its environment, and is not a ``.tf`` file: see
+        ``_links_leaving_tree`` and ``_known_directories_checkov_skips``.
+        """
+        if known_sent:
+            return self._links_leaving_tree(
+                target,
+                skipped_directories=_KNOWN_DIRECTORY_NAMES,
+                tf_files_skipped=True,
+            )
+        return self._links_leaving_tree(
+            target,
+            skipped_directories=_known_directories_checkov_skips(
+                env,
+                secrets_all_files=_secrets_all_files_may_be_on(
+                    env, config_file_sets_it=self._config_file_secrets_all_files
+                ),
+            ),
+            tf_files_skipped=False,
+        )
 
     def _link_skip_patterns(
         self, target: Path, links: Optional[List[str]] = None
@@ -2215,7 +2701,11 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 the file the link points at.
         """
         if links is None:
-            links = self._links_leaving_tree(target)
+            links = self._links_checkov_would_read(
+                target,
+                known_sent=bool(self._known_directory_skip_patterns(target)),
+                env=snapshot_environ(),
+            )
         if not links:
             return []
         if os.sep != "/":
