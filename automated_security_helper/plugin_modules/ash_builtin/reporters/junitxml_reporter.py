@@ -66,6 +66,7 @@ from automated_security_helper.models.vocab import SeverityThreshold
 from automated_security_helper.utils.severity_ladder import (
     SEVERITIES,
     SEVERITY_THRESHOLDS,
+    result_states_no_finding,
     sarif_level_fails_threshold,
     severity_fails_threshold,
 )
@@ -80,25 +81,31 @@ import warnings
 # below gives all three the same arm: an actionable one is an <error>, typed by
 # its level, else `error` for `fail` and `note` for the other two.
 #
-# The other kinds (`pass`, `informational`) do not assert a finding. cdk-nag uses
-# `informational` for a COMPLIANT check (cdk_nag_wrapper._level_and_kind). By
-# default they are graded by the severity the exit code reads, an `issue_severity`
-# that names an ASH severity, else the level: an actionable one with no `error` or
-# `warning` level is a passing test case, and one below the threshold is a skip.
-# `notApplicable` is neither: the rule was NOT evaluated, so it renders as skipped
-# (see the emit cascade in `report`).
+# With the severity threshold respected (the default) the report follows the exit
+# code: a result is an <error> exactly when the exit code counts it. That is a
+# result that states a finding (`result_states_no_finding` in
+# `utils.severity_ladder`, the rule every count, gate and export reads) and whose
+# graded severity, its `issue_severity` when that names an ASH severity and the
+# level otherwise, is at or above the threshold its scanner is judged against. Its
+# kind and level decide only the error's `type`: the level's own type, else
+# `error` for `fail` and `note` for any other kind.
 #
-# JUnit therefore differs from the exit code, which counts a result by the rule in
-# `result_states_no_finding` and its graded severity. A `pass` or `informational`
-# result that reports a problem by its level (`error` or `warning`) is an <error>
-# here at or above the threshold, as the exit code counts it. One at level `note`,
-# or at `none` or a `null` level with an `issue_severity` above INFO, is a finding
-# to the exit code, which fails the scan on it at or above the threshold, while
-# this report writes a passing test case. One at `none` or a `null` level with
-# nothing declared above INFO states no finding: the exit code counts it nowhere,
-# and above the threshold it is a passing test case here. And every unsuppressed
-# `notApplicable` result is a skipped case whatever its level, while the exit code
-# counts one that reports a problem as a finding.
+# A result of kind `pass`, `informational` or `notApplicable` states no finding
+# when its level is `none` or not stated and no `issue_severity` it declares is
+# above INFO. The exit code counts it nowhere, so it is a passing test case, or a
+# skipped one below the threshold. cdk-nag uses `informational` for a COMPLIANT
+# check (cdk_nag_wrapper._level_and_kind). A `notApplicable` result the exit code
+# does not count is skipped as not evaluated: the rule was NOT evaluated, so a
+# bare test case would say it passed (see the emit cascade in `report`).
+#
+# A result that states a finding is judged by that gate alone. The exit code reads
+# neither a `below_threshold` property nor a per-result `severity_threshold`, so
+# the report does not either; only a result that states no finding reads them, and
+# there they choose between a passing test case and a skipped one.
+#
+# With the threshold not respected no severity is graded. A result of kind `fail`,
+# `open` or `review` is an <error>, and so is a `pass` or `informational` result
+# at level `error` or `warning`; every `notApplicable` result is skipped.
 
 #: The ``type`` attribute on a skipped project's ``<skipped>`` element. Distinct
 #: from the existing ``suppression`` and ``threshold`` types, which are both about
@@ -298,15 +305,20 @@ class JUnitXMLReporterConfigOptions(ReporterOptionsBase):
         bool,
         Field(
             description=(
-                "When true, a finding below the severity threshold its scanner is "
-                "judged against is written as a skipped test case (type `threshold`), "
-                "and a finding at or above it as an error. When false, no threshold is "
-                "applied and findings are written as errors whatever their severity. "
-                "Either way a result of kind `pass` or `informational` at level "
-                "`note`, `none` or `null` is a passing test case where another finding "
-                "would be an error, and a `notApplicable` result is skipped as not "
-                "evaluated, so the exit code can fail on a result this report does not "
-                "show as an error. Suppressed findings are skipped either way."
+                "When true, the report follows the exit code: a result the scan "
+                "fails on is written as an error, and a result below the severity "
+                "threshold its scanner is judged against as a skipped test case "
+                "(type `threshold`). A result of kind `pass`, `informational` or "
+                "`notApplicable` states no finding when its level is `none` or not "
+                "stated and no `issue_severity` it declares is above INFO: the scan "
+                "does not fail on it, so it is a passing test case, or a skipped one "
+                "below the threshold. A `notApplicable` result the scan does not "
+                "fail on is skipped as not evaluated. When false, no threshold is "
+                "applied: a result of kind `fail`, `open` or `review`, or of kind "
+                "`pass` or `informational` at level `error` or `warning`, is written "
+                "as an error whatever its severity, and a `notApplicable` result is "
+                "skipped as not evaluated. Suppressed findings are skipped either "
+                "way."
             )
         ),
     ] = True
@@ -389,7 +401,7 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
         not_applicable_flags: list[bool] = []
         policy_skip_flags: list[bool] = []
         actionable_flags: list[bool | None] = []
-        kind_asserts: list[bool] = []
+        asserts: list[bool] = []
         kind_fail: list[bool] = []
         level_reports: list[bool] = []
         level_types: list[str | None] = []
@@ -412,6 +424,9 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
         # Process SARIF report @ model.sarif
         if model.sarif is not None:
             all_results = model.sarif.get_all_results()
+            # Whether the report follows the exit code's severity gate. Off, no
+            # severity is graded and the kind and the level alone decide.
+            respect = self._require_config().options.respect_severity_threshold
             for result in all_results:
                 # Create test case name from SARIF result details. Every value
                 # a scanner or the scanned repository wrote passes through
@@ -478,6 +493,18 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                 # decided here is each flag that cascade reads, in the order it
                 # reads them, and the gate's verdict only for a result no earlier
                 # flag settled.
+                #
+                # With the threshold respected the report follows the exit code:
+                # a result it counts is one that states a finding (the rule the
+                # gate reads first), and it is an <error> when its graded
+                # severity is also at or above its scanner's threshold, whatever
+                # its kind and level.
+                counts_as_finding = respect and not result_states_no_finding(result)
+                policy_excluded = bool(
+                    project
+                    and is_policy_origin(props)
+                    and policy_gates.get(project) is False
+                )
                 skip_message: str | None = None
                 is_not_applicable = False
                 is_policy_skip = False
@@ -493,7 +520,9 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                             if suppression.justification
                         )
                     )
-                elif result.kind == "notApplicable":
+                elif result.kind == "notApplicable" and (
+                    policy_excluded or not counts_as_finding
+                ):
                     # SARIF 2.1.0 3.27.9: "the rule specified by ruleId was not
                     # evaluated". cdk-nag writes this for a rule that raised
                     # instead of reaching an answer, and the exit code fails the
@@ -502,19 +531,17 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                     # JUnit's own word for a test that did not run is skipped,
                     # which no CI front end counts as a pass or a failure.
                     #
-                    # Decided here, before any threshold grading, because the
-                    # result has no severity to grade: its level is `none` for a
-                    # cdk-nag rule, which under every gate but ALL would have
-                    # read "below configured severity threshold", and a
-                    # producer writing `warning` or `error` on such a result
-                    # would have had it reported as an error. Neither says what
-                    # happened, which is that the rule was never run.
+                    # Decided here, before any threshold grading, for a result
+                    # the exit code does not count: one that states no finding
+                    # (its level is `none` for a cdk-nag rule, which under every
+                    # gate but ALL would have read "below configured severity
+                    # threshold"), one in a project whose policy scanners do not
+                    # gate, and any one with the threshold not respected. A
+                    # `notApplicable` result that does state a finding is graded
+                    # below like any other: an <error> when the exit code fails
+                    # on it, and skipped as not evaluated when it does not.
                     is_not_applicable = True
-                elif (
-                    project
-                    and is_policy_origin(props)
-                    and policy_gates.get(project) is False
-                ):
+                elif policy_excluded:
                     # A finding from a scanner only the workspace policy added, in
                     # a project whose policy_scanners_gate is explicitly off. The
                     # project's verdict reported it and excluded it from the
@@ -532,48 +559,38 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                     # to the threshold grading below, the fail-closed side.
                     is_policy_skip = True
                 else:
-                    # Determine if finding is actionable based on severity threshold
+                    # Determine if the result is actionable based on the severity
+                    # threshold
                     is_actionable = True
 
-                    # An explicit below_threshold property is consulted first,
-                    # but only `True` is decisive: it sets is_actionable False,
-                    # which makes the `if is_actionable and ...` gate below
-                    # short-circuit. `False` is *not* decisive -- it leaves
-                    # is_actionable True, the gate runs anyway, and the gate may
-                    # override it back to False. So the property can force a
-                    # finding below threshold but cannot force one above it.
+                    # A result that states a finding is judged by the gate alone:
+                    # the threshold its scanner is judged against (below) and its
+                    # graded severity. The exit code reads neither a
+                    # `below_threshold` property nor a per-result
+                    # `severity_threshold`, so a report that read them would write
+                    # a skip for a result the exit code fails on, or an error for
+                    # one it does not.
                     #
-                    # That asymmetry is deliberate rather than tidy: this arm can
-                    # only ever mark a finding as needing no attention, so a
-                    # producer that writes it cannot use it to suppress the
-                    # configured gate and smuggle a sub-threshold finding back in
-                    # as an error.
-                    #
-                    # Read with getattr because pydantic's extra="allow" exposes
-                    # extras as attributes, so the older
-                    # hasattr-then-__pydantic_extra__ pair had an unreachable
-                    # second branch. Nothing in ASH writes this property -- both
-                    # readers, here and in bedrock_summary_reporter, have no
-                    # writer -- so in a real scan this leaves is_actionable alone
-                    # and the gate below decides.
-                    if (
-                        self._require_config().options.respect_severity_threshold
-                        and props
-                    ):
+                    # A result that states no finding is counted nowhere by the
+                    # exit code, so the two properties are read for it alone, and
+                    # there they choose between a passing case and a skip. Read
+                    # with getattr because pydantic's extra="allow" exposes extras
+                    # as attributes. Nothing in ASH writes either property, so in
+                    # a real scan they are absent and the gate below decides.
+                    own_properties = respect and bool(props) and not counts_as_finding
+                    if own_properties:
                         # Read as a flag: the string "false" is truthy to Python,
-                        # and negating it marked an actionable finding as
-                        # below threshold. A value that states neither true nor
-                        # false decides nothing, and the gate runs.
+                        # and negating it marked a passing result as below
+                        # threshold. A value that states neither true nor false
+                        # decides nothing, and the gate runs. Only `True` is
+                        # decisive; `False` leaves the gate to decide.
                         below_threshold = _as_flag(
                             getattr(props, BELOW_THRESHOLD_PROPERTY, None)
                         )
                         if below_threshold is not None:
                             is_actionable = not below_threshold
 
-                    if (
-                        is_actionable
-                        and self._require_config().options.respect_severity_threshold
-                    ):
+                    if is_actionable and respect:
                         # The threshold comes from the scan's configuration, not
                         # from the finding.
                         #
@@ -591,12 +608,7 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                         # consulted. Bandit's LOW findings are SARIF `note`,
                         # which is how a clean scan came back red in CI.
                         #
-                        # A per-result property still wins where one is present,
-                        # since a finding-level statement is more specific than a
-                        # scan-level default; it is simply no longer the only
-                        # source.
-                        #
-                        # After it, the most specific recorded gate: the threshold
+                        # The most specific recorded gate: the threshold
                         # the project's verdict graded this finding's scanner by
                         # (the scanner's own options.severity_threshold, as the
                         # project's outcome recorded it), then the project's gate
@@ -613,9 +625,18 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                         # project's config tightened or relaxed was judged by its
                         # own setting, and reading the project gate first graded
                         # its findings differently from the verdict.
+                        #
+                        # A result that states no finding may name a threshold of
+                        # its own in `properties.severity_threshold`, which then
+                        # comes before all of these. One that states a finding
+                        # never does: the exit code reads no such property.
                         threshold = (
-                            _normalized_threshold(
-                                getattr(props, "severity_threshold", None)
+                            (
+                                _normalized_threshold(
+                                    getattr(props, "severity_threshold", None)
+                                )
+                                if own_properties
+                                else None
                             )
                             or (
                                 project_scanner_thresholds.get(project, {}).get(
@@ -679,33 +700,32 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                     # rest is the frame's cascade (_junitxml_frame).
                     #
                     # The `type` follows the level, so a LOW (`note`) finding is
-                    # not ranked above a MEDIUM (`warning`) one. A kind that
-                    # asserts a finding (`fail`, `open`, `review`) always yields
-                    # an <error>: the level's own type when it names one, else
+                    # not ranked above a MEDIUM (`warning`) one. A result that
+                    # asserts a finding always yields an <error> once it is
+                    # actionable: the level's own type when it names one, else
                     # `error` for `fail` and `note` for the others, so an
                     # actionable `open` or `review` finding at `note` or `none`
                     # is never a PASSING test case, the one direction a security
-                    # report must not fail in. `pass` and `informational` assert
-                    # the opposite -- the rule ran and found nothing; cdk-nag
-                    # uses `informational` with level `none` for a COMPLIANT
-                    # check (cdk_nag_wrapper._level_and_kind) -- and keep a bare,
-                    # passing test case unless the producer also graded them
-                    # `error` or `warning`. `notApplicable` never gets here: it
-                    # is decided ahead of the gate, above.
+                    # report must not fail in. With the threshold respected a
+                    # result asserts a finding when the exit code counts it,
+                    # whatever its kind: `pass`, `informational` and
+                    # `notApplicable` results that report a problem by their
+                    # level or their `issue_severity` are errors at or above the
+                    # threshold, as the exit code counts them. One that states no
+                    # finding (cdk-nag uses `informational` with level `none` for
+                    # a COMPLIANT check, cdk_nag_wrapper._level_and_kind) keeps a
+                    # bare, passing test case. With the threshold not respected
+                    # only the kind decides, or a level of `error` or `warning`.
                     #
                     # A result that is not actionable is a skip whatever its
-                    # kind. A `pass` or `informational` result below the
-                    # threshold is one, and above it keeps its bare passing test
-                    # case (see above). Above it, the exit code counts the ones
-                    # that state a finding, at level `note`, or at `none` or a
-                    # `null` level with an `issue_severity` above INFO: such a
-                    # result fails the scan while its case passes. The comment
-                    # at the top of the module lists every shape in which JUnit
-                    # and the exit code differ.
-                    actionable = is_actionable
+                    # kind, a `notApplicable` one as not evaluated.
+                    if result.kind == "notApplicable" and not is_actionable:
+                        is_not_applicable = True
+                    else:
+                        actionable = is_actionable
 
                 level_types.append(_ERROR_TYPE_BY_LEVEL.get(str(result.level)))
-                kind_asserts.append(result.kind in FINDING_KINDS)
+                asserts.append(result.kind in FINDING_KINDS or counts_as_finding)
                 kind_fail.append(result.kind == "fail")
                 level_reports.append(result.level in ("error", "warning"))
                 skip_messages.append(skip_message)
@@ -740,7 +760,7 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
             not_applicable_flags,
             policy_skip_flags,
             actionable_flags,
-            kind_asserts,
+            asserts,
             kind_fail,
             level_reports,
             level_types,

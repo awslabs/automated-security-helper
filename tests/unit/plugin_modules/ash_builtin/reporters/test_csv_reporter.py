@@ -80,6 +80,7 @@ class TestCsvReporter:
         """When there are vulnerabilities, data rows follow the header."""
         model = MagicMock()
         vuln = MagicMock()
+        vuln.is_finding = True
         vuln.model_dump.return_value = {
             "id": "V1",
             "title": "Test Finding",
@@ -93,8 +94,9 @@ class TestCsvReporter:
         reader = csv.reader(StringIO(result))
         rows = list(reader)
         assert len(rows) == 2  # header + 1 data row
-        assert rows[0] == ["id", "title", "severity", "scanner"]
-        assert rows[1] == ["V1", "Test Finding", "high", "bandit"]
+        # The verdict follows the finding's own fields.
+        assert rows[0] == ["id", "title", "severity", "scanner", "is_finding"]
+        assert rows[1] == ["V1", "Test Finding", "high", "bandit", "True"]
 
     def test_report_none_values_become_empty_string(self, csv_reporter):
         """None values in vulnerability fields are written as empty strings."""

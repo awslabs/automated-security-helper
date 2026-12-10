@@ -17,7 +17,8 @@ columns) and which suite each case belongs to (a group-by in first-seen order).
                                      policy gate is off
 ``actionable``            Boolean    the severity gate's verdict; null for a row
                                      decided by one of the three flags above
-``kind_asserts``          Boolean    the result's kind asserts a finding
+``asserts``               Boolean    the result asserts a finding: its kind does, or
+                                     the exit code counts it
 ``kind_fail``             Boolean    the result's kind is ``fail``
 ``level_reports``         Boolean    the level is ``error`` or ``warning``
 ``level_type``            String     the ``type`` the level maps to; null for none
@@ -87,7 +88,7 @@ def cases_frame(
     not_applicable: Sequence[bool],
     policy_skip: Sequence[bool],
     actionable: Sequence[bool | None],
-    kind_asserts: Sequence[bool],
+    asserts: Sequence[bool],
     kind_fail: Sequence[bool],
     level_reports: Sequence[bool],
     level_type: Sequence[str | None],
@@ -102,7 +103,7 @@ def cases_frame(
         "not_applicable": pl.Boolean,
         "policy_skip": pl.Boolean,
         "actionable": pl.Boolean,
-        "kind_asserts": pl.Boolean,
+        "asserts": pl.Boolean,
         "kind_fail": pl.Boolean,
         "level_reports": pl.Boolean,
         "level_type": pl.String,
@@ -115,18 +116,19 @@ def cases_frame(
             "not_applicable": list(not_applicable),
             "policy_skip": list(policy_skip),
             "actionable": list(actionable),
-            "kind_asserts": list(kind_asserts),
+            "asserts": list(asserts),
             "kind_fail": list(kind_fail),
             "level_reports": list(level_reports),
             "level_type": list(level_type),
         },
         schema=schema,
     )
-    # A kind that asserts a finding is always an <error>: the level's own type,
-    # else `error` for `fail` and `note` for the others. Any other kind is one
-    # only when the level itself says error or warning.
+    # A result that asserts a finding (its kind does, or the exit code counts it)
+    # is an <error> once it is actionable: the level's own type, else `error` for
+    # `fail` and `note` for the others. Any other result is one only when the
+    # level itself says error or warning.
     error_type = (
-        pl.when(pl.col("kind_asserts"))
+        pl.when(pl.col("asserts"))
         .then(
             pl.coalesce(
                 pl.col("level_type"),

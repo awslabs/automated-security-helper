@@ -537,6 +537,19 @@ SHIPPED_DEFAULT_DENIED_PATHS = (
         "/scanners/kingfisher/**",
     },
 )
+#: The default after mcp-config's prefix lists and local-only option joined it:
+#: each decides whether a check runs, and a client's file replaces the
+#: operator's value for a scan, so a client may not change them. The list before
+#: it stays shipped, so a profile that holds it reads as the current default.
+SHIPPED_DEFAULT_DENIED_PATHS = (
+    *SHIPPED_DEFAULT_DENIED_PATHS,
+    SHIPPED_DEFAULT_DENIED_PATHS[-1]
+    | {
+        "/scanners/mcp-config/options/allowed_command_prefixes",
+        "/scanners/mcp-config/options/remote_url_prefixes",
+        "/scanners/mcp-config/options/require_local",
+    },
+)
 
 
 class _OptionDefaults(Mapping[Tuple[str, str], Any]):

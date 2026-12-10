@@ -766,6 +766,9 @@ _CATEGORY_DENIALS: Dict[str, Any] = {
     "/scanners/mcp-config/options/forbid_unpinned_runners": False,
     "/scanners/mcp-config/options/forbid_auto_approval": False,
     "/scanners/mcp-config/options/flag_env_secrets": False,
+    "/scanners/mcp-config/options/allowed_command_prefixes": ["/"],
+    "/scanners/mcp-config/options/remote_url_prefixes": ["https://mcp.example.com"],
+    "/scanners/mcp-config/options/require_local": True,
     "/scanners/ferret-scan/options/max_live_bytes": "1KB",
     "/scanners/gitleaks/options/max_target_megabytes": 1,
     "/scanners/guarddog/options/ecosystems": ["pypi"],
@@ -1763,6 +1766,139 @@ def test_an_edited_list_does_not_lift_the_defaults(tmp_path: Path) -> None:
     )
     assert project["success"] is False
     assert "denied_paths entry '/project_name'" in project["error"], project
+
+
+# ---------------------------------------------------------------------------
+# mcp-config's options that decide whether a check runs
+# ---------------------------------------------------------------------------
+
+#: The three options of the mcp-config scanner whose values decide whether a
+#: check runs: the command prefixes, the URL prefixes and local-only.
+_MCP_CONFIG_SWITCHES = (
+    "allowed_command_prefixes",
+    "remote_url_prefixes",
+    "require_local",
+)
+_MCP_CONFIG_ENTRIES = tuple(
+    f"/scanners/mcp-config/options/{name}" for name in _MCP_CONFIG_SWITCHES
+)
+
+
+def _operator_mcp_config_options() -> Dict[str, Any]:
+    """Values an operator sets: the lists are the scanner tests' own."""
+    return {
+        "require_local": True,
+        "allowed_command_prefixes": ["tool-alpha", "tool-beta"],
+        "remote_url_prefixes": [
+            "https://mcp.example.com",
+            "https://tools.example.org/mcp/",
+        ],
+    }
+
+
+def _mcp_config_profile(
+    denied_paths: List[str] | None = None, replace: bool = False
+) -> Dict[str, Any]:
+    """A profile that sets the three options and lets a client write any scanner option."""
+    document = _profile(
+        allowed_paths=["/scanners/*/options/**"], denied_paths=denied_paths
+    )
+    document["scanners"] = {"mcp-config": {"options": _operator_mcp_config_options()}}
+    if replace:
+        document["global_settings"]["mcp"]["runtime_overrides"][
+            "replace_default_denied_paths"
+        ] = True
+    return document
+
+
+def _refuses_a_client_value(
+    tmp_path: Path, document: Dict[str, Any], option: str, value: Any
+) -> None:
+    """Both routes refuse ``value`` for ``option``; the operator's values stay bound."""
+    _install(tmp_path, document)
+    restated = yaml.safe_load(yaml.safe_dump(document))
+    restated["scanners"]["mcp-config"]["options"][option] = value
+
+    # The patch is written at the spelling the config document is keyed by.
+    patched, overridden = _both_routes(
+        {
+            "op": "replace",
+            "path": f"/scanners/mcp_config/options/{option}",
+            "value": value,
+        },
+        yaml.safe_dump(restated),
+    )
+
+    for result in (patched, overridden):
+        assert result["success"] is False, result
+        assert "denied_paths entry" in result["error"], result["error"]
+        assert f"/options/{option}" in result["error"], result["error"]
+    _assert_unbound("patch")
+    _assert_unbound("override")
+    kept = mcp_select_profile("op", session_id="kept")
+    assert kept["success"] is True, kept
+    state = get_session_state("kept")
+    assert state is not None
+    assert state.bound_config is not None
+    section = state.bound_config.get_plugin_config("scanner", "mcp-config")
+    options = section["options"]
+    assert {name: options[name] for name in _MCP_CONFIG_SWITCHES} == (
+        _operator_mcp_config_options()
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("allowed_command_prefixes", []),
+        ("allowed_command_prefixes", ["/"]),
+        ("remote_url_prefixes", []),
+        ("require_local", False),
+    ],
+    ids=["commands-emptied", "commands-any", "urls-emptied", "local-only-off"],
+)
+def test_a_client_cannot_override_an_mcp_config_option_the_operator_set(
+    tmp_path: Path, option: str, value: Any
+) -> None:
+    """The shipped default list names the three options, as it names the four switches."""
+    _refuses_a_client_value(tmp_path, _mcp_config_profile(), option, value)
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["adds", "replaces"])
+def test_a_profile_holding_the_previous_default_list_denies_the_mcp_config_options(
+    tmp_path: Path, replace: bool
+) -> None:
+    """The list ``ash config init`` wrote before the three options joined the default.
+
+    It is the default ASH shipped, so it reads as the current default and gets the
+    three entries, whether the profile's list adds to the defaults or replaces them.
+    The list is the shipped default that names the four switches and none of the
+    three options.
+    """
+    from automated_security_helper.config.client_config_policy import (
+        SHIPPED_DEFAULT_DENIED_PATHS,
+    )
+
+    previous = next(
+        (
+            shipped
+            for shipped in SHIPPED_DEFAULT_DENIED_PATHS
+            if "/scanners/mcp-config/options/forbid_privilege_escalation" in shipped
+            and not shipped & set(_MCP_CONFIG_ENTRIES)
+        ),
+        None,
+    )
+    assert previous is not None, "the earlier default is a shipped default"
+    document = _mcp_config_profile(denied_paths=sorted(previous), replace=replace)
+
+    _refuses_a_client_value(tmp_path, document, "require_local", False)
+
+
+def test_a_client_still_cannot_turn_off_an_mcp_config_check(tmp_path: Path) -> None:
+    """Control: the four switches the default already names stay denied."""
+    _refuses_a_client_value(
+        tmp_path, _mcp_config_profile(), "forbid_privilege_escalation", False
+    )
 
 
 def _s3_uploads_with_the_bound_config(

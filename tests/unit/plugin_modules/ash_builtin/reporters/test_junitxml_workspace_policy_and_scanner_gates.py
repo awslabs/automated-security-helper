@@ -279,8 +279,11 @@ def test_a_recorded_scanner_threshold_is_read_whatever_its_case(
     assert _outcome(cases["TUNED-BANDIT"]) == "below-threshold"
 
 
-def test_a_per_result_threshold_property_still_wins(tmp_path, workspace_model):
-    """A finding-level statement stays more specific than the recorded gates."""
+def test_a_per_result_threshold_property_does_not_replace_the_recorded_gate(
+    tmp_path, workspace_model
+):
+    """The exit code reads no threshold a result states of itself, so the recorded
+    gate of the scanner still grades the finding."""
     (result,) = [
         r for r in workspace_model.sarif.runs[0].results if r.ruleId == "TUNED-BANDIT"
     ]
@@ -288,4 +291,4 @@ def test_a_per_result_threshold_property_still_wins(tmp_path, workspace_model):
 
     cases = _cases(tmp_path, workspace_model)
 
-    assert _outcome(cases["TUNED-BANDIT"]) == "actionable"
+    assert _outcome(cases["TUNED-BANDIT"]) == "below-threshold"
