@@ -646,6 +646,7 @@ def print_incompleteness_message(
     nothing_to_scan: Optional[str] = None,
     unevaluated_rules: Sequence[str] = (),
     missing_reasons: Optional[Dict[str, str]] = None,
+    error_reasons: Optional[Dict[str, str]] = None,
     could_not_stop: Sequence[tuple[str, str]] = (),
     dropped_plugin_modules: Sequence[tuple[str, str]] = (),
 ) -> None:
@@ -719,6 +720,12 @@ def print_incompleteness_message(
     (``ScanIncompleteness.missing_reasons``). When every MISSING row has one, the
     advice points at them instead of saying "Install the missing tools": npm-audit
     offline is MISSING with npm installed, and the reason is the offline mode.
+
+    An ERROR row is followed by the first error message recorded in its per-target
+    reports when *error_reasons* has one (``ScanIncompleteness.error_reasons``). This
+    is the first message from ``errors`` in the report or its ``raw_results``, redacted
+    to remove environment values. When the error is long it is shown on one line without
+    truncation; a reader who needs more context can open the report or ash.log.
     """
     # The gated arms advise declining the gate only when that clears the exit.
     # A tool ASH could not stop, a rule that could not be evaluated and a stale
@@ -802,7 +809,7 @@ def print_incompleteness_message(
             f"{len(incomplete_scanner_rows)} selected scanner(s) did not evaluate "
             "everything they were given[/bold red]"
         )
-        reasons = dict(missing_reasons or {})
+        reasons = {**(missing_reasons or {}), **(error_reasons or {})}
         for _name, _status in incomplete_scanner_rows:
             print(f"  [red]{escape_markup(_name)}: {escape_markup(_status)}[/red]")
             if _name in reasons:
@@ -8443,6 +8450,7 @@ def _run_scan_from_the_logger_on(
             ),
             unevaluated_rules=list(_incompleteness.unevaluated_rules),
             missing_reasons=dict(_incompleteness.missing_reasons),
+            error_reasons=dict(_incompleteness.error_reasons),
             could_not_stop=list(_incompleteness.could_not_stop),
             dropped_plugin_modules=list(_incompleteness.dropped_plugin_modules),
         )
