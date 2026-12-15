@@ -130,7 +130,7 @@ SOFTWARE.
           <aside class="md-banner md-banner--warning">
             <div class="md-banner__inner md-grid md-typeset">
               <span data-ash-notice="outdated">
-      These docs are for ASH 3.8.0, which is not the latest release.
+      These docs are for ASH 3.8.1, which is not the latest release.
       <a href="../../.."><strong>Read the docs for the latest release.</strong></a>
     </span>
             </div>
@@ -3421,7 +3421,7 @@ Set <code>ASH_IMAGE_NAME</code> to build and run an image under another name.</p
 </thead>
 <tbody>
 <tr>
-<td>From a git URL with a tag, such as <code>@v3.8.0</code></td>
+<td>From a git URL with a tag, such as <code>@v3.8.1</code></td>
 <td>That tag, cloned from GitHub when the image builds.</td>
 </tr>
 <tr>
@@ -3438,7 +3438,7 @@ Set <code>ASH_IMAGE_NAME</code> to build and run an image under another name.</p
 </tr>
 <tr>
 <td>Any other install, such as Homebrew, a wheel or sdist file, or an archive URL</td>
-<td>The commit the package was built from, fetched by its commit ID. A package built outside a git checkout of ASH, such as from a source tarball, records no commit: the image then installs the release tag of the installed version, such as <code>v3.8.0</code>, and ASH logs a warning that this is a guess. A development or pre-release version has no release tag, so the build stops before it starts and asks for <code>--ash-revision-to-install</code>.</td>
+<td>The commit the package was built from, fetched by its commit ID. A package built outside a git checkout of ASH, such as from a source tarball, records no commit: the image then installs the release tag of the installed version, such as <code>v3.8.1</code>, and ASH logs a warning that this is a guess. A development or pre-release version has no release tag, so the build stops before it starts and asks for <code>--ash-revision-to-install</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -3626,8 +3626,8 @@ with <code>--no-run</code>, it logs no warning. <code>./ash</code> and <code>Inv
 image in CI instead of building per run. With <code>ASH_IMAGE_NAME</code> set, <code>ash build-image</code> tags
 the image with your registry's name:</p>
 <!-- doctest: illustrative reason="needs a container runtime, network access, and a registry" -->
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">ASH_IMAGE_NAME</span><span class="o">=</span>registry.example.com/security/ash:3.8.0
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>ash<span class="w"> </span>build-image<span class="w"> </span>--no-run<span class="w"> </span>--oci-runner<span class="w"> </span>docker<span class="w"> </span>--ash-revision-to-install<span class="w"> </span>v3.8.0<span class="w"> </span><span class="se">\</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">ASH_IMAGE_NAME</span><span class="o">=</span>registry.example.com/security/ash:3.8.1
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>ash<span class="w"> </span>build-image<span class="w"> </span>--no-run<span class="w"> </span>--oci-runner<span class="w"> </span>docker<span class="w"> </span>--ash-revision-to-install<span class="w"> </span>v3.8.1<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--container-uid<span class="w"> </span><span class="m">1001</span><span class="w"> </span>--container-gid<span class="w"> </span><span class="m">1001</span>
 </span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>docker<span class="w"> </span>push<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$ASH_IMAGE_NAME</span><span class="s2">&quot;</span>
 </span></code></pre></div>
@@ -3637,10 +3637,10 @@ when it is not present.</p>
 <p>To build without ASH installed, build the Dockerfile from a clone. The clone is the build
 context, so the image contains exactly the ref it cloned:</p>
 <!-- doctest: illustrative reason="needs a container runtime and network access" -->
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>git<span class="w"> </span>clone<span class="w"> </span>--depth<span class="w"> </span><span class="m">1</span><span class="w"> </span>--branch<span class="w"> </span>v3.8.0<span class="w"> </span>https://github.com/awslabs/automated-security-helper.git
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>git<span class="w"> </span>clone<span class="w"> </span>--depth<span class="w"> </span><span class="m">1</span><span class="w"> </span>--branch<span class="w"> </span>v3.8.1<span class="w"> </span>https://github.com/awslabs/automated-security-helper.git
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nb">cd</span><span class="w"> </span>automated-security-helper
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>docker<span class="w"> </span>build<span class="w"> </span>--target<span class="w"> </span>non-root<span class="w"> </span>--build-arg<span class="w"> </span><span class="nv">UID</span><span class="o">=</span><span class="m">1001</span><span class="w"> </span>--build-arg<span class="w"> </span><span class="nv">GID</span><span class="o">=</span><span class="m">1001</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>--tag<span class="w"> </span>registry.example.com/security/ash:3.8.0<span class="w"> </span>.
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>--tag<span class="w"> </span>registry.example.com/security/ash:3.8.1<span class="w"> </span>.
 </span></code></pre></div>
 <p>Build arguments:</p>
 <!-- doctest: options of=dockerfile -->

@@ -130,7 +130,7 @@ SOFTWARE.
           <aside class="md-banner md-banner--warning">
             <div class="md-banner__inner md-grid md-typeset">
               <span data-ash-notice="outdated">
-      These docs are for ASH 3.8.0, which is not the latest release.
+      These docs are for ASH 3.8.1, which is not the latest release.
       <a href="../../.."><strong>Read the docs for the latest release.</strong></a>
     </span>
             </div>
@@ -3369,9 +3369,9 @@ official installer:</p>
 prints a version number.</p>
 <h2 id="2-install-ash">2. Install ASH<a class="headerlink" href="#2-install-ash" title="Permanent link">&para;</a></h2>
 <!-- doctest: illustrative reason="installs ASH from GitHub over the network" -->
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.12<span class="w"> </span><span class="s1">&#39;automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0&#39;</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span>--python<span class="w"> </span><span class="m">3</span>.12<span class="w"> </span><span class="s1">&#39;automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1&#39;</span>
 </span></code></pre></div>
-<p>This installs ASH <code>v3.8.0</code> from GitHub, with the <code>cdk</code> extra that the
+<p>This installs ASH <code>v3.8.1</code> from GitHub, with the <code>cdk</code> extra that the
 cdk-nag scanner needs, into its own environment. <code>--python 3.12</code> keeps uv from
 choosing a Python newer than ASH's dependencies support; uv downloads 3.12 if you do
 not have it. ASH is not published on PyPI: the PyPI project named
@@ -3382,7 +3382,7 @@ pins.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>ash<span class="w"> </span>--version
 </span></code></pre></div>
 <!-- doctest: output -->
-<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>awslabs/automated-security-helper v3.8.0
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>awslabs/automated-security-helper v3.8.1
 </span></code></pre></div>
 <h2 id="3-install-the-scanner-tools">3. Install the scanner tools<a class="headerlink" href="#3-install-the-scanner-tools" title="Permanent link">&para;</a></h2>
 <p>ASH runs other projects' scanners. Install the ones it can install for you:</p>
