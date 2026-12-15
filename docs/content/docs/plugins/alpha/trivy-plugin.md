@@ -1488,7 +1488,7 @@ jobs:
       - uses: actions/checkout@v3
       
       - name: Install ASH
-        run: pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.0
+        run: pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.1
       
       - name: Run Trivy Security Scan
         # Workflow commands are stopped around the scan, as the reusable scan
@@ -1528,7 +1528,7 @@ security-scan:
   stage: test
   image: python:3.11
   script:
-    - pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.0
+    - pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.1
     - ash --scanners trivy-repo --formats sarif,markdown
   artifacts:
     reports:

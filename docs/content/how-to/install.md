@@ -70,12 +70,12 @@ command is the same in a POSIX shell and in PowerShell:
 
 <!-- doctest: illustrative reason="installs ASH from GitHub over the network" -->
 ```bash
-uv tool install --python 3.12 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0'
+uv tool install --python 3.12 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1'
 ash --version
 ```
 
 ```text
-awslabs/automated-security-helper v3.8.0
+awslabs/automated-security-helper v3.8.1
 ```
 
 The install provides four names for the same program: `ash`, `ashv3`,
@@ -89,21 +89,21 @@ To move to another version, run the same command with the new tag and add `--for
 
 <!-- doctest: illustrative reason="installs ASH from GitHub over the network" -->
 ```bash
-uvx --python 3.12 --from 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0' ash --version
+uvx --python 3.12 --from 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1' ash --version
 ```
 
 uvx builds the environment once and reuses it, so later runs start quickly. Every
 command needs the full `uvx --from` specification, so you may want a shell alias:
 
 ```bash
-alias ash="uvx --python 3.12 --from 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0' ash"
+alias ash="uvx --python 3.12 --from 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1' ash"
 ```
 
 ## Install with pipx
 
 <!-- doctest: illustrative reason="installs ASH from GitHub over the network" -->
 ```bash
-pipx install --python python3.12 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0'
+pipx install --python python3.12 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1'
 ```
 
 Install pipx itself from your package manager, for example `apt install pipx` on
@@ -127,7 +127,7 @@ virtual environment.
     ```bash
     python3.12 -m venv ~/.venvs/ash
     . ~/.venvs/ash/bin/activate
-    pip install 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0'
+    pip install 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1'
     ash --version
     ```
 
@@ -139,7 +139,7 @@ virtual environment.
     ```powershell
     py -3.12 -m venv $HOME\.venvs\ash
     & $HOME\.venvs\ash\Scripts\Activate.ps1
-    pip install 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0'
+    pip install 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1'
     ash --version
     ```
 
@@ -276,7 +276,7 @@ path for them records it but satisfies nothing.
 
 | Reference | What you get |
 |---|---|
-| `@v3.8.0` | That release. The release process creates each version tag once and never moves it. |
+| `@v3.8.1` | That release. The release process creates each version tag once and never moves it. |
 | a full commit SHA | That commit. The only reference that cannot change. |
 | `@v3` | v3.8.0, forever. The retired floating tag: frozen there, it no longer moves with releases. |
 | `@main` | The current development state. |
@@ -340,7 +340,7 @@ newer release:
 
 <!-- doctest: illustrative reason="installs ASH from GitHub over the network and scans in a Nix shell" -->
 ```bash
-uv tool install --python 3.12 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0'
+uv tool install --python 3.12 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1'
 ash scan --mode nix
 ```
 

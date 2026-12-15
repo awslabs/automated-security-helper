@@ -7,7 +7,7 @@
       "name": "security-scanner"
     }
   ],
-  "ash_version": "v3.8.0",
+  "ash_version": "v3.8.1",
   "author": {
     "name": "AWS Labs",
     "url": "https://github.com/awslabs/automated-security-helper"

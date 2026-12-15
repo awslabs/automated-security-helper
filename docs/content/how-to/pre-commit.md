@@ -16,7 +16,7 @@ Prerequisites:
 ```yaml
 repos:
   - repo: https://github.com/awslabs/automated-security-helper
-    rev: v3.8.0
+    rev: v3.8.1
     hooks:
       - id: ash
 ```
@@ -126,7 +126,7 @@ on every commit. To run without Node.js there, exclude the two scanners:
 ```yaml
 repos:
   - repo: https://github.com/awslabs/automated-security-helper
-    rev: v3.8.0
+    rev: v3.8.1
     hooks:
       - id: ash
         args: [--exclude-scanners, cdk-nag, --exclude-scanners, npm-audit]
@@ -191,7 +191,7 @@ The hook has no `stages` setting, so it runs on every commit. To run it less oft
 ```yaml
 repos:
   - repo: https://github.com/awslabs/automated-security-helper
-    rev: v3.8.0
+    rev: v3.8.1
     hooks:
       - id: ash
         stages: [pre-push]
@@ -345,7 +345,7 @@ Or point the hook at a newer Python that is on your `PATH`:
 ```yaml
 repos:
   - repo: https://github.com/awslabs/automated-security-helper
-    rev: v3.8.0
+    rev: v3.8.1
     hooks:
       - id: ash
         language_version: python3.12
@@ -386,7 +386,7 @@ in that order. The first run builds the image and takes several minutes, so give
 ```yaml
 repos:
   - repo: https://github.com/awslabs/automated-security-helper
-    rev: v3.8.0
+    rev: v3.8.1
     hooks:
       - id: ash-full-scan
         stages: [manual]
@@ -426,7 +426,7 @@ repos:
 
 <!-- doctest: illustrative reason="runs ASH in Nix mode, which needs Nix and the network" -->
 ```bash
-uv tool install 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.0'
+uv tool install 'automated-security-helper[cdk] @ git+https://github.com/awslabs/automated-security-helper.git@v3.8.1'
 pre-commit run --hook-stage manual ash-nix --all-files
 ```
 
