@@ -100,6 +100,12 @@ class _ScalarSection:
         self.scanners = self._base.scanners
         self.converters = self._base.converters
 
+    def get_plugin_section(self, plugin_type: str, plugin_name: str) -> Any:
+        """The key read and the section, as ``AshConfig.get_plugin_section`` says."""
+        if plugin_name == self._name:
+            return plugin_name, "quick"
+        return self._base.get_plugin_section(plugin_type, plugin_name)
+
     def get_plugin_config(self, plugin_type: str, plugin_name: str) -> Any:
         if plugin_name == self._name:
             return "quick"

@@ -19,7 +19,9 @@ A leaf the profile read from the environment is the one place a repeat of the
 trusted value is never exempt, since a client would learn from the absence of a
 refusal that its guess was right. The copy holds the operator's own value there
 when the load that reads it filled the profile's reference in, and that leaf is
-exempt. The last section pins when a leaf counts as the operator's own.
+exempt, but only where that reference produced the trusted value: one a later file
+wrote over is not the operator's value there. The last section pins when a leaf
+counts as the operator's own.
 """
 
 from __future__ import annotations
@@ -548,6 +550,73 @@ def test_two_texts_read_at_one_place_never_admit_the_leaf(
     keys = _environment_denied_keys(document, config, denied=["/project_name"], own=own)
 
     assert keys == (["project_name"] if refused else [])
+
+
+def _project_name_copy_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, base: str, later: str
+) -> Tuple[List[EnvironmentReference], List[str]]:
+    """The references the load of a base and the file that extends it read, and the
+    keys a policy denying the project name refuses in the client's copy of that
+    profile.
+
+    ``base`` and ``later`` are the text each file writes for ``project_name``. The
+    variable holds ``operator-project``, so a file that writes that text itself
+    gives the trusted config the value the variable would. The copy holds
+    ``${ASH_C3_PROJECT}`` as text, and the fill, which reads each reference the
+    load kept, puts the variable's value in: the leaf equals the trusted one
+    whichever file wrote it."""
+    config, references = _load(
+        tmp_path,
+        monkeypatch,
+        {
+            "base.yaml": f"project_name: {base}\n",
+            ".ash.yaml": f"extends: base.yaml\nproject_name: {later}\n",
+        },
+    )
+    assert config.project_name == "operator-project", "the control: the trusted value"
+    document, own = _filled(references, {"project_name": "${ASH_C3_PROJECT}"})
+    assert document == {"project_name": "operator-project"}, "the control: filled"
+    assert len(own) == 1, own
+
+    keys = _environment_denied_keys(document, config, denied=["/project_name"], own=own)
+
+    return references, keys
+
+
+def test_a_reference_a_later_literal_wrote_over_does_not_admit_the_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A base reads the project name from a variable, and the file that extends it
+    writes a literal over that, the text the variable holds. The trusted config
+    holds the later file's literal. The load keeps the base's reference among its
+    reads (so redaction still masks the value), but no reference describes the
+    place any more. A copy that holds the base's reference text there is filled
+    with the variable's value, which equals the trusted one though the client
+    chose nothing, so a leaf that was not refused would answer whether the
+    variable and the literal agree. It is refused."""
+    references, keys = _project_name_copy_keys(
+        tmp_path, monkeypatch, base="${ASH_C3_PROJECT}", later="operator-project"
+    )
+    assert [reference.written for reference in references] == ["${ASH_C3_PROJECT}"]
+    assert references[0].written_over, "the control: the later file wrote the place"
+
+    assert keys == ["project_name"]
+
+
+def test_a_reference_over_a_base_literal_still_admits_the_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same copy with the files the other way round: the base writes the text
+    the variable holds, and the file that extends it reads the variable. That
+    reference produced the trusted value, so the leaf holds the operator's own
+    value there and is not refused."""
+    references, keys = _project_name_copy_keys(
+        tmp_path, monkeypatch, base="operator-project", later="${ASH_C3_PROJECT}"
+    )
+    assert [reference.written for reference in references] == ["${ASH_C3_PROJECT}"]
+    assert not references[0].written_over, "the control: no later file wrote the place"
+
+    assert keys == []
 
 
 def _reporter_copy(section: str) -> Dict[str, Any]:

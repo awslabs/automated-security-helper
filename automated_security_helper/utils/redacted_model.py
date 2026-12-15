@@ -60,6 +60,7 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     ValidationInfo,
+    create_model,
     field_validator,
     model_validator,
 )
@@ -693,6 +694,62 @@ def _text_survives(annotation: Any, text: str) -> bool:
     if isinstance(result, enum.Enum):
         result = result.value
     return isinstance(result, str) and result == text
+
+
+class _ProbeDefault:
+    """The default of the field of a :func:`_default_probe` model: what a
+    validation that asks for the field's default leaves there. A class, so any
+    copy pydantic makes of the default is the class itself."""
+
+
+#: The one-field models :func:`_validates_to_none` reads a validation through,
+#: one per annotation; cleared at 256, as the arm adapters are.
+_DEFAULT_PROBES: Dict[Any, Any] = {}
+
+
+def _default_probe(annotation: Any) -> Any:
+    """A model with one field, ``value``, typed *annotation* and defaulting to
+    :class:`_ProbeDefault`, cached by the annotation when it is hashable; None
+    when pydantic cannot build one."""
+    try:
+        cached = _DEFAULT_PROBES.get(annotation)
+    except TypeError:  # an unhashable annotation is built each time
+        cached = None
+    if cached is not None:
+        return cached
+    try:
+        probe = create_model("_DefaultProbe", value=(annotation, _ProbeDefault))
+    except Exception:  # a shape pydantic cannot build is not read
+        return None
+    if len(_DEFAULT_PROBES) >= 256:
+        _DEFAULT_PROBES.clear()
+    with contextlib.suppress(TypeError):
+        _DEFAULT_PROBES[annotation] = probe
+    return probe
+
+
+def _validates_to_none(annotation: Any, text: str) -> bool:
+    """Whether a field typed *annotation* holds None once it has validated
+    *text*, for a field whose default is None: its validation returns None, or
+    refuses the text and asks for the field's default (``PydanticUseDefault``,
+    as ``base.options.tool_version_constraint`` does for a text that is no
+    specifier set).
+
+    :func:`_text_survives` admits such a text: a TypeAdapter has no default to
+    give, so that validation raises there. This one reads it through a model of
+    the one field with a default of its own (:func:`_default_probe`), so the
+    answer is the validation's. False where the model cannot be built, and
+    where the validation raises (pydantic then fails the load with an error of
+    its own). The text is handed over as a plain str, as the downcast hands it
+    to the model."""
+    probe = _default_probe(annotation)
+    if probe is None:
+        return False
+    try:
+        held = probe.model_validate({"value": str(text)}).value
+    except Exception:  # refused by the field, or a validator that cannot be run
+        return False
+    return held is None or held is _ProbeDefault
 
 
 def _is_enum_arm(annotation: Any) -> bool:
@@ -2922,7 +2979,10 @@ class RedactedSection(BaseModel):
         the text anyway and the named refusal is raised instead so the
         message names the variable. A field whose type admits a string keeps the text,
         downcast to plain str so no str subclass reaches a config dump
-        (SafeDumper has no representer for one). A list, tuple, set or dict
+        (SafeDumper has no representer for one), unless the field's own
+        validation leaves a text read from the environment None where None is
+        the field's default, which is refused as a typed field is
+        (:func:`_validates_to_none`). A list, tuple, set or dict
         that holds a reference at a field with no slot for a container (a
         boolean, a number) is refused by name, saying it holds a container
         where the type is expected, so the field's own validation never sees
@@ -2961,8 +3021,19 @@ class RedactedSection(BaseModel):
                 return value
             # The field's own metadata is read with the type: it may re-spell
             # the text (a pattern, a validator, a union_mode), and pydantic
-            # keeps it apart from ``field.annotation``.
-            if _admits_plain_str(field.rebuild_annotation(), str(value)):
+            # keeps it apart from ``field.annotation``. A text read from the
+            # environment that the field's validation leaves None, where None is
+            # its default (a tool_version with no default constraint, for a text
+            # that is no specifier set), is refused too: the place would hold no
+            # text for the reference to stand for, and show null where a text
+            # the field keeps shows the reference.
+            with_metadata = field.rebuild_annotation()
+            if _admits_plain_str(with_metadata, str(value)) and not (
+                value.from_environment
+                and field.default is None
+                and field.default_factory is None
+                and _validates_to_none(with_metadata, str(value))
+            ):
                 return str(value)
             _refuse_env_reference(value, _refused_noun(annotation), field_name, hint)
         if isinstance(value, (list, tuple, set, frozenset, dict)) and _holds_env_scalar(

@@ -880,8 +880,12 @@ def _gate_client_overrides(
     without a profile that enables them no override is accepted.
 
     Each override is checked twice: by the key it names (``check_runtime_ops``
-    on an ``add`` at the pointer it resolves to in the session config), and by
-    the change it makes to the session config (``apply_runtime_override``).
+    on an ``add`` at the pointer it resolves to in the session config, and the
+    rules ``refuse_a_write_over`` refuses a patch's op there by, so an override
+    that appends to a list a field made of one value the profile read from the
+    environment is refused as a patch's ``add`` at its end is), and by the change
+    it makes to the session config (``apply_runtime_override``, which compares
+    the two as their files wrote them, both sides recorded).
 
     Raises:
         RuntimePatchDeniedError: An override is not allowed.
@@ -902,6 +906,7 @@ def _gate_client_overrides(
         load_config_file_for_run,
     )
     from automated_security_helper.config.runtime_patch import (
+        _ReferencesThroughPatch,
         _turns_an_off_host_reporter_off,
         apply_runtime_override,
         check_runtime_ops,
@@ -962,6 +967,12 @@ def _gate_client_overrides(
     # config_sources.resolve_override_segment); the denials match either
     # spelling on their own (runtime_patch._denial_spellings).
     base_dump = base.model_dump()
+    # The rules a patch's op at the same pointer is refused by (apply_runtime_patch,
+    # refuse_a_write_over), read from the session config's references and followed
+    # through the overrides before it, as a patch's earlier ops are: an override is
+    # an add at its pointer, and one a patch could not make there is refused by its
+    # key, with the patch's own refusal.
+    written = _ReferencesThroughPatch(base, base_dump)
     kept: List[str] = []
     ignored: List[str] = []
     for override in config_overrides:
@@ -994,6 +1005,16 @@ def _gate_client_overrides(
         if _turns_an_off_host_reporter_off(op, base):
             ignored.append(key)
             continue
+        # An appending override of a list a field made of one value the profile
+        # read from the environment is refused here, as a patch's add at the
+        # list's end is: every entry is part of the value. Checked by its change
+        # alone, the copy's record holds the list's reference with the appended
+        # entry after it, and the patch made of that fails validation at the
+        # reference, a refusal that names neither the append nor the rule. An
+        # earlier override that wrote the whole list made it the client's, so an
+        # append after it is not refused.
+        written.refuse_a_write_over(op)
+        written.follow(op, base_dump)
         kept.append(str(override))
     after = apply_config_overrides(base, kept)
     apply_runtime_override(base, after, allowlist=allowlist)

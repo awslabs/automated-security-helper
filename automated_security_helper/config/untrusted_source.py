@@ -56,6 +56,14 @@ class UntrustedSource:
             sits (``sandbox_grants.membership_clause``). False for a config
             that is no file in a tree (``SHARD_RECORDED``): those warnings say
             ``reason`` instead, as the reporter and scanner-config steps do.
+        dumps_defaults: The config is the dump of a whole resolved config (the
+            ``ash_config`` of a results file), which holds every field its models
+            have, the ones nobody wrote at their defaults. A field's being there
+            then says nothing about whether anyone wrote it, so the scanner-config
+            step does not name an option whose recorded value is its options
+            model's own default (``tool_config_trust.confine_scanner_config_files``).
+            False for a config file, whose parsed model records which fields it
+            wrote.
     """
 
     reason: str
@@ -65,6 +73,7 @@ class UntrustedSource:
     scanner_steps_note: Optional[str] = None
     fills_missing_sections: bool = True
     located: bool = True
+    dumps_defaults: bool = False
 
 
 #: A config file inside a git checkout or the scanned tree, or one an MCP client
@@ -100,6 +109,7 @@ SHARD_RECORDED = UntrustedSource(
     ),
     fills_missing_sections=False,
     located=False,
+    dumps_defaults=True,
 )
 
 #: A config file ``ash report`` reads (``--config``, ``ASH_CONFIG``), for the
