@@ -3,12 +3,18 @@
 Why this exists
 ---------------
 ``combined_support_notices`` names the notice id and the ids of the upgrade paths it
-leaves out in a warning. In ``ash merge`` those ids come from the shards' results
-files, and nothing in the model stops a newline in one: ``str_strip_whitespace`` only
-trims the ends. Printed as they were, a newline in an id would start a log line the
-file chose, and a CI runner reads a log line that begins with ``::`` as a workflow
-command. Every other warning that quotes a value from a results file shows it as one
-line; this one now does too.
+leaves out in a warning. A newline in an id would start a log line the id chose, and
+a CI runner reads a log line that begins with ``::`` as a workflow command. So the
+warning is written on one line, with each newline in it shown as an escape.
+
+The model refuses an id that holds a control character whenever it validates a notice
+or an upgrade path, in a constructor call and in ``model_validate`` alike. A notice
+built without validation takes another route: ``combined_support_notices`` takes an
+item that is already a ``SupportNotice`` as it is, so the id of such a notice reaches
+the warning unchecked. These tests build their notices that way, with ``model_copy``
+and an update, which runs no validator, so they pin the warning's part: every id is
+written on one line. The refusal has its own tests, in
+``test_a_support_notice_id_holds_no_control_character.py``.
 """
 
 import pytest
@@ -27,9 +33,19 @@ pytestmark = pytest.mark.unit
 FORGED_ID = "host.cpu.forged\n::error::planted"
 
 
+def unvalidated(record, **fields):
+    """``record`` with ``fields`` set and no validator run.
+
+    ``model_copy(update=...)`` stores what it is given as it is, so an id the model
+    refuses when it validates a notice or an upgrade path is kept, as it is in a
+    notice that was built without validation.
+    """
+    return record.model_copy(update=fields)
+
+
 def test_a_notice_id_with_a_newline_cannot_start_a_log_line(capture):
-    near = cpu_notice(id=FORGED_ID, found="avx2 is missing.")
-    far = cpu_notice(id=FORGED_ID, found="avx is missing.")
+    near = unvalidated(cpu_notice(found="avx2 is missing."), id=FORGED_ID)
+    far = unvalidated(cpu_notice(found="avx is missing."), id=FORGED_ID)
 
     combined_support_notices([[near], [far]], labels=["shard 1", "shard 2"])
 
@@ -42,7 +58,10 @@ def test_a_notice_id_with_a_newline_cannot_start_a_log_line(capture):
 
 def test_an_upgrade_path_id_with_a_newline_cannot_start_a_log_line(capture):
     hostile = "ci-runner\n::add-mask::planted"
-    near = cpu_notice(paths=[upgrade_path(hostile, "ci-runner", "Run it in CI.")])
+    path = unvalidated(
+        upgrade_path("ci-runner", "ci-runner", "Run it in CI."), id=hostile
+    )
+    near = unvalidated(cpu_notice(paths=[]), paths=[path])
     far = cpu_notice(paths=[])
 
     combined_support_notices([[near], [far]], labels=["shard 1", "shard 2"])
