@@ -277,6 +277,8 @@ from automated_security_helper.config.patch_ops import (
     CONFIG_SOURCE_OPS,
     VALUE_WRITING_OPS,
 )
+from automated_security_helper.config import spellings
+from automated_security_helper.models import spelling_table
 from automated_security_helper.config.plugin_section_names import (
     PLUGIN_SEGMENT_KEYS,
     AmbiguousPluginSpellings,
@@ -533,7 +535,11 @@ def _resolve_dict_key(container: Dict[str, Any], key: str) -> str:
     Comparing the two spellings is equivalent to consulting the alias map here
     because every alias declared anywhere under `AshConfig` is its field name
     with '_' replaced by '-'; that held for 9 of 9 aliases across 75 models when
-    this was written, walking `model_fields` from `AshConfig` down.
+    this was written, walking `model_fields` from `AshConfig` down. An old
+    spelling of a renamed key (the table in ``models/spelling_table.py``) is not
+    a twin of its field's name, and the table is the only place it is named: a
+    reader that pairs a field with the keys it is written under reads
+    ``spellings.field_spellings``, which holds both (``_declared_top_level_fields``).
 
     `extends` merging and `patch` pointers use the same rule, for the same
     reason: a base and a child are as likely to spell a section differently as a
@@ -554,25 +560,32 @@ def _resolve_dict_key(container: Dict[str, Any], key: str) -> str:
 
 _TOP_LEVEL_FIELDS_BY_FOLD: "Dict[str, Tuple[str, FrozenSet[str]]] | None" = None
 
+#: The spelling table (``spelling_table.ROWS``) the map above was built from: a
+#: table that is replaced is read again.
+_TOP_LEVEL_FIELDS_ROWS: "Tuple[spellings.SpellingRow, ...] | None" = None
+
 
 def _declared_top_level_fields() -> Dict[str, Tuple[str, FrozenSet[str]]]:
     """The configuration's own top-level fields by their folded name: the
-    field's name and the spellings an override may use for it (the name and
-    its declared alias; their ``-``/``_`` twins resolve as twins). Built once;
-    read from the model's fields, so a field added later is covered without
-    being listed."""
-    global _TOP_LEVEL_FIELDS_BY_FOLD
-    if _TOP_LEVEL_FIELDS_BY_FOLD is None:
+    field's name and the spellings an override may use for it
+    (``spellings.field_spellings``: the name, its declared alias, and the old
+    spellings the table of renamed keys gives it; their ``-``/``_`` twins resolve
+    as twins). Built once for one table; read from the model's fields, so a
+    field added later is covered without being listed."""
+    global _TOP_LEVEL_FIELDS_BY_FOLD, _TOP_LEVEL_FIELDS_ROWS
+    rows = spelling_table.ROWS
+    if _TOP_LEVEL_FIELDS_BY_FOLD is None or _TOP_LEVEL_FIELDS_ROWS is not rows:
         # Imported here: this module is imported while ash_config loads.
         from automated_security_helper.config.ash_config import AshConfig
 
         by_fold: Dict[str, Tuple[str, FrozenSet[str]]] = {}
-        for name, info in AshConfig.model_fields.items():
-            accepted = frozenset(
-                spelling for spelling in (name, info.alias) if spelling
+        for name in AshConfig.model_fields:
+            by_fold[folded_section_name(name)] = (
+                name,
+                frozenset(spellings.field_spellings(AshConfig, name)),
             )
-            by_fold[folded_section_name(name)] = (name, accepted)
         _TOP_LEVEL_FIELDS_BY_FOLD = by_fold
+        _TOP_LEVEL_FIELDS_ROWS = rows
     return _TOP_LEVEL_FIELDS_BY_FOLD
 
 
@@ -3029,6 +3042,33 @@ class ResolvedConfigDocument:
     filled_references: Dict[Path, Tuple[EnvironmentReference, ...]] = field(
         default_factory=dict
     )
+    #: One line for each file of ``chain`` and each old spelling of a renamed key
+    #: (the table in ``models/spelling_table.py``) it writes, naming the file: the
+    #: deprecation, said once wherever in the file the spelling is written, a
+    #: ``patch`` pointer or an operation's value included. A caller that builds a
+    #: configuration from the document adds them to its resolution warnings
+    #: (``resolve_config._add_spelling_lines``), whether or not unknown entry keys
+    #: are fatal; the model's own validators meet only the canonical spelling.
+    spelling_warnings: Tuple[str, ...] = ()
+    #: Each mapping of ``data`` that holds the canonical key of a renamed key a
+    #: file of ``chain`` wrote under an old spelling, and that no later file wrote
+    #: over: the mapping's keys and list indices in ``data``, and for it
+    #: ``{canonical key: the spelling the file wrote}``. The model's errors name
+    #: the canonical key, since that is what it validated; a message that names a
+    #: place in the file says the written one (``config_validator.written_location``).
+    written_keys: Dict[Tuple[Any, ...], Dict[str, str]] = field(default_factory=dict)
+    #: For each file of ``chain``, by resolved path, whether the loader read its
+    #: ``-``/``_`` twin keys (``spellings.fold_spellings``'s ``twin_keys``): it
+    #: merged the file over another document, as it does a file that holds
+    #: ``extends``, a base that is not the first of its parent's ``extends`` list,
+    #: a base of a file that is itself merged over another document (the document
+    #: that file returns carries the base's keys into the merge), and an operator's
+    #: overlay (``resolve_config_document``'s ``layered``). A file reached at places
+    #: that decide differently reads them when any place does.
+    #: Every view of a file as it was written reads its twin keys as this says
+    #: (``_file_references``, ``config_validator.environment_record_read``, and the
+    #: readers that take ``twin_keys``), so each pairs with ``data`` key for key.
+    twin_keys: Dict[Path, bool] = field(default_factory=dict)
 
     def shown_path(self, path: Path) -> str:
         """How a message names ``path``, a file of ``chain``: as
@@ -3103,6 +3143,20 @@ class _ChainState:
     read: List[EnvironmentReference] = field(default_factory=list)
     #: ``ResolvedConfigDocument.environment_paths``.
     environment_paths: Set[Path] = field(default_factory=set)
+    #: ``ResolvedConfigDocument.spelling_warnings``, in the order the files were
+    #: folded, a line once however many times its file is reached.
+    spelling_warnings: List[str] = field(default_factory=list)
+    #: Whether the fold of each file read its twin keys (``spellings.fold_spellings``'s
+    #: ``twin_keys``), by resolved path: ``_resolve`` decides it where the layering is
+    #: known. A file the walk reaches at places that decide differently is recorded
+    #: as reading them when any place does. ``ResolvedConfigDocument.twin_keys``.
+    twin_keys: Dict[Path, bool] = field(default_factory=dict)
+    #: The keys the files of the chain wrote under an old spelling, as the merge
+    #: has left them (``_resolve``): a record a later file wrote over is dropped
+    #: (``_survives``) and the rest follow a ``patch`` to where it puts their
+    #: mapping (``_placed_through_patch``). ``ResolvedConfigDocument.written_keys``
+    #: is read from them.
+    renamed: List[spellings.KeySpelling] = field(default_factory=list)
     #: ``resolve_config_document``'s ``confine``: given each file's resolved
     #: path, the name that reached it, and the document the file resolved to
     #: (its own data merged over its bases', its ``patch`` applied), it returns
@@ -4125,6 +4179,7 @@ def _file_references(
     reader: Callable[[Path], Any],
     text: Optional[str] = None,
     parsed_as: Optional[Path] = None,
+    twin_keys: Optional[bool] = None,
 ) -> List[EnvironmentReference]:
     """What the file at ``path``, which ``reader`` read as ``data``, read from the
     environment, each at the place the file wrote it (environment_record).
@@ -4146,6 +4201,9 @@ def _file_references(
     there would leave the file's environment reads resolved into the data
     with no reference recorded anywhere, so it is a TypeError instead.
     Nothing for the literal reader, which reads nothing from the environment.
+
+    ``twin_keys`` is the decision the fold of ``data`` was given (``_resolve``):
+    the as-written view is folded with it, so the two pair key for key.
     """
     if reader is read_config_file_literally:
         return []
@@ -4165,8 +4223,11 @@ def _file_references(
             parsed_as if parsed_as is not None else path, text, keep_env_tags=True
         )
         # Folded as ``data`` was folded, so the two views pair up at a
-        # respelled known-plugin section (plugin_section_names).
+        # respelled known-plugin section (plugin_section_names) and at an old
+        # spelling of a renamed key (spellings: the renames alone, with no gate
+        # and no line, since ``_resolve`` has said both already).
         written = fold_known_plugin_sections(written)
+        written = spellings.fold_written_spellings(written, twin_keys=twin_keys)
     except (ASHConfigSourceError, yaml.YAMLError, OSError, ValueError):
         return []
     return [
@@ -4449,9 +4510,12 @@ def _shown_fold_key(key: str, path: Path, data: Any, text: Optional[str]) -> str
     return key
 
 
-#: A reference in a ``patch`` operation's value: the operation's index, the
-#: path inside the value, and the reference.
-_OpReference = Tuple[int, Tuple[Any, ...], EnvironmentReference]
+#: What a ``patch`` moves with the value or mapping it is about: a reference the
+#: file read from the environment, or a key it wrote under an old spelling
+#: (``spellings.KeySpelling``). Each says where it stands (``path``), whether it
+#: stands for a mapping key (``key``), which key (``resolved``), and how to stand
+#: somewhere else (``moved_to_unknown_list``).
+_Placed = TypeVar("_Placed", EnvironmentReference, spellings.KeySpelling)
 
 
 def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
@@ -4502,18 +4566,20 @@ def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
 
 
 def _split_references(
-    references: List[EnvironmentReference], data: Any
-) -> Tuple[List[EnvironmentReference], List[_OpReference]]:
+    references: List[_Placed], data: Any
+) -> Tuple[List[_Placed], List[Tuple[int, Tuple[Any, ...], _Placed]]]:
     """``references``, one file's: those at their places in the file's own
     settings, and those in the value of a ``patch`` operation that sets one
-    (``add`` or ``replace``), which _placed_through_patch places.
+    (``add`` or ``replace``), which _placed_through_patch places, each with the
+    operation's index and its path inside the value. The records of the keys the
+    file wrote under an old spelling are split the same way.
 
     One under ``extends`` names a base, which is not part of the merged
     configuration, and is left out. So is any other one under ``patch``: an
     operation's path, or a ``test`` operation's value, sets no value.
     """
-    own: List[EnvironmentReference] = []
-    from_ops: List[_OpReference] = []
+    own: List[_Placed] = []
+    from_ops: List[Tuple[int, Tuple[Any, ...], _Placed]] = []
     ops = data.get(PATCH_KEY) if isinstance(data, dict) else None
     for reference in references:
         head = reference.path[:1]
@@ -4557,10 +4623,96 @@ def _node_at(root: Any, path: Tuple[Any, ...]) -> Any:
     return node
 
 
+def _survives(document: Any, record: spellings.KeySpelling) -> bool:
+    """Whether ``record``, a key an earlier layer of the chain wrote under an old
+    spelling, still describes the merge once ``document`` is layered over it.
+
+    The merge is ``deep_merge``'s: two mappings merge key by key, and a list or a
+    scalar replaces what lay below it. So the record survives when ``document``
+    never reaches the mapping that holds the key, and when it reaches it without
+    writing the key under either spelling. It does not when ``document`` puts a
+    list or a scalar on the way, whose entries or keys are then its own, or writes
+    the key itself: that file folded the key already, and its own record, when it
+    wrote an old spelling, stands in the earlier one's place.
+    """
+    node = document
+    for segment in record.path:
+        if not isinstance(node, dict) or not isinstance(segment, str):
+            return False
+        key = _resolve_dict_key(node, segment)
+        if key not in node:
+            return True
+        node = node[key]
+    return (
+        isinstance(node, dict)
+        and record.canonical not in node
+        and record.written not in node
+    )
+
+
+def _written_keys(
+    records: Sequence[spellings.KeySpelling], data: Any
+) -> Dict[Tuple[Any, ...], Dict[str, str]]:
+    """``ResolvedConfigDocument.written_keys`` for ``data``, the merged document:
+    each of ``records`` whose mapping ``data`` holds at the place the record
+    names, with the canonical key and without the written one, by the path the
+    mapping has in ``data`` (a mapping key as ``data`` spells it, which the merge
+    matches as ``_resolve_dict_key`` does). The first record for a key wins."""
+    found: Dict[Tuple[Any, ...], Dict[str, str]] = {}
+    for record in records:
+        node = data
+        spelled: List[Any] = []
+        for segment in record.path:
+            if isinstance(node, dict) and isinstance(segment, str):
+                key = _resolve_dict_key(node, segment)
+                if key not in node:
+                    break
+                spelled.append(key)
+                node = node[key]
+            elif (
+                isinstance(node, list)
+                and isinstance(segment, int)
+                and 0 <= segment < len(node)
+            ):
+                spelled.append(segment)
+                node = node[segment]
+            else:
+                break
+        else:
+            if (
+                isinstance(node, dict)
+                and record.canonical in node
+                and record.written not in node
+            ):
+                found.setdefault(tuple(spelled), {}).setdefault(
+                    record.canonical, record.written
+                )
+    return found
+
+
+def layered_written_keys(
+    document_keys: Mapping[Tuple[Any, ...], Mapping[str, str]],
+    overlay: ResolvedConfigDocument,
+) -> Dict[Tuple[Any, ...], Dict[str, str]]:
+    """The written keys of a document that ``overlay`` is layered over: those of
+    ``document_keys`` the overlay does not write over (``_survives``), then the
+    overlay's own, which hold in the layered document as they do in the overlay
+    (a list the overlay sets replaces the document's whole)."""
+    layered: Dict[Tuple[Any, ...], Dict[str, str]] = {}
+    for path, names in document_keys.items():
+        for canonical, written in names.items():
+            record = spellings.KeySpelling(path, canonical, written)
+            if _survives(overlay.data, record):
+                layered.setdefault(path, {})[canonical] = written
+    for path, names in overlay.written_keys.items():
+        layered.setdefault(path, {}).update(names)
+    return layered
+
+
 def _plant(
     root: Any,
     path: Tuple[Any, ...],
-    reference: EnvironmentReference,
+    reference: _Placed,
     planted: Set[str],
 ) -> Optional[str]:
     """Put a token at ``reference``'s place under ``root`` (path ``path``) and
@@ -4603,19 +4755,53 @@ def _plant(
     return token
 
 
+def _unplant_written_keys(root: Any, pointer: str, keys: Mapping[str, str]) -> None:
+    """Take out of ``root`` the token of each key record whose key the operation
+    at ``pointer`` writes.
+
+    ``keys`` holds, for each token ``_plant`` put in a mapping for a key record,
+    the canonical key the record stands for. An operation writes that key when
+    ``pointer`` names it in the mapping that holds the token: ``add``,
+    ``replace`` and ``copy`` set a value there, ``remove`` takes it away, and
+    ``move`` does either. The key is then the operation's, as the key of a
+    document that writes it itself is (``_survives``), and its record goes with
+    the token. A key no operation writes keeps its token, which stays in the
+    mapping wherever the operations carry it. ``root`` is the copy the operations
+    are followed on, and the token goes before the operation applies.
+    """
+    if not pointer.startswith("/"):
+        return
+    *parents, last = [_unescape(part) for part in pointer[1:].split("/")]
+    holder = root
+    for part in parents:
+        if isinstance(holder, dict):
+            holder = holder.get(_resolve_dict_key(holder, part))
+        elif isinstance(holder, list) and part.isascii() and part.isdigit():
+            holder = holder[int(part)] if int(part) < len(holder) else None
+        else:
+            return
+    if not isinstance(holder, dict):
+        return
+    written = _resolve_dict_key(holder, last)
+    for token, canonical in keys.items():
+        if canonical == written:
+            holder.pop(token, None)
+
+
 def _placed_through_patch(
     document: Any,
     ops: List[Any],
-    tracked: List[EnvironmentReference],
-    from_ops: List[_OpReference],
+    tracked: List[_Placed],
+    from_ops: List[Tuple[int, Tuple[Any, ...], _Placed]],
     where: str,
     rewritten: Optional[Dict[int, _Rewritten]] = None,
-) -> List[EnvironmentReference]:
+) -> List[_Placed]:
     """The references of a file and of its bases, each at the place its value
     has once the file's ``patch`` (``ops``, which applied to ``document``) has.
-    ``rewritten`` is how ``document`` took the operations that did not fit it
-    as written (``_Patched.rewritten``); the copy takes each of those the same
-    way.
+    The records of keys written under an old spelling (``spellings.KeySpelling``)
+    are placed the same way, each at the place its mapping has. ``rewritten`` is
+    how ``document`` took the operations that did not fit it as written
+    (``_Patched.rewritten``); the copy takes each of those the same way.
 
     ``tracked`` are at their places in ``document``, the file merged over its
     bases; ``from_ops`` are in the operations' values. Each value is followed,
@@ -4629,21 +4815,35 @@ def _placed_through_patch(
     added was shown where the entry at 0 should have been marked.
 
     A reference whose place does not hold what it read (a value the extending
-    file wrote over) is kept as it was.
+    file wrote over) is kept as it was. A record of a key written under an old
+    spelling ends where an operation writes that key (``_unplant_written_keys``):
+    the key is then the operation's, and a message names it by its canonical
+    spelling.
     """
     shadow = copy.deepcopy(document)
     shadow_ops = copy.deepcopy(ops)
     tokens: Set[str] = set()
-    planted: List[Tuple[EnvironmentReference, Optional[str]]] = []
+    planted: List[Tuple[_Placed, Optional[str]]] = []
     for reference in tracked:
         token = _plant(shadow, tuple(reference.path), reference, tokens)
         planted.append((reference, token))
-    for index, inside, reference in from_ops:
-        token = _plant(shadow_ops[index], ("value", *inside), reference, tokens)
+    for entry in from_ops:
+        op_index: int = entry[0]
+        inside: Tuple[Any, ...] = entry[1]
+        op_reference: _Placed = entry[2]
+        token = _plant(shadow_ops[op_index], ("value", *inside), op_reference, tokens)
         if token is not None:
-            planted.append((reference, token))
+            planted.append((op_reference, token))
     if not tokens:
         return list(tracked)
+    # The token of each key record, with the key the record stands for: what an
+    # operation that writes the key takes out.
+    written_keys: Dict[str, str] = {}
+    for placed_reference, placed_token in planted:
+        if placed_token is not None and isinstance(
+            placed_reference, spellings.KeySpelling
+        ):
+            written_keys[placed_token] = placed_reference.resolved
     result: Any = shadow
     rewritten = rewritten or {}
     try:
@@ -4657,6 +4857,8 @@ def _placed_through_patch(
                 normalized = dict(op, op=how[0], path=how[1])
             else:
                 normalized = dict(op, path=_normalize_pointer(result, op["path"]))
+            if written_keys:
+                _unplant_written_keys(result, normalized["path"], written_keys)
             result = jsonpatch.apply_patch(result, [normalized], in_place=False)
     except (
         jsonpatch.JsonPatchException,
@@ -4691,7 +4893,7 @@ def _placed_through_patch(
                 walk(value, (*path, index))
 
     walk(result, ())
-    placed: List[EnvironmentReference] = []
+    placed: List[_Placed] = []
     for reference, token in planted:
         if token is None:
             placed.append(reference)
@@ -4795,6 +4997,7 @@ def _resolve(
     above: Tuple[Path, ...] = (),
     expect: Optional[FileIdentity] = None,
     operator_context: bool = True,
+    layered: bool = False,
 ) -> Tuple[Any, Any, Optional[Dict[str, Set[str]]]]:
     """The document ``path`` resolves to, the same document as its files
     wrote it, without the chain's confine hook (what a patch operation of an
@@ -4803,6 +5006,17 @@ def _resolve(
     file's patch pointers resolve against, _normalize_pointer; None when the
     chain tracks none). ``named`` is the name that reached it, for a base
     (``_base_named``); the root config's is ``path`` itself.
+
+    ``layered`` says the loader merges this file over another document though the
+    file may hold no ``extends``: a base that is not the first of its parent's
+    list (it is merged over the bases before it), a base of a file that is itself
+    layered (the document that file returns carries the base's keys into the
+    merge), or the operator's overlay (it is layered over the project's document).
+    The file's twin keys are read then, as they are in a file that holds
+    ``extends``: the merge reads a twin key as the field it names onto a key a
+    lower document holds. The decision is made once here and recorded in
+    ``state.twin_keys``; the fold of the file and each view of it as written read
+    it.
 
     Ownership follows the rule the operator view reads the chain by
     (resolve_config's _with_operator_chain_reporters): a file is the
@@ -5028,20 +5242,69 @@ def _resolve(
     except ValueError as exc:
         raise ASHConfigSourceError(f"Config {state.shown(real)}: {exc}") from None
 
+    # The file as it was written, its known-plugin sections folded as above:
+    # what the client rules and every check of a delivered file judge, so a key's
+    # text and a `patch` pointer are read as the file spelled them. Recorded
+    # before the spelling fold below.
     state.documents.setdefault(real, copy.deepcopy(data))
+
+    # Each old spelling of a renamed key (the table in models/spelling_table.py) the
+    # file writes, as a key, in a `patch` pointer or in an operation's value, is
+    # the canonical one from here on: before the references are paired and
+    # before it is merged or patched, so a base and the file that extends it
+    # agree on one spelling whichever each was written in. The record above
+    # keeps the file as written.
+    # The deprecation is said once for the file and the spelling, naming the file.
+    # A file past the release that removes the old spelling, or writing both
+    # spellings with different values, is refused naming the file, the place in
+    # it and the keys, and no value. A TOML file is edited by hand, from the edit
+    # the rewrite command prints, so its refusal ends with that sentence.
+    # The merge reads a twin key (``global-settings``) as the field it names only
+    # onto a key a lower document holds, so the file's twin keys, and the twin
+    # segments of its patch pointers, are read where the loader merges the file over
+    # another document: the file holds ``extends``, or the caller says it is layered
+    # (a base that is not the first of its parent's list, a base of a layered file,
+    # the operator's overlay). Decided here, where that is known, and recorded for
+    # every view of the file as it was written, which reads the file's twin keys
+    # exactly when this fold does.
+    twin_keys = layered or spellings.reads_twin_keys(data)
+    state.twin_keys[real] = state.twin_keys.get(real, False) or twin_keys
+    try:
+        folded = spellings.fold_spellings(
+            data,
+            state.shown(real),
+            by_hand=is_toml_file(parsed_as),
+            twin_keys=twin_keys,
+        )
+    except spellings.SpellingRefused as exc:
+        raise ASHConfigSourceError(str(exc)) from None
+    data = folded.document
+    for line in folded.warnings:
+        if line not in state.spelling_warnings:
+            state.spelling_warnings.append(line)
+    # The keys it renamed, split as the references below are: those in the file's
+    # own settings, and those in the value of a `patch` operation.
+    own_renamed, op_renamed = _split_references(list(folded.renamed), data)
+
     # In read order, so a file's own come before those of the bases it extends,
     # which are read below. The order decides only which of two references at
     # one position that resolved to the same text is recorded: the extending
     # file's, whose value the merge keeps.
     read = _file_references(
-        real, data, state.reader, state.texts.get(real), parsed_as=parsed_as
+        real,
+        data,
+        state.reader,
+        state.texts.get(real),
+        parsed_as=parsed_as,
+        twin_keys=twin_keys,
     )
     state.read.extend(read)
     own_references, from_ops = _split_references(read, data)
     # This file's references and, after the loop below, its bases': the ones
-    # its patch can move.
+    # its patch can move. The same for the records of renamed keys.
     first = len(state.references)
     state.references.extend(own_references)
+    mark = len(state.renamed)
 
     state.reached(real, named)
     # The file that names a base chose it, so a base is judged by the paths of
@@ -5073,6 +5336,7 @@ def _resolve(
     ):
         state.order.append(real)
         state.named.append(named)
+        state.renamed.extend(own_renamed)
         if owned is not None and operator_file:
             _owned_plugin_keys(data, owned)
         return state.confined(real, named, data), data, owned
@@ -5107,7 +5371,13 @@ def _resolve(
         merged: Any = {}
         # Followed only where a confine hook can leave something out.
         unconfined: Any = None if state.confine is None else {}
-        for base_ref in refs:
+        # The bases are merged in order, each over the ones before it: the first is
+        # merged over nothing, every later one over another document, so a later
+        # base's twin keys are read (the ``layered`` of its ``_resolve``). The
+        # document this file returns carries every base's keys, and it is merged
+        # over another one when this file is layered, so each base of a layered file
+        # is layered too, whatever its position.
+        for position, base_ref in enumerate(refs):
             # A base the environment chose, by this entry or by the path of the
             # file that names it, is named `<value>` in every message about it.
             entry_read = base_ref in read_bases
@@ -5126,6 +5396,7 @@ def _resolve(
             # The base as its entry spells it, before any symlink is followed:
             # relative to the resolved file that extends it, as base_path is.
             base_named = _base_named(base_ref, real)
+            before = len(state.renamed)
             base_document, base_unconfined, base_owned = _resolve(
                 base_path,
                 stack + (real,),
@@ -5136,6 +5407,7 @@ def _resolve(
                 (real, named, *above),
                 expect=checked,
                 operator_context=operator_file,
+                layered=layered or position > 0,
             )
             if not isinstance(base_document, dict):
                 # A base's own patch can replace its whole document (the root
@@ -5147,6 +5419,14 @@ def _resolve(
                     f"{state.shown(real)}, must be a mapping once its own "
                     f"'{PATCH_KEY}' is applied, got {type(base_document).__name__}"
                 )
+            # This base is layered over the earlier ones: a key one of them wrote
+            # under an old spelling stays recorded only where this base does not
+            # write the key. The base's own records were settled in its resolution.
+            state.renamed[mark:before] = [
+                record
+                for record in state.renamed[mark:before]
+                if _survives(base_document, record)
+            ]
             # A retired scanner's section is the overlay inside one document,
             # but across documents the extending file has to win. Each base is
             # folded before it is layered, so the layering is the ordinary
@@ -5166,6 +5446,13 @@ def _resolve(
             if owned is not None and base_owned:
                 for segment_key, keys in base_owned.items():
                     owned.setdefault(segment_key, set()).update(keys)
+        # The file's own settings are layered over its bases, so the bases' records
+        # stay only where the file does not write the key, and the file's own
+        # follow them.
+        state.renamed[mark:] = [
+            record for record in state.renamed[mark:] if _survives(own, record)
+        ]
+        state.renamed.extend(own_renamed)
         merged = deep_merge(merged, own, AshConfig)
         if unconfined is not None:
             unconfined = deep_merge(unconfined, own, AshConfig)
@@ -5214,6 +5501,22 @@ def _resolve(
                 where=state.shown(real),
                 rewritten=patched.rewritten,
             )
+            if state.renamed[mark:] or op_renamed:
+                # The same for the keys written under an old spelling. Where the
+                # operations cannot be followed the records are left out and the
+                # canonical key is named: a spelling only decides how a place is
+                # worded, and never refuses a file.
+                try:
+                    state.renamed[mark:] = _placed_through_patch(
+                        merged,
+                        written_ops,
+                        state.renamed[mark:],
+                        op_renamed,
+                        where=state.shown(real),
+                        rewritten=patched.rewritten,
+                    )
+                except ASHConfigSourceError:
+                    del state.renamed[mark:]
             merged = patched.document
             unconfined = patched.unconfined
     except ASHConfigSourceError:
@@ -5255,8 +5558,15 @@ def resolve_config_document(
     confine: Optional[Callable[[Path, Path, Any], Any]] = None,
     repository_file: Optional[Callable[[Path, Path], bool]] = None,
     expect: Optional[FileIdentity] = None,
+    layered: bool = False,
 ) -> ResolvedConfigDocument:
     """Read `config_path` and every base it extends into one merged document.
+
+    `layered` says the caller layers this document over another, as
+    resolve_config layers the operator's overlay over each project's document, so
+    the root file's twin keys, and those of the bases it carries, are read though
+    the root holds no ``extends`` (``ResolvedConfigDocument.twin_keys``). The
+    caller's own decision, since only it knows what the document is merged over.
 
     `expect` is ``identity_to_hold(config_path)`` as its caller took it when it
     checked the path: the root is then read only if it is still that file, and
@@ -5371,7 +5681,7 @@ def resolve_config_document(
     root_identity = expect if expect is not None else identity_to_hold(config_path)
     try:
         data, _unconfined, _owned = _resolve(
-            config_path, (), state, expect=root_identity
+            config_path, (), state, expect=root_identity, layered=layered
         )
     except ASHConfigSourceError as error:
         if reader is read_config_file_literally:
@@ -5402,7 +5712,12 @@ def resolve_config_document(
             opened.close()
     if blind_for is not None:
         blind = _environment_blind_error(
-            config_path, root, permit_base, blind_for, expect=root_identity
+            config_path,
+            root,
+            permit_base,
+            blind_for,
+            expect=root_identity,
+            layered=layered,
         )
         # The fresh error's traceback carries this frame, and a walker that
         # prints frame locals (a debugger, a verbose traceback renderer) would
@@ -5437,6 +5752,9 @@ def resolve_config_document(
         environment_paths=frozenset(state.environment_paths),
         environment_values=_values_of(state.read),
         reference_places=places,
+        spelling_warnings=tuple(state.spelling_warnings),
+        written_keys=_written_keys(state.renamed, data),
+        twin_keys=dict(state.twin_keys),
     )
 
 
@@ -5446,6 +5764,7 @@ def _environment_blind_error(
     permit_base: Optional[PermitBase],
     error: ASHConfigSourceError,
     expect: Optional[FileIdentity] = None,
+    layered: bool = False,
 ) -> ASHConfigSourceError:
     """Why `config_path`'s chain does not resolve, without environment values.
 
@@ -5470,6 +5789,8 @@ def _environment_blind_error(
     returned here ``from None``, which drops what it was raised from, so the
     fact that a file changed rides on the error as a mark
     (``_FILE_CHANGED_MARK``), whichever of the two resolutions met the change.
+    ``layered`` is the first resolution's as well, so the literal one folds the
+    root as that one did.
     """
     changed = config_file_changed(error)
     if isinstance(error, ASHConfigUnsetVariableError):
@@ -5496,6 +5817,7 @@ def _environment_blind_error(
             permit_base=permit_base,
             reader=read_config_file_literally,
             expect=expect,
+            layered=layered,
         )
     except ASHConfigSourceError as literal_error:
         changed = changed or config_file_changed(literal_error)
@@ -5591,6 +5913,7 @@ def load_config_with_references(
         document.data, strict=True, context={"strict_file_load": True}
     )
     config._environment_references = tuple(document.environment_references)
+    config._resolution_warnings.extend(document.spelling_warnings)
     return config
 
 

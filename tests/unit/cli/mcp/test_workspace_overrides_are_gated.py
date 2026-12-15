@@ -224,6 +224,35 @@ async def test_an_override_on_an_allowed_key_is_accepted(
     assert result["success"] is True, result
 
 
+@pytest.mark.asyncio
+async def test_a_clients_overrides_are_checked_without_reading_a_plugins_section(
+    tmp_path, monkeypatch
+):
+    """The gate applies the client's overrides to the session's config to see
+    what they change. That is a check of a client's document, so the spelling
+    check reads no shipped scanner's section as the scanner's own config class,
+    which imports the scanner's plugin module. An override that names such a
+    section (guarddog's) reaches the check, and no section is read."""
+    from automated_security_helper.config import resolve_config, spellings
+
+    reads = []
+    monkeypatch.setattr(spellings, "_known_plugin_field", reads.append)
+    checked = []
+    refuse = resolve_config.refuse_removed_spellings
+
+    def recording(document, source, **kwargs):
+        checked.append(source)
+        return refuse(document, source, **kwargs)
+
+    monkeypatch.setattr(resolve_config, "refuse_removed_spellings", recording)
+    _with_profile(monkeypatch, tmp_path, ["/scanners/**"])
+
+    result = await _resolve(tmp_path, ["scanners.guarddog.enabled=false"])
+
+    assert checked == ["config override"], (checked, result)
+    assert reads == []
+
+
 _POLICY = "workspace:\n  ignore_paths:\n    - path: app\n      reason: stand-in\n"
 
 
