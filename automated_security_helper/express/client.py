@@ -430,12 +430,17 @@ def _note_express_unavailable() -> None:
     one path that needs it, because this module answers before the CLI is imported.
     Best effort like every note, and never fails the scan. A text that cannot be built
     is replaced by the one sentence this note was before the register worded it, so a
-    user who typed ``--express`` still hears why the run is cold.
+    user who typed ``--express`` still hears why the run is cold. A defect in ASH is
+    not such a text: one of :data:`_PROGRAMMING_ERRORS`, here or in the notices module,
+    is raised, and :func:`delegated_exit_code` reports it as an internal error and
+    runs cold, as it reports every one.
     """
     try:
         from automated_security_helper.core import support_notices
 
         text = support_notices.express_unavailable_text()
+    except _PROGRAMMING_ERRORS:
+        raise
     except Exception:
         text = None
     _note(text if text is not None else _EXPRESS_UNAVAILABLE_SENTENCE)

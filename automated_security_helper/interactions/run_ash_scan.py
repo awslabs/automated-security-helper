@@ -127,6 +127,7 @@ from automated_security_helper.interactions.run_ash_container import (
     OperatorConfigReads,
     _require_mountable_directories,
     build_engine_refusal,
+    buildah_lookup_refusal,
     container_build_refusal,
     container_input_refusal,
     container_output_dir_refusal,
@@ -4658,6 +4659,18 @@ def _run_container_mode(
         if wrapper_refusal is not None:
             secho(wrapper_refusal[1], fg=typer.colors.RED)
             sys.exit(wrapper_refusal[0])
+        # A buildah build looks up buildah and its run engine here, as
+        # run_ash_container does, before anything below is said or cleared: buildah
+        # missing from PATH, no run engine, and a run engine the usual order finds
+        # that cannot read buildah's image refuse the scan now, so a buildah scan
+        # that cannot start deletes nothing and does not say that the scan goes on.
+        # Any other call looks nothing up here.
+        lookup_refusal = buildah_lookup_refusal(
+            opts.build_engine, opts.oci_runner, build=opts.build, run=opts.run
+        )
+        if lookup_refusal is not None:
+            secho(lookup_refusal[1], fg=typer.colors.RED)
+            sys.exit(lookup_refusal[0])
         # Every refusal above has passed, so the scan goes on: now the dropped
         # sandbox is said, ahead of the sweeps and the clear below.
         if requested_sandbox:

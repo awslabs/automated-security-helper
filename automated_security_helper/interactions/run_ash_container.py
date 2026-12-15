@@ -1196,8 +1196,9 @@ def named_run_engine_refusal(
 
     Asked before any program is looked up, so it is only the runner the caller named
     that it can judge; one the usual order finds is judged after the lookup
-    (``run_ash_container``). A value that names no build engine is not refused here
-    (:func:`build_engine_refusal` refuses it).
+    (``run_ash_container``, and :func:`buildah_lookup_refusal`, which ``run_ash_scan``
+    asks before it clears the previous run's output). A value that names no build
+    engine is not refused here (:func:`build_engine_refusal` refuses it).
 
     It reads no host input, so ``run_ash_scan`` asks it beside
     :func:`build_engine_refusal`, ahead of everything that clears the previous run's
@@ -1246,6 +1247,7 @@ def _resolve_buildah_engine(
     *,
     build: bool,
     run: bool,
+    lookup: Callable[[str | None], str] | None = None,
 ) -> ResolvedEngines:
     """The programs of a call that takes the ``buildah`` build engine.
 
@@ -1263,7 +1265,12 @@ def _resolve_buildah_engine(
       :func:`run_engine_to_look_for`'s answer.
     - A call that does not build has no build engine, and finds its runner as it does
       without one.
+    - ``lookup`` finds a runner by name, or in the usual order for None. It is
+      :func:`_resolve_oci_runner`, read when the call is made, unless the caller gives
+      another. :func:`buildah_lookup_refusal` gives one that logs at debug, because the
+      run's own lookup follows it.
     """
+    find = _resolve_oci_runner if lookup is None else lookup
     build_path: str | None = None
     if build:
         build_path = _find_runner("buildah")
@@ -1273,14 +1280,56 @@ def _resolve_buildah_engine(
     if run:
         first = run_engine_to_look_for(kind, oci_runner, build=build)
         if first is None or first == oci_runner:
-            run_path = _resolve_oci_runner(oci_runner)
+            run_path = find(oci_runner)
         else:
             # No runner was named: podman first, the usual order when it is not there.
             try:
-                run_path = _resolve_oci_runner(first)
+                run_path = find(first)
             except RuntimeError:
-                run_path = _resolve_oci_runner(oci_runner)
+                run_path = find(oci_runner)
     return ResolvedEngines(build_path=build_path, build_kind=kind, run_path=run_path)
+
+
+def _quiet_runner_lookup(oci_runner: str | None) -> str:
+    """:func:`_resolve_oci_runner` with its line at debug: a look ahead of the run's."""
+    return _resolve_oci_runner(oci_runner, quiet=True)
+
+
+def buildah_lookup_refusal(
+    build_engine: BuildEngine | str | None,
+    oci_runner: str | None,
+    *,
+    build: bool,
+    run: bool,
+) -> Tuple[int, str] | None:
+    """The refusal ``run_ash_container`` makes once it has looked up the programs of a
+    call that builds with buildah and runs the scan: (exit code, message), or None.
+
+    The programs are looked up as :func:`_resolve_buildah_engine` looks them up, with a
+    lookup that logs at debug. buildah missing from PATH, and no run engine at all, are
+    exit 1 with the message ``run_ash_container`` prints for them; a run engine the
+    usual order finds is refused with exit 3 unless it is podman
+    (:func:`_buildah_run_engine_refusal`). ``run_ash_scan`` asks this after its other
+    refusals and before it says the dropped sandbox and clears the previous run's
+    output, so a buildah scan that cannot start leaves that output as it was. Any other
+    call is None and looks nothing up: the runner build engine's lookup stays
+    ``run_ash_container``'s.
+    """
+    if not (build and run):
+        return None
+    try:
+        kind = BuildEngine(build_engine)
+    except ValueError:
+        return None
+    if kind != BuildEngine.BUILDAH:
+        return None
+    try:
+        engines = _resolve_buildah_engine(
+            kind, oci_runner, build=build, run=run, lookup=_quiet_runner_lookup
+        )
+    except RuntimeError as e:
+        return 1, str(e)
+    return _buildah_run_engine_refusal(engines.run_program)
 
 
 #: Each build engine this module can start, with the function that finds the
@@ -5973,6 +6022,8 @@ def run_ash_container(
     # A scan that buildah's image is handed to runs in podman only. A runner the
     # caller named was refused with the other inputs above; the one the usual order
     # found is known only now, and is refused here, before anything is built.
+    # run_ash_scan asks the same, with the lookup errors above, before it clears the
+    # previous run's output (buildah_lookup_refusal).
     if build and run and engines.build_kind == BuildEngine.BUILDAH:
         engine_refusal = _buildah_run_engine_refusal(engines.run_program)
         if engine_refusal is not None:
