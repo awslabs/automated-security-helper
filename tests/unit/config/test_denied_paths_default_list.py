@@ -88,3 +88,45 @@ def test_a_default_list_reads_as_the_current_one(
 def test_an_older_shipped_list_lacks_current_entries() -> None:
     """The case above is not vacuous: the oldest shipped list is shorter."""
     assert set(CURRENT) - SHIPPED_DEFAULT_DENIED_PATHS[0]
+
+
+#: The mcp-config options whose values decide whether a check runs: the two
+#: prefix lists and local-only. A client's file replaces the operator's config
+#: for a scan, so a delivered value would replace the operator's.
+MCP_CONFIG_ENTRIES = tuple(
+    f"/scanners/mcp-config/options/{name}"
+    for name in ("allowed_command_prefixes", "remote_url_prefixes", "require_local")
+)
+
+
+@pytest.mark.parametrize("entry", MCP_CONFIG_ENTRIES)
+def test_the_default_names_the_mcp_config_options_that_decide_a_check(
+    entry: str,
+) -> None:
+    assert entry in CURRENT
+
+
+def test_the_default_before_those_options_joined_it_is_a_shipped_default() -> None:
+    """A list written before the three entries joined it still reads as the default.
+
+    The list is the shipped default that names the four switches and none of
+    them. A profile holding it, as ``ash config init`` wrote it, gets the current
+    list whether or not it replaces the defaults.
+    """
+    previous = next(
+        (
+            shipped
+            for shipped in SHIPPED_DEFAULT_DENIED_PATHS
+            if "/scanners/mcp-config/options/forbid_privilege_escalation" in shipped
+            and not shipped & set(MCP_CONFIG_ENTRIES)
+        ),
+        None,
+    )
+    assert previous is not None, "the earlier default is a shipped default"
+    assert previous != SHIPPED_DEFAULT_DENIED_PATHS[-1]
+    for replace in (False, True):
+        policy = RuntimeOverridesConfig(
+            denied_paths=sorted(previous), replace_default_denied_paths=replace
+        )
+        assert policy_is_default(effective_policy(policy))
+        assert sorted(effective_policy(policy).denied_paths) == CURRENT

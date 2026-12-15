@@ -623,6 +623,11 @@ def test_records_are_named_for_their_report_id_and_hold_only_what_the_page_lists
         "rows name their kind, so the warning is there when the newer record has "
         "no rows.",
     )
+    assert_on_page(
+        PAGE,
+        "A record written before ASH stored the kind and the verdict has neither, so "
+        "the trend reads every row of it as a finding.",
+    )
     out = tmp_path / "out"
     (path,) = _record(out, _results(_finding("B101"), second=1))
     assert path == out / "history" / _name(1)

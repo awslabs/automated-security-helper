@@ -100,9 +100,8 @@ When both finish, you see:
   counts and a result of PASSED, FAILED, MISSING, SKIPPED, or ERROR. SKIPPED means the
   scanner was turned off or found nothing in the repository to scan.
 - The same summary in the scan job's summary page.
-- A check run named **ASH Scan JUnit Test Report**, which lists each actionable finding as a
-  failed test, except some results of kind `pass`, `informational` or `notApplicable`
-  (see [JUnit](../how-to/export-reports.md#junit)).
+- A check run named **ASH Scan JUnit Test Report**, which lists each result the scan fails on as a
+  failed test (see [JUnit](../how-to/export-reports.md#junit)).
 - An artifact named `ash_output` with every report, including `ash.html`.
 
 If the job fails, the end of its log says why:

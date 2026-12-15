@@ -32,6 +32,7 @@ def csv_reporter(test_plugin_context):
 def _rows(csv_reporter, **cells):
     model = MagicMock()
     vuln = MagicMock()
+    vuln.is_finding = True
     vuln.model_dump.return_value = cells
     model.to_flat_vulnerabilities.return_value = [vuln]
     return list(csv.reader(StringIO(csv_reporter.report(model))))
@@ -53,6 +54,7 @@ def test_a_formula_leading_cell_is_prefixed_with_a_quote(csv_reporter):
         "'+1+1",
         "'@SUM(A1:A9)",
         "'-bandit",
+        "True",
     ]
 
 
@@ -111,7 +113,7 @@ def test_the_workspace_project_cell_of_a_skipped_project_row_is_escaped(
 def test_an_ordinary_cell_is_unchanged(csv_reporter):
     rows = _rows(csv_reporter, id="V1", title="Test Finding", severity="high")
 
-    assert rows[1] == ["V1", "Test Finding", "high"]
+    assert rows[1] == ["V1", "Test Finding", "high", "True"]
 
 
 @pytest.mark.parametrize(

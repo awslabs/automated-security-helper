@@ -13,10 +13,10 @@ a finding that stays open.
 
 Now ``unique_findings`` returns the rows that state a finding, so ``ash diff``, the
 MCP diff and the baseline's own side never see the note; the baseline leaves it in
-the results; the history record names each row's kind; and the trend leaves out
-the rows that state no finding, by the verdict the record stored for each row, else
-by its kind and severity. A record written before the kind's key existed has none,
-and its rows count as before.
+the results; the history record names each row's kind and verdict; and the trend
+leaves out the rows that state no finding, by the verdict the record stored for each
+row. A record written before the verdict's key existed has none, and its rows count
+as before.
 """
 
 import pytest
@@ -27,6 +27,7 @@ from automated_security_helper.models.asharp_model import (
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.finding_diff import (
+    SIDE_SPEC,
     compare_findings,
     unique_findings,
 )
@@ -220,10 +221,25 @@ def test_the_trend_leaves_out_the_rows_that_state_no_finding_and_keeps_old_rows(
         "file",
         {
             "findings": [
-                {"id": "a", "scanner": "bandit", "result_kind": "fail"},
-                {"id": "b", "scanner": "bandit", "result_kind": "informational"},
+                {
+                    "id": "a",
+                    "scanner": "bandit",
+                    "result_kind": "fail",
+                    "is_finding": True,
+                },
+                {
+                    "id": "b",
+                    "scanner": "bandit",
+                    "result_kind": "informational",
+                    "is_finding": False,
+                },
                 {"id": "c", "scanner": "bandit"},
-                {"id": "d", "scanner": "bandit", "result_kind": "pass"},
+                {
+                    "id": "d",
+                    "scanner": "bandit",
+                    "result_kind": "pass",
+                    "is_finding": False,
+                },
             ]
         },
     )
@@ -244,29 +260,32 @@ def test_the_trend_counts_such_a_pair(kind):
     assert [row.id for row in _rows(run)] == [record["id"]]
 
 
-def test_a_trend_row_without_the_key_falls_back_to_its_kind_and_severity():
-    """Guard: a record from before the key, whose kind states no finding and whose
-    severity is INFO, is not counted."""
-    run = TrendRun(
-        "run-1",
-        "file",
-        {
-            "findings": [
-                {
-                    "id": "n",
-                    "scanner": "bandit",
-                    "result_kind": "informational",
-                    "severity": "INFO",
-                }
-            ]
-        },
-    )
-
-    assert _rows(run) == []
-
-
 def test_a_trend_row_with_neither_key_is_counted():
-    """Guard: a record from before the kind was written counts every row."""
+    """Guard: a record from before the verdict was written counts every row."""
     run = TrendRun("run-1", "file", {"findings": [{"id": "c", "scanner": "bandit"}]})
 
     assert [row.id for row in _rows(run)] == ["c"]
+
+
+# --- the contract of unique_findings ----------------------------------------------
+
+
+def test_the_side_waiver_refers_to_unique_findings_for_the_rule():
+    """The frame spec waives ``is_finding`` and points at ``unique_findings``, which
+    states the rule: the same words for a level the result leaves out as for one it
+    sets to ``none``."""
+    waiver = SIDE_SPEC.waived["is_finding"]
+
+    assert "see unique_findings" in waiver
+    assert "a level of none or not stated" in waiver
+
+
+def test_unique_findings_states_what_it_checks_and_what_it_leaves_out():
+    doc = " ".join((unique_findings.__doc__ or "").split())
+
+    assert (
+        "The duplicate-ID check reads every row, those that state no finding "
+        "included, and only then are those rows left out." in doc
+    )
+    assert "is never new, absent, moved or changed" in doc
+    assert "a level of none or not stated" in doc

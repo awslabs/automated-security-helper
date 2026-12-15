@@ -331,7 +331,8 @@ def test_the_csv_header_is_one_shape_with_and_without_findings():
     header = CsvReporter._header(False)
     assert ATTRIBUTION_COLUMNS <= set(header)
     dumped = _flat(_run("src/app.py")).model_dump()
-    assert header == CsvReporter._order(list(dumped.keys()), False)
+    # The verdict is a property of a finding, so the dump lacks it and each row has it.
+    assert header == CsvReporter._order([*dumped, "is_finding"], False)
 
 
 def _run_named(tool: str, path: str = "src/app.py", **run_properties) -> Run:

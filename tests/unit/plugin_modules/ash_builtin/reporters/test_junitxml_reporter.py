@@ -435,13 +435,10 @@ class TestSeverityMapping:
     def test_below_threshold_false_does_not_force_a_finding_above_threshold(
         self, tmp_path
     ):
-        """`below_threshold=False` is not decisive; the configured gate still applies.
+        """`below_threshold=False` moves nothing; the configured gate still applies.
 
-        Only `True` short-circuits. `False` leaves is_actionable True, the gate
-        runs anyway, and the gate may override it -- so the property can force a
-        finding below threshold but cannot force one above it. Previously only the
-        `True` case was covered, which left the asymmetry undocumented by any
-        test and the comment describing it unverified.
+        A result that states a finding is judged by the gate alone, so no value of
+        the property forces it above or below the threshold.
         """
         result = _make_result(
             level="note", scanner_name="scanner1", below_threshold=False
@@ -457,49 +454,58 @@ class TestSeverityMapping:
         )
         assert skipped.get("type") == "threshold"
 
-    def test_below_threshold_produces_skipped(self, tmp_path):
-        """A finding below severity threshold is marked as Skipped."""
+    def test_below_threshold_does_not_skip_a_finding_the_gate_fails(self, tmp_path):
+        """A finding at or above the severity threshold is an error whatever its
+        `below_threshold` property says."""
         result = _make_result(
             level="warning",
             scanner_name="scanner1",
             below_threshold=True,
         )
         model = _make_model(runs=[_make_run(results=[result])])
+        model.ash_config.global_settings.severity_threshold = "MEDIUM"
         reporter = _get_reporter(tmp_path)
         output = reporter.report(model)
 
         root = _parse_xml(output)
         tc = root.find(".//testcase")
-        skipped = tc.find("skipped")
-        assert skipped is not None
-        assert "threshold" in skipped.get("message", "")
+        error = tc.find("error")
+        assert error is not None
+        assert error.get("type") == "warning"
+        assert tc.find("skipped") is None
 
-    def test_severity_threshold_critical_skips_warning(self, tmp_path):
-        """When threshold is CRITICAL, a warning-level finding is skipped."""
+    def test_severity_threshold_property_does_not_skip_a_finding_the_gate_fails(
+        self, tmp_path
+    ):
+        """A per-result CRITICAL does not skip a warning-level finding under the
+        MEDIUM gate its scanner is judged against."""
         result = _make_result(
             level="warning",
             scanner_name="scanner1",
             severity_threshold="CRITICAL",
         )
         model = _make_model(runs=[_make_run(results=[result])])
+        model.ash_config.global_settings.severity_threshold = "MEDIUM"
         reporter = _get_reporter(tmp_path)
         output = reporter.report(model)
 
         root = _parse_xml(output)
         tc = root.find(".//testcase")
-        skipped = tc.find("skipped")
-        assert skipped is not None
+        error = tc.find("error")
+        assert error is not None
+        assert error.get("type") == "warning"
+        assert tc.find("skipped") is None
 
     def test_severity_threshold_medium_allows_warning(self, tmp_path):
         """When threshold is MEDIUM, a warning-level finding is actionable."""
         result = _make_result(
             level="warning",
             scanner_name="scanner1",
-            severity_threshold="MEDIUM",
         )
         # Set kind to 'open' so the warning-level branch is tested directly
         result.kind = "open"
         model = _make_model(runs=[_make_run(results=[result])])
+        model.ash_config.global_settings.severity_threshold = "MEDIUM"
         reporter = _get_reporter(tmp_path)
         output = reporter.report(model)
 

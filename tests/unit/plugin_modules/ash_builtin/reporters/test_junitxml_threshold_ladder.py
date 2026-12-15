@@ -43,35 +43,41 @@ pytestmark = pytest.mark.unit
 # here as a second copy. They now live in the helper module both threshold test
 # files import from, next to the test that ties the table to the ladder.
 
-# The two sources a threshold can come from. Every cell below runs against both.
+# The two ways a result can be given a threshold. Every cell below runs both.
 #
-# `property` was the only source these tests ever exercised, which made them
-# unrepresentative rather than useless: the branch is live code and a broken
-# ladder mapping would still fail here, but after the threshold-source fix the
-# path a real scan takes is `config`, and no shipped scanner writes the property.
-# Testing one source told you nothing about the other, and the one being tested
-# was the one nothing uses.
+# `config` is the path a real scan takes, and what the exit code reads. `property`
+# puts a per-result ``severity_threshold`` on the result as well, which nothing in
+# ASH writes: the exit code does not read it, so a result that states a finding is
+# judged by the config alone, and the cell must read as if the property were absent.
 THRESHOLD_SOURCES = ("config", "property")
+
+
+def _config_threshold(threshold, source):
+    """The threshold the scan config holds in a cell, which is the one the result
+    is judged by.
+
+    For ``property`` it is the opposite end of the ladder from the property:
+    ALL makes everything actionable, so a cell expecting below-threshold can only
+    pass if the property was ignored, and CRITICAL is used when the property itself
+    is ALL, for the same reason inverted.
+    """
+    if source == "property":
+        return "CRITICAL" if threshold == "ALL" else "ALL"
+    return threshold
 
 
 def _render_one(tmp_path, level, threshold, kind=None, source="config"):
     """Report a single finding and return its testcase element.
 
-    *source* selects where the reporter is made to read *threshold* from:
+    *source* selects where *threshold* is put:
 
     ``config``
         ``model.ash_config.global_settings.severity_threshold`` -- the
         production path, and what the exit code reads.
     ``property``
-        ``result.properties.severity_threshold`` -- the per-result override,
-        which takes precedence where a producer supplies it. Nothing in ASH
-        writes it today, so this arm guards the precedence rule rather than a
-        shipped code path.
-
-    When *source* is ``property`` the config is pinned to a threshold that would
-    give the opposite answer wherever the two differ, so a cell that passes
-    because the reporter silently fell back to the config cannot be mistaken for
-    the property being honoured.
+        ``result.properties.severity_threshold`` as well, with the config pinned to
+        :func:`_config_threshold`. The property is no part of the exit code's rule,
+        so it moves nothing in a result that states a finding.
     """
     if source == "property":
         result = _make_result(
@@ -84,15 +90,9 @@ def _render_one(tmp_path, level, threshold, kind=None, source="config"):
         result.kind = kind
 
     model = _make_model(runs=[_make_run(results=[result])])
-    if source == "property":
-        # A deliberate disagreement: ALL makes everything actionable, so any cell
-        # expecting below-threshold can only pass if the property won. CRITICAL
-        # is used when the property itself is ALL, for the same reason inverted.
-        model.ash_config.global_settings.severity_threshold = (
-            "CRITICAL" if threshold == "ALL" else "ALL"
-        )
-    else:
-        model.ash_config.global_settings.severity_threshold = threshold
+    model.ash_config.global_settings.severity_threshold = _config_threshold(
+        threshold, source
+    )
 
     output = _get_reporter(tmp_path).report(model)
     return ET.fromstring(output).find(".//testcase")  # nosec B314
@@ -164,16 +164,17 @@ class TestThresholdMatrix:
         """The reporter and the exit code must agree on every cell, from either source.
 
         Forty cells, not twenty: five thresholds by four levels by both threshold
-        sources. The `config` arm is the production path; the `property` arm
-        guards the precedence rule, and is constructed so the config would give
-        the opposite answer, which is what makes it a test of precedence rather
-        than a second run of the config arm.
+        sources. The `config` arm is the production path; the `property` arm adds a
+        per-result threshold the exit code does not read, and is constructed so the
+        config gives the opposite answer, which is what makes it a test that the
+        property is ignored rather than a second run of the config arm.
         """
-        qualifies = level in THRESHOLD_QUALIFYING_LEVELS[threshold]
+        gate = _config_threshold(threshold, source)
+        qualifies = level in THRESHOLD_QUALIFYING_LEVELS[gate]
         expected = "actionable" if qualifies else "below-threshold"
         actual = _outcome(_render_one(tmp_path, level, threshold, source=source))
         assert actual == expected, (
-            f"source={source} threshold={threshold} level={level}: exit code says "
+            f"source={source} gate={gate} level={level}: exit code says "
             f"{'qualifying' if qualifies else 'below threshold'}, "
             f"reporter says {actual}"
         )
@@ -278,15 +279,17 @@ class TestUntouchedPaths:
             "none": True,
         }
 
-    def test_below_threshold_property_still_wins(self, tmp_path):
-        """An explicit below_threshold property short-circuits the level check."""
+    def test_below_threshold_property_does_not_short_circuit_the_level_check(
+        self, tmp_path
+    ):
+        """A below_threshold property leaves a level the gate fails an error."""
         result = _make_result(
             level="error", scanner_name="scanner1", below_threshold=True
         )
         model = _make_model(runs=[_make_run(results=[result])])
         output = _get_reporter(tmp_path).report(model)
         testcase = ET.fromstring(output).find(".//testcase")  # nosec B314
-        assert _outcome(testcase) == "below-threshold"
+        assert _outcome(testcase) == "actionable"
 
     def test_respect_severity_threshold_disabled_bypasses_the_ladder(self, tmp_path):
         """The opt-out must still skip threshold evaluation entirely."""

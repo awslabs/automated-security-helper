@@ -56,9 +56,9 @@ markers a run record keeps; a test holds the two equal) and the scanners that
 entered or left the expected set. A step in which a scanner disappeared and twenty
 findings are "fixed" is labeled ``like_for_like: false`` with the reason, never
 presented as progress. So is a step between a record written before ASH stored each
-row's ``result_kind``, when it holds rows, and one written after it, with rows or
-none, in either order: the older record counts the results that state no finding
-and the newer one does not. A record written after says so in
+row's ``result_kind`` and ``is_finding``, when it holds rows, and one written after
+them, with rows or none, in either order: the older record counts the results that
+state no finding and the newer one does not. A record written after says so in
 ``result_kind_recorded``.
 
 Engine
@@ -210,25 +210,18 @@ class _Row:
 
 
 def _row_counts(row: _Row) -> bool:
-    """Whether *row* is a finding, by the verdict the record stored for it, else by
-    its kind and severity."""
-    from automated_security_helper.utils.severity_ladder import row_states_no_finding
-
-    if row.is_finding is not None:
-        return bool(row.is_finding)
-    if row.result_kind is None:
-        return True
-    return not row_states_no_finding(row.result_kind, row.severity)
+    """Whether *row* is a finding, by the verdict the record stored for it. A row
+    with none, from a record written before ASH stored the verdict, counts."""
+    return row.is_finding is None or bool(row.is_finding)
 
 
 def _rows(run: TrendRun) -> list[_Row]:
     rows = [_Row(i, row) for i, row in enumerate(run.record["findings"])]
     if len({row.id for row in rows}) != len(rows):
         raise TrendRefusal(f"{run.label}: run contains duplicate finding IDs")
-    # A row whose result states no finding is in no count. A record written
-    # before ``is_finding`` falls back to its kind and severity, and one written
-    # before ``result_kind`` names none, so its rows read as findings. Each row
-    # keeps its ``index``, its place in the record.
+    # A row whose result states no finding is in no count. A row of a record
+    # written before ``result_kind`` and ``is_finding`` were stored has neither, so
+    # it reads as a finding. Each row keeps its ``index``, its place in the record.
     return [row for row in rows if _row_counts(row)]
 
 

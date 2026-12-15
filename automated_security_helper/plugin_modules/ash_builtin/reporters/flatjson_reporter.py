@@ -231,8 +231,14 @@ class FlatJSONReporter(ReporterPluginBase[FlatJSONReporterConfig]):
         ``result_kind`` is written for every finding for the same reason:
         ``exclude_unset`` drops the default from a row whose constructor never
         set it.
+
+        ``is_finding`` is the verdict no field holds: whether the row's result
+        states a finding, which its kind and severity alone cannot tell
+        (``FlatVulnerability.is_finding``). It is written for every finding, so a
+        consumer reads it instead of re-deriving it from ``raw_data``.
         """
         data = vuln.model_dump(exclude_none=True, exclude_unset=True, mode="json")
         data.setdefault("is_suppressed", is_suppressed)
         data.setdefault("result_kind", vuln.result_kind)
+        data.setdefault("is_finding", vuln.is_finding)
         return data

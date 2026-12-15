@@ -27,7 +27,62 @@ from automated_security_helper.utils.finding_clusters import (
     assign_clusters_by_project,
 )
 from automated_security_helper.utils.frame_text import unwire, wire, wire_cell
-from automated_security_helper.utils.terminal_text import commands_broken
+from automated_security_helper.utils.terminal_text import (
+    NAMED_HASH_COMMAND,
+    commands_broken,
+)
+
+#: The columns whose text is JSON: ``tags``, ``properties``, ``references`` and
+#: ``raw_data`` hold the JSON of the finding's own value (``json.dumps``, and the
+#: result's ``model_dump_json`` for ``raw_data``), and the optional
+#: ``duplicate_sources`` annotation holds one too. A cell of one of them breaks a CI
+#: command form as JSON, so it still parses.
+JSON_COLUMNS = frozenset(
+    {"tags", "properties", "references", "raw_data", "duplicate_sources"}
+)
+
+#: JSON's unicode escape for the number sign, a backslash and "u0023", built from
+#: two parts so that no source file holds the escape itself.
+_JSON_NUMBER_SIGN = "\\" + "u0023"
+
+#: JSON's unicode escapes for the three characters beyond ASCII that end a line for
+#: ``str.splitlines`` and that a JSON serializer may leave raw: NEL (U+0085), the line
+#: separator (U+2028) and the paragraph separator (U+2029). Each is a backslash and
+#: "u" with four hex digits, built from parts like the number-sign escape.
+_JSON_LINE_END_ESCAPES = {
+    0x85: chr(92) + "u0085",
+    0x2028: chr(92) + "u2028",
+    0x2029: chr(92) + "u2029",
+}
+
+
+def _json_commands_broken(text: str) -> str:
+    """*text*, which is JSON text, with each CI command form broken as JSON.
+
+    The number sign :func:`commands_broken` replaces is written as JSON's own
+    unicode escape, so the text still parses, to the value it had, and holds no
+    "##name[" form. The backslashes before it stay as they are: in JSON text they
+    are pairs, each an escaped backslash, and the escape put in after them reads
+    as an escape of its own.
+
+    JSON text can still hold a line end: ``model_dump_json``, which writes
+    ``raw_data``, leaves NEL, the line separator and the paragraph separator raw,
+    and a "::" after one starts a line for a reader that splits lines at them. Each
+    is written as JSON's own unicode escape as well, so no line start is left in
+    the text and it still parses to the value it had. :func:`commands_broken` then
+    runs on the result. It leaves JSON text as it is, and breaks a value of a JSON
+    column that is not JSON text as it breaks any other cell.
+    """
+    text = text.translate(_JSON_LINE_END_ESCAPES)
+    text = NAMED_HASH_COMMAND.sub(
+        lambda match: match.group(1) + _JSON_NUMBER_SIGN, text
+    )
+    return commands_broken(text)
+
+
+#: The verdict column, written after the model's own fields: whether the row
+#: states a finding (``FlatVulnerability.is_finding``, a property no dump holds).
+IS_FINDING_COLUMN = "is_finding"
 
 #: The workspace-mode column header. First rather than appended, because a
 #: spreadsheet consumer sorts and filters on the leftmost columns and the project
@@ -97,7 +152,9 @@ def cell_frame(
     *rows*' order, one String column per entry of *fields* in *fields*' order,
     every cell the text :func:`spreadsheet_safe` and ``csv`` would have written
     (held through :func:`~automated_security_helper.utils.frame_text.wire`, which
-    ``unwire`` undoes, so a path with a lone surrogate comes back as it went in).
+    ``unwire`` undoes, so a path with a lone surrogate comes back as it went in),
+    except that a cell of a JSON column has its CI command forms broken as JSON, and
+    the line ends JSON leaves raw written as JSON escapes.
 
     What is a projection and is one here: picking each column out of each finding
     by name (a key a finding lacks is an empty cell), the workspace row-type
@@ -108,7 +165,9 @@ def cell_frame(
     text (``str()`` of an int, a bool or anything else the dump holds, which is
     ``True`` and not the ``true`` a polars cast gives), and the CI command break,
     whose pattern needs look-behind and a replacement function, neither of which a
-    polars (Rust) regex has. The break is made on the text before it is wired:
+    polars (Rust) regex has. A column of :data:`JSON_COLUMNS` is broken as JSON
+    (:func:`_json_commands_broken`), so its cell still parses. The break is made on
+    the text before it is wired:
     wired text is Latin-1 of the UTF-8 bytes, where a regex's notion of whitespace
     is another text's. Both fill two columns per field, ``text`` for a ``str`` cell
     (the only kind the quote applies to; ``-3`` stays a number) and ``other`` for
@@ -121,6 +180,10 @@ def cell_frame(
     for index, field in enumerate(fields):
         if field == ROW_TYPE_COLUMN:
             continue
+        # A cell that holds JSON breaks a CI command form as JSON and writes its
+        # line ends as JSON escapes, so it still parses to the value it had; every
+        # other cell is broken as it always was.
+        broken = _json_commands_broken if field in JSON_COLUMNS else commands_broken
         text_cells: list[str | None] = []
         other_cells: list[str | None] = []
         for row in rows:
@@ -131,7 +194,7 @@ def cell_frame(
             # the whole report rather than one cell.
             value = row.get(field)
             if isinstance(value, str):
-                text_cells.append(wire(commands_broken(value)))
+                text_cells.append(wire(broken(value)))
                 other_cells.append(None)
             else:
                 text_cells.append(None)
@@ -265,12 +328,17 @@ class CsvReporter(ReporterPluginBase[CSVReporterConfig]):
         # subclass that csv writes as its text. A yaml writer would refuse it
         # (pinned in tests/unit/models/
         # test_the_python_dump_of_a_finding_carries_a_severity_member.py).
+        # The verdict follows the model's own fields and precedes the optional
+        # columns below. It is a property of the row, so no dump holds it.
         flat_vulns = [
-            item.model_dump(
-                exclude_defaults=False,
-                exclude_none=False,
-                exclude_unset=False,
-            )
+            {
+                **item.model_dump(
+                    exclude_defaults=False,
+                    exclude_none=False,
+                    exclude_unset=False,
+                ),
+                IS_FINDING_COLUMN: item.is_finding,
+            }
             for item in flat_items
         ]
 
@@ -402,7 +470,7 @@ class CsvReporter(ReporterPluginBase[CSVReporterConfig]):
         # dump always carries them (None on a filesystem finding), because a
         # per-row omission gave a mixed report rows with different key sets, so
         # the empty form names the same columns the populated form writes.
-        fields = list(FlatVulnerability.model_fields)
+        fields = [*FlatVulnerability.model_fields, IS_FINDING_COLUMN]
         if annotated:
             fields.extend(ANNOTATION_COLUMNS)
         return CsvReporter._order(fields, is_workspace)

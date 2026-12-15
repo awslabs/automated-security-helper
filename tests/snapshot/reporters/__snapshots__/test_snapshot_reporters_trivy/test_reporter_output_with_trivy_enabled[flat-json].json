@@ -67,7 +67,8 @@
       "package_version": "4.17.20",
       "package_path": "node_modules/lodash",
       "correlation_id": "dep/c0aab5d484033a6b38349b6cd3866eced545dd7c3dcb299183600e1ee6af62ca",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2026-4800-3cb14597310a",
@@ -92,7 +93,8 @@
       "package_version": "4.17.20",
       "package_path": "node_modules/lodash",
       "correlation_id": "dep/2caad0b7530998c9043bfbe6d8bf3da486cd6c54f14ceafe353dbe99cfe3ac6b",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2020-28500-129bbe9c3dad",
@@ -117,7 +119,8 @@
       "package_version": "4.17.20",
       "package_path": "node_modules/lodash",
       "correlation_id": "dep/803a96669f6859a0b0a4e5e72c25ab455647ce929704ad0cc82f39fe9f2ff53f",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2025-13465-52febee08030",
@@ -142,7 +145,8 @@
       "package_version": "4.17.20",
       "package_path": "node_modules/lodash",
       "correlation_id": "dep/8432074309bb87c8c4bac37b8429d4a50ed6811fece0250d7118495dfff3d0b0",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2026-2950-a859ecd0d8dd",
@@ -167,7 +171,8 @@
       "package_version": "4.17.20",
       "package_path": "node_modules/lodash",
       "correlation_id": "dep/acd82e758ae65fc6896a74c2e8c54a41c653b145f3b7c1c2f1d3832330355179",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2018-18074-6ff71c938d51",
@@ -191,7 +196,8 @@
       "package_name": "requests",
       "package_version": "2.19.1",
       "correlation_id": "dep/cac4ef0da2eb9c7a8ab6d7c5be8721223260666ab36b3270aadc67d836aa2a30",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2023-32681-18b7a81684e2",
@@ -215,7 +221,8 @@
       "package_name": "requests",
       "package_version": "2.19.1",
       "correlation_id": "dep/f228922fb4e5744ef49c87a76f26e866ea54df3b3c4f0d8b32edd7eb42a68d69",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2024-35195-f24ebe92bf97",
@@ -239,7 +246,8 @@
       "package_name": "requests",
       "package_version": "2.19.1",
       "correlation_id": "dep/4d07c95194284838f09a545aa764ed48718e216159d3a96617b384d893018e51",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2024-47081-cac26f2a6fd2",
@@ -263,7 +271,8 @@
       "package_name": "requests",
       "package_version": "2.19.1",
       "correlation_id": "dep/93a2aba95ed70d827aa614f8379339fff84063432ba6af5cedacb4784c648237",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     },
     {
       "id": "trivy-CVE-2026-25645-4aec48112c3c",
@@ -287,7 +296,8 @@
       "package_name": "requests",
       "package_version": "2.19.1",
       "correlation_id": "dep/137ed28c1d5ba6833d33f26a51e339dcf60f1bd5fc792e8664e859013573da9e",
-      "result_kind": "fail"
+      "result_kind": "fail",
+      "is_finding": true
     }
   ]
 }
