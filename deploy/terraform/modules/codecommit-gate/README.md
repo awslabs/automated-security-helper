@@ -33,10 +33,10 @@ onto the shared image:
 - `awslambdaric`, the runtime interface client, which becomes the entrypoint. The
   shared `ash-container-init` entrypoint still runs first, so the base config
   from SSM is on disk, and `ASH_CONFIG` points at it, before the client starts
-  accepting invocations. With a base config set, every `ash scan` the gate runs
-  uses it and never reads the pull request's own `.ash.yaml`. Without one, each
-  scan uses the config file in the pull request's tree, if there is one, so set a
-  base config for the gate.
+  accepting invocations. Every `ash scan` the gate runs is given a config file
+  outside the clone with `--config`, so the pull request's own `.ash.yaml` is
+  never read: with a base config set, the handler reads the parameter again for
+  each scan and passes that; without one, it passes `{}`, ASH's defaults.
 - `git-remote-codecommit`, so `git clone codecommit::<region>://<repo>` signs with
   the Lambda role's own credentials. The alternative is long-lived Git credentials
   or the AWS CLI credential helper, and the ASH image ships neither the CLI nor a
@@ -209,13 +209,58 @@ One setting makes that more reachable, and the other is the fallback:
 **The scan cannot be narrowed from `ash_scan_extra_args`.** This gate can approve
 a pull request, so the handler decides every option that changes what is scanned
 or how the verdict is reached, and refuses them in `ash_scan_extra_args`:
-`--changed-files-only` and `--base-ref` are refused because they drop findings
-outside the diff before the exit code is computed, and so are the scanner
-selection, the shard options, `--config` and `--config-overrides`, `--phases`,
-`--use-existing`, and the options it passes itself. `GATE_OWNED_SCAN_OPTIONS` in
-`files/ash_pr_gate.py` is the full list. A
-refused option is not dropped: the scan reports an error outcome on every pull
-request, and any approval the gate gave is revoked, until the option is removed.
+
+- `--changed-files-only` and `--base-ref`, refused because they drop findings
+  outside the diff before the exit code is computed, and `--baseline`, which
+  drops findings a saved results file already holds;
+- the scanner selection, the shard options, `--phases` and `--use-existing`;
+- `--config`, `--config-overrides`, `--cli-json-input` and `--ash-config-from-host`,
+  which decide the configuration the scan reads;
+- the content database staleness flags; to accept an over-age database, set
+  `content_db_staleness: warn` in the base config;
+- `--honor-ignore-files` and `--no-honor-ignore-files`, since the gate passes
+  `--no-honor-ignore-files` itself (see below);
+- `--offline` and `--no-offline`, because offline mode changes which rules and
+  checks some scanners run, and the gate decides it through `ash_offline_mode`;
+  `--offline-semgrep-rulesets` is reserved with them, a container-mode setting
+  with no effect of its own in the local mode the gate scans in;
+- `--ash-plugin-modules`, which imports plugin code that can change what a scan
+  reports;
+- the hidden options that hold the gate's config, or one file of its chain, to the
+  limits of a config the scanned repository wrote or of one in another git checkout;
+- `--allow-in-tree-tools`, since nothing in the scan should run code from the pull
+  request;
+- `--help`, `--version` and `--generate-cli-skeleton`, which end the run with exit 0
+  before any scanner starts;
+- the options it passes itself.
+
+`GATE_OWNED_SCAN_OPTIONS` in `files/ash_pr_gate.py` is the full list of long
+spellings, and `GATE_OWNED_SHORT_OPTIONS` there adds `-c`, the short form of
+`--config`, which is matched by prefix. A refused option is not dropped: the scan
+reports an error outcome on every pull request, and any approval the gate gave is
+revoked, until the option is removed.
+
+**Every scan includes the files the repository's own ignore files list.** By
+default ASH leaves out of its scan set the files that a `.gitignore` or `.ignore`
+in the scanned tree matches, with two exceptions: it keeps a `*.template.json` file
+unless the file is under a directory the root `.gitignore` excludes, and it still
+walks such a directory when it is a CDK cloud assembly (named `cdk.out`, or holding
+`cdk.out` and `manifest.json` files), all but its `asset.*` directories, so the
+templates in it are kept. Those ignore files come with the pull request. So the handler
+passes `--no-honor-ignore-files` on every scan, which outvotes `honor_ignore_files`
+in the base config. The scanners that read ASH's scan set (detect-secrets,
+cfn-nag, cdk-nag, cfn-lint, cfn-guard, actionlint, zizmor, npm-audit and the
+converters, as `ash scan --help` lists them) then read those files too. semgrep
+and opengrep are passed their own option, `semgrep --no-git-ignore` and
+`opengrep --no-git-ignore`, and keep the default exclusions ASH gives them, such
+as `node_modules/` and `vendor/`. bandit, checkov, gitleaks, grype and trivy walk
+the tree themselves either way. ASH's own exclusions, such as
+`.git` and its output directory, still apply. To leave a path's findings out, use
+`global_settings.ignore_paths` in the base config. The comment says the
+repository's ignore files were not applied. This changes every deployment: a file
+that a repository commits although its own `.gitignore` or `.ignore` lists it,
+such as vendored or generated code, is now scanned, which can add findings, and
+scan time against the 900 second ceiling.
 
 **The clone is not shallow.** CodeCommit does not reliably permit fetching an
 arbitrary commit SHA directly, so the pull request's source branch is cloned in
@@ -243,6 +288,13 @@ and if it finds neither it simply omits the table from the comment. That is safe
 precisely because these counts do not decide anything — the verdict is already
 `ash scan`'s exit code, so a report-shape change costs a table, not a correct
 pass or fail.
+
+**The ignore-file line is display-only too.** It comes from the same results
+file's `metadata.ignore_file_exclusions` record. A results file without that
+record, or with one the handler cannot read, gets no line, and the verdict is
+unchanged. With the ignore files off, ASH records that they were not applied and
+left no file out; it keeps no list of the files they would have left out, so the
+comment cannot name them.
 
 ## What is first-party and what is not
 

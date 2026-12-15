@@ -8,6 +8,11 @@
  * `ash scan --help`
  * once whether the option exists and refuses, with a comment and a REVOKE, when it
  * does not.
+ *
+ * The gate also passes `--no-honor-ignore-files`. An ASH commit that has the first
+ * option and not yet the second collects the second the same way, so there the pull
+ * request's own ignore files would still choose what is scanned. The handler asks for
+ * both options and refuses when one is missing.
  */
 
 import { AshCodeCommitGateStack } from '../lib/ash-codecommit-gate-stack';
@@ -80,5 +85,23 @@ describe('the completeness flag', () => {
 
     expect(scanCalls(run)).toHaveLength(1);
     expect(run.outcome).toEqual(expect.objectContaining({ verdict: 'passed' }));
+  });
+});
+
+describe('the ignore-file option', () => {
+  test('an ASH whose ash scan lacks it is refused, naming it, with a REVOKE', () => {
+    const run = runGateHandler({
+      env: gateEnvironment({ ApprovalGate: 'true' }),
+      ashExit: 0,
+      ashScanHelp: 'no-ignore-files',
+    });
+
+    expect(scanCalls(run)).toEqual([]);
+    const votes = run.boto3.filter((call) => call.method === 'update_pull_request_approval_state');
+    expect(votes.map((call) => call.kwargs?.approvalState)).toEqual(['REVOKE']);
+    const comments = run.boto3.filter((call) => call.method === 'post_comment_for_pull_request');
+    expect(comments.map((call) => String(call.kwargs?.content))).toEqual([
+      expect.stringContaining('--no-honor-ignore-files'),
+    ]);
   });
 });

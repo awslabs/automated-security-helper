@@ -26,6 +26,15 @@ more strongly than they behave:
 *   The Terraform gate's ``scan_egress_cidr`` row said the function calls SSM; it
     does only when a base config parameter is set.
 
+Two more sentences would send an operator the wrong way:
+
+*   "Without one, each scan uses the config file in the pull request's tree", in
+    the Terraform gate's README. Every scan is given ``--config`` with a file
+    outside the clone, ``{}`` when no base config is set, so the pull request's
+    own ``.ash.yaml`` is not read.
+*   "set ``honor_ignore_files`` in the base config", for the ignore-file setting.
+    The gate passes ``--no-honor-ignore-files`` on every scan, which outvotes it.
+
 Each check reads the files a reader, or the handler's own refusal message, would
 show.
 """
@@ -95,6 +104,14 @@ def test_no_unqualified_claim_that_the_pipeline_never_reads_the_repository_confi
 
 def test_narrowing_is_not_said_to_switch_off_the_completeness_check():
     assert _found(r"narrow\w*[^.]{0,80}switches off the completeness check") == []
+
+
+def test_no_doc_says_a_scan_uses_the_pull_requests_own_config():
+    assert _found(r"uses the config file in the pull request's tree") == []
+
+
+def test_no_doc_says_the_base_config_decides_the_ignore_files():
+    assert _found(r"set `honor_ignore_files` in the base config") == []
 
 
 def test_the_gate_egress_row_says_when_ssm_is_called():

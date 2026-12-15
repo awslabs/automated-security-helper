@@ -26,6 +26,7 @@
       "--source-dir",
       "--output-dir",
       "--config",
+      "--no-honor-ignore-files",
       "--no-progress",
       "--simple",
       "--compact-report"

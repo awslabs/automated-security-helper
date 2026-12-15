@@ -29,6 +29,10 @@ Reporting "no findings" for a scan that never ran would be the worst failure thi
 handler could have, so an unrecognized exit code is reported as unknown rather
 than folded into either real outcome.
 
+The scanned tree's own ``.gitignore`` and ``.ignore`` files come with the pull
+request under judgment, so ``run_scan`` turns them off for every scan, and the
+comment carries ASH's record of that; see ``read_ignore_file_exclusions``.
+
 The scan runs under a rewritten environment; see ``_scan_env``, which is the other
 half of that same concern. Lambda gives a container image a read-only root
 filesystem and its own PATH, so the scanners ASH shells out to cannot write where
@@ -197,14 +201,34 @@ SCAN_ENV_DROPPED_VARIABLES = frozenset(
 #: not.
 #:
 #: Presentation and diagnostic flags are deliberately absent, so an operator keeps the
-#: extra args they have a real use for: --offline, --output-formats and its aliases,
-#: --strategy, --cleanup, --inspect, --verbose, --debug, --quiet, --log-level,
-#: --progress, --color, --show-summary, --simple, --compact-report. --offline was
-#: checked rather than assumed: it does not drop the npm/pnpm/yarn audit scanners, it
-#: passes `--offline` through to the tool and keeps going, so those scanners still run
-#: and still report a status the completeness gate covers. --ignore-suppressions is
-#: absent for the same kind of reason -- it makes suppressed findings actionable, so
-#: it can only report more, and its negation is ASH's own default.
+#: extra args they have a real use for: --output-formats and its aliases, --strategy,
+#: --cleanup, --inspect, --verbose, --debug, --quiet, --log-level, --progress, --color,
+#: --show-summary, --simple, --compact-report. --ignore-suppressions is absent for the
+#: same kind of reason -- it makes suppressed findings actionable, so it can only report
+#: more, and its negation is ASH's own default.
+#: --help and --version are diagnostic too, and are listed below all the same: each
+#: ends the run with exit 0 before any scanner starts.
+#:
+#: --offline and --honor-ignore-files are reserved below, with their negations,
+#: although each looks like a harmless toggle. Both were once left to the operator on
+#: a reading that did not hold against the code:
+#:   - --honor-ignore-files and --no-honor-ignore-files. `ash scan` turns either one
+#:     into a --config-overrides entry (honor_ignore_files=true or =false), and an
+#:     override outranks the config this gate passes with --config. So extra args
+#:     could set the operator's honor_ignore_files value either way, and a pull
+#:     request's own .gitignore and .ignore files could then leave content out of the
+#:     scan set of the scanners that read them (detect-secrets among them). The gate
+#:     refuses --config-overrides itself, which reaches the same key, and run_scan
+#:     now passes IGNORE_FILES_FLAG itself, so the pair sits in the gate-passed
+#:     group at the top of this set.
+#:   - --offline and --no-offline. --offline sets ASH_OFFLINE for the scan, and the
+#:     scanners then change what they run: the grep-based scanners drop a registry
+#:     ruleset and use the rules baked into the image instead, and trivy leaves out
+#:     its Terraform checks. This gate decides offline mode itself, through
+#:     ash_offline_mode (which sets ASH_OFFLINE) and the seeded scanner caches, so
+#:     extra args do not get a second vote. Offline does not keep npm-audit running
+#:     either: it does not run offline, and reports MISSING when the scan has
+#:     lockfiles and SKIPPED when it has none.
 #:
 #: Every spelling ASH accepts is listed, enumerated from the real click command rather
 #: than derived by hand, because a near-miss reads like a closed hole and is not one.
@@ -215,6 +239,15 @@ SCAN_ENV_DROPPED_VARIABLES = frozenset(
 #: --no-fail-on-incomplete leaves the parameter at its default. The --opt=value form
 #: is split on the first = in `_is_gate_owned_option`, because `click` accepts it for
 #: options that take a value, --min-severity among them.
+#:
+#: The set itself is a literal, so it can fall behind the CLI. One test in
+#: tests/unit/deploy/test_codecommit_gate_fails_closed.py closes that:
+#: test_every_option_ash_scan_declares_is_decided reads every spelling off the real
+#: click command and requires each to be either in this set (or
+#: GATE_OWNED_SHORT_OPTIONS) or in that file's _PASSTHROUGH_OPTIONS table with the
+#: reason it cannot change what is scanned or the exit code. The prose above names the
+#: kinds of option left to the operator; that table is the list, and an option ASH
+#: adds fails the test until someone decides which side it is on.
 GATE_OWNED_SCAN_OPTIONS = frozenset(
     {
         # Passed by this gate, so a repeat here would resolve last and win.
@@ -225,12 +258,20 @@ GATE_OWNED_SCAN_OPTIONS = frozenset(
         "--no-fail-on-findings",
         "--fail-on-incomplete-scanners",
         "--no-fail-on-incomplete-scanners",
+        "--honor-ignore-files",
+        "--no-honor-ignore-files",
         # Narrow the scanner selection, which is what the completeness gate is scoped
         # to. --mode is here for the same reason and not as a container switch: the
         # 'precommit' preset replaces the selection with a fixed list of fast
         # scanners.
         "--scanners",
         "--exclude-scanners",
+        # --only-scanners replaces the selection outright. Outside --mode precommit
+        # --add-scanners is joined to the config's default_scanners.only when that is
+        # set, and is otherwise the whole selection, as --scanners is -- which is the
+        # case under the {} this gate writes when no base config is given.
+        "--only-scanners",
+        "--add-scanners",
         "--python-only",
         "--python-based-scanners-only",
         "--python-based-plugins-only",
@@ -249,6 +290,14 @@ GATE_OWNED_SCAN_OPTIONS = frozenset(
         # one name, and --config-overrides reaches the same settings key by key.
         "--config",
         "--config-overrides",
+        # The flag spelling of the content-database staleness settings, which
+        # --config-overrides also reaches. With --allow-stale-content-db, a clean scan
+        # against a database older than its declared bound exits 0 instead of 1, and
+        # exit 0 is the outcome this gate reads as a pass. The negation overrides the
+        # config's staleness settings for every database. Either choice belongs in the
+        # base config, in its content_db_staleness settings.
+        "--allow-stale-content-db",
+        "--no-allow-stale-content-db",
         # Skip the scan phase, or answer from a results file rather than from a scan.
         # --use-existing fails closed today only because `clone_source` clears
         # WORK_ROOT on every invocation, so the file it would read cannot exist -- an
@@ -261,6 +310,55 @@ GATE_OWNED_SCAN_OPTIONS = frozenset(
         # history, so --base-ref has real refs to point at.
         "--changed-files-only",
         "--base-ref",
+        # End `ash scan` with exit 0 before any scanner starts, which is the outcome
+        # this gate reads as "pass". check_completeness_flag's own `ash scan --help`
+        # probe is a separate command, built here and never from the extra args.
+        "--help",
+        "--version",
+        "--generate-cli-skeleton",
+        # Read parameter values from a JSON document, which can supply any parameter
+        # the command line does not set apart from hidden ones, --express and the
+        # options click handles itself. So a document can set the scanner selection
+        # the way --only-scanners does.
+        "--cli-json-input",
+        # Report only findings that are not in a saved results file: the reports, the
+        # summary and the exit code count only new findings, the same mechanism
+        # --changed-files-only is refused for.
+        "--baseline",
+        # Hidden options container mode passes to the scan inside the container, and
+        # which an operator has no use for in extra args. --ash-config-from-host is set
+        # as ASH_CONFIG, so the file it names is the BASE configuration the scan reads
+        # beneath this gate's own --config: the same hole --config and
+        # --config-overrides are reserved for, since a base holding
+        # default_scanners.only, ignore_paths or suppressions narrows the scan. The
+        # other three mark which files of the config chain the scanned repository
+        # wrote or that sit in another checkout, which changes how that chain is
+        # trusted.
+        "--ash-config-from-host",
+        "--config-from-scanned-repository",
+        "--config-file-from-scanned-repository",
+        "--config-file-from-another-checkout",
+        # Lets scanners and other tools found inside the scanned directory, which is the
+        # pull request's clone, run. Off by default so that such a tool is treated as
+        # missing; nothing here can know that the Lambda's tool lookup never reaches
+        # the clone, so the gate does not let extra args turn it on.
+        "--allow-in-tree-tools",
+        # --ash-plugin-modules imports Python modules that hold scanners, reporters or
+        # event subscribers, which can change what a scan reports.
+        "--ash-plugin-modules",
+        # Names the semgrep rule sets for offline mode, and in `ash scan` only the
+        # container-mode path reads it, so in the local mode this gate scans in it has
+        # no effect of its own. It is reserved with --offline, which it belongs to, so
+        # that the pair is decided in one place and cannot start to matter unnoticed.
+        "--offline-semgrep-rulesets",
+        # --offline and --no-offline turn into ASH_OFFLINE, which outranks what this
+        # gate configures; see the paragraph above. The gate decides offline mode
+        # through ash_offline_mode. Both polarities, for the same reason as above.
+        # The content-database staleness flags are listed beside --config-overrides
+        # above, and --honor-ignore-files with its negation sits in the gate-passed
+        # group at the top of this set: run_scan passes IGNORE_FILES_FLAG itself.
+        "--offline",
+        "--no-offline",
     }
 )
 
@@ -620,15 +718,21 @@ def clone_source(
 #: The option that makes a scan whose selected scanners did not all run exit 1.
 COMPLETENESS_FLAG = "--fail-on-incomplete-scanners"
 
-#: Whether this image's ``ash scan`` offers COMPLETENESS_FLAG, once known. Asked once
-#: per execution environment, because the image cannot change under a warm one.
+#: The option run_scan passes so that the scanned tree's own .gitignore and .ignore
+#: files do not choose what is scanned.
+IGNORE_FILES_FLAG = "--no-honor-ignore-files"
+
+#: Whether this image's ``ash scan`` offers COMPLETENESS_FLAG and IGNORE_FILES_FLAG,
+#: once known. Asked once per execution environment, because the image cannot
+#: change under a warm one.
 _completeness_flag_found: bool | None = None
+_ignore_files_flag_found: bool | None = None
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def check_completeness_flag(env: dict[str, str]) -> None:
-    """Refuse to scan with an ASH whose ``ash scan`` cannot fail an incomplete scan.
+    """Refuse to scan with an ASH whose ``ash scan`` lacks an option the gate needs.
 
     ``run_scan`` passes COMPLETENESS_FLAG, and the gate's fail-closed property rests
     on it: without it a run where no scanner completed exits 0, which is outcome
@@ -637,13 +741,20 @@ def check_completeness_flag(env: dict[str, str]) -> None:
     no effect there. Measured on v3.7.0: bandit and grype both MISSING, the flag
     passed, exit 0.
 
-    So ``ash scan --help`` is asked once whether the option exists. The probe runs
+    ``run_scan`` also passes IGNORE_FILES_FLAG. Every release that has
+    COMPLETENESS_FLAG has IGNORE_FILES_FLAG too, but ``ash_version`` can name a
+    commit, and the commits that have the first and not yet the second still collect
+    unknown options: there the flag is dropped without an error, and the pull
+    request's own ignore files choose what ASH scans. The change that added
+    IGNORE_FILES_FLAG also made ``ash scan`` refuse an option it does not know.
+
+    So ``ash scan --help`` is asked once whether both options exist. The probe runs
     with colour off and a wide terminal, and ANSI codes are stripped before the
     match, because rich styles each dash of an option name apart when colour is
     forced and the plain name would then not appear. A probe that fails refuses too
     and is asked again next time, rather than being read as either answer.
     """
-    global _completeness_flag_found
+    global _completeness_flag_found, _ignore_files_flag_found
     if _completeness_flag_found is None:
         probe_env = dict(env, COLUMNS="200", NO_COLOR="1")
         probe_env.pop("FORCE_COLOR", None)
@@ -651,16 +762,25 @@ def check_completeness_flag(env: dict[str, str]) -> None:
         if probe.returncode != 0:
             raise RuntimeError(
                 f"'ash scan --help' exited {probe.returncode}, so this image's ASH could "
-                f"not be checked for {COMPLETENESS_FLAG}. Refusing to scan."
+                f"not be checked for {COMPLETENESS_FLAG} and {IGNORE_FILES_FLAG}. "
+                "Refusing to scan."
             )
         help_text = _ANSI_ESCAPE.sub("", probe.stdout or "")
         _completeness_flag_found = COMPLETENESS_FLAG in help_text
+        _ignore_files_flag_found = IGNORE_FILES_FLAG in help_text
     if not _completeness_flag_found:
         raise RuntimeError(
             f"The ASH in this image has no {COMPLETENESS_FLAG} option, so a scan whose "
             "scanners never ran would be reported as a pass. Refusing to scan. Build "
             f"the gate's base image from an ash_version whose `ash scan` accepts "
             f"{COMPLETENESS_FLAG}."
+        )
+    if not _ignore_files_flag_found:
+        raise RuntimeError(
+            f"The ASH in this image has no {IGNORE_FILES_FLAG} option, so the pull "
+            "request's own .gitignore and .ignore files would still choose which of "
+            "its files are scanned. Refusing to scan. Build the gate's base image from "
+            f"an ash_version whose `ash scan` accepts {IGNORE_FILES_FLAG}."
         )
 
 
@@ -784,6 +904,10 @@ def run_scan(
         # hardcoded and still negatable, because ASH_SCAN_EXTRA_ARGS was appended
         # after it and the CLI resolves a repeated option to its last occurrence.
         COMPLETENESS_FLAG,
+        # The scanned tree's .gitignore and .ignore files come with the pull request
+        # under judgment, so they do not choose which of its files ASH scans. This
+        # outvotes honor_ignore_files in the base config.
+        "--no-honor-ignore-files",
     ]
 
     extra = os.environ.get("ASH_SCAN_EXTRA_ARGS", "").strip()
@@ -850,6 +974,52 @@ def read_severity_counts(output_dir: pathlib.Path) -> dict[str, int] | None:
     return counts
 
 
+def read_ignore_file_exclusions(output_dir: pathlib.Path) -> dict[str, object] | None:
+    """Read ASH's record of the scanned tree's ignore files. Display only.
+
+    ASH writes ``metadata.ignore_file_exclusions`` into the same results file as the
+    severity counts: ``honored`` says whether the tree's ``.gitignore`` and
+    ``.ignore`` files were applied, and ``excluded_file_count`` how many files they
+    left out. This gate passes ``--no-honor-ignore-files``, so ``honored`` reads
+    false and the count is 0; ASH records no list of the files they would have left
+    out. As for read_severity_counts, None means no line in the comment, never a
+    different verdict: results from ASH releases that predate the record, or a
+    record of an unexpected shape, are left out of the comment.
+    """
+    results_path = output_dir / RESULTS_FILENAME
+    try:
+        document = json.loads(results_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    metadata = document.get("metadata") if isinstance(document, dict) else None
+    if not isinstance(metadata, dict):
+        return None
+    record = metadata.get("ignore_file_exclusions")
+    if not isinstance(record, dict) or not isinstance(record.get("honored"), bool):
+        LOGGER.info("results file at %s carries no ignore-file record", results_path)
+        return None
+    return record
+
+
+def _ignore_files_line(record: dict[str, object]) -> str:
+    """The comment's line for one ``metadata.ignore_file_exclusions`` record."""
+    if record["honored"] is False:
+        return (
+            "The repository's `.gitignore` and `.ignore` files were not applied to "
+            "this scan, so they left no file out of it."
+        )
+    count = record.get("excluded_file_count")
+    if isinstance(count, bool) or not isinstance(count, int):
+        return (
+            "The repository's `.gitignore` and `.ignore` files were applied to this "
+            "scan."
+        )
+    return (
+        f"The repository's `.gitignore` and `.ignore` files left {count} file(s) out "
+        "of this scan."
+    )
+
+
 def build_comment(
     outcome: str,
     counts: dict[str, int] | None,
@@ -859,6 +1029,7 @@ def build_comment(
     log_tail: str,
     max_chars: int,
     error_hint: str = "",
+    ignore_files: dict[str, object] | None = None,
 ) -> str:
     lines = ["## ASH security scan", ""]
 
@@ -907,6 +1078,11 @@ def build_comment(
                     "",
                 ]
 
+        # Display only, like the table: what ASH recorded about the scanned tree's
+        # own ignore files, which run_scan turns off.
+        if ignore_files is not None:
+            lines += [_ignore_files_line(ignore_files), ""]
+
         # The threshold is stated, not applied here: ASH decided the verdict above.
         lines.append(
             f"Threshold: findings ranked at or above `{min_severity}` are "
@@ -943,6 +1119,7 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 - Lambda sign
 
     log_tail = ""
     counts: dict[str, int] | None = None
+    ignore_files: dict[str, object] | None = None
     # Sentinel for "the scan never got far enough to produce an exit code". Not a
     # code ASH uses, so it cannot be mistaken for a real verdict.
     scan_exit = -1
@@ -957,6 +1134,7 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 - Lambda sign
             source_dir, min_severity, fail_on_findings
         )
         counts = read_severity_counts(output_dir)
+        ignore_files = read_ignore_file_exclusions(output_dir)
     except Exception as exc:  # noqa: BLE001 - any failure here is an error outcome
         LOGGER.exception("scan failed")
         log_tail = f"{log_tail}\n{exc}".strip()
@@ -986,6 +1164,7 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 - Lambda sign
         log_tail,
         max_chars,
         error_hint=error_hint,
+        ignore_files=ignore_files,
     )
 
     codecommit.post_comment_for_pull_request(
