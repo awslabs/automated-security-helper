@@ -41,6 +41,7 @@ from automated_security_helper.core.unified_metrics import (
     NO_MISSING_REASON_RECORDED,
     UNUSABLE_COUNTERS,
     get_unified_scanner_metrics,
+    recorded_error,
     recorded_reason,
 )
 from automated_security_helper.models.asharp_model import (
@@ -985,6 +986,10 @@ class ScanIncompleteness:
     #: one, so the console can say why it did not run. Not a cause of exit 1 on its
     #: own and not in the payload, which carries the rows.
     missing_reasons: Tuple[Tuple[str, str], ...] = ()
+    #: (name, error_message) for each ERROR scanner in ``scanners`` that recorded
+    #: one, so the console can show the first error message beside the scanner name.
+    #: Not a cause of exit 1 on its own and not in the payload.
+    error_reasons: Tuple[Tuple[str, str], ...] = ()
     #: (name, reason) for each scanner whose run ended with a tool ASH could not
     #: stop; the reason names the process id. Not behind the completeness gate:
     #: the tool may still write into the output directory after the gate has read
@@ -1194,6 +1199,13 @@ def scan_incompleteness(
         reason = recorded_reason(results, name, "missing_reason")
         if reason and reason != NO_MISSING_REASON_RECORDED:
             missing_reasons.append((name, reason))
+    error_reasons = []
+    for name, status in rows:
+        if status.split(" (", 1)[0] != ScannerStatus.ERROR.value:
+            continue
+        error = recorded_error(results, name)
+        if error:
+            error_reasons.append((name, error))
     # The counts behind each row, read off the same metrics the gate reads, so
     # the reason token and the gate's message cannot disagree about the same
     # scanner.
@@ -1223,6 +1235,7 @@ def scan_incompleteness(
         scanners=rows,
         partial_coverage=partial_coverage,
         missing_reasons=tuple(missing_reasons),
+        error_reasons=tuple(error_reasons),
         observed=tuple(observed),
         no_scanner_ran=(
             not one_shard_of_a_split

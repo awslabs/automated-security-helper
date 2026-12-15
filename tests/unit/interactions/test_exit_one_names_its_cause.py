@@ -119,6 +119,10 @@ def test_the_could_not_stop_line_shows_beside_the_scanner_arm(console):
 _MISSING_ROW = ("watched", "MISSING")
 _MISSING_REASONS = {"watched": "the watched tool is not installed"}
 
+#: An ERROR scanner with its first recorded error message.
+_ERROR_ROW = ("gitleaks", "ERROR (1)")
+_ERROR_REASONS = {"gitleaks": "exit status 1: binary file .certs/server.p12 not allowed"}
+
 
 @pytest.mark.parametrize(
     "rows,reasons",
@@ -758,3 +762,42 @@ def test_a_whole_run_with_the_gate_on_still_fails_over_a_module_its_package_can_
     found = excinfo.value.incompleteness.dropped_plugin_modules
     assert found == tuple(record.items()), found
     assert "ERROR (1)" in _flat(console)
+
+
+def test_error_scanner_reason_shown_under_name(console):
+    """An ERROR scanner's first recorded error message is printed under its name
+    when error_reasons carries one, the same way a MISSING scanner's reason is."""
+    print_incompleteness_message(
+        [_ERROR_ROW], [], error_reasons=_ERROR_REASONS
+    )
+    out = _text(console)
+
+    assert "gitleaks" in out, out
+    assert "binary file .certs/server.p12 not allowed" in out, out
+    assert "did not evaluate everything" in out, out
+
+
+def test_error_scanner_without_reason_still_prints(console):
+    """An ERROR row with no entry in error_reasons still prints its name and
+    status; the function does not crash on a missing reason."""
+    print_incompleteness_message([_ERROR_ROW], [], error_reasons={})
+    out = _text(console)
+
+    assert "gitleaks" in out, out
+    assert "ERROR (1)" in out, out
+    assert "did not evaluate everything" in out, out
+
+
+def test_error_and_missing_reasons_both_shown(console):
+    """When both a MISSING scanner and an ERROR scanner carry reasons, both are
+    shown under their respective names in the same output block."""
+    print_incompleteness_message(
+        [_ERROR_ROW, _MISSING_ROW],
+        [],
+        missing_reasons=_MISSING_REASONS,
+        error_reasons=_ERROR_REASONS,
+    )
+    out = _text(console)
+
+    assert "binary file .certs/server.p12 not allowed" in out, out
+    assert "the watched tool is not installed" in out, out
