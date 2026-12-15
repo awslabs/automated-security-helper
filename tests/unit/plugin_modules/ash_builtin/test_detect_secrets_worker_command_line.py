@@ -75,17 +75,27 @@ def test_the_worker_command_holds_the_arguments_after_the_interpreter(tmp_path):
     assert command == ["-m", WORKER_MODULE, str(request), str(output)]
 
 
+def _worker_stand_in(starts):
+    """A process runner that plays the worker's part: it keeps each command line it
+    is given in ``starts``. For the worker's own command line it also writes an
+    empty result at the path the line ends with; for any other it writes nothing."""
+
+    def record(*, command, **_kwargs):
+        starts.append(list(command))
+        if WORKER_MODULE in command:
+            # What the worker does on success, so the scan reads a result back.
+            Path(command[-1]).write_text("[]", encoding="utf-8")
+        return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
+
+    return record
+
+
 @pytest.mark.unit
 def test_the_worker_is_started_with_one_interpreter_running_the_module(
     scanner, tmp_path, monkeypatch
 ):
     starts = []
-
-    def record(*, command, **_kwargs):
-        starts.append(list(command))
-        # What the worker does on success, so the scan reads a result back.
-        Path(command[-1]).write_text("[]", encoding="utf-8")
-        return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
+    record = _worker_stand_in(starts)
 
     monkeypatch.setattr(subprocess_utils, "run_command_with_output_handling", record)
     work_dir = tmp_path / "results"
@@ -109,6 +119,22 @@ def test_the_worker_is_started_with_one_interpreter_running_the_module(
         str(work_dir.absolute() / WORKER_REQUEST_FILE_NAME),
         str(work_dir.absolute() / WORKER_OUTPUT_FILE_NAME),
     ], argv
+
+
+@pytest.mark.unit
+def test_the_worker_stand_in_creates_nothing_for_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the worker's own command line gets a result written at the path it ends
+    with. Another command line, run from the working directory, creates nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    other = ["python", "-m", "another.module", "request.json", "output.json"]
+
+    _worker_stand_in([])(command=other)
+
+    assert sorted(path.name for path in cwd.iterdir()) == []
 
 
 @pytest.mark.integration
