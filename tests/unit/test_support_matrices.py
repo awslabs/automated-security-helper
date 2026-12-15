@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import importlib.util
+import importlib.machinery
 import os as _os
 import re
 import subprocess
 import sys
 import sys as _sys
 import textwrap
+import types
 from pathlib import Path
 from sys import platform as _bare_platform
 
@@ -77,18 +78,17 @@ def blocks_library():
 
 
 def gate():
-    """scripts/verify_docs_freshness.py, loaded by path as the other tests load it."""
+    """scripts/verify_docs_freshness.py, loaded by path under this test's own name.
+
+    The loader is the script's own ``_load_by_path``, reached through a plain import of
+    the script as the other scripts are reached, so a script that fails to run leaves
+    no entry under the name.
+    """
     name = "_ash_docs_gate_for_support_matrices"
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(
-        name, SCRIPTS / "verify_docs_freshness.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    load_by_path = _script("verify_docs_freshness")._load_by_path
+    return load_by_path(name, SCRIPTS / "verify_docs_freshness.py")
 
 
 @pytest.fixture
@@ -1736,6 +1736,174 @@ def test_a_gate_loader_whose_module_fails_to_run_leaves_nothing_registered(
             assert name not in sys.modules, (
                 f"attempt {attempt} left a half-loaded module"
             )
+    finally:
+        sys.modules.pop(name, None)
+
+
+#: The name ``gate()`` registers the docs gate under.
+GATE_NAME = "_ash_docs_gate_for_support_matrices"
+
+#: A file that fails to run, and the error it raises.
+FAILING_LOADS = [
+    pytest.param(
+        ValueError,
+        'raise ValueError("the planted error")',
+        id="an-exception",
+    ),
+    pytest.param(
+        SystemExit,
+        'raise SystemExit("the planted error")',
+        id="a-system-exit",
+    ),
+    pytest.param(
+        KeyboardInterrupt,
+        'raise KeyboardInterrupt("the planted error")',
+        id="a-keyboard-interrupt",
+    ),
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("error,source", FAILING_LOADS)
+def test_the_by_path_loader_drops_a_module_that_fails_to_run(
+    tmp_path, monkeypatch, error, source
+):
+    """It removes the entry whatever the file raises, and raises that error again.
+
+    A second load of the same file raises the same error: nothing half-loaded is left
+    for it to find.
+    """
+    load_by_path = gate()._load_by_path
+    name = "_ash_planted_module_that_fails_to_run"
+    planted = tmp_path / "planted.py"
+    planted.write_text(source + "\n", encoding="utf-8")
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    try:
+        for attempt in (1, 2):
+            with pytest.raises(error, match="the planted error"):
+                load_by_path(name, planted)
+            assert name not in sys.modules, f"attempt {attempt} left an entry"
+    finally:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.unit
+def test_the_by_path_loader_registers_a_module_before_it_runs_it(tmp_path, monkeypatch):
+    """A dataclass with postponed annotations finds its module in ``sys.modules``."""
+    load_by_path = gate()._load_by_path
+    name = "_ash_planted_module_that_loads"
+    planted = tmp_path / "planted.py"
+    planted.write_text(
+        textwrap.dedent(
+            """\
+            from __future__ import annotations
+
+            import dataclasses
+
+
+            @dataclasses.dataclass
+            class Row:
+                value: int
+
+
+            ROW = Row(3)
+            """
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    try:
+        module = load_by_path(name, planted)
+        assert sys.modules[name] is module
+        assert module.ROW.value == 3
+    finally:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.unit
+def test_gate_leaves_nothing_registered_when_the_gate_script_fails_to_run(monkeypatch):
+    """``gate()`` loads the script under its own name, and a failed load drops it.
+
+    Running the script fails only for a load under that name, so the row holds whatever
+    this process loaded before it.
+    """
+    run = importlib.machinery.SourceFileLoader.exec_module
+
+    def failing(self, module):
+        if module.__name__ == GATE_NAME:
+            raise RuntimeError("the planted gate failure")
+        return run(self, module)
+
+    monkeypatch.setattr(importlib.machinery.SourceFileLoader, "exec_module", failing)
+    monkeypatch.delitem(sys.modules, GATE_NAME, raising=False)
+    try:
+        for attempt in (1, 2):
+            with pytest.raises(RuntimeError, match="the planted gate failure"):
+                gate()
+            assert GATE_NAME not in sys.modules, (
+                f"attempt {attempt} left a half-loaded gate"
+            )
+    finally:
+        sys.modules.pop(GATE_NAME, None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("loader,name,path_constant,cache", REGISTERING_LOADERS)
+def test_a_gate_loader_loads_a_module_once_and_caches_it(
+    tmp_path, monkeypatch, loader, name, path_constant, cache
+):
+    module = gate()
+    planted = tmp_path / f"{name}.py"
+    planted.write_text("LOADED = True\n", encoding="utf-8")
+    monkeypatch.setattr(module, path_constant, planted)
+    monkeypatch.setattr(module, cache, None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    try:
+        loaded = getattr(module, loader)()
+        assert loaded.LOADED is True
+        assert sys.modules[name] is loaded
+        assert getattr(module, cache) is loaded
+        assert getattr(module, loader)() is loaded
+    finally:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("loader,name,path_constant,cache", REGISTERING_LOADERS)
+def test_a_gate_loader_reuses_an_entry_already_in_sys_modules(
+    tmp_path, monkeypatch, loader, name, path_constant, cache
+):
+    """Another runner can load the file under this name: one module per process."""
+    module = gate()
+    planted = tmp_path / f"{name}.py"
+    planted.write_text(
+        'raise RuntimeError("the file was read again")\n', encoding="utf-8"
+    )
+    earlier = types.ModuleType(name)
+    monkeypatch.setattr(module, path_constant, planted)
+    monkeypatch.setattr(module, cache, None)
+    monkeypatch.setitem(sys.modules, name, earlier)
+    assert getattr(module, loader)() is earlier
+    assert getattr(module, cache) is earlier
+
+
+@pytest.mark.unit
+def test_the_support_matrices_loader_puts_the_scripts_folder_on_sys_path(
+    tmp_path, monkeypatch
+):
+    name = "_ash_support_matrices"
+    module = gate()
+    planted = tmp_path / f"{name}.py"
+    planted.write_text(
+        f"import sys\nON_PATH = {str(tmp_path)!r} in sys.path\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(module, "SUPPORT_MATRICES", planted)
+    monkeypatch.setattr(module, "_support_matrices_module", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    try:
+        assert module._support_matrices().ON_PATH is True
     finally:
         sys.modules.pop(name, None)
 

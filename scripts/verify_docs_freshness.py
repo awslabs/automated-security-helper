@@ -1487,6 +1487,30 @@ def _options_block_problems(
     return failures
 
 
+def _load_by_path(name: str, path: Path):
+    """Load the module in ``path`` and register it in ``sys.modules`` as ``name``.
+
+    The entry is there before the file runs: the module's dataclasses resolve their
+    annotations through it. When running the file raises anything, the entry is removed
+    and the error is raised again, so the next load reads the file afresh instead of
+    finding a half-loaded module. ``_docs_checks``, ``_journey_pages`` and
+    ``_support_matrices`` load through it.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
 # ---------------------------------------------------------------------------
 # Checks 9-16: doc blocks, commands, environment variables, links, navigation
 # ---------------------------------------------------------------------------
@@ -1514,19 +1538,7 @@ def _docs_checks():
         # process, so a patch or a cache in one is seen by the other.
         _docs_checks_module = sys.modules[name]
     if _docs_checks_module is None:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(name, DOCS_CHECKS)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load {DOCS_CHECKS}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            sys.modules.pop(name, None)
-            raise
-        _docs_checks_module = module
+        _docs_checks_module = _load_by_path(name, DOCS_CHECKS)
     return _docs_checks_module
 
 
@@ -1664,23 +1676,11 @@ def _journey_pages():
     """Load scripts/generate_journey_pages.py by path, once."""
     global _journey_pages_module
     if _journey_pages_module is None:
-        import importlib.util
-
         name = "_ash_journey_pages"
         if name in sys.modules:
             _journey_pages_module = sys.modules[name]
         else:
-            spec = importlib.util.spec_from_file_location(name, JOURNEY_PAGES)
-            if spec is None or spec.loader is None:
-                raise RuntimeError(f"cannot load {JOURNEY_PAGES}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[name] = module
-            try:
-                spec.loader.exec_module(module)
-            except BaseException:
-                sys.modules.pop(name, None)
-                raise
-            _journey_pages_module = module
+            _journey_pages_module = _load_by_path(name, JOURNEY_PAGES)
     return _journey_pages_module
 
 
@@ -1709,8 +1709,6 @@ def _support_matrices():
     """
     global _support_matrices_module
     if _support_matrices_module is None:
-        import importlib.util
-
         name = "_ash_support_matrices"
         if name in sys.modules:
             _support_matrices_module = sys.modules[name]
@@ -1718,17 +1716,7 @@ def _support_matrices():
             scripts = str(SUPPORT_MATRICES.parent)
             if scripts not in sys.path:
                 sys.path.insert(0, scripts)
-            spec = importlib.util.spec_from_file_location(name, SUPPORT_MATRICES)
-            if spec is None or spec.loader is None:
-                raise RuntimeError(f"cannot load {SUPPORT_MATRICES}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[name] = module
-            try:
-                spec.loader.exec_module(module)
-            except BaseException:
-                sys.modules.pop(name, None)
-                raise
-            _support_matrices_module = module
+            _support_matrices_module = _load_by_path(name, SUPPORT_MATRICES)
     return _support_matrices_module
 
 
