@@ -324,9 +324,8 @@ class TestAPrunedLinkIsNotFollowed:
         assert gss._count_templates(str(outside)) == 1
 
     def test_a_template_under_a_template_named_directory_is_not_counted(self, tmp_path):
-        """The scan set does not force in a template below a directory that is itself
-        named ``*.template.json`` (``_forced_in``), so a count of what a pruned
-        ``.git`` or asset directory gives back leaves it out too."""
+        """The scan set forces in no name with a ``.git`` component, so a pruned
+        ``.git`` directory gives the count no template, ``ok.template.json`` included."""
         root = _build(
             tmp_path / "src",
             {
@@ -336,8 +335,8 @@ class TestAPrunedLinkIsNotFollowed:
             },
         )
 
-        assert gss._count_templates(str(root / "build" / ".git"), str(root)) == 1
-        assert gss._count_templates(str(root / "build" / ".git")) == 1
+        assert gss._count_templates(str(root / "build" / ".git"), str(root)) == 0
+        assert gss._count_templates(str(root / "build" / ".git")) == 0
 
     def test_a_link_inside_the_tree_is_not_counted_twice(self, tmp_path):
         root = _build(
