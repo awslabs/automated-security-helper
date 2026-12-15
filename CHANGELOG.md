@@ -44,7 +44,7 @@
 - [1.0.1-e-10Jan2023](#101-e-10jan2023)
 
 
-## v3.8.1 (unreleased)
+## v3.8.1 (2026-12-15)
 
 ### Security
 
@@ -83,7 +83,15 @@
   zip and the session's tree, so the same call can be sent again once another session has
   ended or its workspace has been removed for going unused.
 
+ASH's test suite now flags a Jinja2 environment or template constructed in this
+repository's Python sources without autoescaping enabled (`autoescape=True`, or
+`select_autoescape` with HTML escaping left on).
+
 Thanks to nhantieu and nnatuan03 for reporting the issues this release addresses.
+
+### Fix
+
+- **mcp**: harden source delivery and start scanners with git's safety settings (#1296)
 
 ## v3.8.0 (2026-11-12)
 
