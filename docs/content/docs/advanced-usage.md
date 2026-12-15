@@ -720,7 +720,7 @@ logging.getLogger("ash").addHandler(handler)
 
 ## CI/CD Integration
 
-> **Tip**: The examples below use pinned versions (`@v3.8.0`) for reproducibility. The `v3` floating tag is frozen at v3.8.0 and no longer moves to new releases, so pin a release tag in CI/CD.
+> **Tip**: The examples below use pinned versions (`@v3.8.1`) for reproducibility. The `v3` floating tag is frozen at v3.8.0 and no longer moves to new releases, so pin a release tag in CI/CD.
 
 ### GitHub Actions
 
@@ -744,7 +744,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install ASH
-        run: pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.0
+        run: pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.1
       - name: Run ASH scan
         # Workflow commands are stopped around the scan, as the reusable scan
         # workflow does: tool output is untrusted, and a `::`-line in it would
@@ -779,7 +779,7 @@ jobs:
 ash-scan:
   image: python:3.11
   script:
-    - pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.0
+    - pip install git+https://github.com/awslabs/automated-security-helper.git@v3.8.1
     - ash --mode local
   artifacts:
     paths:

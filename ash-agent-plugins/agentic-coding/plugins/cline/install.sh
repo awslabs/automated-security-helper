@@ -20,7 +20,7 @@ fi
 ASH_MCP_ENTRY='{
   "command": "uvx",
   "args": [
-    "--from=git+https://github.com/awslabs/automated-security-helper@v3.8.0",
+    "--from=git+https://github.com/awslabs/automated-security-helper@v3.8.1",
     "ash",
     "mcp"
   ],
