@@ -616,6 +616,13 @@ class CliJsonInputCommand(TyperCommand):
         self.params.extend(_meta_options())
 
     def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+        # A subject option typed more than once is refused first, while every value
+        # can still be read: the parsed parameter keeps only the last one.
+        from automated_security_helper.cli.repeated_subject_options import (
+            refuse_a_repeated_subject_option,
+        )
+
+        refuse_a_repeated_subject_option(self, ctx, args)
         supplied: dict[str, Any] = {}
         if not ctx.resilient_parsing:
             # Parse once without processing anything, only to learn whether a
