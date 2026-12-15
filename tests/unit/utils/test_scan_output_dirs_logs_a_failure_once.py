@@ -82,14 +82,17 @@ def test_the_shown_twice_check_names_no_site_in_scan_output_dirs():
 
 
 class TestNamingTheOutputDirectoriesFails:
-    """The two readers of named_output_dirs_of, when it raises."""
+    """The two readers of the named output directories, when naming them raises:
+    committed_output_files reads named_output_dirs_of, and the drop reads
+    classified_output_dirs."""
 
     @pytest.fixture
     def failing(self, monkeypatch, tmp_path):
-        def refuse(context):
+        def refuse(*args, **kwargs):
             raise ValueError("the reason, shown once")
 
         monkeypatch.setattr(scan_output_dirs, "named_output_dirs_of", refuse)
+        monkeypatch.setattr(scan_output_dirs, "classified_output_dirs", refuse)
         return SimpleNamespace(source_dir=tmp_path, output_dir=tmp_path / "out")
 
     def test_committed_output_files_logs_the_failure_once_with_its_traceback(

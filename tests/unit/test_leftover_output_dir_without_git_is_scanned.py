@@ -34,8 +34,23 @@ from pathlib import Path
 
 import pytest
 
+from automated_security_helper.base.plugin_context import PluginContext
+from automated_security_helper.config.ash_config import AshConfig
+from automated_security_helper.schemas.sarif_schema_model import (
+    ArtifactLocation,
+    Location,
+    Message,
+    PhysicalLocation,
+    PhysicalLocation2,
+    Result,
+    Run,
+    SarifReport,
+    Tool,
+    ToolComponent,
+)
 from automated_security_helper.utils.get_scan_set import scan_set
 from automated_security_helper.utils.scan_output_dirs import (
+    drop_results_in_ash_output_dirs,
     named_output_dirs,
     output_dirs_to_exclude,
 )
@@ -332,3 +347,118 @@ def test_a_host_output_dir_not_inside_the_host_source_names_nothing_in_the_tree(
     monkeypatch.setenv("ASH_ACTUAL_OUTPUT_DIR", actual_output)
 
     assert named_output_dirs(source, tmp_path / "mounted-out") == []
+
+
+def _report(*uris: str):
+    return SarifReport(
+        runs=[
+            Run(
+                tool=Tool(driver=ToolComponent(name="scripted")),
+                results=[
+                    Result(
+                        ruleId="generic-api-key",
+                        message=Message(text="finding"),
+                        locations=[
+                            Location(
+                                physicalLocation=PhysicalLocation(
+                                    root=PhysicalLocation2(
+                                        artifactLocation=ArtifactLocation(uri=uri)
+                                    )
+                                )
+                            )
+                        ],
+                    )
+                    for uri in uris
+                ],
+            )
+        ]
+    )
+
+
+def _uris(report) -> list[str]:
+    return [
+        result.locations[0].physicalLocation.root.artifactLocation.uri
+        for result in report.runs[0].results
+    ]
+
+
+#: The run ID the scans below write their scan set under.
+RUN_ID = "d" * 32
+
+
+def _ignored_leftover(tmp_path, monkeypatch, caplog, ignore_file):
+    """A pre-commit run wrote ``.ash/ash_output`` into the tree, which an ignore
+    file lists, and a later full scan writes elsewhere in a tree git cannot
+    answer for (a worktree whose git directory the container does not mount).
+    Returns the source, the leftover, the output directory and the scan set."""
+    source, leftover = _tree(tmp_path)
+    (source / ignore_file).write_text(".ash/ash_output/\n", encoding="utf-8")
+    output = tmp_path / "out"
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level(logging.WARNING):
+        files = scan_set(source=str(source), output=str(output), run_id=RUN_ID)
+    assert _relative(files, source) == [ignore_file, "src/ok.py"], files
+    return source, leftover, output, files
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ignore_file", [".ignore", ".gitignore"])
+def test_without_git_the_tools_skip_a_leftover_an_ignore_file_leaves_out(
+    tmp_path, monkeypatch, caplog, ignore_file
+):
+    """The scan set holds none of the leftover's files, so the tools that walk
+    the tree themselves (gitleaks, trivy, syft) are told to skip it: gitleaks
+    reported the earlier run's ``run_token`` as a generic API key."""
+    source, leftover, output, files = _ignored_leftover(
+        tmp_path, monkeypatch, caplog, ignore_file
+    )
+
+    assert output_dirs_to_exclude(source, output, scanned_files=files) == [leftover]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ignore_file", [".ignore", ".gitignore"])
+def test_without_git_findings_in_a_leftover_an_ignore_file_leaves_out_are_dropped(
+    tmp_path, monkeypatch, caplog, ignore_file
+):
+    """The executor's drop reads the scan set this run wrote and drops what any
+    scanner reports in the leftover, for one whose tool was not told to skip it."""
+    source, _leftover, output, _files = _ignored_leftover(
+        tmp_path, monkeypatch, caplog, ignore_file
+    )
+    context = PluginContext(
+        source_dir=source,
+        output_dir=output,
+        work_dir=output / "converted",
+        config=AshConfig(),
+        run_id=RUN_ID,
+    )
+    report = _report(".ash/ash_output/ash_aggregated_results.json", "src/ok.py")
+
+    assert drop_results_in_ash_output_dirs(report, context) == 1
+    assert _uris(report) == ["src/ok.py"]
+
+
+@pytest.mark.unit
+def test_without_git_a_leftover_the_scan_set_still_reads_stays_in_scope(
+    tmp_path, monkeypatch, caplog
+):
+    """With no ignore file listing it, the leftover's files are in the scan set,
+    so no tool is told to skip it and its findings are kept, as before."""
+    source, _leftover = _tree(tmp_path)
+    output = tmp_path / "out"
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level(logging.WARNING):
+        files = scan_set(source=str(source), output=str(output))
+
+    assert output_dirs_to_exclude(source, output, scanned_files=files) == []
+
+    context = PluginContext(
+        source_dir=source,
+        output_dir=output,
+        work_dir=output / "converted",
+        config=AshConfig(),
+    )
+    report = _report(".ash/ash_output/hidden/planted.py", "src/ok.py")
+    assert drop_results_in_ash_output_dirs(report, context, scanned_files=files) == 0
+    assert _uris(report) == [".ash/ash_output/hidden/planted.py", "src/ok.py"]
