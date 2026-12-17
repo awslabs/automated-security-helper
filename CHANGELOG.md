@@ -44,6 +44,22 @@
 - [1.0.1-e-10Jan2023](#101-e-10jan2023)
 
 
+## v3.8.2 (unreleased)
+
+### Fixes
+
+- **The private-directory check for scanner config files now accepts a user-namespace
+  overflow uid.** In a rootless container or an agent sandbox, `/` and `/tmp` can be owned
+  by accounts that have no mapping in the process's user namespace, and the kernel reports
+  their owner as the overflow uid (`nobody`). The check that picks a private directory for
+  the config files ASH writes treated that owner as another account and rejected every
+  candidate, so a scanner such as bandit failed with "No private directory for the config
+  files ASH writes". In a user namespace the check now treats an overflow-uid owner like a
+  root-owned directory; a directory that its group or everyone can write without the
+  sticky bit is still rejected, and outside a user namespace nothing changes. The refusal
+  now names the directory, its owner and its mode, and the troubleshooting page has a
+  section for the error. (#930)
+
 ## v3.8.1 (2026-12-15)
 
 ### Security
