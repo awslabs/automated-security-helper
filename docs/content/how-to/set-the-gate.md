@@ -9,8 +9,8 @@ ASH decides the exit code from these conditions, in order, and stops at the firs
 | Order | Condition | Exit | Controlled by |
 |---|---|---|---|
 | 1 | The config does not validate | 3 | The config itself; ASH stops before scanning |
-| 2 | A selected scanner did not complete (ERROR, MISSING, or some targets not scanned), no scanner ran, or a converter failed | 1 | `fail_on_incomplete_scanners`, on by default |
-| 3 | A rule could not be evaluated, such as a cdk-nag rule that raised an error on a template | 1 | Always checked |
+| 2 | A selected scanner did not complete (ERROR, MISSING, or some targets not scanned), no scanner ran, a converter failed, a plugin module named in a config in the scanned tree or a git checkout was dropped, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host | 1 | `fail_on_incomplete_scanners`, on by default |
+| 3 | A rule could not be evaluated, such as a cdk-nag rule that raised an error on a template, or a scanner tool ASH could not stop | 1 | Always checked |
 | 4 | A content database is past its age bound | 1 | `content_db_staleness`, `fail` by default |
 | 5 | `fail_on_findings` is off | 0 | `fail_on_findings`, on by default |
 | 6 | An unsuppressed finding is at or above its scanner's severity threshold, and an unsuppressed finding is at or above `--min-severity` | 2 | The thresholds and `--min-severity` |
@@ -86,7 +86,7 @@ Matching has a tradeoff that comes with the option. For findings without usable 
 
 ## Incomplete scans {#incomplete}
 
-With `fail_on_incomplete_scanners` on, the default, a scan exits 1 when a scanner it selected did not finish: ERROR (it failed, or its tool could not start, as when a sandbox the configuration asks for cannot be provided), MISSING (its tool is not installed), or a scanner that lost some of its targets. It also exits 1 when no scanner ran or a converter failed. The message names each scanner and its status.
+With `fail_on_incomplete_scanners` on, the default, a scan exits 1 when a scanner it selected did not finish: ERROR (it failed, or its tool could not start, as when a sandbox the configuration asks for cannot be provided), MISSING (its tool is not installed), or a scanner that lost some of its targets. It also exits 1 when no scanner ran, a converter failed, a plugin module that a config in the scanned tree or a git checkout named was dropped (the scan drops it with a warning, and its plugins may not have run), or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host. The message names each scanner and its status, and each dropped module and why.
 
 Turn a scanner you cannot run off, or exclude it, rather than turning this gate off: a SKIPPED scanner is recorded as not measured, and the gate stays on for the others. `fail_on_incomplete_scanners: false` or `--no-fail-on-incomplete-scanners` accepts an incomplete scan; with it off, a scan in which no scanner ran, or in which no selected scanner had a file to scan, exits 0.
 
@@ -115,7 +115,7 @@ When the repository is not yours to trust, keep these settings yours:
 
 - Pass your own config with `--config`, from a file the repository's authors cannot change. In a scan of one directory, ASH then does not read the repository's config at all. In workspace mode, every setting your `--config` makes is final for every project ([Scan a multi-project workspace](scale-large-repos.md#workspaces)).
 - Pass the gate flags explicitly. `--fail-on-findings`, `--fail-on-incomplete-scanners`, and `--no-allow-stale-content-db` take precedence over any config file, and `--config-overrides` beats the file for the global threshold. A per-scanner threshold in the repository's config still replaces the global one for its scanner, which is why the first point matters.
-- Pass `--ignore-suppressions` to report findings that suppressions, ignore paths, and `ash-ignore` comments would hide. It lifts yours as well as the repository's, and every scanner reads the files under an ignore path. In container mode it reaches the scan inside the container and works there as in a local scan. To drop only the repository's ignore paths, pass `--config-overrides 'global_settings.ignore_paths=[]'` instead.
+- Pass `--ignore-suppressions` to report findings that suppressions, ignore paths, rule+path exclusions, and `ash-ignore` comments would hide. It lifts yours as well as the repository's, and every scanner reads the files under an ignore path. In container mode it reaches the scan inside the container and works there as in a local scan. To drop only the repository's ignore paths, pass `--config-overrides 'global_settings.ignore_paths=[]'` instead.
 
 The repository still affects the results in other ways. Its inline suppressions apply: ASH's `ash-ignore` comments unless you pass `--ignore-suppressions`, and the scanners' own comments, such as bandit's `# nosec` (set `scanners.bandit.options.ignore_nosec: true` in your config to ignore those). Its `.gitignore` and `.ignore` files also remove files from the set that several scanners read, with or without `--ignore-suppressions`; [Coverage](../reference/coverage.md#what-decides-the-files) lists which scanners use that set. [Configuration trust model](../concepts/trust-model.md#not-protected) lists the rest.
 

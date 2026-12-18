@@ -1,38 +1,115 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exclusion values that keep a tree-walking scanner off links leaving its target.
+"""What keeps a tree-walking scanner off links leaving its target.
 
 ASH's scan set leaves out every link to a file whose target, with every link
 resolved, leaves the scanned tree. Scanners that walk the directory they are given
-do not read the scan set, so each is also given, in its own exclusion option, every
-such link under its target (``get_scan_set.file_links_leaving_tree``). bandit,
-checkov and ferret-scan read such a link, so their scanners build their values
-themselves and refuse a target whose link cannot be written. The scanners here do
-not read one (measured, see each function), so the values are a second guard: a
-link that cannot be written exactly is left out of the option rather than the
-target refused, because a pattern that also matched other paths would hide files
-the scan should read.
+do not read the scan set, so each is kept off such a link in the way its tool
+allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
 
-semgrep and opengrep get no such value: they follow no link either, and their
-``--exclude`` cannot name one path (see ``_grep_scanner_base._execute_scan``).
+* grype, syft and trivy are given, in their own exclusion option, every such link
+  under their target (``syft_excludes``, ``trivy_skip_files``). They follow none
+  (measured with grype 0.120.1, syft 1.54.1 and trivy 0.75.0), so the values are a
+  second guard: a link that cannot be written exactly is left out of the option
+  rather than the target refused, because a pattern that also matched other paths
+  would hide files the scan should read.
+* bandit, checkov and ferret-scan read such a link, so their scanners build their
+  values themselves and refuse a target whose link cannot be written.
+* semgrep and opengrep get no such value: they follow no link either, and their
+  ``--exclude`` cannot name one path (see ``_grep_scanner_base._execute_scan``).
+* snyk-code uploads what it reads and has no option that names one path, so it
+  refuses a target holding any such link (``links_leaving_refusal``).
+* kics reads any link and has no option that names one, so it is run on a copy of its
+  target that holds no link (``KicsScanner._stage_target``), and each link, file or
+  directory the copy leaves out is recorded in the scanner's ``inputs_not_scanned``.
+* credsweeper, dependency-check, ggshield, gosec, kingfisher, polaris and
+  secretlint are kept off a link by what their tool does with it. Each scanner
+  module states its tool's rule and cites the tool's source at the pinned version
+  (file and line). That is a reading of the source, not a measurement of a run. A
+  tool that cannot reach a link gets nothing and refuses nothing; one whose option
+  names exactly that path is given it; for any other link the target is refused,
+  for that tool only, before the tool starts (``reachable_link_refusal``). A link
+  under a directory the tool is itself told to skip is not put to the rule at its
+  own path (``links_leaving_target``), since the tool never opens what is in that
+  directory.
+  Three of those tools follow a link to a directory inside the tree: gosec through
+  the go command's import paths, dependency-check through the paths its npm
+  analyzers build, and kingfisher through a ``.git`` link its search for
+  repositories tests. The walk does not enter such a link, so a link leaving the
+  tree in a directory that one of them leads to is read under the name of that link
+  as well. For those three the tool's rule is put to the link at every path
+  it can be reached by (``reachable_link_refusal`` with
+  ``through_directory_links``, built on ``inside_tree_directory_links``). That
+  includes a link under a skipped directory: the tool's option for skipping reaches
+  its walk and not a path it builds, so a link outside that directory which leads
+  into it gives the link another name, and that name is put to the rule unless it
+  too lies under the skipped directory. A name under the skipped directory is not
+  put to the rule, but the search goes on from it: a link outside the directory that
+  leads into it gives that name a further name, and that one is put to the rule. A
+  link that writes its destination in another case than the walk lists the directory
+  in, on a volume that ignores case, leads to that directory all the same, and its
+  paths are built from the name the walk lists. The search ends on a link loop and is
+  bounded by ``MAX_LINK_DEPTH`` and ``MAX_REACHING_PATHS``: a tree over either bound
+  is refused for that tool, with the bound named.
+  On Windows two of the tools that follow no link elsewhere can enter one: a junction
+  is a link to a directory that ``os.path.islink`` does not call a link, and the walks
+  of credsweeper (``os.walk``, Python 3.10 and 3.11) and ggshield (pathlib's
+  ``rglob``, 3.9 to 3.11) enter it. ggshield's exclusion of a link to a file also
+  cannot match a Windows path. So there ggshield refuses a target holding any link
+  that leaves it, and credsweeper one holding a link to a directory that leaves it.
+  The platform is read in one place for those two rules, ``windows_host``, which a
+  test replaces to make another host act as Windows.
+  The shared walks take a junction for a link to a directory (``get_scan_set``). So
+  the search through links inside the tree lists a junction that stays inside the
+  tree and never enters one, and the tools that follow a link to a directory inside
+  the tree are asked about a link reached through a junction on Windows as they are
+  about one reached through a symlink.
 
 The same goes for the operator's ``global_settings.ignore_paths``
 (``ignored_entries``): ASH drops the findings in those paths after the scan, but a
 scanner that walks the tree still reads the files unless its own option leaves
 them out.
+
+A directory the shared walks cannot list (the user ASH runs as may not read it) is in
+nothing they return, so a link in it is not found, and they log nothing of it. Each
+takes an optional ``unlisted`` list and fills it with the path of every such
+directory, and of every entry whose type it could not read, so a scanner that copies
+the tree, or judges the links in it, can record and name what it did not see: kics
+does, in its ``inputs_not_scanned``. What a walk returns, and so every refusal here,
+is the same with or without the list.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 from bisect import bisect_left
 from pathlib import Path
-from typing import Callable, Collection, Dict, Iterable, List, Mapping, Sequence
+from typing import (
+    Callable,
+    Collection,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Sequence,
+    Tuple,
+)
 
-from automated_security_helper.utils.get_scan_set import file_links_leaving_tree
+from automated_security_helper.utils.get_scan_set import (
+    _entry_is_link_to_directory,
+    file_links_leaving_tree,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
-from automated_security_helper.utils.scanned_tree import resolves_inside
+from automated_security_helper.utils.output_dir_links import same_by_identity
+from automated_security_helper.utils.scanned_tree import (
+    REASON_LINK_LEAVES_TREE,
+    resolves_inside,
+)
 from automated_security_helper.utils.suppression_matcher import ignore_path_matches
 
 #: The characters doublestar (the glob library syft, grype and trivy match with)
@@ -157,19 +234,404 @@ def trivy_skip_files(
     return values
 
 
-def walked_files(target: str | Path) -> tuple[List[str], List[str]]:
+class LinkLeavingTree(NamedTuple):
+    """A link below a target whose target, every link resolved, leaves it."""
+
+    #: The link's own path below the target, ``/``-joined.
+    path: str
+    #: True for a link to a directory, which the walk does not enter. False for
+    #: every other link: to a file, to a special file, or one that dangles.
+    is_directory: bool
+
+    @property
+    def name(self) -> str:
+        """The link's own name: the last part of its path."""
+        return self.path.rsplit("/", 1)[-1]
+
+    @property
+    def parents(self) -> Tuple[str, ...]:
+        """The names of the directories above the link, from the target down."""
+        return tuple(self.path.split("/")[:-1])
+
+
+#: What a scanner says of its tool: whether it reads this link (``True``), given the
+#: link and the directory the tool is given. A tool that cannot reach the link
+#: answers False, and ASH passes it nothing and refuses nothing.
+LinkReader = Callable[[LinkLeavingTree, Path], bool]
+
+
+#: The most links inside the tree that one path to a link leaving it may pass through
+#: (``reachable_link_refusal`` with ``through_directory_links``). A chain that would
+#: pass through one more is not followed, and the tool refuses the target.
+MAX_LINK_DEPTH = 16
+
+#: The most paths, over one target, that ``reachable_link_refusal`` builds beyond the
+#: one where the walk found each link: those it puts to a tool and those under a
+#: skipped directory, which it builds to follow a chain through them and puts to
+#: none. The one past it is not followed, and the tool refuses the target.
+MAX_REACHING_PATHS = 20000
+
+
+def _relative_posix(path: str | Path) -> str:
+    """``path``, below the target, as ``/``-joined text; empty for the target itself."""
+    text = Path(path).as_posix()
+    return "" if text == "." else text.strip("/")
+
+
+def _skipped_directories(skip_directories: Iterable[str | Path]) -> List[str]:
+    """``skip_directories`` as ``/``-joined paths below the target, the target left out."""
+    return [
+        text for text in (_relative_posix(path) for path in skip_directories) if text
+    ]
+
+
+def _under_a_directory(path: str, directories: Sequence[str]) -> bool:
+    """Whether ``path`` is below one of ``directories``, and not one of them itself."""
+    return any(path.startswith(f"{directory}/") for directory in directories)
+
+
+def links_leaving_target(
+    target: str | Path,
+    skip_directories: Iterable[str | Path] = (),
+    unlisted: List[str] | None = None,
+) -> List[LinkLeavingTree]:
+    """Every link below ``target`` whose target leaves it, sorted by path.
+
+    The walk ``file_links_leaving_tree`` makes, which does not enter a link to a
+    directory and reads no ignore file, with each link's kind recorded: a link to a
+    directory is told from the rest.
+
+    ``skip_directories`` are directories below ``target`` (relative paths) that the
+    tool is itself given as exclusions and keeps out, ASH's own output directory
+    for dependency-check. A link under one is left out of the answer, since the
+    tool's walk never opens what is in it and so never reads the link at that path.
+    That is the one path it leaves out: a tool that follows links to directories
+    inside the tree can read the link under the name of a link outside the skipped
+    directory that leads into it, and ``reachable_link_refusal`` looks for that from
+    the walk that leaves nothing out. A directory the tool is not told to skip stays
+    in the walk. A link at the path of a skipped directory is kept: whether the
+    tool's option keeps a link out is the caller's to know, and the tools here match
+    what they are given by the identity of what it names.
+
+    ``unlisted`` is filled, when given, with the directories the walk could not list
+    (``file_links_leaving_tree``), those below a ``skip_directories`` one included. A
+    link in one is not in the answer, and it is for the caller to say so.
+    """
+    directory_links: List[str] = []
+    file_links = file_links_leaving_tree(
+        target, directory_links=directory_links, unlisted=unlisted
+    )
+    skipped = _skipped_directories(skip_directories)
+    found = [LinkLeavingTree(path, False) for path in file_links]
+    found += [LinkLeavingTree(path, True) for path in directory_links]
+    return sorted(link for link in found if not _under_a_directory(link.path, skipped))
+
+
+def link_refusal_text(
+    target: str | Path,
+    tool: str,
+    path: str,
+    because: str,
+    reached_as: str | None = None,
+) -> str:
+    """``Not running <tool> on <target>: <path>: link leaves the scanned tree, and <because>``.
+
+    The one wording every refusal for a link has, snyk-code's included. ``path`` is
+    the link's path below ``target``, written with ``repr`` so a name with a
+    control character is read as one. When the tool reads the link only under
+    another path, through links inside the tree, ``reached_as`` is that path and the
+    text says so after ``tree``.
+    """
+    reached = (
+        ""
+        if reached_as is None
+        else f" (reached as {reached_as!r} through links inside the tree)"
+    )
+    return (
+        f"Not running {tool} on {Path(target).as_posix()}: "
+        f"{path!r}: {REASON_LINK_LEAVES_TREE}{reached}, and {because}"
+    )
+
+
+def windows_host() -> bool:
+    """Whether ASH runs on Windows, where ggshield and credsweeper need a rule.
+
+    A Windows junction is a link to a directory that ``os.path.islink`` does not call a
+    link, and the walks of credsweeper (``os.walk`` of Python 3.10 and 3.11) and
+    ggshield (pathlib's ``rglob`` of 3.9 to 3.11) enter it, where they enter no
+    symlink. ggshield's ``--exclude`` pattern for a link to a file cannot match a
+    Windows path either. So on Windows ggshield refuses a target that holds any link
+    leaving it, and credsweeper one that holds a link to a directory leaving it (see
+    each scanner module).
+
+    This is the one place those rules read the platform. A test makes a host that is
+    not Windows act as one by replacing this function, and both scanners call it as
+    ``link_exclusions.windows_host()``, not by a name they imported, so one
+    replacement reaches each.
+
+    The search through links inside the tree (``inside_tree_directory_links``) is not
+    one of those rules and does not call this function. It takes a junction for a link
+    to a directory by the test ``get_scan_set`` makes of each directory entry
+    (``os.path.isjunction``, or the reparse tag where Python has no such function, on
+    Windows alone). So on Windows gosec, dependency-check and kingfisher judge a
+    link reached through a junction inside the tree as they judge one reached through
+    a symlink, and kics lists a junction that stays inside the tree as it lists a
+    symlink to a directory.
+    """
+    return sys.platform == "win32"
+
+
+class ReachingPathsLimit(Exception):
+    """The links inside a tree lead to a link leaving it by more than ASH follows."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        #: What went over its bound, written to finish "lead to it by ...".
+        self.reason = reason
+
+
+class _PathsThroughLinks:
+    """The paths by which a tool that follows links to directories reaches a path.
+
+    Built from ``inside_tree_directory_links``: each link inside the tree and the
+    directory it leads to. A path below a directory a link leads to is reached under
+    the link's name as well (``a/b`` is ``l/b`` when ``l`` leads to ``a``), and the
+    link may itself sit in a directory another link leads to, so the paths are found
+    chain by chain, the shortest first. A chain enters each link at most once, which
+    is what ends a loop. The bounds are ``MAX_LINK_DEPTH`` for one chain and
+    ``MAX_REACHING_PATHS`` for the paths over every path asked about (one instance
+    serves one target).
+    """
+
+    def __init__(self, directory_links: Mapping[str, str]) -> None:
+        self._links_to: Dict[str, List[str]] = {}
+        for link, leads_to in directory_links.items():
+            self._links_to.setdefault(leads_to, []).append(link)
+        self._left = MAX_REACHING_PATHS
+
+    def to(self, path: str, skipped: Sequence[str] = ()) -> Iterator[str]:
+        """Every other path ``path`` is reached by, the paths of fewer links first.
+
+        A path under one of ``skipped`` is not returned, since the tool never opens it,
+        but the chain goes on through it: the path is built, counted against both
+        bounds and followed like any other, and a link outside ``skipped`` that leads
+        into a directory above it gives the path the tool reads.
+
+        Raises:
+            ReachingPathsLimit: A chain would pass through more than
+                ``MAX_LINK_DEPTH`` links, or the paths over this instance's lifetime
+                would be more than ``MAX_REACHING_PATHS``.
+        """
+        seen = {path}
+        frontier: List[Tuple[str, FrozenSet[str]]] = [(path, frozenset())]
+        while frontier:
+            following: List[Tuple[str, FrozenSet[str]]] = []
+            for current, entered in frontier:
+                parts = current.split("/")
+                for depth in range(1, len(parts)):
+                    below = "/".join(parts[depth:])
+                    for link in self._links_to.get("/".join(parts[:depth]), ()):
+                        reached = f"{link}/{below}"
+                        if link in entered or reached in seen:
+                            continue
+                        if len(entered) >= MAX_LINK_DEPTH:
+                            raise ReachingPathsLimit(
+                                "a chain of more links than ASH follows "
+                                f"(over {MAX_LINK_DEPTH})"
+                            )
+                        self._left -= 1
+                        if self._left < 0:
+                            raise ReachingPathsLimit(
+                                "more paths than ASH follows "
+                                f"(over {MAX_REACHING_PATHS})"
+                            )
+                        seen.add(reached)
+                        following.append((reached, entered | {link}))
+                        # A path under a skipped directory is not one the tool
+                        # reads, but a link outside the directory can lead into it,
+                        # so the chain goes on through the path.
+                        if not _under_a_directory(reached, skipped):
+                            yield reached
+            frontier = following
+
+
+def _over_the_bound(tool: str, reason: str) -> str:
+    """The ``because`` for a link the search through links inside the tree gave up on."""
+    return (
+        f"links inside the tree lead to it by {reason}, so ASH cannot tell whether "
+        f"{tool} reads it. Remove or rename the links inside the tree, or use "
+        f"--exclude-scanners {tool}."
+    )
+
+
+def reachable_link_refusal(
+    target: str | Path,
+    tool: str,
+    because: str,
+    reaches: LinkReader,
+    skip_directories: Iterable[str | Path] = (),
+    through_directory_links: bool = False,
+    unlisted: List[str] | None = None,
+) -> str | None:
+    """The text that refuses ``target`` for the first link its tool can read, or None.
+
+    For a scanner whose tool follows some links and not others. Each link leaving
+    ``target`` (``links_leaving_target``, in path order) is put to ``reaches``,
+    the scanner's own statement of its tool's rule, and the first the tool reads is
+    named. A link the tool cannot reach does not stop the scan. The caller raises
+    the scanner's error with the text, so this module imports nothing from
+    ``core``.
+
+    A tool that follows a link to a directory inside the tree reads a link leaving it
+    under the name of that link too, and the walk does not enter one. With
+    ``through_directory_links`` each link is put to ``reaches`` at every path the tool
+    can reach it by after the one where the walk found it: the paths formed by
+    entering links inside the tree on the way down (``inside_tree_directory_links``,
+    the shortest chains first, a link entered once in a chain). The link is named
+    by its own path, with the path the tool reads it by when that is another. A link
+    the search cannot finish (a chain over ``MAX_LINK_DEPTH`` links, or paths over
+    ``MAX_REACHING_PATHS`` for the target) is refused, with the bound named: ASH
+    cannot tell whether the tool reads it. A link under a skipped directory is
+    searched in the same way, in its place in path order, and put to ``reaches`` at
+    those other paths alone.
+
+    Args:
+        target: The directory the tool would be given.
+        tool: What is not run, as the message words it (``kics``).
+        because: Why a link of that kind stops it, finishing the sentence after
+            ``and``: the tool's rule, and what the user can do.
+        reaches: ``(link, target) -> bool``: whether the tool reads that link. For a
+            path reached through links, ``link`` holds that path, in the kind of the
+            link found.
+        skip_directories: Directories below ``target`` the tool is told to skip. No
+            path under one is put to ``reaches``, whether the walk found the link
+            there or a link inside the tree builds the path. The tool's option
+            reaches its walk and not a path it builds, so a link under one is still
+            searched for through ``through_directory_links``: a link outside the
+            directory that leads into it gives the link another path, and that path
+            is put to ``reaches``. A path under one is built all the same, counted
+            against both bounds and followed, since a link outside the skipped
+            directory can lead into it: with ``skipped/hop`` leading to ``real`` and
+            ``alias`` to ``skipped``, the link ``real/leak`` is read as
+            ``alias/hop/leak``.
+        through_directory_links: Whether the tool follows links to directories
+            inside ``target``.
+        unlisted: Filled, when given, with the directories the walk could not list
+            (``file_links_leaving_tree``). A link in one is not found, so the answer
+            is the one it would be without this, and no refusal is made for it: the
+            caller records and names what it is given.
+    """
+    root = Path(target)
+    skipped = _skipped_directories(skip_directories)
+    paths: _PathsThroughLinks | None = None
+    # Every link leaving the tree, the ones under a skipped directory too: the tool
+    # never opens such a link where the walk found it, but a link inside the tree can
+    # lead into the directory, and the tool then reads the link under that name. The
+    # search through links inside the tree walks the same directories again, and
+    # says nothing of the ones it cannot list: this walk has said it.
+    for link in links_leaving_target(root, unlisted=unlisted):
+        if not _under_a_directory(link.path, skipped) and reaches(link, root):
+            return link_refusal_text(root, tool, link.path, because)
+        if not through_directory_links:
+            continue
+        if paths is None:
+            paths = _PathsThroughLinks(inside_tree_directory_links(root))
+        try:
+            for reached in paths.to(link.path, skipped):
+                if reaches(LinkLeavingTree(reached, link.is_directory), root):
+                    return link_refusal_text(
+                        root, tool, link.path, because, reached_as=reached
+                    )
+        except ReachingPathsLimit as limit:
+            return link_refusal_text(
+                root, tool, link.path, _over_the_bound(tool, limit.reason)
+            )
+    return None
+
+
+def links_leaving_refusal(
+    target: str | Path,
+    tool: str,
+    because: str,
+    unlisted: List[str] | None = None,
+) -> str | None:
+    """The text that refuses ``target`` for holding a link whose target leaves it.
+
+    For a scanner that does not run on such a target whatever the link is
+    (snyk-code, which uploads what it reads and has no option that names one path;
+    ``reachable_link_refusal`` is for a tool that follows only some links). Every
+    link counts, to a file or to a directory, and no ignore file is read
+    (``file_links_leaving_tree``). The first link, sorted, is named. None when the
+    target holds none. The caller raises the scanner's error with the text, so this
+    module imports nothing from ``core``.
+
+    Args:
+        target: The directory the tool would be given.
+        tool: What is not run, as the message words it (``snyk code test``).
+        because: Why a link stops it, finishing the sentence after ``and``.
+        unlisted: Filled, when given, with the directories the walk could not list
+            (``file_links_leaving_tree``). A link in one is not found, so the answer
+            is the one it would be without this: the caller records and names them.
+    """
+    directory_links: List[str] = []
+    file_links = file_links_leaving_tree(
+        target, directory_links=directory_links, unlisted=unlisted
+    )
+    links = sorted(file_links + directory_links)
+    if not links:
+        return None
+    return link_refusal_text(target, tool, links[0], because)
+
+
+def walked_files(
+    target: str | Path, unlisted: List[str] | None = None
+) -> tuple[List[str], List[str]]:
     """Every file below ``target`` as the tree-walking tools list it, and the links
     among them whose target leaves it, both relative to ``target`` and sorted.
 
     One walk (``file_links_leaving_tree``): links to directories are not entered,
-    and ignore files are not read, as the tools do not read them.
+    and ignore files are not read, as the tools do not read them. ``unlisted`` is
+    filled, when given, with the directories it could not list: no file below one is
+    among the files.
     """
     files: List[str] = []
-    links = file_links_leaving_tree(target, all_files=files)
+    links = file_links_leaving_tree(target, all_files=files, unlisted=unlisted)
     return sorted(files), links
 
 
-def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
+def _spelled_as_the_walk_lists(
+    target: str | Path, found: Dict[str, str], walked: Collection[str]
+) -> Dict[str, str]:
+    """``found`` with each destination spelled as the walk lists its directory.
+
+    ``walked`` is every directory the walk entered, below ``target``. A destination
+    that is one of them is left as it is. Any other is looked for among the walked
+    directories that differ from it in letter case alone, and takes the spelling of
+    the one the link opens, by device and inode (``same_by_identity``, which is False
+    for a path that does not exist and on a file system that reports no inode
+    numbers). It stays as the link writes it when the link opens none of them, as when
+    the walk could not list the directory it leads into.
+    """
+    unlisted = [link for link, leads_to in found.items() if leads_to not in walked]
+    if not unlisted:
+        return found
+    by_letters: Dict[str, List[str]] = {}
+    for directory in walked:
+        by_letters.setdefault(directory.casefold(), []).append(directory)
+    root = os.fspath(target)
+    spelled = dict(found)
+    for link in unlisted:
+        here = os.path.join(root, link)
+        for directory in by_letters.get(found[link].casefold(), ()):
+            if same_by_identity(here, os.path.join(root, directory)):
+                spelled[link] = directory
+                break
+    return spelled
+
+
+def inside_tree_directory_links(
+    target: str | Path, unlisted: List[str] | None = None
+) -> Dict[str, str]:
     """Every link to a directory below ``target`` whose target stays inside it, and
     where each leads, sorted by the link.
 
@@ -178,9 +640,35 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
     tool that follows inside-tree directory links (syft) reads files behind. Each
     key is the link and its value the directory it leads to, with every link
     resolved; both relative to ``target`` and ``/``-joined.
+
+    The directory is spelled as the walk lists it. ``os.path.realpath`` resolves a
+    link by the text it was written with, so on a volume that ignores case (the macOS
+    default) a link written ``LIB`` leads to the directory listed as ``lib`` and
+    comes back as ``LIB``, which no path the walk builds (``_PathsThroughLinks``) and
+    no name the walk lists (``ignored_entries``) has. A destination the walk did not
+    list is spelled as the listed directory that differs from it in letter case
+    alone and that the link opens, by device and inode (``same_by_identity``); it
+    stays as the link writes it when there is none, and on a file system that
+    reports no inode numbers.
+
+    A Windows junction is a link to a directory here, as it is to that walk
+    (``get_scan_set._entry_is_link_to_directory``, which asks ``os.path.isjunction``
+    where Python has it and the reparse tag where not). One that stays inside the tree
+    is listed like a symlink to a directory, and none is entered. A walk that took a
+    junction for a directory would enter it on Python 3.10 and 3.11, where a junction
+    to an ancestor loops until the path is too long and one that leaves the tree has
+    the directory outside walked; on 3.12 and later it would find a junction neither a
+    link nor a directory, and a path through one would never be judged. A junction
+    that leaves the tree is neither listed nor entered, and ``links_leaving_target``
+    reports it, through the shared walk.
+
+    ``unlisted`` is filled, when given, with the directories this walk could not list,
+    and the entries whose type it could not read, as ``file_links_leaving_tree`` fills
+    it: the links in one are not listed.
     """
     real_target = os.path.realpath(target)
     found: Dict[str, str] = {}
+    walked: set[str] = set()
     pending = [(os.fspath(target), "")]
     while pending:
         directory, prefix = pending.pop()
@@ -188,11 +676,13 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
             with os.scandir(directory) as entries:
                 listed = list(entries)
         except OSError:
+            if unlisted is not None:
+                unlisted.append(prefix[:-1] or ".")
             continue
         for entry in listed:
             relative = f"{prefix}{entry.name}"
             try:
-                if entry.is_symlink():
+                if _entry_is_link_to_directory(entry):
                     if os.path.isdir(entry.path) and resolves_inside(
                         entry.path, target
                     ):
@@ -202,9 +692,12 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
                         found[relative] = leads_to.replace(os.sep, "/")
                 elif entry.is_dir(follow_symlinks=False):
                     pending.append((entry.path, f"{relative}/"))
+                    walked.add(relative)
             except OSError:
+                if unlisted is not None:
+                    unlisted.append(relative)
                 continue
-    return dict(sorted(found.items()))
+    return dict(sorted(_spelled_as_the_walk_lists(target, found, walked).items()))
 
 
 def ignored_entries(

@@ -738,6 +738,7 @@ workspace:
     ceiling_unreachable_findings: {}
     converter_refusals: []
     display_label: snapshot-api
+    dropped_plugin_modules: {}
     duration_seconds: 0.0
     error: null
     exceeds_threshold: true
@@ -775,6 +776,7 @@ workspace:
     ceiling_unreachable_findings: {}
     converter_refusals: []
     display_label: snapshot-web
+    dropped_plugin_modules: {}
     duration_seconds: 0.0
     error: null
     exceeds_threshold: true

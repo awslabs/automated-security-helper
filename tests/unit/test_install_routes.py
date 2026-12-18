@@ -73,9 +73,17 @@ BUILTIN = (
 )
 ALPHA = (
     "betterleaks",
+    "credsweeper",
+    "dependency-check",
     "ferret-scan",
+    "ggshield",
+    "gosec",
     "guarddog",
     "hadolint",
+    "kics",
+    "kingfisher",
+    "polaris",
+    "secretlint",
     "snyk-code",
     "trivy-repo",
 )
@@ -213,7 +221,7 @@ def test_every_manifest_has_one_route_row_sorted_by_name(ir, regs):
     assert names == sorted(names)
     assert names == [m.name for m in scanner_manifests()]
     assert sorted(names) == sorted(BUILTIN + ALPHA)
-    assert len(rows) == 23
+    assert len(rows) == 31
 
 
 def test_the_routes_are_the_ones_the_register_and_the_declarations_give(ir, regs):
@@ -228,15 +236,23 @@ def test_the_routes_are_the_ones_the_register_and_the_declarations_give(ir, regs
         "cfn-lint": "uv_tool",
         "cfn-nag": "declared_commands",
         "checkov": "uv_tool",
+        "credsweeper": "uv_tool",
+        "dependency-check": "declared_commands",
         "detect-secrets": "in_process",
         "ferret-scan": "ash_environment",
+        "ggshield": "uv_tool",
         "gitleaks": "release_asset",
+        "gosec": "release_asset",
         "grype": "release_asset",
         "guarddog": "uv_tool",
         "hadolint": "release_asset",
+        "kics": "none",
+        "kingfisher": "release_asset",
         "mcp-config": "in_process",
         "npm-audit": "none",
         "opengrep": "release_asset",
+        "polaris": "declared_commands",
+        "secretlint": "declared_commands",
         "semgrep": "uv_tool",
         "snyk-code": "none",
         "syft": "release_asset",
@@ -449,6 +465,7 @@ def test_an_entry_that_names_no_distribution_is_no_pin(ir, regs):
         "bandit",
         "cfn-lint",
         "checkov",
+        "ggshield",
         "guarddog",
         "semgrep",
         "zizmor",
@@ -857,14 +874,28 @@ def test_the_image_runs_every_builtin_and_every_alpha_scanner_it_installs(ir, re
     assert _statuses(got) == {
         **dict.fromkeys(BUILTIN, "available"),
         "betterleaks": "opt_in",
+        "ggshield": "opt_in",
+        "gosec": "opt_in",
         "guarddog": "opt_in",
         "hadolint": "opt_in",
+        "kingfisher": "opt_in",
+        "polaris": "opt_in",
         "trivy-repo": "opt_in",
+        "credsweeper": "missing",
+        "dependency-check": "missing",
         "ferret-scan": "missing",
+        "kics": "missing",
+        "secretlint": "missing",
         "snyk-code": "missing",
     }
     assert _reasons(got) == {
+        "credsweeper": f"not in image: {regs.facets['credsweeper'].image.reason}",
+        "dependency-check": (
+            f"not in image: {regs.facets['dependency-check'].image.reason}"
+        ),
         "ferret-scan": f"not in image: {regs.facets['ferret-scan'].image.reason}",
+        "kics": f"not in image: {regs.facets['kics'].image.reason}",
+        "secretlint": f"not in image: {regs.facets['secretlint'].image.reason}",
         "snyk-code": f"not in image: {regs.facets['snyk-code'].image.reason}",
     }
     assert got.env.provision.kind == "image"
@@ -956,14 +987,30 @@ def test_nix_runs_what_the_flake_carries_and_cdk_nag_needs_the_host_extra(ir, re
         "betterleaks": "opt_in",
         "hadolint": "opt_in",
         "trivy-repo": "opt_in",
+        "credsweeper": "missing",
+        "dependency-check": "missing",
         "ferret-scan": "missing",
+        "ggshield": "missing",
+        "gosec": "missing",
         "guarddog": "missing",
+        "kics": "missing",
+        "kingfisher": "missing",
+        "polaris": "missing",
+        "secretlint": "missing",
         "snyk-code": "missing",
     }
     assert _reasons(got) == {
         "cdk-nag": "needs the cdk extra",
+        "credsweeper": "needs credsweeper",
+        "dependency-check": "needs java",
         "ferret-scan": "needs ferret-scan",
+        "ggshield": "needs ggshield",
+        "gosec": "needs gosec",
         "guarddog": "needs guarddog",
+        "kics": "needs kics",
+        "kingfisher": "needs kingfisher",
+        "polaris": "needs polaris",
+        "secretlint": "needs secretlint",
         "snyk-code": "needs snyk",
     }
 
@@ -1047,6 +1094,14 @@ def test_a_host_runs_the_tools_its_recipe_installs(ir, regs):
         "ferret-scan": "needs ferret-scan",
         "guarddog": "needs guarddog",
         "snyk-code": "needs snyk",
+        "credsweeper": "needs credsweeper",
+        "dependency-check": "needs java",
+        "ggshield": "needs ggshield",
+        "gosec": "needs gosec",
+        "kics": "needs kics",
+        "kingfisher": "needs kingfisher",
+        "polaris": "needs polaris",
+        "secretlint": "needs secretlint",
     }
     assert _statuses(got)["betterleaks"] == "opt_in"
 
@@ -1442,8 +1497,12 @@ def test_the_image_cell_and_names_on_the_real_registers(ir, regs):
     assert len(ir.scanner_names(got).builtin) == 17
     assert ir.scanner_names(got).alpha == (
         "`betterleaks`",
+        "`ggshield`",
+        "`gosec`",
         "`guarddog`",
         "`hadolint`",
+        "`kingfisher`",
+        "`polaris`",
         "`trivy-repo`",
     )
 

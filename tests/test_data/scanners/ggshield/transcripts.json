@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "transcripts": [
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "ggshield",
+        "--verbose",
+        "secret",
+        "scan",
+        "path",
+        "--recursive",
+        "--yes",
+        "--all-secrets",
+        "--format=sarif",
+        "--output=<file>",
+        "--",
+        "<absolute path>"
+      ],
+      "env_allowlist": [],
+      "exit_code": 1,
+      "fixture_tree": null,
+      "id": "ggshield-1.56.1-positive-sarif",
+      "live_input": false,
+      "note": "a directory holding config.py (a marker string on line 2) and clean.py; the stub answers one policy break for the marker, and the hash in partialFingerprints is ggshield's own hash over that fabricated match; ggshield's real `secret scan path` command driven in-process by click's test runner from a uv environment holding ggshield==1.56.1; two pygitguardian client calls were stubbed, the key check (check_client_api_key, GGClient.read_metadata) and GGClient.multi_content_scan, the call that sends file content to the service, so the detector name, match type and span are a stand-in for the service's answer and extensions[0].version is null; --verbose is a top-level option and is not part of what ASH runs; the run's directory prefix in the location URIs was replaced with /work, the only edit; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/positive.sarif",
+          "sha256": "7c922510142ad00a828686afa3600e9afbf4ba6938a466d3a5a7545830983ffe"
+        }
+      ],
+      "retention": "current",
+      "scanner": "ggshield",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "ggshield",
+        "version": "1.56.1"
+      }
+    },
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "ggshield",
+        "--verbose",
+        "secret",
+        "scan",
+        "path",
+        "--recursive",
+        "--yes",
+        "--all-secrets",
+        "--format=sarif",
+        "--output=<file>",
+        "--",
+        "<absolute path>"
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": null,
+      "id": "ggshield-1.56.1-negative-sarif",
+      "live_input": false,
+      "note": "clean.py alone, so the stub answers nothing and the report holds an empty results list; ggshield's real `secret scan path` command driven in-process by click's test runner from a uv environment holding ggshield==1.56.1; two pygitguardian client calls were stubbed, the key check (check_client_api_key, GGClient.read_metadata) and GGClient.multi_content_scan, the call that sends file content to the service, so the detector name, match type and span are a stand-in for the service's answer and extensions[0].version is null; --verbose is a top-level option and is not part of what ASH runs; the run's directory prefix in the location URIs was replaced with /work, the only edit; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/negative.sarif",
+          "sha256": "122da161792db3212fb35c76668869f1567e9bcc28ff73dc8683c2b628cb879a"
+        }
+      ],
+      "retention": "current",
+      "scanner": "ggshield",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "ggshield",
+        "version": "1.56.1"
+      }
+    }
+  ],
+  "unrecorded": []
+}

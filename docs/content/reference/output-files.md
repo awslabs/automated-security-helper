@@ -212,8 +212,13 @@ lines is `app.py|B602|*|*`. Entries that set package or symbol fields have more 
 `execution_discrepancy_report`, `shard` (set by `--shard-index`), `expected_scanners`,
 `requested_scanners_not_run` (the names in `--scanners` or `ASH_SCANNERS` that matched no
 scanner, or `null` when every name matched or no list was given; `ash merge` records the
-names of all the shards), `plugin_load_errors` (plugin groups that failed to import), and
-`changed_files_only`
+names of all the shards), `plugin_load_errors` (plugin groups that failed to import),
+`dropped_plugin_modules` (the plugin modules that a config file in the scanned tree or a
+git checkout named and ASH dropped, and the modules that define a plugin class ASH left
+out because the class, or a class it derives from, is from a package that sends data off
+the host and no module the operator names loads it, each with the reason; a module the
+operator also names is not listed; written only when there is one),
+and `changed_files_only`
 (`true` when `--changed-files-only` filtered the findings, `false` on a full scan,
 including one that fell back to a full scan).
 
@@ -301,13 +306,15 @@ paths, or `dependencies unavailable, so it never ran`.
 }
 ```
 
-### Suppressions and ignore paths in `ash_config`
+### Suppressions, ignore paths, and exclusions in `ash_config` {#suppressions-and-ignore-paths-in-ash_config}
 
-Each entry under `ash_config.global_settings.suppressions` and
-`ash_config.global_settings.ignore_paths` has a `client_supplied` flag. ASH sets it to
-`true` on entries that came from the config file of a tree an MCP client delivered, and
-marks the findings they hide in the SARIF (below). Treat the flag as a label for reading
-results, not as an access control. See
+Each entry under `ash_config.global_settings.suppressions`,
+`ash_config.global_settings.ignore_paths`, and `ash_config.global_settings.exclusions`
+(the rule+path exclusions) has a `client_supplied` flag. ASH sets it to `true` on
+entries that came from the config file of a tree an MCP client delivered, or from the
+`config_overrides` an MCP client sent to a workspace tool, and marks the findings they
+hide in the SARIF (below). Treat the flag as a label for reading results, not as an
+access control. See
 [Configuration trust model](../concepts/trust-model.md#client-supplied).
 
 ## SARIF {#sarif}
@@ -413,7 +420,7 @@ A suppressed finding stays in `results` with a `suppressions` entry:
 | A `global_settings.suppressions` entry | `inSource` | `(ASH) Suppressing finding for rule ...` |
 | An inline `ash-ignore` comment | `inSource` | `(ASH inline)` |
 | An entry from the config of a tree an MCP client delivered | `inSource` | `(ASH, client-supplied config)` |
-| An ignore path or scanner exclusion from such a config | `external` | `(ASH, client-supplied config)` |
+| An ignore path, rule+path exclusion, or scanner exclusion from such a config | `external` | `(ASH, client-supplied config)` |
 
 Client-supplied entries also carry `properties.clientSupplied: true`. A finding under
 one of your own `global_settings.ignore_paths` is removed from the results, not

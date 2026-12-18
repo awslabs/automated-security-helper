@@ -23,7 +23,9 @@ import pytest
 from automated_security_helper.base.plugin_provisioning import tool_versions
 from automated_security_helper.base.tool_transcript import (
     TRANSCRIPT_FILE_NAME,
+    FixtureTree,
     stale_transcripts,
+    tree_sha256,
     verify_digests,
 )
 from automated_security_helper.core.plugin_conformance import (
@@ -195,3 +197,55 @@ def test_the_committed_files_are_in_the_canonical_text() -> None:
         text = path.read_text(encoding="utf-8")
         assert dump_transcript_file(load_transcript_file(path)) == text, path
         json.loads(text)
+
+
+# ---- the polaris prep audits the one tree a recording names ---------------------
+
+
+def _polaris_recordings():
+    """The committed recordings the polaris prep reads, each with the directory that
+    holds its ``transcripts.json``."""
+    return [(base, t) for base, t in _TRANSCRIPTS if t.adapter_prep == "polaris"]
+
+
+def _prepped(transcript, base):
+    """What the registered polaris prep yields for the transcript's first results
+    file. The prep is a generator, so a refusal in its body is raised here, as the
+    generator is drained, which is where the harness meets it."""
+    file = base / transcript.results[0].path
+    return list(PREPS["polaris"](transcript, base, file))
+
+
+def test_the_polaris_prep_refuses_a_transcript_naming_more_than_one_tree() -> None:
+    """Polaris audits one directory per run, so a transcript that lists several trees
+    names no one tree the converter can index, and taking the first would be an
+    arbitrary pick. Planted through the real data: the two committed recordings
+    merged into one transcript that lists both of their trees and is sound in every
+    other way, in either order."""
+    recordings = _polaris_recordings()
+    assert len(recordings) >= 2, "the plant needs two recorded trees"
+    (base, recorded), (other_base, other) = recordings[:2]
+    assert base == other_base
+    trees = (*recorded.fixture_tree.paths, *other.fixture_tree.paths)
+    for paths in (trees, trees[::-1]):
+        tree = FixtureTree(paths=paths, sha256=tree_sha256(base, paths))
+        planted = recorded.model_copy(update={"fixture_tree": tree})
+        assert verify_digests(planted, base) == []
+        with pytest.raises(ValueError, match="exactly one tree") as refusal:
+            _prepped(planted, base)
+        assert f"lists {len(paths)} paths" in str(refusal.value)
+
+
+def test_a_committed_polaris_recording_is_still_prepped_over_its_one_tree() -> None:
+    """The control for the refusal above, over the same data unplanted: each committed
+    recording names one tree and is read, not refused. The converter drops a failed
+    check it cannot locate in the tree it was given, so the recordings carry located
+    results only when that one path is the tree the run audited."""
+    recordings = _polaris_recordings()
+    assert recordings, "no committed polaris recording: the control is vacuous"
+    located = 0
+    for base, transcript in recordings:
+        assert len(transcript.fixture_tree.paths) == 1, transcript.id
+        ((_report, results),) = _prepped(transcript, base)
+        located += len(results)
+    assert located > 0

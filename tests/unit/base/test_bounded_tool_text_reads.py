@@ -100,6 +100,30 @@ _ALLOWED_HELPER_CALLS = {
     ): "the bounded head of the run's stderr log, searched for config path "
     "spellings and answered as two booleans; the text is never kept, quoted "
     "or logged",
+    (
+        "plugin_modules/ash_kics_plugins/kics_scanner.py",
+        "KicsScanner._query_severities",
+    ): "bounded+1 read of KICS's own JSON report at _JSON_READ_LIMIT + 1, refused "
+    "over the cap and parsed as JSON; structured results, not log text: the "
+    "query id -> severity table is only looked up (a severity outside "
+    "KICS_SEVERITY_MAP is replaced by the rule-level fallback), and a failed "
+    "read logs the exception's class name, never its text",
+    (
+        "plugin_modules/ash_polaris_plugins/polaris_scanner.py",
+        "PolarisScanner._index_target",
+    ): "one YAML file of the scanned tree at MAX_INDEXED_FILE_BYTES + 1, skipped "
+    "over the cap and composed into nodes to index (kind, name) -> "
+    "[(namespace, uri, line)]; operator input, not tool output, and no file text "
+    "is shown or logged",
+    (
+        "plugin_modules/ash_gosec_plugins/gosec_scanner.py",
+        "_go_mod_holds_a_local_replace",
+    ): "one go.mod of the scanned tree at _GO_MOD_READ_LIMIT + 1, counted as "
+    "holding a local replace when it is over the cap, cannot be read or is not "
+    "UTF-8; otherwise searched line by line, each with its // comment cut off, "
+    "for a replace arrow whose right side is a file path, and answered as a "
+    "boolean; operator input, not tool output, and no file text is shown or "
+    "logged",
 }
 
 # Reviewed sized .read(n) sites. Each reads bytes that are hashed, copied,
@@ -336,6 +360,20 @@ _ALLOWED_SIZED_READS = {
     ): "the head of an action metadata file at _ACTION_PROBE_LIMIT, parsed for "
     "an action declaration; operator input, not tool output",
     (
+        "plugin_modules/ash_dependency_check_plugins/dependency_check_scanner.py",
+        "_lock_refusal",
+    ): "an npm lock file of the scanned tree through open_in_scanned_tree at "
+    "_LOCK_READ_LIMIT + 1 (256 MiB), refused over the cap with a ScannerError that "
+    "stops the run before dependency-check starts, so none of an oversize lock is "
+    "parsed; parsed as JSON for the paths in its packages and dependencies objects, "
+    "a lock that cannot be read or parsed is refused by name, and only the first "
+    "key that leaves the tree is named in the refusal; operator input, not tool "
+    "output",
+    (
+        "plugin_modules/ash_ggshield_plugins/ggshield_scanner.py",
+        "_copy_stream",
+    ): "chunked copy of the scan set's files into the copy ggshield is given",
+    (
         "plugin_modules/ash_snyk_plugins/snyk_code_scanner.py",
         "_copy_stream",
     ): "chunked copy of source files into the staging tree",
@@ -345,6 +383,17 @@ _ALLOWED_SIZED_READS = {
     ): "a tree exclusion file through open_in_scanned_tree at "
     "_MAX_EXCLUSION_FILE_BYTES + 1; over the cap counts as an exclusion; "
     "operator input, not tool output",
+    (
+        "plugin_modules/ash_kics_plugins/kics_scanner.py",
+        "_copy_stream",
+    ): "chunked copy of source files into the copy kics is run on",
+    (
+        "plugin_modules/ash_kics_plugins/kics_scanner.py",
+        "_copy_file",
+    ): "a JSON or YAML file of the scanned tree through open_in_scanned_tree at "
+    "_VALUE_CHECK_LIMIT + 1, left out of the copy and listed over the cap; parsed "
+    "for string values that name a path outside the tree, and only the answer to "
+    "that leaves it; operator input, not tool output",
     (
         "utils/cdk_nag_worker.py",
         "_read_response",

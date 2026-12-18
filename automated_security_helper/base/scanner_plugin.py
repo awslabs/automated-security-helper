@@ -24,7 +24,11 @@ from automated_security_helper.base.uv_tool_mixin import (
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import ScannerError
-from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
+from automated_security_helper.models.core import (
+    IgnorePathWithReason,
+    ToolArgs,
+    ignore_paths_that_skip_scanning,
+)
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -1033,6 +1037,9 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         A reason returned for a tree that does hold input would hide a MISSING
         scanner from the completeness gate. None, the default, means "cannot tell",
         and keeps MISSING.
+        A scanner skipped under ``--offline`` may also return a reason, whatever
+        its trees hold; it is then recorded SKIPPED, which the completeness gate
+        counts as complete.
         """
         return None
 
@@ -2190,7 +2197,46 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         Returns:
             (final_args, results_file, subprocess_env) where subprocess_env is
-            a dict merged with os.environ (or None to inherit the parent env).
+            the environment the tool starts from, or None to start from the
+            parent's. A dict is not merged with os.environ: a name it leaves out
+            is absent from the child even when the parent holds it, which is how
+            a scanner keeps a variable from its tool (KICS and Dependency-Check
+            build theirs from ``snapshot_environ()`` less the names they remove).
+
+            The child does not always get the dict as it is. ASH adds its own
+            settings (the offline, runtime-compat and uv variables, and its
+            decision on in-tree tools, ``ASH_ALLOW_IN_TREE_TOOLS``), drops a
+            ``UV_PYTHON`` that names an interpreter inside the scanned tree, and
+            cleans PATH (``_spawn_env``): an entry that is relative or empty
+            goes, and so does one inside the scanned trees unless the operator
+            allows in-tree tools. A PATH with no entry left, or set to the empty
+            string, becomes the system's default directories; a PATH that is not
+            set stays unset.
+
+            With the scanner sandbox on, the child starts from the sandbox
+            plan's environment instead: the dict reduced to the sandbox's
+            allowlist. That is the fixed names (PATH, the locale, terminal and
+            time-zone settings, VIRTUAL_ENV, JAVA_HOME, GEM_HOME, GEM_PATH and
+            SYSTEMROOT); the names that start with ``LC_``, ``ASH_``, ``UV_``
+            or ``PYTHON``, except ``ASH_OUTER_RUN_ID``, which never passes;
+            the operator's environment list (``sandbox.environment``, by default
+            the proxy and CA-bundle names, where a proxy name passes only to a
+            scanner that has a network); and the ``env_prefixes`` and
+            ``env_names`` the scanner declares (a scanner whose declaration
+            follows its options gets them only when the operator names it in
+            ``sandbox.env_scanners``). A name that marks a credential, and a
+            URL value that carries a login, are dropped unless the scanner
+            names the variable in ``env_names``.
+
+            HOME is set to the home directory the policy hides from the tool,
+            or to the filesystem root when the host has no usable home
+            directory. Landlock gives the tool a private home directory made
+            for the spawn instead, and so does sandbox-exec for a scanner that
+            declares ``sandbox_exec_cache_env`` for HOME. The allowlist passes
+            none of the offline variables, so the spawn sets them over that
+            environment when the scanner runs offline, whether through ASH's
+            offline mode or its own ``options.offline``, and PATH is cleaned
+            as above.
         """
         raise NotImplementedError(
             f"{self.__class__.__name__} must implement _execute_scan() "
@@ -2300,19 +2346,51 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         A path that cannot be resolved, such as a symlink loop or a name holding a
         null byte, which an entry in a tree's ignore file can spell, is not
         committed. The file stays treated as ASH's own.
+
+        The directory form of this test is ``_committed_path_test``.
+        """
+        return self._committed_path_test(directories=False)
+
+    def _committed_path_test(self, *, directories: bool) -> Callable[["Path"], bool]:
+        """A test, of a path, for a file the repository committed under ASH's output.
+
+        The output directory is a path inside the scanned tree, and a repository
+        can commit files to it. Those files are the tree's own, so a finding in
+        one is about the tree and not a copy of something ASH wrote. They are the
+        files ``scan_output_dirs.committed_output_files`` reads: the files of the
+        scan set that are under ASH's output directories, which in a git checkout
+        are the ones git tracks. The executor's drop and the suppression step read
+        the same set, and keep the results located in those files.
+
+        The set is read when the test is first asked, so a run with nothing under
+        the output directory reads nothing, and a path is compared resolved, as
+        the set is. Outside a checkout, and where git cannot say what is tracked,
+        the set is empty: every file under the output directory is then ASH's.
+
+        With ``directories``, a directory counts when it directly holds a committed
+        file, as a tool that names a package by its directory means the files
+        directly in it. A directory that holds one only deeper does not.
+
+        A path that cannot be resolved, such as a symlink loop or a name holding a
+        null byte, which an entry in a tree's ignore file can spell, is not
+        committed. The file stays treated as ASH's own.
         """
         from automated_security_helper.utils.scan_output_dirs import (
             committed_output_files,
         )
 
         committed: Optional[Set[Path]] = None
+        holders: Set[Path] = set()
 
         def is_committed(path: Path) -> bool:
-            nonlocal committed
+            nonlocal committed, holders
             if committed is None:
                 committed = committed_output_files(self.context)
+                if directories:
+                    holders = {file.parent for file in committed}
             try:
-                return path.resolve() in committed
+                resolved = path.resolve()
+                return resolved in committed or resolved in holders
             except (OSError, RuntimeError, ValueError):
                 return False
 
@@ -2346,12 +2424,15 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         For a scanner that hands a whole directory to a tool with no exclude
         option, so the tool reads ASH's own files, the converted copies the
-        converted target's run reports among them. Nothing is removed when the
-        output directory is not inside ``target`` (``_output_dir_inside``): when
-        it is outside, and for the converted target, which lives under it. A
-        location is joined to the target and normalized lexically, without
-        resolving symlinks, as ``_output_dir_inside`` compares the two
-        directories.
+        converted target's run reports among them. Nothing is removed only when
+        none of ASH's output directories is inside ``target``
+        (``_output_dirs_inside_target`` is empty). This run's output directory
+        being outside ``target`` does not stop the drop: an earlier run's
+        ``.ash/ash_output`` inside it is still removed from. For the converted
+        target, which lives under the output directory, none is inside it, and
+        nothing is removed. A location is joined to the target and normalized
+        lexically, without resolving symlinks, as ``_output_dir_inside``
+        compares the two directories.
 
         A result in a file the repository committed under the output directory is
         kept (``_committed_file_test``): only what ASH wrote there is dropped.
@@ -2366,15 +2447,42 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         a backslash is a character of a file's name, and reading it as a
         separator let a file named like ``out\\x`` read as a path under the
         output directory, and its findings were dropped.
+
+        A scanner that has to say where the results it dropped were calls
+        ``_drop_results_naming_dirs``, which removes the same results and answers
+        with the directories. This method returns nothing, as the copies of it that
+        some scanners keep do.
+        """
+        self._drop_results_naming_dirs(sarif_report, target)
+
+    def _drop_results_naming_dirs(
+        self, sarif_report: SarifReport, target: "Path"
+    ) -> List["Path"]:
+        """Remove what ``_drop_results_under_output_dir`` does, and name where it was.
+
+        The answer is the directories, relative to ``target``, under which a removed
+        result was located: the entries of ``_output_dirs_inside_target`` that hold the
+        file of a removed result, each once, in that list's order. A result under a
+        directory nested in another that the list also names counts for both. Empty
+        when nothing was removed, which is also the answer when none of ASH's output
+        directories is inside ``target`` (the converted target's case) and there is
+        nothing to remove from. This run's output directory being outside ``target``
+        does not make it empty: a result in an earlier run's ``.ash/ash_output``
+        inside ``target`` is removed, and that directory is named.
+
+        A scanner that refuses a scan whose results were all dropped says which
+        directories held them (gosec), and whether one of them is this run's own
+        output directory.
         """
         if self.context is None:
-            return
+            return []
         outputs_inside = self._output_dirs_inside_target(target)
         if not outputs_inside:
-            return
+            return []
         target_abs = Path(target).absolute()
         output_roots = [Path(os.path.normpath(target_abs / o)) for o in outputs_inside]
         committed = self._committed_file_test()
+        held: Set[int] = set()
 
         def under_output_dir(result: Any) -> bool:
             for location in result.locations or []:
@@ -2386,9 +2494,13 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 if os.sep == "\\":
                     uri = uri.replace("\\", "/")
                 path = Path(os.path.normpath(target_abs / uri))
-                if any(path.is_relative_to(root) for root in output_roots) and (
-                    not committed(path)
-                ):
+                under = [
+                    index
+                    for index, root in enumerate(output_roots)
+                    if path.is_relative_to(root)
+                ]
+                if under and not committed(path):
+                    held.update(under)
                     return True
             return False
 
@@ -2406,6 +2518,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 "reports, or files ASH wrote.",
                 level=logging.DEBUG,
             )
+        return [outputs_inside[index] for index in sorted(held)]
 
     def _operator_gated(self, key: str, wanted: Any, default: Any, refusal: str) -> Any:
         """``wanted`` when the operator set it, else ``default`` with a warning once.
@@ -2432,6 +2545,41 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             self._operator_refusals_logged.add(key)
             self._plugin_log(refusal, level=logging.WARNING)
         return default
+
+    def _upload_ignore_paths(self, global_ignore_paths: Any) -> List[Any]:
+        """The ignore paths that keep a file from being uploaded by a scanner's tool.
+
+        For a scanner whose tool sends the files it reads off the host, which has to
+        be told which files to leave out because ASH can only drop their findings
+        after the scan. ``global_ignore_paths`` as ``scan()`` was given them, and under
+        ``--ignore-suppressions`` also the operator's entries of the config.
+        ``--ignore-suppressions`` lifts suppressions, ignore paths included, from the
+        findings, and the executor then hands ``scan()`` no ignore path at all
+        (``ignore_paths_that_skip_scanning``). That flag says which findings are
+        reported, not which files leave the host: such a tool uploads what it is given,
+        so a file the operator told ASH to leave out is kept from it whatever the flag
+        says. An entry a delivered tree's own config supplied skips nothing here, as
+        without the flag: its findings are kept and marked suppressed, and its files
+        are tested.
+        """
+        from automated_security_helper.utils.suppression_matcher import (
+            active_ignore_paths,
+        )
+
+        given = list(global_ignore_paths or [])
+        if getattr(self.context, "ignore_suppressions", False) is not True:
+            return given
+        settings = getattr(
+            getattr(self.context, "config", None), "global_settings", None
+        )
+        known = {getattr(entry, "path", entry) for entry in given}
+        for entry in ignore_paths_that_skip_scanning(
+            active_ignore_paths(getattr(settings, "ignore_paths", None)),
+            ignore_suppressions=False,
+        ):
+            if getattr(entry, "path", entry) not in known:
+                given.append(entry)
+        return given
 
     def _process_command_response(self, response: Dict[str, Any]) -> None:
         """Fold the response, without its stderr when ``quote_tool_stderr`` is False."""

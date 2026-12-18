@@ -51,7 +51,8 @@ _OUTCOME_COUNTERS = {member: member.value.lower() for member in ScannerStatus}
 #: scan covered everything, and the gap lists that say what it did not
 #: (``ScanIncompleteness.to_payload()``). A summary that keeps ``status``
 #: "incomplete" and drops these names an incomplete scan without saying what is
-#: missing.
+#: missing. ``dropped_plugin_modules`` is in a document only when a plugin module was
+#: dropped, and is kept when it is there.
 _COVERAGE_KEYS = (
     "coverage_complete",
     "incomplete_scanners",
@@ -60,6 +61,7 @@ _COVERAGE_KEYS = (
     "unevaluated_rules",
     "stale_content_databases",
     "could_not_stop",
+    "dropped_plugin_modules",
 )
 
 

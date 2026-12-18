@@ -757,7 +757,7 @@ def test_control_a_live_cwd_drops_the_same_checkout_module(tmp_path, monkeypatch
     message = str(refused.value)
     assert f"{upload.name} came from an MCP client" in message, message
     assert "ash_plugin_modules" in message, message
-    assert "'zz_checkout_mod' (it resolves inside the scanned tree)" in message, message
+    assert "entry number 1 (it resolves inside the scanned tree)" in message, message
     assert "is in a checkout" not in message, message
 
 
@@ -870,15 +870,16 @@ def _foreign_checkout_module(tmp_path, monkeypatch, name):
     return foreign
 
 
-def _checkout_refusal(checkout, name):
+def _checkout_refusal(checkout, name, position):
     """The entry a scan of a tree gives a module installed in a git checkout
-    other than the scanned one: the module's file, then the checkout that
-    holds it. The rule is the trust model's ``ash_plugin_modules`` row
+    other than the scanned one: the entry's place in the list (*position*,
+    counting from one), then the module's file and the checkout that holds it.
+    The rule is the trust model's ``ash_plugin_modules`` row
     (``_CHECKOUT_RULE``)."""
     module_file = checkout / f"{name}.py"
     return (
-        f"'{name}' (it is at {module_file.as_posix()}, and it is inside the git "
-        f"checkout at {checkout.absolute().as_posix()})"
+        f"entry number {position} (it is at {module_file.as_posix()}, and it is "
+        f"inside the git checkout at {checkout.absolute().as_posix()})"
     )
 
 
@@ -909,11 +910,11 @@ def test_a_foreign_checkout_module_is_refused_with_a_given_root(tmp_path, monkey
     entries as a scan of that root would. A scan of a tree refuses a module
     installed in any git checkout, not only one inside the scanned tree, so an
     upload naming a module importable from a checkout OUTSIDE the upload's
-    root is refused, and the refusal names the module and the checkout that
-    holds it. That is the trust model's ``ash_plugin_modules`` row
-    (``_CHECKOUT_RULE``: a package in a virtual environment inside a checkout
-    counts as inside it). The control below keeps a module outside every
-    checkout."""
+    root is refused, and the refusal names the entry by its place, the module's
+    file and the checkout that holds it. That is the trust model's
+    ``ash_plugin_modules`` row (``_CHECKOUT_RULE``: a package in a virtual
+    environment inside a checkout counts as inside it). The control below keeps
+    a module outside every checkout."""
     from automated_security_helper.core.exceptions import ASHConfigFieldDeniedError
 
     monkeypatch.delenv("ASH_CONFIG", raising=False)
@@ -932,7 +933,7 @@ def test_a_foreign_checkout_module_is_refused_with_a_given_root(tmp_path, monkey
         _get_config_construction(upload)
 
     message = str(refused.value)
-    refusal = _checkout_refusal(foreign, "zz9_foreign_mod_ash_plugins")
+    refusal = _checkout_refusal(foreign, "zz9_foreign_mod_ash_plugins", 1)
     assert f"{upload.name} came from an MCP client" in message, message
     assert "ash_plugin_modules" in message, message
     assert refusal in message, message
@@ -1014,11 +1015,11 @@ def test_a_rooted_drop_is_worded_by_the_rule_that_made_it(tmp_path, monkeypatch)
     message = str(refused.value)
     assert f"{upload.name} came from an MCP client" in message, message
     assert "ash_plugin_modules" in message, message
-    # The in-root module is refused by the given root's tree rule; the module
-    # importable from a checkout outside the root is named beside it, with the
-    # checkout that holds it.
-    assert "'zz9_in_tree_mod' (it resolves inside the scanned tree)" in message, message
-    assert _checkout_refusal(foreign, "zz9_foreign_mod") in message, message
+    # The in-root module (entry number 1) is refused by the given root's tree
+    # rule; the module importable from a checkout outside the root (entry number
+    # 2) is named beside it, with the checkout that holds it.
+    assert "entry number 1 (it resolves inside the scanned tree)" in message, message
+    assert _checkout_refusal(foreign, "zz9_foreign_mod", 2) in message, message
     assert "every checkout" not in message, message
 
 
@@ -1118,10 +1119,8 @@ def test_a_given_root_judges_client_modules_as_a_scan_of_it_would(
     # the module installed outside the root and outside every checkout is not
     # named; and the text never says 'every checkout', the wording of a load
     # with no root.
-    assert "'zz_delivered_mod' (it resolves inside the scanned tree)" in message, (
-        message
-    )
-    assert f"'{outside}'" not in message, message
+    assert "entry number 1 (it resolves inside the scanned tree)" in message, message
+    assert "entry number 2" not in message, message
     assert "every checkout" not in message, message
 
 
@@ -1247,7 +1246,7 @@ def test_a_client_supplied_drop_names_the_content_not_a_checkout(tmp_path, monke
     message = str(refused.value)
     assert f"{upload.name} came from an MCP client" in message, message
     assert "sandbox.extra_read_paths" in message, message
-    assert "/client-read" in message, message
+    assert "entry number 1" in message, message
     assert not (
         "is in a checkout" in message or "inside the scanned tree" in message
     ), message
@@ -1326,7 +1325,7 @@ def test_a_client_upload_under_a_live_root_is_named_as_the_clients(
     message = str(refused.value)
     assert f"{upload.name} came from an MCP client" in message, message
     assert "sandbox.extra_read_paths" in message, message
-    assert "/zz-live-read" in message, message
+    assert "entry number 1" in message, message
     assert not (
         "is in a checkout" in message or "inside the scanned tree" in message
     ), message
@@ -1413,7 +1412,7 @@ def test_a_client_supplied_module_drop_names_the_content_not_a_location(
     message = str(refused.value)
     assert f"{upload.name} came from an MCP client" in message, message
     assert "ash_plugin_modules" in message, message
-    assert "'zz_client_mod'" in message, message
+    assert "entry number 1" in message, message
     assert "is in a checkout" not in message, message
 
 
@@ -1426,7 +1425,7 @@ def test_a_registered_uploads_module_drop_still_speaks_the_client_voice(
     whole chain as the scanned party's. This variant pins the
     production-reachable state by making config_is_client_supplied answer
     True: the module is still refused, and the refusal still names the file
-    as the client's and the module it adds, with no checkout claim."""
+    as the client's and the entry it adds by its place, with no checkout claim."""
     from automated_security_helper.cli.mcp import sandbox as mcp_sandbox
     from automated_security_helper.core.exceptions import ASHConfigFieldDeniedError
 
@@ -1456,7 +1455,7 @@ def test_a_registered_uploads_module_drop_still_speaks_the_client_voice(
     message = str(refused.value)
     assert f"{upload.name} came from an MCP client" in message, message
     assert "ash_plugin_modules" in message, message
-    assert "'zz_registered_mod'" in message, message
+    assert "entry number 1" in message, message
     assert "is in a checkout" not in message, message
 
 

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "transcripts": [],
+  "unrecorded": [
+    {
+      "reason": "no tool output is committed: captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, and its CVE ids, scores and file names are invented. Record a real `dependency-check --format=SARIF` capture over a tree with a known-vulnerable dependency, from a host with a Java runtime that can download the NVD database (captured/README.md says why none exists yet), with its argv, exit status and version",
+      "scanner": "dependency-check"
+    }
+  ]
+}

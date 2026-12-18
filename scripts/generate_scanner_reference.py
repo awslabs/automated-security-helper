@@ -67,8 +67,10 @@ def scanner_page(plugin, docs_root: Path) -> Optional[Path]:
     (``cfn-lint-and-cfn-guard.md``). An alpha scanner's page is
     ``ALPHA_PAGES/<name>-plugin.md``, or ``<module>-plugin.md`` after the
     module name's ``ash_`` and ``_plugins`` (``ash_snyk_plugins`` is
-    ``snyk-plugin.md``). Read from the files present, so a link appears in the
-    same change that adds the page.
+    ``snyk-plugin.md``), with the module's ``_`` read as ``-`` and then as it is
+    written (``ash_dependency_check_plugins`` is ``dependency_check-plugin.md``).
+    Read from the files present, so a link appears in the same change that adds
+    the page.
     """
     from _plugin_reference import module_name
 
@@ -86,6 +88,7 @@ def scanner_page(plugin, docs_root: Path) -> Optional[Path]:
         candidates = [
             folder / f"{plugin.name}-plugin.md",
             folder / f"{module.replace('_', '-')}-plugin.md",
+            folder / f"{module}-plugin.md",
         ]
     return next((page for page in candidates if page.is_file()), None)
 

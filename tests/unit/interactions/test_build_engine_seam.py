@@ -1123,7 +1123,9 @@ def handed_over(monkeypatch) -> Dict[str, Any]:
 
     The host's user and group IDs are pinned to an ordinary user's. A non-root build
     as ID 0, the default on a root host, is refused before the container run, and
-    that refusal ends the scan the way the stand-in does.
+    that refusal ends the scan the way the stand-in does. Every container tool is on
+    a stand-in PATH (``rac._find_runner``): a scan that builds with buildah looks up
+    buildah and its run engine before it clears anything, and finds podman there.
     """
     seen: Dict[str, Any] = {}
 
@@ -1135,6 +1137,7 @@ def handed_over(monkeypatch) -> Dict[str, Any]:
 
     monkeypatch.setattr(subprocess_utils, "get_host_uid", lambda: 1000)
     monkeypatch.setattr(subprocess_utils, "get_host_gid", lambda: 1000)
+    monkeypatch.setattr(rac, "_find_runner", lambda name: f"{PROGRAMS}/{name}")
     monkeypatch.setattr(ras, "run_ash_container", fake_run_ash_container)
     monkeypatch.setattr(ras, "sweep_leftovers_before_run", lambda runner: [])
     monkeypatch.setattr(ras, "sweep_env_dirs", lambda *_args, **_kwargs: [])
@@ -1415,7 +1418,7 @@ def scan_options(monkeypatch, handed_over) -> List[Any]:
     options read the same whether the call handed its engine on or dropped it (the
     default is that engine), so only the arguments tell the two apart. The scan goes
     as far as one can with ``handed_over``'s stand-in for the container run: nothing
-    is built or started, and no container tool is looked for.
+    is built or started, and a container tool is looked for only on its stand-in PATH.
     """
     built: List[Any] = []
 

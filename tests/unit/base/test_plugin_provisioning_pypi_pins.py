@@ -495,9 +495,12 @@ def test_the_shipped_pins_pass_the_rules() -> None:
 # ---------------------------------------------------------------------------
 
 #: scanner -> (distribution, runtime). ferret-scan installs into the environment ASH
-#: runs in; GuardDog is a uv tool with an environment of its own.
+#: runs in; CredSweeper, ggshield and GuardDog are uv tools with environments of their
+#: own.
 _SEEDS = {
+    "credsweeper": ("credsweeper", "uv-tool"),
     "ferret-scan": ("ferret-scan", "ash-environment"),
+    "ggshield": ("ggshield", "uv-tool"),
     "guarddog": ("guarddog", "uv-tool"),
 }
 
@@ -528,12 +531,12 @@ def test_guarddog_is_held_for_its_python_and_platform_limits() -> None:
     assert pin.platform_marker == "sys_platform != 'win32'"
 
 
-def test_only_the_two_alpha_python_packages_declare_a_pin() -> None:
+def test_only_the_four_alpha_python_packages_declare_a_pin() -> None:
     declared = sorted(
         name for name, block in prov.PROVISIONING.items() if block.pypi_pins
     )
 
-    assert declared == ["ferret-scan", "guarddog"]
+    assert declared == ["credsweeper", "ferret-scan", "ggshield", "guarddog"]
 
 
 def test_the_alpha_manifests_carry_the_new_blocks() -> None:

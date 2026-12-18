@@ -97,6 +97,11 @@ _PYTHON_ROW = "host.python.outside-requires"
 _EXPRESS_ROW = "host.express.unavailable"
 _NIX_ON_WINDOWS_ROW = "host.mode.nix-on-windows"
 
+#: The exception types the express client reports as a defect in ASH
+#: (``_PROGRAMMING_ERRORS`` in ``express/client.py``). :func:`express_unavailable_text`
+#: raises them rather than answering None, so the client can report them.
+_PROGRAMMING_ERRORS = (AttributeError, TypeError, NameError, AssertionError)
+
 #: What a notice offers when the register has no path for the host it ran on.
 _NO_PATH = "No upgrade path is declared for this configuration."
 
@@ -1049,7 +1054,9 @@ def express_unavailable_text() -> str | None:
     """Row ``host.express.unavailable`` as the CLI prints it, or None when it cannot.
 
     For the express client on a host without express, when express was asked for by
-    name: the cold run that follows then prints no second copy of it.
+    name: the cold run that follows then prints no second copy of it. A defect in ASH
+    (one of :data:`_PROGRAMMING_ERRORS`) is raised, not answered None: the client
+    reports it as an internal error, as it reports every one.
     """
     try:
         facts = replace(
@@ -1057,6 +1064,8 @@ def express_unavailable_text() -> str | None:
         )
         evaluation = _evaluation_of(_EXPRESS_ROW, facts)
         return render_cli(evaluation) if evaluation is not None else None
+    except _PROGRAMMING_ERRORS:
+        raise
     except Exception:
         return None
 

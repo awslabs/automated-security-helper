@@ -196,6 +196,7 @@ FETCHED_WORDS = {
     "module_sources": "module sources",
     "issuer_verification": "issuer verification",
     "source_upload": "source upload",
+    "vendor_report": "vendor report",
     "image_digest": "image digest",
 }
 

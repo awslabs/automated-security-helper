@@ -65,8 +65,11 @@ def test_the_page_says_the_drop_removes_output_results_and_keeps_committed_ones(
     )
     assert_on_page(
         PAGE,
-        "It removes nothing when the output directory is outside `target`, which is "
-        "the case for the converted target.",
+        "It removes nothing only when none of ASH's output directories is inside "
+        "`target`. This run's output directory being outside `target` does not stop "
+        "it, because an earlier run's `.ash/ash_output` inside `target` is still "
+        "removed from. The converted target lives under the output directory, so "
+        "none is inside it and nothing is removed.",
     )
     from automated_security_helper.utils import scan_output_dirs
 
@@ -94,6 +97,18 @@ def test_the_page_says_the_drop_removes_output_results_and_keeps_committed_ones(
     report = _report("app.py", "out/x.txt")
     outside._drop_results_under_output_dir(report, Path(outside.context.source_dir))
     assert _kept(report) == ["app.py", "out/x.txt"]
+
+    # This run's output directory being outside the target does not stop the drop: an
+    # earlier run's .ash/ash_output inside the target is still removed from, which is
+    # what the page says. Control: the behavior is the base class's today.
+    monkeypatch.setattr(
+        WalkerScanner,
+        "_ash_output_dirs_inside",
+        lambda self, target: [Path(".ash/ash_output")],
+    )
+    report = _report("app.py", ".ash/ash_output/reports/old.sarif")
+    outside._drop_results_under_output_dir(report, Path(outside.context.source_dir))
+    assert _kept(report) == ["app.py"]
 
 
 def test_the_page_names_the_operator_gate_signature() -> None:

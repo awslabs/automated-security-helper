@@ -165,7 +165,7 @@ Three mechanisms that the first secrets scanners each carried as a private copy 
 
 ### Drop the results under ASH's output directory
 
-A scanner that hands a whole directory to a tool with no exclude option makes the tool read ASH's own files, so its report can hold findings in them. After the SARIF is read, for example in `_post_process_sarif`, call `self._drop_results_under_output_dir(sarif_report, target)`. It removes the results located under ASH's output directories inside `target`, this run's and an earlier run's `.ash/ash_output`, and keeps a result in a file the repository committed there. It removes nothing when the output directory is outside `target`, which is the case for the converted target.
+A scanner that hands a whole directory to a tool with no exclude option makes the tool read ASH's own files, so its report can hold findings in them. After the SARIF is read, for example in `_post_process_sarif`, call `self._drop_results_under_output_dir(sarif_report, target)`. It removes the results located under ASH's output directories inside `target`, this run's and an earlier run's `.ash/ash_output`, and keeps a result in a file the repository committed there. It removes nothing only when none of ASH's output directories is inside `target`. This run's output directory being outside `target` does not stop it, because an earlier run's `.ash/ash_output` inside `target` is still removed from. The converted target lives under the output directory, so none is inside it and nothing is removed.
 
 ### Gate an option that only the operator may set
 

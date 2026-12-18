@@ -30,7 +30,7 @@ from automated_security_helper.base.plugin_base import CustomCommand
 from automated_security_helper.core.constants import (
     ASH_BIN_PATH,
     ash_bin_path_from_environment,
-    is_offline_mode,
+    is_offline_mode as is_offline_mode,
     usable_home,
     warn_if_home_unusable,
 )

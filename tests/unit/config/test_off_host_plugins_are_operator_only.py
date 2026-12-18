@@ -96,7 +96,52 @@ OFF_HOST: Dict[Plugin, str] = {
     ),
     ("scanners", "detect-secrets"): (
         "each candidate secret, to the service that issued it, when the "
-        "verification filter is configured (detect_secrets_scanner.py:245-268)"
+        "verification filter is configured (detect_secrets_scanner.py: "
+        "`_verification_permitted`, and the network row of `operational_facets`)"
+    ),
+    ("scanners", "ggshield"): (
+        "the content of every file it scans, to the GitGuardian API, by "
+        "`ggshield secret scan path`; its register declares a service upload "
+        "(ggshield_scanner.py: the module docstring, `operational_facets`, "
+        "`subcommands` and `_build_arguments`)"
+    ),
+    ("scanners", "kingfisher"): (
+        "each candidate credential it finds, to the provider that issued it, "
+        "only when `validate_credentials` is set and the scan is online; ASH "
+        "passes `--no-validate` otherwise (kingfisher_scanner.py: the module "
+        "docstring's `--no-validate`, Offline and Validation sections, and "
+        "`_validate_credentials` and `_build_arguments`)"
+    ),
+    ("scanners", "dependency-check"): (
+        "sends of the tool's own analyzers that ASH leaves on: the vulnerability "
+        "data download, lookups at Maven Central, a payload built "
+        "from package-lock.json and package.json sent to the npm audit service. "
+        "ASH turns off the telemetry call "
+        "(`SCARF_NO_ANALYTICS` and `DO_NOT_TRACK` set to `true`), OSS Index, which "
+        "sends package coordinates (`--disableOssIndex`), the MSBuild search "
+        "above the scan root (`--disableMSBuild`), a read and not a send, and the "
+        "six analyzers that start a program inside the scanned tree "
+        "(`--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, "
+        "`--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`), the "
+        "yarn audit and pnpm audit among them, which asked the package registry. "
+        "The module does not say what a Maven Central lookup carries; "
+        "its register declares package metadata fetched, as npm-audit's does "
+        "(dependency_check_scanner.py: `dependency_check_environment`, "
+        "`_build_arguments`, `operational_facets`; the module docstring, Sends)"
+    ),
+    ("scanners", "kics"): (
+        "three sends of KICS' own, each turned off by ASH: error reports, to a "
+        "Sentry endpoint set when the release is built (`DISABLE_CRASH_REPORT` "
+        "set to `false`, `SENTRY_DSN` removed from its environment); the "
+        "full-descriptions request, to its descriptions service "
+        "(`--disable-full-descriptions`); and the version check, to the same "
+        "service (`KICS_DESCRIPTIONS_ENDPOINT` set to a closed loopback port, "
+        "`http://127.0.0.1:9`). They are in kics_scanner.py (`kics_environment`, "
+        "`_build_arguments`; the module docstring, What KICS sends, has KICS "
+        "v2.1.20's source lines). The switches follow that source and the "
+        "binary's traffic was not captured, so this denial and the module "
+        "refusal (plugin_module_trust.py, OFF_HOST_PLUGIN_SENDS) stay as "
+        "defense in depth"
     ),
     ("reporters", "s3"): "the results, to an S3 bucket (s3_reporter.py:230, :305)",
     ("reporters", "aws-security-hub"): (
@@ -150,6 +195,26 @@ LOCAL: Dict[Plugin, str] = {
     ("scanners", "hadolint"): (
         "reads the Dockerfiles in the scan set (hadolint_scanner.py:391-448); "
         "declares no network (:284)"
+    ),
+    ("scanners", "credsweeper"): (
+        "reads the files; its rules and model ship in the package, ASH passes no "
+        "validation option, and it declares no network "
+        "(credsweeper_scanner.py:74, :313-314, :418-430)"
+    ),
+    ("scanners", "gosec"): (
+        "reads the Go source; makes no network call itself, ASH passes no "
+        "-ai-api-* flag and never runs `go mod download` "
+        "(gosec_scanner.py:36-40, :265-279, :414-424)"
+    ),
+    ("scanners", "polaris"): (
+        "reads the Kubernetes YAML in the scan set with `--audit-path`; talks to "
+        "no cluster and makes no network call (polaris_scanner.py:8-10, :66-69, "
+        ":302-314, :437-448)"
+    ),
+    ("scanners", "secretlint"): (
+        "reads the files; its rules are in the npm packages and scanning makes no "
+        "network call, only the install does "
+        "(secretlint_scanner.py:49-51, :268-280, :410-426)"
     ),
     ("reporters", "asff"): "writes a file",
     ("reporters", "csv"): "writes a file",

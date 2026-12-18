@@ -81,12 +81,17 @@ class MCScanStatus(str, Enum):
     ``INCOMPLETE`` is terminal, like ``COMPLETED``: the run finished and its results
     are readable, but coverage has a gap. One or more selected scanners did not
     complete (MISSING or ERROR, or lost some of their targets), no scanner reached a
-    verdict, a converter did not run, a rule could not be evaluated, or a content
-    database was past its declared age bound. These are
-    the conditions ``_compute_exit_code`` exits 1 for when results exist. It is kept
-    apart from ``FAILED`` because exit 1 also means a crash, and a client that is
-    shown ``failed`` for both cannot tell "read these partial results" from "there
-    is nothing to read".
+    verdict, a converter did not run or could not convert some of its inputs, ASH
+    left plugins of a plugin module out of the scan, a rule could not be evaluated, a
+    scanner tool ASH could not stop, or a content database was past its declared age
+    bound. These are the conditions ``_compute_exit_code`` exits 1 for when results
+    exist. The first four are behind ``fail_on_incomplete_scanners``: with it off they
+    leave the scan ``COMPLETED``, and ``coverage_complete`` reports the gap. A rule
+    that could not be evaluated, a scanner tool ASH could not stop and a content
+    database past its declared age bound end the scan ``INCOMPLETE`` whatever the
+    gate says. It is kept apart from ``FAILED`` because exit 1 also means a crash, and
+    a client that is shown ``failed`` for both cannot tell "read these partial
+    results" from "there is nothing to read".
     """
 
     PENDING = "pending"

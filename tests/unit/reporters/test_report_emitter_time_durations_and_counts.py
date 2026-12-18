@@ -310,6 +310,7 @@ class TestTheMastheadCountsEachScannerOnce:
             unevaluated_rules=[],
             no_scanner_ran=False,
             could_not_stop=[],
+            dropped_plugin_modules=[],
         )
         monkeypatch.setattr(
             "automated_security_helper.interactions.run_ash_scan.scan_incompleteness",

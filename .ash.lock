@@ -56,7 +56,7 @@
           "symbol": "_write_env_file"
         }
       ],
-      "sha256": "35e544ebdf45ed53d7fad8670e26c910e7eae7f9c0f92e13a7c43ba20f4cb28f"
+      "sha256": "408f4fc2e2bfa0a8160aeb4c8247c6f5f1f8ccd9dde3ce9ed39be47243ceff22"
     },
     "automated_security_helper/interactions/run_ash_nix.py": {
       "created": "2026-11-25T17:03:24Z",
@@ -214,7 +214,7 @@
           "symbol": "TestOnlyAllowlistedHttpsUrlsAreFetched.test_a_url_outside_the_allowlist_is_refused_unopened"
         }
       ],
-      "sha256": "108124b9b96c30a324037e0cfc5c1f2facc0e91ab88b5727af2d01712152a407"
+      "sha256": "49c3ef9a8250f3f8454bad36bac6c8a3c41a9f22a1aa124adc93f87bf05bbe1a"
     },
     "tests/unit/utils/test_opengrep_pinned_download.py": {
       "created": "2026-11-25T17:03:10Z",

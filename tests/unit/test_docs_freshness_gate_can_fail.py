@@ -71,6 +71,53 @@ def gate():
     return module
 
 
+#: The name a planted scanner row carries. It is spelled as a scanner's name is
+#: (``ScannerManifest.name``: lower case, words joined by hyphens), so the only thing
+#: wrong with the row is the one the controls read, that it names nothing in the code;
+#: a complaint about its spelling cannot stand in for that. These controls planted
+#: "gosec" until it shipped, after which a row naming it was a correct row and the
+#: control proved nothing; ``_assert_no_scanner_is_named`` is what makes a scanner
+#: shipped later fail the control in words instead. The row is planted in its sorted
+#: place among the real ones, so a complaint about its place cannot stand in either.
+NOT_A_SCANNER = "not-a-scanner"
+
+#: What the gate says of a table row that names nothing in the code
+#: (``compare_inventories``): "has a row '<row>' that names nothing in the code".
+UNKNOWN_ROW = "names nothing in the code"
+
+
+def _assert_no_scanner_is_named(gate, name: str) -> None:
+    """Fail, naming the scanner, when one the gate knows reads as ``name``.
+
+    The gate compares names by their letters and digits alone (``normalize_name``), so
+    a planted row has to differ from every shipped scanner in those, not only in how
+    it is spelled. ``scanner_names()`` is the set the table checks hold a row to.
+    """
+    shipped = gate.scanner_names()
+    assert shipped, "the gate knows no scanner: the control would prove nothing"
+    taken = sorted(
+        n for n in shipped if gate.normalize_name(n) == gate.normalize_name(name)
+    )
+    assert not taken, (
+        f"{name!r} reads as the scanner(s) {taken}: plant another name, or a row "
+        "naming it is a correct row and the control proves nothing"
+    )
+
+
+def _assert_names_the_unknown_row(failures: list[str], name: str) -> None:
+    """Fail unless one failure says the table has a row named ``name`` that names nothing
+    in the code.
+
+    A control that asks only for some failure is satisfied by any other complaint: a
+    table the gate cannot read, a scanner missing from it, a row said to be out of
+    place. The failure has to be the one for an unknown row, and it has to name the
+    planted row in the same failure.
+    """
+    assert any(name in failure and UNKNOWN_ROW in failure for failure in failures), (
+        f"no failure says the row {name!r} {UNKNOWN_ROW}: {failures}"
+    )
+
+
 def _own_repository(root: Path) -> Path:
     """Make ``root`` a git repository of its own and return it.
 
@@ -449,7 +496,12 @@ def test_scanner_check_can_fail(gate, tmp_path, monkeypatch):
 
     assert publish(names) == [], "the complete scanner table was rejected"
     assert publish(names[1:]), "a scanner missing from the table was accepted"
-    assert publish(names + ["gosec"]), "a row naming a nonexistent scanner was accepted"
+    _assert_no_scanner_is_named(gate, NOT_A_SCANNER)
+    # In its sorted place, spelled as a scanner is: the failure left to read is the one
+    # for a row that names nothing in the code.
+    _assert_names_the_unknown_row(
+        publish(sorted([*names, NOT_A_SCANNER])), NOT_A_SCANNER
+    )
 
 
 @pytest.mark.unit
@@ -469,7 +521,76 @@ def test_scanner_facets_check_can_fail(gate, tmp_path, monkeypatch):
 
     assert publish(names) == [], "the complete facets summary table was rejected"
     assert publish(names[1:]), "a scanner missing from the table was accepted"
-    assert publish(names + ["gosec"]), "a row naming a nonexistent scanner was accepted"
+    _assert_no_scanner_is_named(gate, NOT_A_SCANNER)
+    # In its sorted place, spelled as a scanner is: the failure left to read is the one
+    # for a row that names nothing in the code.
+    _assert_names_the_unknown_row(
+        publish(sorted([*names, NOT_A_SCANNER])), NOT_A_SCANNER
+    )
+
+
+def _scanner_table(*rows: str) -> str:
+    """A scanners reference table with one row for each name in ``rows``."""
+    lines = ["| Scanner | Tool type |", "|---------|-----------|"]
+    lines += [f"| `{row}` | SAST |" for row in rows]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.unit
+def test_the_unknown_row_control_accepts_what_the_gate_says_of_an_unknown_row(gate):
+    """Must-not-flag: the failure ``compare_inventories`` itself gives for a table row
+    that names nothing in the code passes ``_assert_names_the_unknown_row``."""
+    failures = gate.compare_inventories(
+        "Scanner",
+        {"bandit": "ScannerConfigSegment"},
+        _scanner_table("bandit", NOT_A_SCANNER),
+        "Scanner",
+        "scanners.md",
+    )
+    assert failures, "the gate said nothing of a row that names nothing in the code"
+    _assert_names_the_unknown_row(failures, NOT_A_SCANNER)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no-failure",
+        "a-scanner-without-a-row",
+        "an-unknown-row-of-another-name",
+        "the-row-is-out-of-place",
+    ],
+)
+def test_the_unknown_row_control_refuses_any_other_failure(gate, case):
+    """Must-flag: a control that asked only for some failure would have accepted each of
+    these, and ``_assert_names_the_unknown_row`` refuses them."""
+    known = {"bandit": "ScannerConfigSegment"}
+    failures = {
+        "no-failure": [],
+        # The code has a scanner the table lacks, and the table has no unknown row.
+        "a-scanner-without-a-row": gate.compare_inventories(
+            "Scanner",
+            {**known, "zizmor": "ScannerConfigSegment"},
+            _scanner_table("bandit"),
+            "Scanner",
+            "scanners.md",
+        ),
+        # An unknown row, but not the planted one.
+        "an-unknown-row-of-another-name": gate.compare_inventories(
+            "Scanner",
+            known,
+            _scanner_table("bandit", "carrier-pigeon"),
+            "Scanner",
+            "scanners.md",
+        ),
+        # The planted name, for a reason that is not the one the control reads.
+        "the-row-is-out-of-place": [
+            f"Scanner: the row '{NOT_A_SCANNER}' is out of its sorted place"
+        ],
+    }[case]
+    assert bool(failures) == (case != "no-failure"), failures
+    with pytest.raises(AssertionError):
+        _assert_names_the_unknown_row(failures, NOT_A_SCANNER)
 
 
 @pytest.mark.unit
@@ -562,7 +683,11 @@ def test_plugin_data_check_can_fail(gate, tmp_path, monkeypatch):
     assert check() == [], "the staged copies of the committed files were rejected"
 
     # The partial drops a built-in scanner, or invents one.
-    invented = partial.replace('"builtin": [', '"builtin": [\n      "gosec",', 1)
+    _assert_no_scanner_is_named(gate, NOT_A_SCANNER)
+    invented = partial.replace(
+        '"builtin": [', f'"builtin": [\n      "{NOT_A_SCANNER}",', 1
+    )
+    assert invented != partial
     assert any("'builtin'" in f for f in check(partial_text=invented))
     dropped = partial.replace('"all": [\n      "actionlint",\n', '"all": [\n', 1)
     assert dropped != partial

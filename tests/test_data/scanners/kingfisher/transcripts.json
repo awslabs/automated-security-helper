@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "transcripts": [
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "kingfisher",
+        "scan",
+        "--no-validate",
+        "--no-update-check",
+        "--quiet",
+        "--redact",
+        "--no-ignore",
+        "--git-history=none",
+        "--format=sarif",
+        "--output=<file>",
+        "--",
+        "."
+      ],
+      "env_allowlist": [],
+      "exit_code": null,
+      "fixture_tree": null,
+      "id": "kingfisher-2.19.1-positive-sarif",
+      "live_input": false,
+      "note": "a directory holding one fabricated GitHub token in creds.txt; run from inside the directory; the scanned directory's absolute path (now /scanned/dir), the run id (now all zeros) and the timings were replaced, and the snippet is Kingfisher's own --redact output, so no secret is in the file; the bytes were moved here from inline test data and the tool was not re-run; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": {
+        "tool": "kingfisher",
+        "version": "2.19.1"
+      },
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/positive.sarif",
+          "sha256": "3674661a5c1b18372514385e83981e93830383c14f5d0e178fe41f8274a105cb"
+        }
+      ],
+      "retention": "current",
+      "scanner": "kingfisher",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "kingfisher",
+        "version": "2.19.1"
+      }
+    },
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "kingfisher",
+        "scan",
+        "--no-validate",
+        "--no-update-check",
+        "--quiet",
+        "--redact",
+        "--no-ignore",
+        "--git-history=none",
+        "--format=sarif",
+        "--output=<file>",
+        "--",
+        "."
+      ],
+      "env_allowlist": [],
+      "exit_code": null,
+      "fixture_tree": null,
+      "id": "kingfisher-2.19.1-negative-sarif",
+      "live_input": false,
+      "note": "a clean directory; run from inside the directory; the scanned directory's absolute path (now /scanned/dir), the run id (now all zeros) and the timings were replaced, and the snippet is Kingfisher's own --redact output, so no secret is in the file; the bytes were moved here from inline test data and the tool was not re-run; the input directory is not committed",
+      "observable": true,
+      "pin_stamp": {
+        "tool": "kingfisher",
+        "version": "2.19.1"
+      },
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": null,
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/negative.sarif",
+          "sha256": "3cb97a6e77d6b564f14861422af58275b74b7635b2d098558cfa3a4b3970db21"
+        }
+      ],
+      "retention": "current",
+      "scanner": "kingfisher",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "kingfisher",
+        "version": "2.19.1"
+      }
+    }
+  ],
+  "unrecorded": []
+}

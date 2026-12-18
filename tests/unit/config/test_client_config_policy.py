@@ -154,6 +154,28 @@ def test_the_current_default_is_a_shipped_default() -> None:
     assert current in ccp.SHIPPED_DEFAULT_DENIED_PATHS
 
 
+def test_exactly_one_shipped_list_adds_the_four_whole_sections_to_its_predecessor() -> (
+    None
+):
+    """No release has shipped either list this entry replaced, so there is one.
+
+    It is the list before it plus the whole sections of the four scanners that send
+    something off the host or hold sends ASH turns off, and nothing else. The entry is
+    found by what it adds, not by its place in the tuple, so the next legitimate append
+    to the tuple does not break the test.
+    """
+    four = {
+        "/scanners/dependency-check/**",
+        "/scanners/ggshield/**",
+        "/scanners/kics/**",
+        "/scanners/kingfisher/**",
+    }
+    shipped = ccp.SHIPPED_DEFAULT_DENIED_PATHS
+    adding = [i for i in range(1, len(shipped)) if shipped[i] - shipped[i - 1] == four]
+    assert len(adding) == 1, (adding, len(shipped))
+    assert shipped[adding[0] - 1] < shipped[adding[0]]
+
+
 @pytest.mark.parametrize("shipped", range(len(ccp.SHIPPED_DEFAULT_DENIED_PATHS)))
 def test_a_written_out_shipped_default_still_counts_as_default(shipped: int) -> None:
     listed = sorted(ccp.SHIPPED_DEFAULT_DENIED_PATHS[shipped], reverse=True)
@@ -516,17 +538,17 @@ _WIDENINGS = (
     (
         {"sandbox": {"extra_read_paths": ["/etc"]}},
         {"op": "add", "path": "/sandbox/extra_read_paths", "value": ["/etc"]},
-        "sandbox.extra_read_paths (lets scanners read /etc",
+        "sandbox.extra_read_paths (lets scanners read entry number 1",
     ),
     (
         {"sandbox": {"network_scanners": ["checkov"]}},
         {"op": "add", "path": "/sandbox/network_scanners", "value": ["checkov"]},
-        "sandbox.network_scanners (gives a network to checkov",
+        "sandbox.network_scanners (gives a network to entry number 1",
     ),
     (
         {"ash_plugin_modules": ["no_such_mod_9q"]},
         {"op": "add", "path": "/ash_plugin_modules", "value": ["no_such_mod_9q"]},
-        "ash_plugin_modules (adds 'no_such_mod_9q'",
+        "ash_plugin_modules (adds entry number 1",
     ),
 )
 

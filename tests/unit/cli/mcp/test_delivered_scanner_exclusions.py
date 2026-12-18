@@ -957,8 +957,17 @@ def test_the_operators_own_entries_are_not_moved(case: Case) -> None:
 
 #: Each scanner the floor covers, an option of it that excludes nothing with a
 #: value other than its default, and the exclusion it also delivers, if it has one.
+#: The rows for dependency-check, ggshield, kics and kingfisher write an option that
+#: no ``denied_paths`` entry but their own ``/scanners/<name>/**`` covers, so each
+#: fails if that entry is removed and passes while it stands. A row written at
+#: ``offline`` would not: ``/scanners/*/options/offline`` refuses it first, so it
+#: would pass with the scanner's own entry gone.
 OFF_HOST_SCANNERS = [
+    ("dependency-check", "scan_timeout", 3600, None),
     ("detect-secrets", "baseline_file", ".secrets.baseline", None),
+    ("ggshield", "install_timeout", 600, None),
+    ("kics", "scan_timeout", 3600, None),
+    ("kingfisher", "validate_credentials", True, None),
     ("npm-audit", "offline", True, None),
     ("opengrep", "config", "p/default", ("exclude", ["client-dir"])),
     ("semgrep", "config", "p/default", ("exclude", ["client-dir"])),
@@ -1528,6 +1537,13 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("guarddog", "verify_parallelism"): (
         "how many dependencies verify downloads at once; throughput, not findings"
     ),
+    ("gosec", "include_tests"): (
+        "off by default, as in gosec; on also scans the Go test files and reports more"
+    ),
+    ("kingfisher", "validate_credentials"): (
+        "the operator's alone: the kingfisher section is denied to a client, and a "
+        "config inside the scanned tree that turns it on is ignored with a warning"
+    ),
     ("mcp-config", "require_local"): "off by default; on reports more",
     # The next two rows claim that, against the default (an empty list), a list
     # reports more, and that no check but its own reads it. They claim nothing about
@@ -1585,6 +1601,30 @@ def _scanner_option_models() -> Dict[str, Any]:
     from automated_security_helper.plugin_modules.ash_trivy_plugins import (
         trivy_repo_scanner,
     )
+    from automated_security_helper.plugin_modules.ash_credsweeper_plugins import (
+        credsweeper_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_ggshield_plugins import (
+        ggshield_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins import (
+        gosec_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_kics_plugins import (
+        kics_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_kingfisher_plugins import (
+        kingfisher_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_polaris_plugins import (
+        polaris_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_secretlint_plugins import (
+        secretlint_scanner,
+    )
 
     return {
         "actionlint": actionlint_scanner.ActionlintScannerConfigOptions,
@@ -1610,6 +1650,14 @@ def _scanner_option_models() -> Dict[str, Any]:
         "guarddog": guarddog_scanner.GuardDogScannerConfigOptions,
         "hadolint": hadolint_scanner.HadolintScannerConfigOptions,
         "betterleaks": betterleaks_scanner.BetterleaksScannerConfigOptions,
+        "credsweeper": credsweeper_scanner.CredSweeperScannerConfigOptions,
+        "dependency-check": dependency_check_scanner.DependencyCheckScannerConfigOptions,
+        "ggshield": ggshield_scanner.GgshieldScannerConfigOptions,
+        "gosec": gosec_scanner.GosecScannerConfigOptions,
+        "kics": kics_scanner.KicsScannerConfigOptions,
+        "kingfisher": kingfisher_scanner.KingfisherScannerConfigOptions,
+        "polaris": polaris_scanner.PolarisScannerConfigOptions,
+        "secretlint": secretlint_scanner.SecretlintScannerConfigOptions,
     }
 
 
@@ -1674,42 +1722,25 @@ def _denied_plugin_option_defaults() -> Dict[tuple, Any]:
     Mapped to the option's default from the plugin's own model. These scanners
     have no section in the trusted base, so nothing else says what their
     default is. Read with the runtime-override matcher, so a glob entry such as
-    ``/scanners/*/options/tool_version`` counts.
+    ``/scanners/*/options/tool_version`` counts. The scanners are the manifests
+    that do not load by default, each with the options model its manifest names,
+    so a scanner merged later is read without an edit here.
     """
+    from automated_security_helper.base.plugin_manifest import resolve_ref
     from automated_security_helper.config.ash_config import RuntimeOverridesConfig
     from automated_security_helper.config.runtime_patch import (
         _denied_path_reason,
         known_plugin_keys,
     )
-    from automated_security_helper.plugin_modules.ash_ferret_plugins.ferret_scanner import (
-        FerretScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner import (
-        GuardDogScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_betterleaks_plugins.betterleaks_scanner import (
-        BetterleaksScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_hadolint_plugins.hadolint_scanner import (
-        HadolintScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
-        SnykCodeScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
-        TrivyRepoScannerConfigOptions,
-    )
+    from automated_security_helper.plugin_manifests import scanner_manifests
 
     denied = RuntimeOverridesConfig().denied_paths
     keys = known_plugin_keys(None)
     found: Dict[tuple, Any] = {}
     for scanner, model in (
-        ("ferret-scan", FerretScannerConfigOptions()),
-        ("guarddog", GuardDogScannerConfigOptions()),
-        ("hadolint", HadolintScannerConfigOptions()),
-        ("betterleaks", BetterleaksScannerConfigOptions()),
-        ("snyk-code", SnykCodeScannerConfigOptions()),
-        ("trivy-repo", TrivyRepoScannerConfigOptions()),
+        (manifest.name, resolve_ref(manifest.options_model)())
+        for manifest in scanner_manifests()
+        if not manifest.default_enabled
     ):
         for option in type(model).model_fields:
             pointer = f"/scanners/{scanner}/options/{option}"

@@ -707,6 +707,39 @@ class WorkspaceProjectResult(RecordModel):
             ),
         ),
     ]
+    dropped_plugin_modules: Annotated[
+        Dict[str, str],
+        Field(
+            default_factory=dict,
+            description=(
+                "Plugin modules ASH dropped or left out of this project's scan, each "
+                "mapped to why, as the project's own results record them in "
+                "metadata.dropped_plugin_modules: a plugin module that a config file "
+                "in this project's tree or a git checkout named and ASH dropped, or "
+                "the module that defines a plugin class ASH left out because the "
+                "class, or a class it derives from, is from a package that sends data "
+                "off the host and no module the operator names loads it. A key is a "
+                "module's name as the results show it. A module that an entry read "
+                "from the environment names, or that lies inside one it names, is "
+                "shown as `<value>`, and when several modules have the same shown "
+                "name each is its own key: the first keeps the name and each later "
+                "one is numbered, as `<value>#2` and `<value>#3`. A module that a "
+                "config file named is not recorded when the operator also names it "
+                "with `--ash-plugin-modules` or `ASH_PLUGIN_MODULES`, because the "
+                "scan imports it as the operator's. The match is on the module's "
+                "exact name, so a submodule of a package the operator names stays "
+                "recorded although the package's own import can run its plugins. "
+                "The module that defines a plugin class ASH left out is not "
+                "recorded when the operator names that module or a package around "
+                "it. The plugins of a recorded module may not have run. Populated "
+                "whether or not the "
+                "completeness gate is on, for the same reason incomplete_scanners "
+                "is: with fail_on_incomplete_scanners on, such a module fails the "
+                "project (scan_incomplete), as `ash --source-dir P` exits 1 on it. "
+                "Empty in a workspace file written before the field existed."
+            ),
+        ),
+    ]
     inputs_not_scanned: Annotated[
         List[ProjectInputNotScanned],
         Field(
@@ -774,8 +807,8 @@ class WorkspaceProjectResult(RecordModel):
             False,
             description=(
                 "Whether the completeness facts above fail this project -- the "
-                "incomplete scanners or converters it names, or having run no "
-                "scanner at all. "
+                "incomplete scanners or converters it names, a plugin module its "
+                "config named and ASH dropped, or having run no scanner at all. "
                 "Stored rather than derived from them for the same reason "
                 "exceeds_threshold is: fail_on_incomplete_scanners can be off, in "
                 "which case a project has scanners that did not run and still "

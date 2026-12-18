@@ -482,6 +482,7 @@ def file_links_leaving_tree(
     root: str | Path,
     all_files: Optional[List[str]] = None,
     directory_links: Optional[List[str]] = None,
+    unlisted: Optional[List[str]] = None,
 ) -> List[str]:
     """Every link to a file under *root* whose target leaves it, sorted.
 
@@ -502,6 +503,12 @@ def file_links_leaving_tree(
         directory_links: Filled, when given, with every link to a directory whose
             target leaves *root*. The walk does not enter these, so a scanner whose
             tool might (snyk-code) refuses on them.
+        unlisted: Filled, when given, with every directory the walk could not list and
+            every entry whose type it could not read, as a path below *root* (``.``
+            for *root* itself). Nothing below such a directory is in *all_files* or
+            among the links, and the walk says nothing of it: the scan set's own walk
+            warns (:func:`_warn_directory_not_listed`), and this one leaves it to the
+            caller to record and name what it is given.
 
     Returns:
         Paths below *root*, with ``/`` separators.
@@ -514,6 +521,10 @@ def file_links_leaving_tree(
             with os.scandir(directory) as entries:
                 listed = list(entries)
         except OSError:
+            # Nothing below it is in any list, and this walk logs nothing: a caller
+            # that has to say what it did not see passes ``unlisted``.
+            if unlisted is not None:
+                unlisted.append(prefix[:-1] or ".")
             continue
         for entry in listed:
             relative = f"{prefix}{entry.name}"
@@ -537,6 +548,10 @@ def file_links_leaving_tree(
                         directory_links.append(relative)
                     continue
             except OSError:
+                # Its type is not known. If it is a directory, what lies below it is
+                # not walked, so it is named as a directory the walk cannot list is.
+                if unlisted is not None:
+                    unlisted.append(relative)
                 continue
             if entry.is_symlink() and not resolves_inside(entry.path, root):
                 links.append(relative)

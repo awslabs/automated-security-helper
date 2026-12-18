@@ -37,6 +37,8 @@ When a config file inside any git checkout or the scanned directory names the pa
 module inside it, ASH drops that entry, logs a warning that says why, and runs the scan without it. Under
 its default policy, the MCP server refuses a config an MCP client delivered whose
 `ash_plugin_modules` list names it; in any other case it drops the entry the same way.
+The exception is a module that the operator's own list names, or whose package it names:
+ASH keeps the file's entry for it.
 
 For `ash scan`, turn on the reporters you use in the same operator config. This one sends
 to S3 and CloudWatch Logs only:

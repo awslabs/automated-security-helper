@@ -336,6 +336,45 @@ class TestTheMarkdownRenderingOfASnippet:
         assert rendered.text == text
 
 
+class TestAContextRegionOfAGgshieldOrKingfisherResult:
+    """The scanner's own pass overwrites ``region.snippet`` and nothing else. The
+    pass over the whole report covers the rest of a result's snippets, a context
+    region's included: both scanners are secrets scanners, so every result of
+    theirs is a secret finding and its snippets are masked whole. The module text
+    of each plugin and the Kingfisher page say so."""
+
+    #: Placeholder text: a line, a blank line and a line.
+    CONTEXT = "example context line\n\nanother example context line\n"
+
+    def _masked_context(self, scanner):
+        physical = _physical("app.py", 3, context=(2, self.CONTEXT))
+        result = _result(
+            "example-rule",
+            3,
+            "example finding",
+            scanner=scanner,
+            locations=[{"physicalLocation": physical}],
+        )
+        model = _results(result)
+
+        mask_secrets_in_results(model)
+
+        return _physical_of(model, 0).contextRegion.snippet.text
+
+    @pytest.mark.parametrize("scanner", ["ggshield", "kingfisher"])
+    def test_is_masked_whole(self, scanner):
+        masked = self._masked_context(scanner)
+
+        # Each non-blank line is the marker, and the blank line between them stays.
+        assert masked.splitlines() == [MASKED_LINE, "", MASKED_LINE]
+        assert "context line" not in masked
+
+    def test_is_kept_for_a_scanner_that_reports_no_secret(self):
+        """Control: under a SAST scanner's name the same context is left as it is,
+        so the masking above comes from the scanner being a secrets scanner."""
+        assert self._masked_context("bandit") == self.CONTEXT
+
+
 class TestTheLocalPassRunsFirst:
     def test_a_local_value_holding_a_propagating_token_is_masked_whole(self):
         local = "<" + VALUE + ">"

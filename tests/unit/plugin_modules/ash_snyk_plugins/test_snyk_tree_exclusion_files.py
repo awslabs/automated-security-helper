@@ -269,3 +269,52 @@ def test_a_file_under_git_never_reaches_snyk_so_it_does_not_refuse(
         _scan(context)
 
     assert seen == [{"git_snyk_in_copy": False, "exclusion_files": []}], seen
+
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+SNYK_README = "automated_security_helper/plugin_modules/ash_snyk_plugins/README.md"
+SNYK_PAGE = "docs/content/docs/plugins/alpha/snyk-plugin.md"
+OPTIONS = snyk_code_scanner.SnykCodeScannerConfigOptions
+
+
+def _flat(text: str) -> str:
+    """``text`` with each run of whitespace as one space, so wrapped lines join."""
+    return " ".join(text.split())
+
+
+def _page(relative: str) -> str:
+    return _flat((REPO_ROOT / relative).read_text(encoding="utf-8"))
+
+
+def test_the_option_description_says_the_refusal_follows_what_snyk_is_given() -> None:
+    """An exclusion file stops the run when it reaches snyk: through the copy of the
+    scan set for the source target, in the work directory for the converted one. One
+    in the tree and outside the scan set stops nothing."""
+    field = OPTIONS.model_fields["honor_tree_exclusions"]
+    description = _flat(field.description or "")
+    assert "reaches what snyk is given" in description, description
+    assert "outside the scan set does not stop the run" in description, description
+    assert "and the tree has one" not in description, description
+
+
+def test_the_ignored_files_check_says_its_walk_is_wider_than_the_copy() -> None:
+    """For the source target the walk covers the whole source directory and snyk is
+    given a copy of the scan set, so the check can refuse a file the copy leaves out."""
+    check = snyk_code_scanner.SnykCodeScanner._refuse_ignored_files
+    doc = _flat(check.__doc__ or "")
+    assert "takes in files the copy leaves out" in doc, doc
+    assert "every file snyk is given" not in doc, doc
+
+
+def test_the_readme_says_the_refusal_follows_what_snyk_is_given() -> None:
+    text = _page(SNYK_README)
+    assert "when such a file reaches what snyk is given" in text
+    assert "outside the scan set does not stop the run" in text
+    assert "when the tree has such a file" not in text
+
+
+def test_the_docs_page_says_the_refusal_follows_what_snyk_is_given() -> None:
+    text = _page(SNYK_PAGE)
+    assert "when such a file reaches what snyk is given" in text
+    assert "outside the scan set does not stop the run" in text
+    assert "when the tree has such a file" not in text

@@ -7,11 +7,13 @@
 path. So snyk-code refuses a target holding a file the operator's
 ``global_settings.ignore_paths`` match: the row is ERROR, the message names the first
 such file and the pattern that matched it, and snyk is not started. The files are
-every file snyk is given: the source directory for the source target, and the work
-directory, wherever it is, for the converted one. Each is matched as ASH's findings
-step matches the location snyk reports in it, its path below the directory snyk
-tests, by the one function both call; so a file is refused exactly when ASH would
-drop its finding.
+those the walk lists: the source directory for the source target, and the work
+directory, wherever it is, for the converted one. snyk is given a copy of the scan
+set for the source target, so that walk takes in files the copy leaves out, and one
+of them can still be refused. Each file is matched as ASH's findings step matches
+the location snyk reports in it, its path below the directory snyk tests, by the
+one function both call; so a file is refused exactly when ASH would drop its
+finding.
 
 ASH's own output directory is never in what snyk is given either: a source target
 that holds it is refused, whatever .gitignore it has, since snyk honoring one is read

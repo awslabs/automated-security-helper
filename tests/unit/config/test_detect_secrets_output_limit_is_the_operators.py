@@ -2861,7 +2861,7 @@ def test_an_untrusted_config_with_no_working_directory_refuses_its_modules(
     An entry no installed package provides never reaches the confinement: the
     client config rules run first and deny it as a field a delivered config
     may not set (ASHConfigFieldDeniedError; client_config_policy._widenings),
-    naming the file and the entry."""
+    naming the file and the entry by its place in the list."""
     from automated_security_helper.config.resolve_config import resolve_config
     from automated_security_helper.core.exceptions import (
         ASHConfigFieldDeniedError,
@@ -2890,7 +2890,7 @@ def test_an_untrusted_config_with_no_working_directory_refuses_its_modules(
     with pytest.raises(ASHConfigFieldDeniedError) as denied:
         resolve_config(config_path=unimportable, untrusted_config=True)
     text = str(denied.value)
-    assert "ash_plugin_modules" in text and "zz_missing_module" in text, text
+    assert "ash_plugin_modules" in text and "entry number 1" in text, text
 
 
 def test_untrusted_content_with_trusted_modules_and_no_working_directory_loads(
@@ -2959,9 +2959,7 @@ def test_the_validator_judges_an_untrusted_config_with_no_working_directory(
     denied = ConfigValidator.check_config_file(unimportable, untrusted_config=True)
 
     assert [
-        e
-        for e in denied.errors
-        if "ash_plugin_modules" in e and "zz_missing_module" in e
+        e for e in denied.errors if "ash_plugin_modules" in e and "entry number 1" in e
     ], (denied.errors, denied.warnings)
 
 

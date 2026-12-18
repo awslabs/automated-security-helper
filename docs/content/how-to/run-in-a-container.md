@@ -168,8 +168,9 @@ Inside the container ASH runs a local-mode scan of `/src`. Some things do not ca
   installed in the image load. Add packages with `--custom-containerfile`.
 
 `--ignore-suppressions` reaches the scan inside and works there as in a local scan: it
-lifts suppressions and ignore paths for every scanner, and ASH's own output directory
-stays out of the results ([See every finding](suppress-findings.md#ignore-suppressions)).
+lifts suppressions, ignore paths, and rule+path exclusions for every scanner, and ASH's
+own output directory stays out of the results
+([See every finding](suppress-findings.md#ignore-suppressions)).
 
 The container uses the runtime's default bridge network. `--offline` runs it with no
 network and builds an offline image ([Run ASH offline](run-offline.md)).

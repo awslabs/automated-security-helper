@@ -110,3 +110,93 @@ def test_the_incomplete_paragraph_survives_a_missing_key_without_naming_it(
     assert text is not None
     assert "do not report the target as clean" in text
     assert f"`{missing}`" not in text
+
+
+# A key of ``dropped_plugin_modules`` is a plugin module a config named and ASH
+# dropped, or the module that defines a plugin class ASH left out of the scan, and
+# the response does not say which. The paragraph says what holds of both.
+
+_CAUSE = "ASH left plugins of a plugin module out of the scan"
+_KEY = "`dropped_plugin_modules` (present only when ASH left plugins out of the scan)"
+
+
+def test_the_incomplete_paragraph_says_what_holds_of_both_kinds_of_dropped_module(
+    conditional_caveat, incomplete_caveat
+):
+    """Red until the wording change: it says a config named the module."""
+    text = conditional_caveat(incomplete_caveat, set(incomplete_caveat["needs"]), None)
+
+    assert text is not None
+    assert f"{_CAUSE}, a rule could not be evaluated" in text, text
+    assert f"{_KEY} each module and why" in text, text
+    assert "named was dropped" not in text, text
+    assert "when one was dropped" not in text, text
+
+
+def test_the_incomplete_paragraph_kept_without_a_key_says_it_too(
+    conditional_caveat, incomplete_caveat
+):
+    """Red until the wording change: it says a config named the module."""
+    have = set(incomplete_caveat["needs"]) - {"coverage_complete"}
+
+    text = conditional_caveat(incomplete_caveat, have, None)
+
+    assert text is not None
+    assert f"{_CAUSE}, a rule could not be evaluated" in text, text
+    assert "named was dropped" not in text, text
+
+
+# A scanner tool ASH could not stop is a cause of an incomplete scan that no setting
+# turns into a completed one, like a rule that could not be evaluated and a content
+# database past its declared age bound. Both forms of the paragraph list it with the
+# other causes, and the last sentence of the full form says which causes
+# `fail_on_incomplete_scanners: false` turns into `completed` and which it does not.
+
+_UNGATED_CAUSES = (
+    "a rule could not be evaluated, a scanner tool ASH could not stop, or a content "
+    "database was past its declared age bound"
+)
+_GATE_OFF = (
+    "with `fail_on_incomplete_scanners: false`, scanners that did not run or lost "
+    "targets, no scanner reaching a verdict, a converter that did not run or could "
+    "not convert some of its inputs, and plugins ASH left out of the scan leave the "
+    "scan `completed` with `coverage_complete: false`, while a rule that could not "
+    "be evaluated, a scanner tool ASH could not stop, and a content database past "
+    "its declared age bound still end it `incomplete`."
+)
+
+
+def test_the_incomplete_paragraph_lists_a_scanner_tool_that_could_not_be_stopped(
+    conditional_caveat, incomplete_caveat
+):
+    """The list of causes names it between the rule and the content database."""
+    text = conditional_caveat(incomplete_caveat, set(incomplete_caveat["needs"]), None)
+
+    assert text is not None
+    assert _UNGATED_CAUSES in text, text
+
+
+def test_the_incomplete_paragraph_kept_without_a_key_lists_it_too(
+    conditional_caveat, incomplete_caveat
+):
+    """The kept form carries the same list, so the warning is not shorter than the
+    paragraph it stands in for."""
+    have = set(incomplete_caveat["needs"]) - {"coverage_complete"}
+
+    text = conditional_caveat(incomplete_caveat, have, None)
+
+    assert text is not None
+    assert _UNGATED_CAUSES in text, text
+
+
+def test_the_incomplete_paragraph_says_which_causes_the_gate_turns_into_completed(
+    conditional_caveat, incomplete_caveat
+):
+    """With the gate off, the scanner, set, converter and plugin-module causes leave
+    the scan `completed`; the rule, the tool and the content database still end it
+    `incomplete`. The sentence says the first group as well as the second."""
+    text = conditional_caveat(incomplete_caveat, set(incomplete_caveat["needs"]), None)
+
+    assert text is not None
+    assert _GATE_OFF in text, text
+    assert "when scanners did not run" not in text, text

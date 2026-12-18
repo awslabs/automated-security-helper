@@ -102,6 +102,10 @@ def combined_plugin_load_errors(
     in the order *records* gives the runs. A module that failed with the same
     error in several runs is listed once; one whose errors differ keeps each
     distinct one, joined with ``"; "`` in that order, so no run's reason is lost.
+
+    It reads any module-to-text records, so it also combines
+    ``metadata.dropped_plugin_modules`` (the plugin modules a config named and ASH
+    dropped, each with its reason) the same way, in ``ash merge`` and in a workspace.
     """
     errors: Dict[str, List[str]] = {}
     for record in records:

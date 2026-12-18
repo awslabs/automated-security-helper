@@ -73,9 +73,15 @@ snyk code test --help
 
 The Snyk Code plugin is not loaded by default. Its scanner sends the scanned source
 to Snyk with your Snyk token, so only the operator running ASH can load it. A config
-file inside the scanned tree, such as the repository's own `.ash.yaml`, cannot:
-an `ash_plugin_modules` entry there that names the package, or a module inside it,
-is ignored with a warning naming the entry.
+file inside the scanned tree or any git checkout, such as the repository's own
+`.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or
+a module inside it, is dropped with a warning, and the scan reports itself
+incomplete, naming the entry (with `fail_on_incomplete_scanners` on, the default). A
+config an MCP client delivers with such an entry is refused whole under the server's
+default policy
+([What a delivered config cannot set](../../../how-to/mcp-server.md#what-a-delivered-config-cannot-set)).
+The exception is a module that the operator's own list names, or whose package it
+names: ASH keeps the file's entry for it.
 
 Load it with `--ash-plugin-modules`:
 
@@ -94,10 +100,13 @@ export ASH_PLUGIN_MODULES=automated_security_helper.plugin_modules.ash_snyk_plug
 
 A repository's own config cannot load the package, or select the scanner through
 another installed package that lists or imports it: the scanner is selected only
-when `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides` or a config
-file outside the scanned tree loads this package or the package that lists it.
+when `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`,
+`--config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_snyk_plugins"]'`
+or a config file outside every git checkout and the scanned directory, passed with
+`--config`, loads this package or the package that lists it.
 
-A config file outside the scanned tree, passed with `--config`, can list it too:
+A config file outside every git checkout and the scanned directory, passed with
+`--config`, can list it too:
 
 ```yaml
 ash_plugin_modules:
@@ -169,8 +178,12 @@ depth, and leaves the files they name out of its analysis: the `exclude.code` an
 `exclude.global` entries of a `.snyk` file, and the rules of a `.dcignore` file.
 Its legacy implementation also reads any file whose name ends in `.snyk`,
 `.dcignore` or `.gitignore`. It has no option that turns this off, and
-`snyk code test` takes no `snyk test --policy-path`. So when the tree has such a file,
-snyk-code does not run, and its error names the files. A `.snyk` file with only
+`snyk code test` takes no `snyk test --policy-path`. So when such a file reaches
+what snyk is given, snyk-code does not run, and its error names the files. For the
+source directory snyk is given a copy of the scan set, so a file in the tree but
+outside the scan set does not stop the run. A file under `.git`, or in a directory
+a `.gitignore` excludes, is outside the scan set. For converted files it is given
+ASH's directory of converted files. A `.snyk` file with only
 open source `ignore` entries or other `exclude` sections does not count, and
 neither does `.gitignore`, which ASH's own scan set honors too.
 
@@ -182,7 +195,8 @@ To accept a repository's exclusions, set `honor_tree_exclusions` with
 uv run ash --scanners snyk-code --config-overrides 'scanners.snyk-code.options.honor_tree_exclusions=true'
 ```
 
-or in a config file outside the scanned tree, passed with `--config`:
+or in a config file outside every git checkout and the scanned directory, passed with
+`--config`:
 
 ```yaml
 scanners:
@@ -257,10 +271,10 @@ Snyk Code results are integrated into ASH's unified reporting system:
 
 ## What ASH sends to Snyk
 
-`snyk code test` uploads the files of the directory it tests, and it has no option that leaves a path out. For the source directory, once it holds none of what snyk-code refuses to run on (a link leaving it, ASH's output directory, or a file an ignore path matches; see [Performance Considerations](#performance-considerations)), ASH therefore runs it on a copy of the scan set. The copy is made in a new directory under the system temporary directory (`TMPDIR`), outside both the scanned directory and the output directory, and is removed when the scan of that directory ends; snyk-code reports an error rather than run when `TMPDIR` is inside either of them. A run that is killed (with SIGKILL, or SIGTERM) leaves its copy behind. On Linux and macOS, each later snyk-code run removes such copies: the user's own `ash-snyk-code-*` directories that no running scan holds and that were last modified longer ago than the scan timeout (`scanners.snyk-code.options.scan_timeout`, 1800 seconds by default, or an hour when it is null). On Windows, remove them yourself. Under the scanner sandbox, the Snyk CLI is given read access to that directory for its run. The copy leaves out:
+`snyk code test` uploads the files of the directory it tests, and it has no option that leaves a path out. For the source directory, once it holds none of what snyk-code refuses to run on (a link leaving it, ASH's output directory, a file an ignore path matches, or a file of an earlier run's output; see [Performance Considerations](#performance-considerations)), ASH therefore runs it on a copy of the scan set. The copy is made in a new directory under the system temporary directory (`TMPDIR`), outside both the scanned directory and the output directory, and is removed when the scan of that directory ends; snyk-code reports an error rather than run when `TMPDIR` is inside either of them. A run that is killed (with SIGKILL, or SIGTERM) leaves its copy behind. On Linux and macOS, each later snyk-code run removes such copies: the user's own `ash-snyk-code-*` directories that no running scan holds and that were last modified longer ago than the scan timeout (`scanners.snyk-code.options.scan_timeout`, 1800 seconds by default, or an hour when it is null). On Windows, remove them yourself. Under the scanner sandbox, the Snyk CLI is given read access to that directory for its run. The copy leaves out:
 
 - files under `global_settings.ignore_paths`, matched the way ASH matches findings against ignore paths;
-- files that a `.gitignore` or `.ignore` file excludes from the scan set, and ASH's own output directory, apart from the files git tracks there;
+- files that a `.gitignore` or `.ignore` file excludes from the scan set, and this run's output directory and an earlier run's `.ash/ash_output` that git can speak for, apart from the files git tracks there (an earlier run's `.ash/ash_output` that git cannot speak for is not left out: the run is refused instead, see [Performance Considerations](#performance-considerations));
 - symlinks, files with more than one hard link, paths outside the scanned directory, and files ASH cannot read, which ASH counts in a warning.
 
 If ASH cannot write the copy, because the disk is full for example, snyk-code reports a scanner error instead of testing part of the tree. It reports one too when it leaves out every file it would have sent, so a tree of links is not reported as a clean scan. When the scan set holds no file to send, nothing is sent, snyk-code does not run, and the log says so. Files the converters wrote are tested where ASH wrote them. Making the copy takes time and disk space in proportion to the scan set. As for every scanner, a finding in a file under an ignore path is also left out of the reports.
@@ -276,6 +290,7 @@ Ignores managed in the Snyk app belong to a Snyk project, and Snyk may rely on t
 - **Offline Mode**: Snyk Code needs Snyk's service, so offline it does not run and is reported MISSING (see [Offline Mode](#offline-mode))
 - **Links leaving the tree**: `snyk code test` uploads the files it reads and has no option that leaves out one path, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. snyk-code is then `ERROR`, and the error names the link. Remove the link, or exclude snyk-code for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
 - **ASH's output directory**: by default it is inside the scanned tree (`.ash/ash_output`), and it holds an earlier run's reports and logs and the converted files, which `snyk code test` would upload with the source. So snyk-code refuses a source directory that holds ASH's output directory: it is `ERROR`, `snyk code test` is not started, and the error names the output directory. To run snyk-code on the source, pass `--output-dir` with a directory outside the scanned tree. The `.gitignore` ASH writes in an output directory inside the tree is not relied on for this, since that snyk honors it is read from snyk's sources, not measured. The converted files are still scanned, as their own target.
+- **An earlier run's output**: ASH leaves an earlier run's `.ash/ash_output` out of the scan set only when git lists the repository above it, and then keeps the files git tracks there. Outside a git checkout, say, ASH scans the directory, with a warning, so `snyk code test` would upload its reports and logs with the source. snyk-code therefore refuses a run whose copy would try to send a file under such a directory. It refuses one too when git does name the directory but does not list a file to send under it as tracked there: a scan set built while git did not answer holds an earlier run's untracked files, and git has answered by the time the copy is staged. It is `ERROR`, `snyk code test` is not started, and the error names the directory and the number of files. Remove the directory, or list it in `.gitignore` or `.ignore` with `honor_ignore_files` on. The count is of the files the copy would try to send: a `.gitignore` the copy leaves out because the ignore files are not honored is not one. Only `.ash/ash_output` under the scanned directory and under the working directory is recognized as an earlier run's output; a directory with another name is sent like any other.
 - **Ignored paths**: for the same reason, snyk-code refuses a directory holding a file that `global_settings.ignore_paths` matches, since the file would be uploaded. The files are every file snyk would be given: the source directory for the source, and ASH's directory of converted files, wherever it is, for the converted files. Each is matched as ASH matches the location snyk reports for a finding in it, its path below the directory snyk tests, so snyk-code refuses a file exactly when ASH would drop its findings. A converted file is matched by its path below the directory of converted files, such as `archive/src__bundle__zip/vendor/m.js`; an ignore path naming a source archive or notebook exactly keeps it from being converted at all. `snyk code test` is then not started, snyk-code is `ERROR`, and the error names the first such file and the pattern that matched it, and gives the number of files and the patterns. Narrow `ignore_paths`, or exclude snyk-code with `--exclude-scanners snyk-code`. The check reads no ignore file either, so an ignore path that matches only files a `.gitignore` excludes still refuses. ASH's own default exclusions for bandit and checkov, such as `node_modules/`, are not ignore paths: they do not drop findings, and do not stop snyk-code. snyk-code has no exclusion option of its own. This applies to the operator's ignore paths: the ignore paths in a config an MCP client delivered drop their findings but do not stop the upload, so a client that does not want its files sent leaves snyk-code out with the `excluded_scanners` argument of `run_ash_workspace_scan`. `run_ash_scan` has no argument that selects scanners, so a client using it does not deliver the files it does not want sent.
 
 ## Troubleshooting

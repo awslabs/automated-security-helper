@@ -56,6 +56,7 @@ from automated_security_helper.utils.uv_tool_runner import (
 )
 from automated_security_helper.utils.log import ASH_LOGGER, MARKUP, escape_markup
 from automated_security_helper.utils.offline_tool_env import (
+    offline_tool_scope,
     with_offline_tool_environment,
 )
 from automated_security_helper.utils.runtime_compat_env import (
@@ -2379,11 +2380,14 @@ class PluginBase(UVToolMixin, BaseModel):
             # Offline, the tool's own update, version and telemetry checks are
             # turned off in the environment it gets (utils/offline_tool_env.py).
             # Asked of the scanner, so a scanner whose own `offline` option is set
-            # gets them while the rest of the run is online.
+            # gets them while the rest of the run is online. Under the scanner
+            # sandbox the child starts from the sandbox plan's environment, whose
+            # allowlist passes none of these variables, and the spawn sets them
+            # again only for an offline run or inside an offline_tool_scope. So
+            # each launch below runs inside one, opened for this scanner's answer.
             scanner_offline = getattr(self, "_scanner_offline", None)
-            env = with_offline_tool_environment(
-                env, scanner_offline() if callable(scanner_offline) else None
-            )
+            offline = scanner_offline() if callable(scanner_offline) else None
+            env = with_offline_tool_environment(env, offline)
 
             # A POLYFILL row of the scanner's runtime-compat facet puts its shim
             # directory on the child's PYTHONPATH (utils/runtime_compat_env.py);
@@ -2472,16 +2476,17 @@ class PluginBase(UVToolMixin, BaseModel):
                     # clear it when uv is missing, and ASH ships via uv -- so on a
                     # normal install the reported bandit hang went through here,
                     # unbounded, no matter what scan_timeout said.
-                    uv_result = self._try_uv_tool_execution(
-                        command,
-                        working_dir,
-                        results_dir=Path(results_dir) if results_dir else None,
-                        stdout_preference=stdout_preference,
-                        stderr_preference=stderr_preference,
-                        env=env,
-                        timeout=timeout,
-                        values=run_values,
-                    )
+                    with offline_tool_scope(bool(offline)):
+                        uv_result = self._try_uv_tool_execution(
+                            command,
+                            working_dir,
+                            results_dir=Path(results_dir) if results_dir else None,
+                            stdout_preference=stdout_preference,
+                            stderr_preference=stderr_preference,
+                            env=env,
+                            timeout=timeout,
+                            values=run_values,
+                        )
                     if uv_result is not None:
                         response = uv_result
                         # Which arm ran, as data beside the run's own fields:
@@ -2523,22 +2528,23 @@ class PluginBase(UVToolMixin, BaseModel):
                     return refused
 
             # Run the command using the centralized utility (direct execution)
-            response = run_command_with_output_handling(
-                command=command,
-                results_dir=results_dir,
-                stdout_preference=stdout_preference,
-                stderr_preference=stderr_preference,
-                cwd=working_dir,
-                env=env,
-                shell=False,
-                class_name=self.__class__.__name__,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                # The runner logs its own timeout line, and prints the limit
-                # with these: a limit read from the environment never reaches it.
-                values=run_values,
-            )
+            with offline_tool_scope(bool(offline)):
+                response = run_command_with_output_handling(
+                    command=command,
+                    results_dir=results_dir,
+                    stdout_preference=stdout_preference,
+                    stderr_preference=stderr_preference,
+                    cwd=working_dir,
+                    env=env,
+                    shell=False,
+                    class_name=self.__class__.__name__,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    # The runner logs its own timeout line, and prints the limit
+                    # with these: a limit read from the environment never reaches it.
+                    values=run_values,
+                )
             # Which arm ran, beside the runner's own resolved_program: see the
             # uv branch above.
             response.setdefault("launch_arm", "direct")

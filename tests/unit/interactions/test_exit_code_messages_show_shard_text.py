@@ -80,6 +80,11 @@ _ARMS = {
     "stale-database": lambda name: ScanIncompleteness(
         stale_content_databases=(_stale(name),)
     ),
+    # The module name and the reason are text a repository's config chose (the
+    # module as the file wrote it, a location in the reason), so both are shown.
+    "dropped-plugin-module": lambda name: ScanIncompleteness(
+        dropped_plugin_modules=((name, f"boom\n{name}"),)
+    ),
 }
 
 
@@ -152,6 +157,10 @@ _SAYS = {
     "conversion-incomplete": "Conversion incomplete",
     "rule-not-evaluated": "rule(s) could not be evaluated",
     "stale-database": "content database(s) are past their declared age bound",
+    "dropped-plugin-module": (
+        "ASH left plugins of 1 plugin module(s) out of the scan, so those plugins "
+        "may not have run"
+    ),
 }
 
 
@@ -159,7 +168,8 @@ _SAYS = {
 def test_the_message_reaches_ash_log_shown_once(ash_log, monkeypatch, arm):
     """Through run_ash_scan's own logger, which is not under "ash", these would
     never reach ash.log, and logging's last resort would write them to stderr.
-    Each is one ASH message: in ash.log, the name's ESC and newline shown once."""
+    Each is one ASH message: in ash.log, the name's ESC and newline shown once.
+    The dropped-plugin-module cell pins the new sentence, so it is red until then."""
     incompleteness = _ARMS[arm](_HOSTILE)
     monkeypatch.setattr(
         run_ash_scan, "scan_incompleteness", lambda *args, **kwargs: incompleteness

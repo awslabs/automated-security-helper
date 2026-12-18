@@ -323,7 +323,7 @@ def test_sandbox_and_plugin_modules_asking_for_more_are_refused(_server) -> None
         "sandbox.mode",
         "sandbox.extra_read_paths",
         "ash_plugin_modules",
-        "no_such_module_anywhere",
+        "entry number 1",
     ):
         assert key in str(outcome), str(outcome)
 

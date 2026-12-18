@@ -708,6 +708,34 @@ def test_an_unconfirmed_cell_inside_a_mapping_or_a_set_is_found() -> None:
     )
 
 
+def test_a_platforms_note_of_unread_is_an_unconfirmed_cell() -> None:
+    """``unread`` is the register's own honest cell for what the tree is silent on
+    (``PlatformsFacet.note``), so it blocks promotion the way an upstream license that
+    is ``not read`` does. The cell is that note's whole value: a sentence that holds
+    the word, and the word in the note of another facet, are not it."""
+    from automated_security_helper.base import scanner_operational_facets as opsf
+
+    class Holder(BaseModel):
+        platforms: object = None
+        severity: object = None
+
+    def holding_note(note: str) -> Holder:
+        return Holder(platforms=opsf.PlatformsFacet(provisionable=(), note=note))
+
+    cell = ["platforms.note: unread"]
+    assert list(unconfirmed_cells(holding_note("unread"))) == cell
+    # Whitespace around the value does not hide it.
+    assert list(unconfirmed_cells(holding_note("  unread\n"))) == cell
+    # The controls: a note that was read though it holds the word, and the word in a
+    # facet whose note does not define it.
+    settled = "asset table lists all six platform/arch pairs; none is left unread"
+    assert not list(unconfirmed_cells(holding_note(settled)))
+    severity = opsf.SeverityFacet(
+        severity_class=opsf.SeverityClass.NATIVE, note="unread"
+    )
+    assert not list(unconfirmed_cells(Holder(severity=severity)))
+
+
 def test_a_row_is_read_from_the_class_that_declares_it_not_from_a_parent(
     fixture_manifest,
 ) -> None:
@@ -753,6 +781,27 @@ def test_planted_an_unconfirmed_cell_turns_row_two_red_and_only_row_two(
         FixtureScanner.operational_facets = original
     _expect(report, r2=RED)
     assert "identity.fingerprint_class: unconfirmed" in _row(report, 2).details[0]
+
+
+def test_planted_an_unread_platforms_note_turns_row_two_red_and_only_row_two(
+    fixture_manifest, transcripts_copy
+) -> None:
+    """A row that still says ``unread`` for its platforms is not a row with zero
+    unconfirmed cells: the bar names the cell instead of reading green over it."""
+    from ash_fixture_plugin.scanner import FixtureScanner
+
+    from automated_security_helper.base import scanner_operational_facets as opsf
+
+    original = FixtureScanner.operational_facets
+    FixtureScanner.operational_facets = original.model_copy(
+        update={"platforms": opsf.PlatformsFacet(provisionable=(), note="unread")}
+    )
+    try:
+        report = _verify(fixture_manifest, transcripts_copy)
+    finally:
+        FixtureScanner.operational_facets = original
+    _expect(report, r2=RED)
+    assert _row(report, 2).details == ("unconfirmed cell platforms.note: unread",)
 
 
 # ---- row 3: the live cell --------------------------------------------------

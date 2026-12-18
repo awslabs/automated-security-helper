@@ -567,14 +567,14 @@ def _pinned_runtime_scopes(register: sr.Register) -> list[str]:
 @pytest.mark.parametrize(
     ("interpreter", "expected"),
     [
-        ("3.10", []),
+        ("3.10", ["credsweeper"]),
         ("3.12", []),
         ("3.13", []),
         ("3.13.9", []),
-        ("3.14", ["guarddog"]),
-        ("3.14.2", ["guarddog"]),
-        ("3.15", ["checkov", "guarddog"]),
-        ("3.15.0rc1", ["checkov", "guarddog"]),
+        ("3.14", ["credsweeper", "guarddog"]),
+        ("3.14.2", ["credsweeper", "guarddog"]),
+        ("3.15", ["checkov", "credsweeper", "guarddog"]),
+        ("3.15.0rc1", ["checkov", "credsweeper", "guarddog"]),
     ],
 )
 def test_a_pinned_runtime_row_matches_only_outside_the_pins_range(
@@ -587,7 +587,7 @@ def test_a_pinned_runtime_row_matches_only_outside_the_pins_range(
 def test_without_an_interpreter_every_pin_is_declared() -> None:
     """The documentation view: what each scanner would run on, whatever ASH runs on."""
     register = opsf.scanner_support_register(_universe())
-    assert _pinned_runtime_scopes(register) == ["checkov", "guarddog"]
+    assert _pinned_runtime_scopes(register) == ["checkov", "credsweeper", "guarddog"]
 
 
 def test_a_pinned_runtime_row_is_polyfilled_with_a_pinned_runtime_polyfill() -> None:
@@ -627,7 +627,8 @@ def test_a_pinned_runtime_row_reaches_a_matrix_cell_only_where_it_applies() -> N
 
 def test_an_interpreter_inside_every_pin_raises_nothing_for_any_scanner() -> None:
     """The must-not-flag control over the whole universe, for each interpreter below."""
-    for interpreter in ("3.10", "3.11", "3.12", "3.13"):
+    # 3.10 is outside credsweeper's pin (>=3.11,<3.14), so its row is a case above.
+    for interpreter in ("3.11", "3.12", "3.13"):
         register = opsf.scanner_support_register(_universe(), interpreter=interpreter)
         assert _pinned_runtime_scopes(register) == [], interpreter
         assert [row for row in register.rows if ".shim." in row.id] == []
@@ -759,11 +760,19 @@ def test_the_gathered_register_is_the_shipped_register_with_rows_added() -> None
         for binary in pinned_binaries(_universe())
         for pair in sr.ALL_PLATFORMS
         if pair not in binary.provisionable
-    } | {"scanner.checkov.pinned-runtime", "scanner.guarddog.pinned-runtime"}
+    } | {
+        "scanner.checkov.pinned-runtime",
+        "scanner.credsweeper.pinned-runtime",
+        "scanner.guarddog.pinned-runtime",
+    }
     assert {row.id for row in register.rows[len(shipped_rows) :]} == expected
     assert {
         polyfill.id for polyfill in register.polyfills[len(shipped_polyfills) :]
-    } == {"checkov-pinned-runtime", "guarddog-pinned-runtime"}
+    } == {
+        "checkov-pinned-runtime",
+        "credsweeper-pinned-runtime",
+        "guarddog-pinned-runtime",
+    }
 
 
 def test_gathering_changes_nothing_the_shipped_register_holds() -> None:

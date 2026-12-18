@@ -77,10 +77,27 @@ SCANNER_EXTRAS: Mapping[str, str] = MappingProxyType({"cdk-nag": "cdk"})
 HOST_RUNTIMES = frozenset({"node", "npm", "ruby"})
 
 #: Pins that live in a module beside the code that installs the tool, by scanner
-#: name, as ``module:CONSTANT``. cfn-nag's gem install names the constant below, so
-#: the constant is the version its install command passes.
+#: name, as ``module:CONSTANT``. Each constant is the version its scanner's install
+#: command passes: cfn-nag's gem install names CFN_NAG_GEM_VERSION, the commands of
+#: dependency-check and Polaris download the release their constant names (each URL
+#: is built from it), and Secretlint's npm install pins its packages to
+#: SECRETLINT_VERSION.
 MODULE_LOCAL_PINS: Mapping[str, str] = MappingProxyType(
-    {"cfn-nag": "automated_security_helper.utils.tool_downloads:CFN_NAG_GEM_VERSION"}
+    {
+        "cfn-nag": "automated_security_helper.utils.tool_downloads:CFN_NAG_GEM_VERSION",
+        "dependency-check": (
+            "automated_security_helper.plugin_modules.ash_dependency_check_plugins."
+            "dependency_check_scanner:DEPENDENCY_CHECK_VERSION"
+        ),
+        "polaris": (
+            "automated_security_helper.plugin_modules.ash_polaris_plugins."
+            "polaris_install:POLARIS_VERSION"
+        ),
+        "secretlint": (
+            "automated_security_helper.plugin_modules.ash_secretlint_plugins."
+            "secretlint_scanner:SECRETLINT_VERSION"
+        ),
+    }
 )
 
 _PROVISION_KINDS = ("image", "precommit", "nix", "host")

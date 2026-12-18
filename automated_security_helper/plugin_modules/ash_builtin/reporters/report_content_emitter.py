@@ -1105,7 +1105,13 @@ class ReportContentEmitter:
         # same ScanIncompleteness; a summary that ignored it read "No actionable
         # findings" for a run that exits 1.
         could_not_stop = list(coverage.could_not_stop)
-        incomplete = bool(
+        # A plugin module a config the operator did not write named and ASH dropped
+        # is a gap in the scan the exit code fails on with the gate on, read from the
+        # same object. Its plugins may not have run, so what they would have found
+        # may be absent from this report. Counted apart from the scanner gaps so the
+        # description says the true thing when it is the only one.
+        dropped_modules = list(coverage.dropped_plugin_modules)
+        other_gaps = bool(
             unavailable
             or shortfalls
             or skipped_workspace
@@ -1114,6 +1120,7 @@ class ReportContentEmitter:
             or coverage.no_scanner_ran
             or could_not_stop
         )
+        incomplete = other_gaps or bool(dropped_modules)
         finding_label = "finding" if actionable == 1 else "findings"
         # A coverage gap is a warning, but not when findings at the gate are also
         # on the page: the run fails on them, and a warning tone read as the
@@ -1160,7 +1167,23 @@ class ReportContentEmitter:
             next_step = "Stop the named tool, then run the scan again."
         elif incomplete:
             title, tone = "Scan incomplete", gap_tone
-            description = f"{actionable} actionable {finding_label}. Some inputs or scanners were not evaluated."
+            sentences = []
+            if other_gaps:
+                sentences.append("Some inputs or scanners were not evaluated.")
+            if dropped_modules:
+                # The count only: the module is the repository's config text, and
+                # the console and the logs name it. The record holds one row per
+                # module (modules shown as <value> are numbered, not folded into
+                # one row), so the count is of modules. A row can be a module whose
+                # plugins ran, because the operator's modules are matched by exact
+                # name, so the sentence says only that they may not have.
+                sentences.append(
+                    f"ASH left plugins of {len(dropped_modules)} plugin module(s) "
+                    "out of the scan, so those plugins may not have run."
+                )
+            description = (
+                f"{actionable} actionable {finding_label}. {' '.join(sentences)}"
+            )
             next_step = "Review findings, resolve coverage gaps, and scan again."
         elif stale:
             title, tone = "Scan needs attention", gap_tone

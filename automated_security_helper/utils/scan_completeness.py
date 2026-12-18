@@ -990,6 +990,14 @@ class ScanIncompleteness:
     #: the tool may still write into the output directory after the gate has read
     #: it, so this one fails the run whatever the gate says.
     could_not_stop: Tuple[Tuple[str, str], ...] = ()
+    #: (module, reason) for each plugin module a config the operator did not write
+    #: (a file inside the scanned tree or a git checkout) named and ASH dropped
+    #: (``metadata.dropped_plugin_modules``, read by :func:`plugin_modules_dropped`).
+    #: Behind the completeness gate, as the incomplete scanners are: the plugins of a
+    #: dropped module never ran, and the operator who declined the gate accepted a
+    #: partial scan. The key is in the payload only when there is a row, so a
+    #: payload of a scan that dropped nothing keeps the keys it has always had.
+    dropped_plugin_modules: Tuple[Tuple[str, str], ...] = ()
 
     def __bool__(self) -> bool:
         return bool(
@@ -999,10 +1007,15 @@ class ScanIncompleteness:
             or self.unevaluated_rules
             or self.stale_content_databases
             or self.could_not_stop
+            or self.dropped_plugin_modules
         )
 
     def to_payload(self) -> Dict[str, object]:
-        """The structured form an MCP client reads. JSON-serializable."""
+        """The structured form an MCP client reads. JSON-serializable.
+
+        ``dropped_plugin_modules`` is added, as ``{module, reason}`` rows, only when a
+        module was dropped; every other key is always there.
+        """
         raw_status = dict(self.observed)
         scanners = []
         for name, detail in self.scanners:
@@ -1017,7 +1030,7 @@ class ScanIncompleteness:
                     "detail": detail,
                 }
             )
-        return {
+        payload: Dict[str, object] = {
             "incomplete_scanners": scanners,
             "no_scanner_ran": self.no_scanner_ran,
             "incomplete_converters": [
@@ -1037,6 +1050,43 @@ class ScanIncompleteness:
                 for name, reason in self.could_not_stop
             ],
         }
+        if self.dropped_plugin_modules:
+            payload["dropped_plugin_modules"] = [
+                {"module": module, "reason": reason}
+                for module, reason in self.dropped_plugin_modules
+            ]
+        return payload
+
+
+def plugin_modules_dropped(
+    results: Optional[AshAggregatedResults],
+) -> List[Tuple[str, str]]:
+    """(module, reason) for each plugin module a config named and ASH dropped.
+
+    Read from ``metadata.dropped_plugin_modules``, which the scan phase fills from the
+    config's record of what ``confine_plugin_modules`` refused: an
+    ``ash_plugin_modules`` entry in a config file inside the scanned tree or a git
+    checkout that names a package whose plugins send data off the host. The entry is
+    dropped with a warning, and the plugins in it never ran, so what they would have
+    found is absent from the results; this is where the verdict learns that.
+
+    Read like every carrier read here: tolerant of a results object that does not
+    carry the field (a results file an older ASH wrote, a stand-in object), which
+    answers no rows rather than raising. The module is the name as the config file
+    wrote it, in the order the config recorded them.
+    """
+    if results is None:
+        return []
+    dropped = getattr(
+        getattr(results, "metadata", None), "dropped_plugin_modules", None
+    )
+    if not isinstance(dropped, dict):
+        return []
+    return [
+        (module, str(reason))
+        for module, reason in dropped.items()
+        if isinstance(module, str) and module
+    ]
 
 
 def scanners_that_could_not_stop(
@@ -1085,10 +1135,12 @@ def scan_incompleteness(
     """Ask the exit-1 coverage questions of *results*, under the gate as resolved.
 
     ``gate`` is ``_resolve_fail_on_incomplete_scanners``'s answer. When it is off,
-    only the unevaluated-rule arm is asked, because that arm is the only one
-    ``_compute_exit_code`` asks with the gate off. Pass ``gate=True`` to get the
-    facts whatever the gate says, which is what a report that states coverage
-    needs.
+    only the arms ``_compute_exit_code`` asks with the gate off are asked: the
+    unevaluated rules, the stale content databases and the tools ASH could not stop.
+    The scanners that did not run, the converters that failed and the plugin modules a
+    config named and ASH dropped (``dropped_plugin_modules``) are behind the gate.
+    Pass ``gate=True`` to get the facts whatever the gate says, which is what a report
+    that states coverage needs.
 
     ``one_shard_of_a_split`` exempts the set-level arm for the reason
     ``_compute_exit_code`` gives at that arm.
@@ -1185,6 +1237,10 @@ def scan_incompleteness(
         unevaluated_rules=unevaluated,
         stale_content_databases=stale,
         could_not_stop=could_not_stop,
+        # Behind the gate, with the scanners that did not run: the plugins of a
+        # dropped module never ran, and the operator who declined the gate accepted
+        # a partial scan, as for a scanner that was MISSING.
+        dropped_plugin_modules=tuple(plugin_modules_dropped(results)),
     )
 
 

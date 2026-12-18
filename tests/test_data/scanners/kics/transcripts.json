@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "transcripts": [
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "kics",
+        "scan",
+        "--no-progress",
+        "--no-color",
+        "--silent",
+        "--disable-secrets",
+        "--ignore-on-exit=results",
+        "--exclude-gitignore",
+        "--report-formats=json,sarif",
+        "--output-name=kics",
+        "--output-path=<out>",
+        "--config=<out>/stub.json",
+        "--queries-path=<assets>/queries",
+        "--libraries-path=<assets>/libraries",
+        "--path=."
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": {
+        "paths": [
+          "fixture_repo/positive"
+        ],
+        "sha256": "c3f2c99d466a8571e413f9ee67620da922b07374bdd139fe23ec6a2b2ac5059b"
+      },
+      "id": "kics-2.1.20-positive-sarif",
+      "live_input": false,
+      "note": "one Terraform file, a bucket with acl = public-read, and five results (CRITICAL, two MEDIUM, LOW, INFO); KICS v2.1.20 linux/amd64 with the queries and libraries of the v2.1.20 source archive (1100 queries ran), run from inside the fixture directory; stub.json holds {}; the JSON report beside the SARIF names each query's exact severity, which the SARIF does not; positive.json listed the two absolute asset directories of the capture host under paths, replaced with <assets>/queries and <assets>/libraries, and nothing else was changed",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": "2026-11-25",
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/positive.sarif",
+          "sha256": "ab1545145f24ac42bd8b0fb54508ed42a3a06a9e5c478b695ba0c8e6f21e128f"
+        }
+      ],
+      "retention": "current",
+      "scanner": "kics",
+      "side_reports": [
+        {
+          "format": "json",
+          "path": "captured/positive.json",
+          "sha256": "aabc040d88f07c391feb9c45419aaa307946e0e20255667c15d66006350783b6"
+        }
+      ],
+      "stderr_tail": null,
+      "tool": {
+        "name": "kics",
+        "version": "2.1.20"
+      }
+    },
+    {
+      "adapter_prep": null,
+      "also_for": [],
+      "argv": [
+        "kics",
+        "scan",
+        "--no-progress",
+        "--no-color",
+        "--silent",
+        "--disable-secrets",
+        "--ignore-on-exit=results",
+        "--exclude-gitignore",
+        "--report-formats=json,sarif",
+        "--output-name=kics",
+        "--output-path=<out>",
+        "--config=<out>/stub.json",
+        "--queries-path=<assets>/queries",
+        "--libraries-path=<assets>/libraries",
+        "--path=."
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": {
+        "paths": [
+          "fixture_repo/negative"
+        ],
+        "sha256": "fbf67ddde08908b622a9b768402dab37e4e4ae26991f6ecd56bbca9a93899412"
+      },
+      "id": "kics-2.1.20-negative-sarif",
+      "live_input": false,
+      "note": "no infrastructure-as-code in the tree, so no results; KICS v2.1.20 linux/amd64 with the queries and libraries of the v2.1.20 source archive (1100 queries ran), run from inside the fixture directory; stub.json holds {}; the JSON report beside the SARIF names each query's exact severity, which the SARIF does not",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": "2026-11-25",
+      "results": [
+        {
+          "format": "sarif",
+          "path": "captured/negative.sarif",
+          "sha256": "97348a89f4072be93f5302990cb3b1dbf5bc85ff7655f2324f26c21f3ce6a7ba"
+        }
+      ],
+      "retention": "current",
+      "scanner": "kics",
+      "side_reports": [
+        {
+          "format": "json",
+          "path": "captured/negative.json",
+          "sha256": "16c747a3bcb92bd14ba9df3c326157f0b5ee692930b524529a02ab83f3375f2b"
+        }
+      ],
+      "stderr_tail": null,
+      "tool": {
+        "name": "kics",
+        "version": "2.1.20"
+      }
+    }
+  ],
+  "unrecorded": []
+}

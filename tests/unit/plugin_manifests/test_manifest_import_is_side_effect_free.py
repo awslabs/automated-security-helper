@@ -22,6 +22,7 @@ import sys
 
 import pytest
 
+from automated_security_helper.plugin_manifests import scanner_manifests
 from tests.utils.helpers import importing_this_checkout
 
 pytestmark = pytest.mark.unit
@@ -62,10 +63,14 @@ def test_the_probe_sees_a_plugin_load() -> None:
 
 
 def test_importing_every_manifest_loads_no_plugin_module() -> None:
+    # The parent's table size is formatted into the probe, so the fresh
+    # interpreter must read the whole table, whatever size it has grown to.
+    shipped = len(scanner_manifests())
+    assert shipped, "the parent read no manifest; the child's count would be vacuous"
     loaded = _run(
         "from automated_security_helper.plugin_manifests import ("
         "scanner_manifests, opt_in_scanner_modules, dispatch_target)\n"
-        "assert len(scanner_manifests()) == 23\n"
+        f"assert len(scanner_manifests()) == {shipped}\n"
         "assert opt_in_scanner_modules()\n"
         "assert dispatch_target('semgrep') == 'opengrep'\n"
     )
