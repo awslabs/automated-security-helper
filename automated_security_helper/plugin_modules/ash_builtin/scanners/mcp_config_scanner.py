@@ -1251,7 +1251,7 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         # The tree is read only to judge a bare-name allowance, and only for a
         # bare command, so a scan with no allowlist never lists a folder.
         shipped = (
-            ShippedPrograms(Path(self.context.source_dir))
+            ShippedPrograms(Path(self._require_context().source_dir))
             if options.allowed_command_prefixes
             else None
         )
