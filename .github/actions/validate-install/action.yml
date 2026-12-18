@@ -74,6 +74,11 @@ runs:
       run: ash scan --source-dir /tmp/ash-selftest --output-dir /tmp/ash-selftest/output --simple --phases scan --phases report --scanners detect-secrets
 
     # === pipx ===
+    # On the runner image pipx resolves to /opt/pipx, which it refuses to write
+    # when another account can change it. Each pipx step gets a private PIPX_HOME and
+    # PIPX_BIN_DIR through its own env, and puts the bin directory on PATH inside its
+    # own run block: tests/unit/test_no_github_path_writes.py forbids a composite
+    # action from writing GITHUB_PATH or GITHUB_ENV for later steps.
     - name: "pipx: install pipx"
       if: inputs.method == 'pipx'
       shell: bash
@@ -81,17 +86,34 @@ runs:
     - name: "pipx: install ASH"
       if: inputs.method == 'pipx'
       shell: bash
-      run: pipx install .
+      env:
+        PIPX_HOME: ${{ runner.temp }}/pipx
+        PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
+      run: |
+        bin="$(cygpath -u "$PIPX_BIN_DIR" 2>/dev/null || printf '%s' "$PIPX_BIN_DIR")"
+        export PATH="$bin:$PATH"
+        pipx install .
     - name: "pipx: verify"
       if: inputs.method == 'pipx'
       shell: bash
+      env:
+        PIPX_HOME: ${{ runner.temp }}/pipx
+        PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
       run: |
+        bin="$(cygpath -u "$PIPX_BIN_DIR" 2>/dev/null || printf '%s' "$PIPX_BIN_DIR")"
+        export PATH="$bin:$PATH"
         ash --version
         ash --help
     - name: "pipx: self-test scan"
       if: inputs.method == 'pipx'
       shell: bash
-      run: ash scan --source-dir /tmp/ash-selftest --output-dir /tmp/ash-selftest/output --simple --phases scan --phases report --scanners detect-secrets
+      env:
+        PIPX_HOME: ${{ runner.temp }}/pipx
+        PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
+      run: |
+        bin="$(cygpath -u "$PIPX_BIN_DIR" 2>/dev/null || printf '%s' "$PIPX_BIN_DIR")"
+        export PATH="$bin:$PATH"
+        ash scan --source-dir /tmp/ash-selftest --output-dir /tmp/ash-selftest/output --simple --phases scan --phases report --scanners detect-secrets
 
     # === uvx ===
     # setup-uv, pinned like every other action here, rather than piping astral's
