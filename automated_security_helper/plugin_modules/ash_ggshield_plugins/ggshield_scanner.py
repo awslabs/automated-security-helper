@@ -1602,8 +1602,8 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         target_type: TargetType,
         global_ignore_paths: List[IgnorePathWithReason] | None = None,
         config: Any | None = None,
-        *args,
-        **kwargs,
+        *args: Any,
+        **kwargs: Any,
     ) -> Any:
         """The template's scan, with the copy released at its end and an empty run SKIPPED.
 
