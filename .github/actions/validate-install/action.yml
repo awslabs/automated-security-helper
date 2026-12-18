@@ -77,7 +77,15 @@ runs:
     - name: "pipx: install pipx"
       if: inputs.method == 'pipx'
       shell: bash
-      run: pip install pipx
+      run: |
+        # On the runner image pipx resolves to /opt/pipx, which it refuses to write
+        # when another account can change it. Use a private directory for the job.
+        {
+          echo "PIPX_HOME=${RUNNER_TEMP}/pipx"
+          echo "PIPX_BIN_DIR=${RUNNER_TEMP}/pipx-bin"
+        } >> "$GITHUB_ENV"
+        echo "${RUNNER_TEMP}/pipx-bin" >> "$GITHUB_PATH"
+        pip install pipx
     - name: "pipx: install ASH"
       if: inputs.method == 'pipx'
       shell: bash
