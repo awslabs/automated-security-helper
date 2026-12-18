@@ -691,6 +691,35 @@ _EXEMPT.update(
             "_record",
             "tested",
         ): _SCANNER_STAGED_COPY,
+        (
+            "tests/unit/plugin_modules/test_walking_scanners_skip_links_leaving_the_tree.py",
+            "_record",
+            "copy",
+        ): (
+            "The cwd the stand-in kics was started in: the scanner's own staged copy "
+            "under the test's tmp_path, never the checkout or the scratch root."
+        ),
+        (
+            "tests/unit/plugin_modules/ash_kics_plugins/test_kics_scanner_behavior.py",
+            "_copy_listing",
+            "root",
+        ): (
+            "The staged copy the stand-in kics was run in, or a directory the test "
+            "made under its tmp_path; never the checkout or the scratch root."
+        ),
+        (
+            "tests/unit/plugin_modules/ash_ggshield_plugins/test_ggshield_scanner_behavior.py",
+            "_given",
+            "path",
+        ): _SCANNER_STAGED_COPY,
+        (
+            "tests/unit/plugin_modules/ash_snyk_plugins/test_snyk_code_copy_is_what_snyk_reads.py",
+            "test_control_a_file_under_an_ignore_path_is_not_counted",
+            "staged",
+        ): (
+            "The copy snyk-code's _stage_source made inside the test's own "
+            "ExitStack, under the test's tmp_path; removed when the test ends."
+        ),
         # the product package and package_manager_child copies
         (
             "tests/unit/base/test_missing_dependency_reason_has_one_reader.py",
