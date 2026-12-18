@@ -9,11 +9,93 @@ Automated Security Helper, the agentic security harness: open-source orchestrati
 
 [Quick start](#quick-start) · [Reports](#reports) · [Integrations](#integrations) · [Configuration](#configuration) · [Documentation](https://awslabs.github.io/automated-security-helper/)
 
+## What is ASH?
+
+Automated Security Helper (ASH) is an open-source security scanning tool from
+AWS Labs. ASH is not a scanner itself: it is a
+harness that runs established open-source scanners for you. One command
+runs a list of built-in scanners over a directory, including: Bandit, Semgrep, Checkov,
+detect-secrets, Grype, and others. Together they cover application code,
+infrastructure as code, secrets, dependencies, and software bill of materials (SBOM). ASH
+merges their output into one results model, writes reports in several formats,
+and returns a single exit code. ASH can run locally, in a container, as a
+pre-commit hook, in CI, and through ASH's MCP server.
+
+## Goal and Purpose
+
+ASH's goal is to give project one comprehensive security tool, saving teams from having
+to assemble a complex scanning toolchain.
+
+### The Problem ASH Fixes
+
+Modern repositories often hold several types of code, and each needs a different scanner:
+
+| What is in the repository | Scanners it needs |
+| --- | --- |
+| Application code | Bandit, Semgrep, Opengrep |
+| CloudFormation, CDK, Terraform, Kubernetes, Dockerfiles | Checkov, cfn-nag, cfn-lint, cfn-guard, cdk-nag |
+| Dependency manifests and lockfiles | Grype, Trivy, npm-audit, Syft |
+| Secrets, in any file | detect-secrets, gitleaks |
+| GitHub Actions workflows | actionlint, zizmor |
+
+When teams integrate these tools independently it adds time and complexity to projects:
+
+- Every tool has its own install path, runtime, command line, and config file.
+- Every tool reports in its own format, in a separate file, with its own severity names.
+- Nothing decides whether the repository as a whole passed or failed.
+- Local results drift from results in CI, because each is wired up separately.
+- Accepted risks are scattered and not universal: a disabled check, a code comment, a spreadsheet.
+
+### How ASH Fixes This
+
+<!-- doctest: illustrative reason="Ash command to demonstrate what command gets run for ASH" -->
+1. **One install, one command.** `ash` runs several built-in scanners over a
+   repository and manages their dependencies. Additional scanners ship as opt-in
+   [alpha plugins](docs/content/docs/plugins/alpha/index.md).
+<!-- doctest: illustrative reason="Filepath to demonstrate ASH result location" -->
+2. **One results model.** Every scanner's output is normalized into a single
+   SARIF run, with a shared severity scale, and written to
+   `ash_aggregated_results.json`. See [How ASH works](docs/content/concepts/how-ash-works.md).
+3. **One gate.** The scan's [exit code](docs/content/reference/exit-codes.md) is
+   the verdict. Severity thresholds and result codes decide the verdict, so a build
+   fails on policy rather than someone reading several reports.
+4. **The same scan at every checkpoint.** The same command runs in a pre-commit
+   hook, in a terminal, in CI, and through ASH's MCP server for AI coding
+   agents. What passes locally passes in all other environments.
+5. **Exceptions reviewed like code.** An accepted risk is a
+   [suppression](docs/content/how-to/suppress-findings.md) in the repository's
+   config, with a required reason and an optional expiry date. It shows up in a
+   diff, and it expires on schedule.
+6. **Reports the organization already reads.** HTML, SARIF, Markdown, CSV,
+   JSON, JUnit XML, CycloneDX, SPDX, OCSF, and AWS destinations come out of one
+   scan.
+7. **Room for your own tools.** Scanners, converters, and reporters are
+   [plugins](docs/content/plugins/index.md), so a custom check can join the same
+   results model and the same gate.
+
+### What ASH is not
+
+- ASH does not detect anything itself. The scanners it runs do, and ASH's
+  coverage is theirs; see [scanner coverage](docs/content/reference/coverage.md).
+- ASH does not deduplicate findings. Two scanners reporting one problem produce
+  two findings, each with its own scanner name and rule ID.
+- ASH does not fix findings or track them over time as a vulnerability
+  management platform would. It reports a repository's state after each scan.
+
+### Who ASH is for
+
+[Who uses ASH](docs/content/personas/index.md) sets up the same scan three ways:
+for a **developer** who wants findings before pushing, for a **security
+reviewer** who needs a pull request gate that cannot be quietly loosened, and
+for a **security analyst** who runs one policy across many repositories.
+
 <a id="installation-options"></a>
 <a id="basic-usage"></a>
 <a id="prerequisites"></a>
 
 <a id="your-first-scan"></a>
+
+# Usage
 
 ## Quick start
 
