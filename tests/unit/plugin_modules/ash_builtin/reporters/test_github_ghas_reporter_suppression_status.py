@@ -98,6 +98,18 @@ class TestSlimSuppression:
             "justification": "reviewed",
         }
 
+    def test_a_stand_in_with_a_null_status_is_written_with_its_state(self):
+        """A null status is no status, so the state is what is written."""
+        suppression = SimpleNamespace(
+            kind=Kind1.external, status=None, state=State.rejected, justification=""
+        )
+
+        assert GHASReporter._slim_suppression(suppression) == {
+            "kind": "external",
+            "status": "rejected",
+            "state": "rejected",
+        }
+
     def test_a_suppression_with_no_review_status_writes_neither_name(self):
         """Control: nothing is invented for a suppression that states none."""
         suppression = Suppression(kind=Kind1.external, justification="reviewed")

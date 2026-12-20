@@ -52,6 +52,15 @@ class TestMappingForm:
 
         assert suppressions_in_effect([rejected, accepted]) == [accepted]
 
+    @pytest.mark.parametrize("state", ["rejected", "underReview"])
+    def test_a_null_status_beside_a_set_state_reads_the_state(self, state):
+        """A null is no status: the key's presence does not decide, so a
+        rejected or underReview state still leaves the suppression out."""
+        suppression = {"kind": "external", "status": None, "state": state}
+
+        assert suppressions_in_effect([suppression]) == []
+        assert not is_result_suppressed({"suppressions": [suppression]})
+
     def test_a_suppression_with_neither_name_is_in_effect(self):
         """Control: no review status at all hides the result, as before."""
         suppression = {"kind": "inSource"}
@@ -70,3 +79,10 @@ class TestModelForm:
         suppression = Suppression(kind=Kind1.external, status=State.accepted)
 
         assert suppressions_in_effect([suppression]) == [suppression]
+
+    def test_a_model_given_a_null_status_beside_a_set_state_is_left_out(self):
+        suppression = Suppression.model_validate(
+            {"kind": "external", "status": None, "state": "rejected"}
+        )
+
+        assert suppressions_in_effect([suppression]) == []

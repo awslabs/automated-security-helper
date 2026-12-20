@@ -20,12 +20,16 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from automated_security_helper.plugin_modules.ash_builtin.reporters.github_ghas_reporter import (
+    GHASReporter,
+)
 from automated_security_helper.schemas.sarif_schema_model import (
     Kind1,
     SarifReport,
     State,
     Suppression,
 )
+from automated_security_helper.utils.sarif_utils import suppressions_in_effect
 
 pytestmark = pytest.mark.unit
 
@@ -167,6 +171,102 @@ class TestStateIsStillRead:
         (suppression,) = report.runs[0].results[0].suppressions
         assert suppression.status == State.underReview
         assert suppression.state == State.underReview
+
+    def test_a_null_status_beside_a_set_state_reads_the_state(self):
+        """A tool may write ``status: null`` beside the old name, and a dump
+        without exclude_none writes the key. A null is no status, so the state
+        decides, and a rejected suppression does not hide its result."""
+        suppression = Suppression.model_validate(
+            {"kind": "external", "status": None, "state": "rejected"}
+        )
+
+        assert suppression.status == State.rejected
+        assert suppression.state == State.rejected
+        assert suppressions_in_effect([suppression]) == []
+
+    def test_a_state_outside_the_enum_is_refused_at_the_state(self):
+        """One error, pointing at ``state``: the refused value is not copied
+        to ``status`` and reported twice."""
+        with pytest.raises(ValidationError) as raised:
+            Suppression.model_validate({"kind": "external", "state": "maybe"})
+
+        errors = raised.value.errors()
+        assert [(error["loc"], error["type"]) for error in errors] == [
+            (("state",), "enum")
+        ]
+
+
+class TestWritesAfterConstruction:
+    """Assignment and ``model_copy(update=...)`` are not validated, so the
+    validator that holds one value under both names does not see them; the
+    model holds the two together on those writes as well. Each case reads the
+    three consumers: the dump, the GHAS slim suppression and
+    ``suppressions_in_effect``."""
+
+    @staticmethod
+    def _readings(suppression: Suppression):
+        dumped = suppression.model_dump(mode="json", exclude_none=True)
+        slim = GHASReporter._slim_suppression(suppression)
+        return (
+            (dumped.get("status"), dumped.get("state")),
+            (slim.get("status"), slim.get("state")),
+            suppressions_in_effect([suppression]) == [suppression],
+        )
+
+    def test_a_state_assigned_after_construction_is_the_status(self):
+        suppression = Suppression(kind=Kind1.external, status=State.accepted)
+
+        suppression.state = State.rejected
+
+        assert suppression.status == State.rejected
+        assert self._readings(suppression) == (
+            ("rejected", "rejected"),
+            ("rejected", "rejected"),
+            False,
+        )
+
+    def test_a_status_assigned_after_construction_is_the_state(self):
+        suppression = Suppression(kind=Kind1.external, state=State.rejected)
+
+        suppression.status = State.accepted
+
+        assert suppression.state == State.accepted
+        assert self._readings(suppression) == (
+            ("accepted", "accepted"),
+            ("accepted", "accepted"),
+            True,
+        )
+
+    def test_a_copy_updated_under_state_is_the_status(self):
+        original = Suppression(kind=Kind1.external, status=State.accepted)
+
+        copied = original.model_copy(update={"state": State.underReview})
+
+        assert copied.status == State.underReview
+        assert self._readings(copied) == (
+            ("underReview", "underReview"),
+            ("underReview", "underReview"),
+            False,
+        )
+        assert original.status == State.accepted
+
+    def test_a_copy_updated_under_both_names_takes_the_status(self):
+        original = Suppression(kind=Kind1.external, status=State.accepted)
+
+        copied = original.model_copy(
+            update={"status": State.rejected, "state": State.accepted}
+        )
+
+        assert (copied.status, copied.state) == (State.rejected, State.rejected)
+
+    def test_a_copy_updating_another_field_keeps_the_status(self):
+        """Control: an update that names neither leaves both as they were."""
+        original = Suppression(kind=Kind1.external, status=State.rejected)
+
+        copied = original.model_copy(update={"justification": "reviewed"})
+
+        assert (copied.status, copied.state) == (State.rejected, State.rejected)
+        assert copied.justification == "reviewed"
 
 
 class TestBothNames:
