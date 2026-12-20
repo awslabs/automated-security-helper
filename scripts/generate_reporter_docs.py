@@ -34,8 +34,9 @@ be silently omitted either.
 An entry may also carry ``details``: markdown written into the reporter's section
 after its options. The junitxml entry uses it to say how a SARIF result becomes
 JUnit XML elements, which no attribute of the class states. Nothing derives that
-text, so a change to the reporter's output has to be carried into it by hand; a
-unit test holds its skip types to the ones the reporter defines.
+text, so a change to the reporter's output has to be carried into it by hand.
+Unit tests hold its skip types to the ones the reporter defines, and its example
+to the snapshot suite it is drawn from.
 
 The page
 --------
@@ -70,13 +71,14 @@ GENERATOR = "scripts/generate_reporter_docs.py"
 #: elements, read from ``JunitXmlReporter.report`` and the outcome cascade in
 #: ``_junitxml_frame.cases_frame``. The example is the checkov suite of the
 #: ``junitxml-single`` snapshot of tests/snapshot/reporters/test_snapshot_reporters.py,
-#: indented, with each case's system-out left out.
+#: indented, with each case's system-out left out; a unit test compares the two.
+#: The escapes are written with doubled backslashes so the page shows one.
 JUNITXML_DETAILS = """
 ### How a result maps to JUnit XML
 
 The report is one `<testsuites>` element named `ASH Scan Report`. Each `<testsuite>` holds the results of one scanner, and each `<testcase>` is one SARIF result. Suites come in the order of their first result, and cases in the order of the results. In a workspace scan a suite is named `<project>/<scanner>`, and each project that was not scanned gets a suite of its own, after the others.
 
-The scanner is the suite's name. The rule ID is the case's `classname` and the bracketed end of its `name`, and the message is the start of the `name` and the `message` of its `<error>`. No attribute holds the file or the line. The ASH severity appears only in `<system-out>`, as the `issue_severity` line when the result has one: the `type` of an `<error>` follows the SARIF level, so `error` covers both CRITICAL and HIGH.
+The scanner is the suite's name. The rule ID is the case's `classname` and the bracketed end of its `name`, and the message is the start of the `name` and the `message` of its `<error>`. No attribute holds the file, the line, or the ASH severity. The `type` of an `<error>` is the SARIF level as the scanner wrote it, or `error` or `note` when it wrote none, and does not depend on the ASH severity: a CRITICAL finding at level `warning` has type `warning`. To filter by severity, read the `issue_severity` line of the case's `<system-out>`.
 
 | Element or attribute | Source | Note |
 |----------------------|--------|------|
@@ -86,15 +88,19 @@ The scanner is the suite's name. The rule ID is the case's `classname` and the b
 | `<testcase>` `classname` | The result's rule ID: its `ruleId`, else `rule.id` | The rule, not a class and not the scanner |
 | `<testcase>` `file` and `line` | Not written | The reporter does not read a result's locations. In a workspace scan, the `workspace_uri` line of `<system-out>` has the file's path in the workspace, with no line number |
 | `<error>` | An actionable result whose kind is `fail`, `open`, or `review`, or whose level is `error` or `warning` | Actionable means that no `<skipped>` row below applies. A result that states no kind is a `fail` |
-| `<error>` `message` | The result's message | The same text as the start of the case's `name` |
-| `<error>` `type` | The result's SARIF level: `error`, `warning`, or `note` for both `note` and `none` | With no level, `error` for kind `fail` and `note` for kinds `open` and `review` |
+| `<error>` `message` | The result's message | The same text as the start of the case's `name`. Empty when the result has a rule ID but no message, and the `name` is then the rule ID |
+| `<error>` `type` | The result's SARIF level as the scanner wrote it: `error`, `warning`, or `note` for both `note` and `none` | With no level, `error` for kind `fail` and `note` for kinds `open` and `review`. The ASH severity plays no part: a `fail` result with no level and no `issue_severity` is graded MEDIUM and has type `error` |
 | `<skipped type="suppression">` | A suppression in effect | One `<skipped>` however many suppressions apply, with their justifications in `message`, joined by semicolons |
 | `<skipped type="not-evaluated">` | A result of kind `notApplicable` | Whatever the result's level: the rule was not evaluated |
 | `<skipped type="policy-not-gating">` | A finding from a scanner only the workspace policy added, in a project whose `policy_scanners_gate` is false | The project's verdict did not count it either |
-| `<skipped type="threshold">` | A finding below the severity threshold its scanner is judged against, or one whose `below_threshold` property is true | Not written when `respect_severity_threshold` is false |
+| `<skipped type="threshold">` | A finding below its severity threshold, or one whose `below_threshold` property is true | The threshold is the result's own `severity_threshold` property when it has one, which wins over the scanner's, the project's, and the scan's. The finding is graded by its `issue_severity`, else by its level. Not written when `respect_severity_threshold` is false |
 | `<skipped type="project-skipped">` | A workspace project that was not scanned | Its suite is named after the project and holds one case, `project skipped (<reason>)`, with `classname="ash.workspace"` |
 | No child element | An actionable result of kind `pass` or `informational` whose level is `note`, `none`, or not set | A passing test case |
 | `<system-out>` | The result's properties, one `key: value` line each | Includes `scanner_name` and `issue_severity` when the result has them, and `workspace_project` and `workspace_uri` in a workspace scan. Left out when the result has no properties |
+
+When more than one `<skipped>` row applies to a result, the first in the table decides: a suppression, then not-evaluated, then policy-not-gating, then threshold.
+
+Text that came from a scanner or the scanned files (names, `classname`, messages, and `<system-out>`) is cleaned for XML 1.0 first. A character XML does not allow is written as an escape, `\\x01` for a control character and `\\ufffe` for a surrogate or one of the two noncharacters, and a run of backslashes before text that reads as such an escape is doubled.
 
 The `checkov` suite of a single-directory scan, indented, with each case's `<system-out>` left out:
 
@@ -115,7 +121,7 @@ The `checkov` suite of a single-directory scan, indented, with each case's `<sys
 </testsuite>
 ```
 
-`CKV_AWS_20` is a HIGH finding, the two errors of type `warning` are MEDIUM, and `CKV_DOCKER_2` is LOW, below the MEDIUM threshold.
+The types are the levels the scanner wrote. The `issue_severity` lines left out here read HIGH, MEDIUM, MEDIUM, and LOW, and LOW is below the MEDIUM threshold.
 """
 
 # Editorial metadata per reporter name: the title, what a reader would use the

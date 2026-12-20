@@ -9,20 +9,30 @@
   and its defaults are read without instantiating a model that needs a field;
 * the defaults sentence and the table render for one, none, and a reporter with
   no extension;
-* the hand-written junitxml mapping names every skip type the reporter writes.
+* the hand-written junitxml mapping names exactly the skip types the reporter
+  writes, and its example is the snapshot suite it is drawn from.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Optional, TypeVar, Union
 
 import pytest
+from defusedxml.ElementTree import fromstring
 from pydantic import BaseModel
 
 pytestmark = pytest.mark.unit
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
+
+#: The snapshot the junitxml example in REPORTER_DOCS is drawn from.
+JUNITXML_SINGLE_SNAPSHOT = (
+    Path(__file__).resolve().parents[2]
+    / "snapshot/reporters/__snapshots__/test_snapshot_reporters"
+    / "test_builtin_reporter_output[junitxml-single].xml"
+)
 
 
 @pytest.fixture
@@ -135,10 +145,25 @@ class TestReferenceTable:
         assert "OCSF 1.1.0" in generator.REPORTER_DOCS["ocsf"]["standard"]
 
 
+def _shape(element):
+    """An element's tag, attributes and children, ``system-out`` left out, which
+    the junitxml example drops."""
+    return (
+        element.tag,
+        dict(element.attrib),
+        [_shape(child) for child in element if child.tag != "system-out"],
+    )
+
+
 class TestJunitxmlDetails:
-    def test_the_mapping_names_every_skip_type_the_reporter_writes(self, generator):
-        """The mapping is hand-written, so a skip type the reporter adds or renames
-        would leave the page describing the old set."""
+    def test_the_mapping_names_the_skip_types_the_reporter_writes(self, generator):
+        """The mapping is hand-written, so a skip type the reporter adds, renames or
+        drops would leave the page describing another set.
+
+        The frame module keeps no set of skip outcomes. CaseOutcome says that every
+        member but ``error`` and ``pass`` is the ``type`` of a ``<skipped>``, and the
+        skipped-project type is a constant of the reporter.
+        """
         from automated_security_helper.plugin_modules.ash_builtin.reporters._junitxml_frame import (
             CaseOutcome,
         )
@@ -148,8 +173,20 @@ class TestJunitxmlDetails:
         )
 
         details = generator.REPORTER_DOCS["junitxml"]["details"]
+        named = set(re.findall(r'<skipped type="([^"]+)">', details))
         not_skips = {CaseOutcome.ERROR, CaseOutcome.PASS}
-        skip_types = [o.value for o in CaseOutcome if o not in not_skips]
-        for skip_type in [*skip_types, SKIPPED_PROJECT_SKIP_TYPE]:
-            assert f'<skipped type="{skip_type}">' in details, skip_type
+        written = {o.value for o in CaseOutcome if o not in not_skips}
+        assert named == written | {SKIPPED_PROJECT_SKIP_TYPE}
         assert f'classname="{SKIPPED_PROJECT_CLASSNAME}"' in details
+
+    def test_the_example_matches_the_snapshot_suite_it_is_drawn_from(self, generator):
+        """The example is copied from a snapshot by hand. Its elements and
+        attributes must stay those of the snapshot's suite of the same name."""
+        details = generator.REPORTER_DOCS["junitxml"]["details"]
+        block = re.search(r"```xml\n(.*?)\n```", details, re.DOTALL)
+        assert block, "the junitxml details have no xml example"
+        example = fromstring(block.group(1))
+        report = fromstring(JUNITXML_SINGLE_SNAPSHOT.read_text(encoding="utf-8"))
+        suite = report.find(f"testsuite[@name='{example.get('name')}']")
+        assert suite is not None, example.get("name")
+        assert _shape(example) == _shape(suite)
