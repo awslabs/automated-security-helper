@@ -1722,10 +1722,13 @@ class Suppression(RecordModel):
 
     def model_copy(self, *, update: Any = None, deep: bool = False) -> "Suppression":
         # ``update`` is written into the copy as given, without validation or
-        # __setattr__, so a review status in it is given under both names;
-        # when it names both, ``status`` wins, as on validation.
+        # __setattr__, so a review status in it is given under both names. As
+        # on validation, a null status is no status: the update's status is
+        # taken when it is not None, and its state otherwise. An update that
+        # names a null status and no state clears both names.
         if update and ("status" in update or "state" in update):
-            value = update["status"] if "status" in update else update["state"]
+            status = update.get("status")
+            value = update.get("state") if status is None else status
             update = {**update, "status": value, "state": value}
         return super().model_copy(update=update, deep=deep)
 

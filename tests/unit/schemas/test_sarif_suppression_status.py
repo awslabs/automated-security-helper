@@ -259,6 +259,28 @@ class TestWritesAfterConstruction:
 
         assert (copied.status, copied.state) == (State.rejected, State.rejected)
 
+    def test_a_copy_updated_with_a_null_status_beside_a_state_takes_the_state(self):
+        """A null status is no status, as on validation: the update's state is
+        the review status, and a rejected one does not hide its result."""
+        original = Suppression(kind=Kind1.external, status=State.accepted)
+
+        copied = original.model_copy(update={"status": None, "state": State.rejected})
+
+        assert (copied.status, copied.state) == (State.rejected, State.rejected)
+        assert self._readings(copied) == (
+            ("rejected", "rejected"),
+            ("rejected", "rejected"),
+            False,
+        )
+
+    def test_a_copy_updated_with_a_null_status_alone_clears_both_names(self):
+        original = Suppression(kind=Kind1.external, status=State.rejected)
+
+        copied = original.model_copy(update={"status": None})
+
+        assert (copied.status, copied.state) == (None, None)
+        assert self._readings(copied) == ((None, None), (None, None), True)
+
     def test_a_copy_updating_another_field_keeps_the_status(self):
         """Control: an update that names neither leaves both as they were."""
         original = Suppression(kind=Kind1.external, status=State.rejected)

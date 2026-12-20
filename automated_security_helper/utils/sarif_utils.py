@@ -948,7 +948,7 @@ def _result_message_text(result: Any) -> str | None:
     return None
 
 
-#: Suppression states under which a result is NOT suppressed. SARIF 3.35.4: a
+#: Suppression states under which a result is NOT suppressed. SARIF 3.35.3: a
 #: suppression ``rejected`` by the reviewer, or still ``underReview``, has not
 #: taken effect; only ``accepted``, or no state at all, hides the result.
 _INACTIVE_SUPPRESSION_STATES = frozenset(

@@ -1217,7 +1217,7 @@ class GHASReporter(ReporterPluginBase[GHASReporterConfig]):
         uploaded, read by GitHub under its level. And a suppressed result, under ``exclude_suppressed``
         (the default): suppressed means a suppression in effect
         (``suppressions_in_effect``); one ``rejected`` by the reviewer or still
-        ``underReview`` has not taken effect (SARIF 3.35.4), the gate still fails
+        ``underReview`` has not taken effect (SARIF 3.35.3), the gate still fails
         the scan on the finding, and the file kept it out as if it were dismissed.
         """
         if result_states_no_finding(result) or result_kind(result) in _UNJUDGED_KINDS:
