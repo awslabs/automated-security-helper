@@ -94,6 +94,7 @@ from automated_security_helper.utils.sarif_utils import (
     result_scanner_name,
     result_states_no_finding,
     shared_correlation_ids,
+    suppression_status,
     suppressions_in_effect,
 )
 from automated_security_helper.utils.severity_ladder import (
@@ -1335,16 +1336,25 @@ class GHASReporter(ReporterPluginBase[GHASReporterConfig]):
 
     @staticmethod
     def _slim_suppression(suppression: Any) -> Dict[str, Any]:
-        """The SARIF suppression object's kind, state and justification, each
-        written only when the suppression has it: ``_level_value(None)`` is the
-        text "None", which is no suppression kind (SARIF 3.35.3)."""
+        """The SARIF suppression object's kind, review status and justification,
+        each written only when the suppression has it: ``_level_value(None)`` is
+        the text "None", which is no suppression kind (SARIF 3.35.2).
+
+        The review status is written as ``status``, the name SARIF 2.1.0 gives it
+        (3.35.3), read from ``status`` or the deprecated ``state``
+        (``suppression_status``)."""
         slim: Dict[str, Any] = {}
         kind = getattr(suppression, "kind", None)
         if kind is not None:
             slim["kind"] = _level_value(kind)
-        state = getattr(suppression, "state", None)
-        if state is not None:
-            slim["state"] = _level_value(state)
+        status = suppression_status(suppression)
+        if status is not None:
+            slim["status"] = _level_value(status)
+            # DEPRECATED: ``state`` is not a SARIF suppression property; it is
+            # the name this file used before ``status``, still written with the
+            # same value for one release so a reader of the file that looks for
+            # it keeps working. To be removed with Suppression.state.
+            slim["state"] = _level_value(status)
         justification = getattr(suppression, "justification", None)
         if justification:
             slim["justification"] = str(justification)

@@ -1030,6 +1030,7 @@ sarif:
         location: null
         properties: null
         state: null
+        status: null
       taxa: []
       webRequest: null
       webResponse: null
@@ -1304,6 +1305,7 @@ sarif:
         location: null
         properties: null
         state: null
+        status: null
       taxa: []
       webRequest: null
       webResponse: null
@@ -1377,6 +1379,7 @@ sarif:
         location: null
         properties: null
         state: null
+        status: null
       taxa: []
       webRequest: null
       webResponse: null
