@@ -94,6 +94,7 @@ from automated_security_helper.utils.sarif_utils import (
     result_scanner_name,
     result_states_no_finding,
     shared_correlation_ids,
+    suppression_status,
     suppressions_in_effect,
 )
 from automated_security_helper.utils.severity_ladder import (
@@ -1216,7 +1217,7 @@ class GHASReporter(ReporterPluginBase[GHASReporterConfig]):
         uploaded, read by GitHub under its level. And a suppressed result, under ``exclude_suppressed``
         (the default): suppressed means a suppression in effect
         (``suppressions_in_effect``); one ``rejected`` by the reviewer or still
-        ``underReview`` has not taken effect (SARIF 3.35.4), the gate still fails
+        ``underReview`` has not taken effect (SARIF 3.35.3), the gate still fails
         the scan on the finding, and the file kept it out as if it were dismissed.
         """
         if result_states_no_finding(result) or result_kind(result) in _UNJUDGED_KINDS:
@@ -1335,16 +1336,28 @@ class GHASReporter(ReporterPluginBase[GHASReporterConfig]):
 
     @staticmethod
     def _slim_suppression(suppression: Any) -> Dict[str, Any]:
-        """The SARIF suppression object's kind, state and justification, each
-        written only when the suppression has it: ``_level_value(None)`` is the
-        text "None", which is no suppression kind (SARIF 3.35.3)."""
+        """The SARIF suppression object's kind, review status and justification,
+        each written only when the suppression has it: ``_level_value(None)`` is
+        the text "None", which is no suppression kind (SARIF 3.35.2).
+
+        The review status is written as ``status``, the name SARIF 2.1.0 gives it
+        (3.35.3), read from ``status`` or the deprecated ``state``
+        (``suppression_status``)."""
         slim: Dict[str, Any] = {}
         kind = getattr(suppression, "kind", None)
         if kind is not None:
             slim["kind"] = _level_value(kind)
-        state = getattr(suppression, "state", None)
-        if state is not None:
-            slim["state"] = _level_value(state)
+        status = suppression_status(suppression)
+        if status is not None:
+            # ``status`` only, never the deprecated ``state`` the model still
+            # carries for its other outputs: this file holds only keys the SARIF
+            # 2.1.0 schema's ``definitions.suppression`` allows (guid, kind,
+            # status, justification, location, properties; additionalProperties
+            # false). The upload step validates the file against that schema, so
+            # a suppression carrying ``state`` failed the upload and none of the
+            # run's results reached code scanning. No reader of this file reads
+            # ``state``, so dropping it here costs nothing.
+            slim["status"] = _level_value(status)
         justification = getattr(suppression, "justification", None)
         if justification:
             slim["justification"] = str(justification)

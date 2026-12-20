@@ -202,7 +202,7 @@ class TestSuppressions:
         ]
 
         assert slim["suppressions"] == [
-            {"kind": "external", "state": "accepted", "justification": "reviewed"}
+            {"kind": "external", "status": "accepted", "justification": "reviewed"}
         ]
 
     def test_a_suppression_with_no_kind_carries_no_kind_key(self):
@@ -213,7 +213,7 @@ class TestSuppressions:
         )
 
         assert GHASReporter._slim_suppression(suppression) == {
-            "state": "accepted",
+            "status": "accepted",
             "justification": "reviewed",
         }
 

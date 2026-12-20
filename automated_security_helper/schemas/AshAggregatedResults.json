@@ -24033,6 +24033,18 @@
           ],
           "default": null,
           "description": "A string that indicates the state of the suppression."
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/automated_security_helper__schemas__sarif_schema_model__State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A string that indicates the review status of the suppression."
         }
       },
       "required": [

@@ -948,7 +948,7 @@ def _result_message_text(result: Any) -> str | None:
     return None
 
 
-#: Suppression states under which a result is NOT suppressed. SARIF 3.35.4: a
+#: Suppression states under which a result is NOT suppressed. SARIF 3.35.3: a
 #: suppression ``rejected`` by the reviewer, or still ``underReview``, has not
 #: taken effect; only ``accepted``, or no state at all, hides the result.
 _INACTIVE_SUPPRESSION_STATES = frozenset(
@@ -956,28 +956,43 @@ _INACTIVE_SUPPRESSION_STATES = frozenset(
 )
 
 
+def suppression_status(suppression: Any) -> Any:
+    """The review status of a SARIF suppression, as it holds it, or None.
+
+    SARIF 2.1.0 names the property ``status`` (3.35.3); ``state`` is the name ASH
+    wrote before, deprecated and kept for one release. ``status`` is read first,
+    and ``state`` only when there is none, from a model, a stand-in or a mapping
+    (a suppression read back from its JSON) alike. A model built by validation
+    holds the same value under both names; a stand-in or a mapping may hold
+    either, and when both disagree ``status`` wins, as it does in the model.
+    """
+    if isinstance(suppression, dict):
+        status = suppression.get("status")
+        return suppression.get("state") if status is None else status
+    status = getattr(suppression, "status", None)
+    return getattr(suppression, "state", None) if status is None else status
+
+
 def suppressions_in_effect(suppressions: Iterable[Any] | None) -> list:
     """The suppression objects of *suppressions* that are in effect.
 
-    A suppression whose ``state`` is ``rejected`` or ``underReview`` has not
-    taken effect (SARIF 3.35.4) and is left out; one whose state is ``accepted``,
-    or that states none, is kept. This is the one reading of a result's
-    suppressions for every consumer: the per-scanner counts here, the flat
-    finding's ``is_suppressed``, the OCSF record's status and the workspace
+    A suppression whose review status (:func:`suppression_status`: ``status``,
+    or the deprecated ``state``) is ``rejected`` or ``underReview`` has not
+    taken effect (SARIF 3.35.3) and is left out; one whose status is
+    ``accepted``, or that states none, is kept. This is the one reading of a
+    result's suppressions for every consumer: the per-scanner counts here, the
+    flat finding's ``is_suppressed``, the OCSF record's status and the workspace
     aggregation's actionable count, so a report row, a SIEM record and the exit
     code agree on whether a finding is hidden. A suppression given as a mapping,
     as a result read back from its JSON holds it, is read the same way.
     """
     in_effect = []
     for suppression in suppressions or []:
-        # A state that cannot be read is no known inactive state, so the
+        # A status that cannot be read is no known inactive status, so the
         # suppression counts; a fault in one field never drops the suppression
         # (the OCSF reporter reads a suppression's other fields on their own).
         try:
-            if isinstance(suppression, dict):
-                state = suppression.get("state")
-            else:
-                state = getattr(suppression, "state", None)
+            state = suppression_status(suppression)
         except Exception:  # noqa: BLE001 -- a stand-in's field raised; see above
             state = None
         if state is None or (
@@ -991,7 +1006,7 @@ def is_result_suppressed(result: Any) -> bool:
     """Whether *result* carries a suppression that is in effect.
 
     One answer for every reader in this module: a suppression object whose
-    ``state`` is ``rejected`` or ``underReview`` does not count
+    review status is ``rejected`` or ``underReview`` does not count
     (:func:`suppressions_in_effect`), so a scanner-supplied one awaiting review
     neither hides the result from the per-scanner counts nor stands in for a
     root advisory's suppression. *result* may be the model or its mapping form.

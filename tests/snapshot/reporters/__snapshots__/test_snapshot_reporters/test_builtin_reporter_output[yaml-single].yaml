@@ -1757,6 +1757,7 @@ sarif:
           ashApplied: true
           tags: []
         state: null
+        status: null
       taxa: []
       webRequest: null
       webResponse: null

@@ -52,6 +52,14 @@
 # the report can be written as JSON and read back. The generator emits
 # BaseModel; tests/unit/models/test_record_models_hold_names_as_text.py walks
 # every model in this module and fails on one that does not derive from it.
+#
+# THIRD DEVIATION: Suppression declares both ``status``, the name SARIF 2.1.0
+# gives a suppression's review status (3.35.3), and ``state``, the name this
+# module held before, deprecated and kept for one release; a validator, and
+# __setattr__ and model_copy for the writes validation does not see, hold one
+# value under both. The model as generated named it ``state`` alone; a
+# regeneration that does the same drops ``status`` and refuses a scanner's SARIF
+# that carries it, and tests/unit/schemas/test_sarif_suppression_status.py fails.
 
 from __future__ import annotations
 
@@ -85,7 +93,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 from urllib.parse import unquote
 
-from pydantic import AnyUrl, ConfigDict, Field, RootModel
+from pydantic import AnyUrl, ConfigDict, Field, RootModel, model_validator
 
 
 class Version(str, Enum):
@@ -1658,6 +1666,17 @@ class Suppression(RecordModel):
     kind: Kind1 = Field(
         ..., description="A string that indicates where the suppression is persisted."
     )
+    status: Optional[State] = Field(
+        None,
+        description="A string that indicates the review status of the suppression.",
+    )
+    # DEPRECATED: SARIF 2.1.0 names this property ``status`` (3.35.3) and defines
+    # no ``state``; ``state`` is the name ASH read and wrote before. It is still
+    # accepted on read and still written, holding the same value as ``status``
+    # (_status_and_state_agree, __setattr__, model_copy), for one release, so a
+    # reader of ASH's output that looks for it keeps working. The GHAS file
+    # leaves it out: the upload validates against a schema that forbids it.
+    # Read ``status``; this field is to be removed.
     state: Optional[State] = Field(
         None, description="A string that indicates the state of the suppression."
     )
@@ -1671,6 +1690,48 @@ class Suppression(RecordModel):
         None,
         description="Key/value pairs that provide additional information about the suppression.",
     )
+
+    @model_validator(mode="after")
+    def _status_and_state_agree(self) -> "Suppression":
+        """Hold one review status under both names.
+
+        An input that gives ``status`` alone (a scanner that writes the standard
+        name) or ``state`` alone (ASH's output before it wrote ``status``) has
+        the other filled from it, so every reader and both written names see the
+        same value. When the two disagree, ``status`` wins: it is the name the
+        standard defines. A value assigned after the model is built, or given
+        in ``model_copy(update=...)``, is held under both names too (below).
+        """
+        if self.status is None:
+            if self.state is not None:
+                self.status = self.state
+        elif self.state != self.status:
+            self.state = self.status
+        return self
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Assignment is not validated, so _status_and_state_agree does not see
+        # it: a review status assigned under one name is assigned under the
+        # other as well, and the last assignment is what both hold. Without
+        # this a later ``state`` assignment left a stale ``status``, which the
+        # readers take first, and the GHAS file wrote two different values.
+        super().__setattr__(name, value)
+        if name == "status":
+            super().__setattr__("state", value)
+        elif name == "state":
+            super().__setattr__("status", value)
+
+    def model_copy(self, *, update: Any = None, deep: bool = False) -> "Suppression":
+        # ``update`` is written into the copy as given, without validation or
+        # __setattr__, so a review status in it is given under both names. As
+        # on validation, a null status is no status: the update's status is
+        # taken when it is not None, and its state otherwise. An update that
+        # names a null status and no state clears both names.
+        if update and ("status" in update or "state" in update):
+            status = update.get("status")
+            value = update.get("state") if status is None else status
+            update = {**update, "status": value, "state": value}
+        return super().model_copy(update=update, deep=deep)
 
 
 class Graph(RecordModel):

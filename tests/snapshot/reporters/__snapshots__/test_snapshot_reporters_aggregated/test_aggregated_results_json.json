@@ -2368,6 +2368,7 @@
               {
                 "guid": null,
                 "kind": "inSource",
+                "status": null,
                 "state": null,
                 "justification": "(ASH) Suppressing finding for rule 'SECRET-SECRET-KEYWORD' in 'app/app.py' with reason: Fixture placeholder credential, not a real secret",
                 "location": null,
