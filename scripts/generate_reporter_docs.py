@@ -31,6 +31,12 @@ for". The check is instead a completeness one -- a reporter registered with no
 That way a newly added reporter cannot reach the docs as a blank row, and cannot
 be silently omitted either.
 
+An entry may also carry ``details``: markdown written into the reporter's section
+after its options. The junitxml entry uses it to say how a SARIF result becomes
+JUnit XML elements, which no attribute of the class states. Nothing derives that
+text, so a change to the reporter's output has to be carried into it by hand; a
+unit test holds its skip types to the ones the reporter defines.
+
 The page
 --------
 docs/content/reference/reporters.md, written whole: the built-in reporters, every
@@ -59,6 +65,58 @@ from pathlib import Path
 #: The reference page, relative to the docs tree (``--docs-root``).
 REFERENCE_PAGE = Path("docs/content/reference/reporters.md")
 GENERATOR = "scripts/generate_reporter_docs.py"
+
+#: The ``details`` of the junitxml entry: how a SARIF result becomes JUnit XML
+#: elements, read from ``JunitXmlReporter.report`` and the outcome cascade in
+#: ``_junitxml_frame.cases_frame``. The example is the checkov suite of the
+#: ``junitxml-single`` snapshot of tests/snapshot/reporters/test_snapshot_reporters.py,
+#: indented, with each case's system-out left out.
+JUNITXML_DETAILS = """
+### How a result maps to JUnit XML
+
+The report is one `<testsuites>` element named `ASH Scan Report`. Each `<testsuite>` holds the results of one scanner, and each `<testcase>` is one SARIF result. Suites come in the order of their first result, and cases in the order of the results. In a workspace scan a suite is named `<project>/<scanner>`, and each project that was not scanned gets a suite of its own, after the others.
+
+The scanner is the suite's name. The rule ID is the case's `classname` and the bracketed end of its `name`, and the message is the start of the `name` and the `message` of its `<error>`. No attribute holds the file or the line. The ASH severity appears only in `<system-out>`, as the `issue_severity` line when the result has one: the `type` of an `<error>` follows the SARIF level, so `error` covers both CRITICAL and HIGH.
+
+| Element or attribute | Source | Note |
+|----------------------|--------|------|
+| `<testsuite>` `name` | The result's scanner: its `scanner_name` property, else a `tool_name::<name>` tag, else `scanner_details.tool_name`, else `ash` | `<project>/<scanner>` in a workspace scan, where the project is the result's `workspace_project` property |
+| `<testsuite>` `tests`, `errors`, `skipped` | Counted from the suite's cases | `failures` is always `0`, because no case is written as a `<failure>`, and `time` is `0` |
+| `<testcase>` `name` | The result's message and rule ID, as `<message> [<rule ID>]` | The message alone, or the rule ID alone, when the result has only one of them |
+| `<testcase>` `classname` | The result's rule ID: its `ruleId`, else `rule.id` | The rule, not a class and not the scanner |
+| `<testcase>` `file` and `line` | Not written | The reporter does not read a result's locations. In a workspace scan, the `workspace_uri` line of `<system-out>` has the file's path in the workspace, with no line number |
+| `<error>` | An actionable result whose kind is `fail`, `open`, or `review`, or whose level is `error` or `warning` | Actionable means that no `<skipped>` row below applies. A result that states no kind is a `fail` |
+| `<error>` `message` | The result's message | The same text as the start of the case's `name` |
+| `<error>` `type` | The result's SARIF level: `error`, `warning`, or `note` for both `note` and `none` | With no level, `error` for kind `fail` and `note` for kinds `open` and `review` |
+| `<skipped type="suppression">` | A suppression in effect | One `<skipped>` however many suppressions apply, with their justifications in `message`, joined by semicolons |
+| `<skipped type="not-evaluated">` | A result of kind `notApplicable` | Whatever the result's level: the rule was not evaluated |
+| `<skipped type="policy-not-gating">` | A finding from a scanner only the workspace policy added, in a project whose `policy_scanners_gate` is false | The project's verdict did not count it either |
+| `<skipped type="threshold">` | A finding below the severity threshold its scanner is judged against, or one whose `below_threshold` property is true | Not written when `respect_severity_threshold` is false |
+| `<skipped type="project-skipped">` | A workspace project that was not scanned | Its suite is named after the project and holds one case, `project skipped (<reason>)`, with `classname="ash.workspace"` |
+| No child element | An actionable result of kind `pass` or `informational` whose level is `note`, `none`, or not set | A passing test case |
+| `<system-out>` | The result's properties, one `key: value` line each | Includes `scanner_name` and `issue_severity` when the result has them, and `workspace_project` and `workspace_uri` in a workspace scan. Left out when the result has no properties |
+
+The `checkov` suite of a single-directory scan, indented, with each case's `<system-out>` left out:
+
+```xml
+<testsuite name="checkov" tests="4" errors="3" failures="0" skipped="1" time="0">
+  <testcase name="S3 Bucket has an ACL defined which allows public READ access. [CKV_AWS_20]" classname="CKV_AWS_20">
+    <error message="S3 Bucket has an ACL defined which allows public READ access." type="error" />
+  </testcase>
+  <testcase name="Ensure the S3 bucket has access logging enabled [CKV_AWS_18]" classname="CKV_AWS_18">
+    <error message="Ensure the S3 bucket has access logging enabled" type="warning" />
+  </testcase>
+  <testcase name="Ensure the last USER is not root [CKV_DOCKER_8]" classname="CKV_DOCKER_8">
+    <error message="Ensure the last USER is not root" type="warning" />
+  </testcase>
+  <testcase name="Ensure that HEALTHCHECK instructions have been added to container images [CKV_DOCKER_2]" classname="CKV_DOCKER_2">
+    <skipped message="Finding is below configured severity threshold" type="threshold" />
+  </testcase>
+</testsuite>
+```
+
+`CKV_AWS_20` is a HIGH finding, the two errors of type `warning` are MEDIUM, and `CKV_DOCKER_2` is LOW, below the MEDIUM threshold.
+"""
 
 # Editorial metadata per reporter name: the title, what a reader would use the
 # format for, and the standard it follows. See "What stays hand-written" above.
@@ -107,6 +165,7 @@ REPORTER_DOCS: dict[str, dict] = {
         "title": "JUnit XML",
         "use_case": "CI/CD test result reporting",
         "standard": "[JUnit XML](https://llg.cubic.org/docs/junit/)",
+        "details": JUNITXML_DETAILS,
     },
     "markdown": {
         "title": "Markdown",
@@ -495,6 +554,10 @@ def render_reference_page(rows: list[dict]) -> tuple[str, list[str]]:
         lines += [f"- {label}: {value}" for label, value in facts]
         lines.append("")
         lines += options_table(p, "reporters", missing)
+        # Hand-written markdown after the options; see "What stays hand-written".
+        details = REPORTER_DOCS.get(p.name, {}).get("details")
+        if details:
+            lines += [*details.strip("\n").split("\n"), ""]
 
     while lines and lines[-1] == "":
         lines.pop()

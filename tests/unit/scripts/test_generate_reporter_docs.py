@@ -8,7 +8,8 @@
 * a reporter's config class is the model member of its ``config`` annotation,
   and its defaults are read without instantiating a model that needs a field;
 * the defaults sentence and the table render for one, none, and a reporter with
-  no extension.
+  no extension;
+* the hand-written junitxml mapping names every skip type the reporter writes.
 """
 
 from __future__ import annotations
@@ -132,3 +133,23 @@ class TestReferenceTable:
 
     def test_the_ocsf_standard_names_the_version_the_reporter_stamps(self, generator):
         assert "OCSF 1.1.0" in generator.REPORTER_DOCS["ocsf"]["standard"]
+
+
+class TestJunitxmlDetails:
+    def test_the_mapping_names_every_skip_type_the_reporter_writes(self, generator):
+        """The mapping is hand-written, so a skip type the reporter adds or renames
+        would leave the page describing the old set."""
+        from automated_security_helper.plugin_modules.ash_builtin.reporters._junitxml_frame import (
+            CaseOutcome,
+        )
+        from automated_security_helper.plugin_modules.ash_builtin.reporters.junitxml_reporter import (
+            SKIPPED_PROJECT_CLASSNAME,
+            SKIPPED_PROJECT_SKIP_TYPE,
+        )
+
+        details = generator.REPORTER_DOCS["junitxml"]["details"]
+        not_skips = {CaseOutcome.ERROR, CaseOutcome.PASS}
+        skip_types = [o.value for o in CaseOutcome if o not in not_skips]
+        for skip_type in [*skip_types, SKIPPED_PROJECT_SKIP_TYPE]:
+            assert f'<skipped type="{skip_type}">' in details, skip_type
+        assert f'classname="{SKIPPED_PROJECT_CLASSNAME}"' in details

@@ -196,6 +196,51 @@ Options, under `reporters.junitxml.options`. An option not listed here refuses t
 |--------|------|---------|-------------|
 | <a id="reporters.junitxml.options.respect_severity_threshold"></a>`respect_severity_threshold` | boolean | `true` | When true, a finding below the severity threshold its scanner is judged against is written as a skipped test case (type `threshold`), and a finding at or above it as an error. When false, no threshold is applied and findings are written as errors whatever their severity. Either way a result of kind `pass` or `informational` at level `note`, `none` or `null` is a passing test case where another finding would be an error, and a `notApplicable` result is skipped as not evaluated, so the exit code can fail on a result this report does not show as an error. Suppressed findings are skipped either way. |
 
+### How a result maps to JUnit XML
+
+The report is one `<testsuites>` element named `ASH Scan Report`. Each `<testsuite>` holds the results of one scanner, and each `<testcase>` is one SARIF result. Suites come in the order of their first result, and cases in the order of the results. In a workspace scan a suite is named `<project>/<scanner>`, and each project that was not scanned gets a suite of its own, after the others.
+
+The scanner is the suite's name. The rule ID is the case's `classname` and the bracketed end of its `name`, and the message is the start of the `name` and the `message` of its `<error>`. No attribute holds the file or the line. The ASH severity appears only in `<system-out>`, as the `issue_severity` line when the result has one: the `type` of an `<error>` follows the SARIF level, so `error` covers both CRITICAL and HIGH.
+
+| Element or attribute | Source | Note |
+|----------------------|--------|------|
+| `<testsuite>` `name` | The result's scanner: its `scanner_name` property, else a `tool_name::<name>` tag, else `scanner_details.tool_name`, else `ash` | `<project>/<scanner>` in a workspace scan, where the project is the result's `workspace_project` property |
+| `<testsuite>` `tests`, `errors`, `skipped` | Counted from the suite's cases | `failures` is always `0`, because no case is written as a `<failure>`, and `time` is `0` |
+| `<testcase>` `name` | The result's message and rule ID, as `<message> [<rule ID>]` | The message alone, or the rule ID alone, when the result has only one of them |
+| `<testcase>` `classname` | The result's rule ID: its `ruleId`, else `rule.id` | The rule, not a class and not the scanner |
+| `<testcase>` `file` and `line` | Not written | The reporter does not read a result's locations. In a workspace scan, the `workspace_uri` line of `<system-out>` has the file's path in the workspace, with no line number |
+| `<error>` | An actionable result whose kind is `fail`, `open`, or `review`, or whose level is `error` or `warning` | Actionable means that no `<skipped>` row below applies. A result that states no kind is a `fail` |
+| `<error>` `message` | The result's message | The same text as the start of the case's `name` |
+| `<error>` `type` | The result's SARIF level: `error`, `warning`, or `note` for both `note` and `none` | With no level, `error` for kind `fail` and `note` for kinds `open` and `review` |
+| `<skipped type="suppression">` | A suppression in effect | One `<skipped>` however many suppressions apply, with their justifications in `message`, joined by semicolons |
+| `<skipped type="not-evaluated">` | A result of kind `notApplicable` | Whatever the result's level: the rule was not evaluated |
+| `<skipped type="policy-not-gating">` | A finding from a scanner only the workspace policy added, in a project whose `policy_scanners_gate` is false | The project's verdict did not count it either |
+| `<skipped type="threshold">` | A finding below the severity threshold its scanner is judged against, or one whose `below_threshold` property is true | Not written when `respect_severity_threshold` is false |
+| `<skipped type="project-skipped">` | A workspace project that was not scanned | Its suite is named after the project and holds one case, `project skipped (<reason>)`, with `classname="ash.workspace"` |
+| No child element | An actionable result of kind `pass` or `informational` whose level is `note`, `none`, or not set | A passing test case |
+| `<system-out>` | The result's properties, one `key: value` line each | Includes `scanner_name` and `issue_severity` when the result has them, and `workspace_project` and `workspace_uri` in a workspace scan. Left out when the result has no properties |
+
+The `checkov` suite of a single-directory scan, indented, with each case's `<system-out>` left out:
+
+```xml
+<testsuite name="checkov" tests="4" errors="3" failures="0" skipped="1" time="0">
+  <testcase name="S3 Bucket has an ACL defined which allows public READ access. [CKV_AWS_20]" classname="CKV_AWS_20">
+    <error message="S3 Bucket has an ACL defined which allows public READ access." type="error" />
+  </testcase>
+  <testcase name="Ensure the S3 bucket has access logging enabled [CKV_AWS_18]" classname="CKV_AWS_18">
+    <error message="Ensure the S3 bucket has access logging enabled" type="warning" />
+  </testcase>
+  <testcase name="Ensure the last USER is not root [CKV_DOCKER_8]" classname="CKV_DOCKER_8">
+    <error message="Ensure the last USER is not root" type="warning" />
+  </testcase>
+  <testcase name="Ensure that HEALTHCHECK instructions have been added to container images [CKV_DOCKER_2]" classname="CKV_DOCKER_2">
+    <skipped message="Finding is below configured severity threshold" type="threshold" />
+  </testcase>
+</testsuite>
+```
+
+`CKV_AWS_20` is a HIGH finding, the two errors of type `warning` are MEDIUM, and `CKV_DOCKER_2` is LOW, below the MEDIUM threshold.
+
 ## `markdown`
 
 A triage-first report shared by files, CI summaries, and GitHub comments.
