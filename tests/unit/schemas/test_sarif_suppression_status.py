@@ -200,8 +200,8 @@ class TestWritesAfterConstruction:
     """Assignment and ``model_copy(update=...)`` are not validated, so the
     validator that holds one value under both names does not see them; the
     model holds the two together on those writes as well. Each case reads the
-    three consumers: the dump, the GHAS slim suppression and
-    ``suppressions_in_effect``."""
+    three consumers: the dump, the GHAS slim suppression (which writes
+    ``status`` alone, so its ``state`` reads None) and ``suppressions_in_effect``."""
 
     @staticmethod
     def _readings(suppression: Suppression):
@@ -221,7 +221,7 @@ class TestWritesAfterConstruction:
         assert suppression.status == State.rejected
         assert self._readings(suppression) == (
             ("rejected", "rejected"),
-            ("rejected", "rejected"),
+            ("rejected", None),
             False,
         )
 
@@ -233,7 +233,7 @@ class TestWritesAfterConstruction:
         assert suppression.state == State.accepted
         assert self._readings(suppression) == (
             ("accepted", "accepted"),
-            ("accepted", "accepted"),
+            ("accepted", None),
             True,
         )
 
@@ -245,7 +245,7 @@ class TestWritesAfterConstruction:
         assert copied.status == State.underReview
         assert self._readings(copied) == (
             ("underReview", "underReview"),
-            ("underReview", "underReview"),
+            ("underReview", None),
             False,
         )
         assert original.status == State.accepted
@@ -269,7 +269,7 @@ class TestWritesAfterConstruction:
         assert (copied.status, copied.state) == (State.rejected, State.rejected)
         assert self._readings(copied) == (
             ("rejected", "rejected"),
-            ("rejected", "rejected"),
+            ("rejected", None),
             False,
         )
 

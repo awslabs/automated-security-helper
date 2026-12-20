@@ -1349,12 +1349,15 @@ class GHASReporter(ReporterPluginBase[GHASReporterConfig]):
             slim["kind"] = _level_value(kind)
         status = suppression_status(suppression)
         if status is not None:
+            # ``status`` only, never the deprecated ``state`` the model still
+            # carries for its other outputs: this file holds only keys the SARIF
+            # 2.1.0 schema's ``definitions.suppression`` allows (guid, kind,
+            # status, justification, location, properties; additionalProperties
+            # false). The upload step validates the file against that schema, so
+            # a suppression carrying ``state`` failed the upload and none of the
+            # run's results reached code scanning. No reader of this file reads
+            # ``state``, so dropping it here costs nothing.
             slim["status"] = _level_value(status)
-            # DEPRECATED: ``state`` is not a SARIF suppression property; it is
-            # the name this file used before ``status``, still written with the
-            # same value for one release so a reader of the file that looks for
-            # it keeps working. To be removed with Suppression.state.
-            slim["state"] = _level_value(status)
         justification = getattr(suppression, "justification", None)
         if justification:
             slim["justification"] = str(justification)

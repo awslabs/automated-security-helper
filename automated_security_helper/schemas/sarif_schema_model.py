@@ -1674,8 +1674,9 @@ class Suppression(RecordModel):
     # no ``state``; ``state`` is the name ASH read and wrote before. It is still
     # accepted on read and still written, holding the same value as ``status``
     # (_status_and_state_agree, __setattr__, model_copy), for one release, so a
-    # reader of ASH's output that looks for it keeps working. Read ``status``;
-    # this field is to be removed.
+    # reader of ASH's output that looks for it keeps working. The GHAS file
+    # leaves it out: the upload validates against a schema that forbids it.
+    # Read ``status``; this field is to be removed.
     state: Optional[State] = Field(
         None, description="A string that indicates the state of the suppression."
     )

@@ -257,7 +257,8 @@ class TestSuppressionState:
 
         (emitted,) = doc["results"]
         assert emitted["ruleId"] == "R1"
-        assert emitted["suppressions"][0]["state"] == state.value
+        assert emitted["suppressions"][0]["status"] == state.value
+        assert "state" not in emitted["suppressions"][0]
 
     def test_an_accepted_suppression_still_excludes_the_result(self, reporter):
         run = _run(
