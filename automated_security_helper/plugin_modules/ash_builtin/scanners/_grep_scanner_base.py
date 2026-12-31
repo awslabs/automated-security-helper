@@ -847,6 +847,11 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
 
         if self.emit_metrics_flag():
             metrics_val = getattr(opts, "metrics", None) or self.metrics_value_online()
+            # The flag wins over SEMGREP_SEND_METRICS, so the default "auto"
+            # would undo an operator's opt-out made through the variable.
+            env_metrics = snapshot_environ().get("SEMGREP_SEND_METRICS", "")
+            if metrics_val == "auto" and env_metrics.lower() == "off":
+                metrics_val = "off"
             self.args.extra_args.append(
                 ToolExtraArg(key="--metrics", value=metrics_val)
             )
